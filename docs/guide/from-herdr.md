@@ -13,7 +13,7 @@ shows saved work and live output; it is not a raw agent PTY.
 | Detach | Quit and choose **Keep agents running**; reopen with `toolroll` |
 | Sidebar states | **Needs you / Working / Up next / Recent** |
 | goto | `!` / `@` jump to the next / previous thing needing you |
-| Layouts | `L` cycles one/two/four panels; `<` / `>` resize, `b` cycles the list, `z` zooms |
+| Layouts | `V` cycles one/two/four panels; `<` / `>` resize, `b` cycles the list, `z` zooms |
 | Copy-mode search | `/` searches the current pane |
 
 ## Two tasks at once
@@ -25,7 +25,7 @@ shows saved work and live output; it is not a raw agent PTY.
 2. Press `n` again for an independent change, such as “Document the search
    endpoint's empty-query response.” Review its terms and start it too.
    Each task builds on its own branch.
-3. Press `L` for two panels. The other panel is pinned to another task;
+3. Press `V` for two panels. The other panel is pinned to another task;
    press `o` to focus it and choose the second task if needed. `O` goes back.
    Only the focused panel receives your input. Use `s` to steer its agent.
    The palette (`:` or Ctrl-K) also offers **Watch running tasks**: up to four

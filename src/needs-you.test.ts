@@ -2,18 +2,19 @@
  * the action that resolves it (needs-you.ts). Seen Oct 1 on a phone: a
  * finished build Toolroll couldn't prove stopped read "run #2175 has an
  * incomplete spawn witness; exit is unproven" with only Request changes. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
-import { lingeringRun, settleLeftoverRecords } from "./desktop-update.js";
+import { lingeringRun, settleLeftoverRecords } from "./update-primitives.js";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { bannedWordsIn, CODE_NEED, NEEDS, WAITS, hasInternalWords, needSentence, processNeedOf, type NeedKey, type WaitKey } from "./needs-you.js";
 import { stageOfCode, taskStatusOf } from "./task-status.js";
-import { assignmentActionHref } from "./assignment-ui.js";
+import { assignmentActionHref, assignmentPresentationOf } from "./assignment-presentation.js";
 import { browserWorkActionHref } from "./browser-crew.js";
 import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
@@ -22,7 +23,6 @@ import { storeEvidence } from "./evidence.js";
 import { MARKER } from "./worktree.js";
 import { createDecisionServer, needActionOf } from "./serve.js";
 import { assignmentOf, type AssignmentSnapshot } from "./assignment.js";
-import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { workIndexPage } from "./work-index.js";
 import { assignmentCatchUp } from "./assignment-brief.js";
 import { leadBriefHtml } from "./lead-context.js";
@@ -31,7 +31,7 @@ import type { WorkAction } from "./work-summary.js";
 import type { WorkIndexItem } from "./work-index.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 import { taskMovedSince } from "./chat-ask.js";
-import { leadBrowserMessages } from "./server/render-chat.js";
+import { leadBrowserMessages } from "./server/chat-projection.js";
 import { approvalIdentity } from "./browser/views/task-view.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 
@@ -189,10 +189,7 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     store.raw().prepare("DELETE FROM proof_verdict WHERE run = ?").run(unverified);
     store.raw().prepare("UPDATE run SET scope_digest = ? WHERE id = ?").run("0".repeat(32), unverified);
     server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => new Date() });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
     cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
   });
@@ -255,7 +252,7 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     html = await page("/t/half-contained");
     const held = await post("/t/half-contained/recheck-stopped", { csrf: csrfOf(html), run: String(runs["half-contained"]) });
     expect(held.status).toBe(409);
-    expect(await held.text()).toContain("still can&#39;t prove");
+    expect(await held.text()).toMatch(/still can(?:'|&#39;|&#x27;)t prove/);
     expect(store.stopQuiescenceFact(runs["half-contained"]!)?.kind).toBe("unknown");
   });
 
@@ -363,15 +360,13 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     // On the page: the approval is open under the status (never folded as "Updated approval terms"), its yes names the rebuild.
     const html = await page(`/t/${id}`);
     const task = workspaceOf(html).view as Extract<BrowserWorkspace["view"], { kind: "task" }>;
-    expect(task.approval).toContain('aria-label="Approve the plan"');
-    expect(task.approval).not.toContain("Updated approval terms");
-    expect(task.approval).toContain("Approve and retry");
-    expect(task.approval).toContain(`name="rebuild" value="${run}"`);
+    expect(task.approve?.heading).toBe("The plan changed");
+    expect(task.approval?.leads).toBe(true);
+    expect(task.approve?.label).toBe("Approve and retry");
+    expect(task.approve?.fields["rebuild"]).toBe(String(run));
     expect(task.status?.action).toBeNull();
-    const field = (name: string) => new RegExp(`name="${name}" value="([^"]+)"`).exec(task.approval)?.[1] ?? "";
-    // The page keys this region by what it is, read from the server's own markup: the form's own digest (the scope's
-    // with the approval summary's key, approvalFormDigest).
-    expect(approvalIdentity(task.approval)).toBe(`open:${field("digest")}`);
+    const field = (name: string) => task.approve?.fields[name] ?? "";
+    expect(approvalIdentity(task.approval)).toBe(task.approval?.key ?? "");
     expect(field("digest")).not.toBe("");
     const yes = await post(`/t/${id}/approve`, { csrf: csrfOf(html), nonce: field("nonce"), digest: field("digest"), token: password, rebuild: String(run) });
     expect(yes.status).toBe(303);
@@ -408,11 +403,11 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     const id = "replanned-moved", run = replanned(id);
     const html = await page(`/t/${id}`);
     const task = workspaceOf(html).view as Extract<BrowserWorkspace["view"], { kind: "task" }>;
-    const field = (name: string) => new RegExp(`name="${name}" value="([^"]+)"`).exec(task.approval)?.[1] ?? "";
+    const field = (name: string) => task.approve?.fields[name] ?? "";
     // A forged or stale build number: the yes stands, the task is not requeued.
     const yes = await post(`/t/${id}/approve`, { csrf: csrfOf(html), nonce: field("nonce"), digest: field("digest"), token: password, rebuild: String(run + 1000) });
     expect(yes.status).toBe(200);
-    expect(await yes.text()).toContain("so it wasn&#39;t built again");
+    expect(await yes.text()).toMatch(/so it wasn(?:'|&#39;|&#x27;)t built again/);
     expect(store.getTask(id)?.state).toBe("done");
     expect(assignment(id).need).toMatchObject({ key: "rebuild", build: run });
     store.setTaskState(id, "cancelled", NOW);
@@ -441,12 +436,18 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     const messages = [{ id: 1, thread: 1, turn: 7, role: "assistant" as const, text: "The check failed.", activity: null, createdAt: minutes(0) }];
     const rows = { messages, proposals: [], decisions: new Map(), pending: null, asks: new Map([[7, ask]]) };
     // (An open question's buttons are posting forms, drawn only inside a console request.)
-    const stale = leadBrowserMessages({ ...rows, ask: null, staleAsk: 7 }, null, { task: id, project: null })[0]!.html;
-    expect(stale).toContain("What should happen with this release check?");
-    expect(stale).toContain("data-ask-stale");
-    expect(stale).toContain("Out of date: the task changed after this was asked.");
-    expect(stale).not.toContain("Run the checks again");
-    expect(stale).not.toContain("<button");
+    const stale = leadBrowserMessages({ ...rows, ask: null, staleAsk: 7 }, null, { task: id, project: null })[0]!.blocks;
+    expect(stale.find(one => one.kind === "ask")).toEqual({
+      kind: "ask",
+      turn: 7,
+      question: "What should happen with this release check?",
+      options: ["Run the checks again", "Fix the CI failure first"],
+      open: false,
+      stale: true,
+      composerId: "task-message",
+      task: id,
+      project: null,
+    });
   });
 
   test("on the result itself, the action is never a link back to the same page", async () => {

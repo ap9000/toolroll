@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { cn } from "./browser/components/ui/utils.js";
+import { cn } from "./browser/ui/utils.js";
 
 test("cn keeps colour roles and merges type and radius utilities", () => {
   expect(cn("text-caption", "text-muted-foreground")).toBe("text-caption text-muted-foreground");

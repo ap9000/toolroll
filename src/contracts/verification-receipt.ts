@@ -15,7 +15,7 @@
 import { z } from "zod";
 import { readVersioned, versioned, type ContractResult } from "./contract.js";
 
-export const VERIFICATION_FAILURES = [
+const VERIFICATION_FAILURES = [
   "spawn-failed",
   "timed-out",
   "dependency-missing",
@@ -81,11 +81,10 @@ export const receiptLogSchema = z.strictObject({
   captureStatus: z.enum(["ok", "failed"]).nullable(),
 });
 
-export const RECEIPT_VERSION = 3;
+const RECEIPT_VERSION = 3;
 
 /** `deploy`: a release from main's deploy check (release-from-main.md, part C). An older reader refuses the receipt. */
-export const RECEIPT_COVERAGES = ["full", "composed", "partial", "identity-removed", "no-result", "deploy"] as const;
-export type ReceiptCoverage = typeof RECEIPT_COVERAGES[number];
+const RECEIPT_COVERAGES = ["full", "composed", "partial", "identity-removed", "no-result", "deploy"] as const;
 
 const receiptFields = {
   run: z.int(),
@@ -122,11 +121,11 @@ export type VerificationReceipt = z.infer<typeof verificationReceiptSchema>;
 
 /** A version 1 or 2 receipt read as version 3: the same fields. Reuse is a version 2 field and coverage a version 3
  * one; a receipt naming a field newer than it was sealed as is refused by its reader, which still knows the version. */
-export function upgradeDirectReceipt(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeDirectReceipt(body: Record<string, unknown>): Record<string, unknown> {
   return { ...body, version: RECEIPT_VERSION };
 }
 
-export const RECEIPT_UPGRADES = { 1: upgradeDirectReceipt, 2: upgradeDirectReceipt } as const;
+const RECEIPT_UPGRADES = { 1: upgradeDirectReceipt, 2: upgradeDirectReceipt } as const;
 
 /** Read a receipt: version 3 as itself, 1 and 2 upgraded, a newer one refused plainly. */
 export function readVerificationReceipt(input: unknown): ContractResult<VerificationReceipt> {

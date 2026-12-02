@@ -3,6 +3,7 @@
  * write, home folder, check access) are credential acts: their handlers take a password typed now, Passwordless or not.
  * So their forms always show the password field — with Passwordless on too, where ordinary step-ups hide it.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -31,10 +32,7 @@ beforeEach(async () => {
   const made = store.createConsoleTask({ title: "known", repo, filedVia: "console", filedBy: { name: "alex", kind: "person" } }, NOW);
   if (!made.ok) throw new Error(made.reason);
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, platform: "darwin", fenceAvailable: () => true });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
@@ -45,7 +43,7 @@ afterEach(async () => {
 const signIn = async () => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" }))
   .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
 const page = async (cookie: string, path = `/settings/project?repo=${encodeURIComponent(repo)}`) => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = async (cookie: string, path: string, fields: Record<string, string>) => {
   const answer = await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
   return decodeURIComponent(answer.headers.get("location") ?? "");
@@ -57,7 +55,7 @@ const formOf = (html: string, action: string): string => {
   return html.slice(start, html.indexOf("</form>", start));
 };
 // Check access offers a wider level to an operator, so its field is marked typed-only (data-so-typed): still a real password field.
-const PASSWORD_FIELD = /<input type="password" name="password"(?: data-so-typed)? autocomplete="current-password" required>/;
+const PASSWORD_FIELD = /<input(?=[^>]*type="password")(?=[^>]*name="password")(?=[^>]*autocomplete="current-password")(?=[^>]*required)[^>]*>/i;
 const ACTS = ["/settings/project/writes", "/settings/project/sandbox", "/settings/project/check-access", "/settings/project/network"] as const;
 
 async function passwordlessCookie(): Promise<{ cookie: string; csrf: string }> {

@@ -2,20 +2,23 @@
  * chat look (src/design/KIT.md "Composer"; prototype pages/setup.js chatView). Yours: a soft bubble on the right, its
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
-import "./lead-chat.css";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { FormEvent, KeyboardEvent, MouseEvent, ReactNode, RefObject } from "react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
+import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { useStickToBottomContext } from "use-stick-to-bottom";
-import type { BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
-import { Conversation, ConversationContent, PostForm } from "./ui/index.js";
-import { GuardedHtml } from "./guarded-html.js";
+import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
+import { CardBody, Conversation, ConversationContent, PostForm, ReplyBlocks } from "./ui/index.js";
 import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
+import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader } from "./kit/index.js";
-import { fullWhen, shortWhen, viewerZone } from "../when-html.js";
+import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
+import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
 import { keyed } from "./mutation-key.js";
+import { renderNow, renderZone } from "./render-env.js";
+import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validateAttachmentFile } from "./chat-attachments.js";
+import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } from "./smart-composer.js";
+import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -40,7 +43,7 @@ const EMPTY_SUGGESTIONS: Record<string, string[]> = {
 };
 
 /** Settings → Advanced off: the pills leave out the flow starter (flows are an advanced feature). */
-export function advancedPills(words: readonly string[], advanced: boolean): readonly string[] {
+function advancedPills(words: readonly string[], advanced: boolean): readonly string[] {
   return advanced ? words : words.filter(one => one !== "Make a flow for ");
 }
 
@@ -66,8 +69,8 @@ export function questionBefore(messages: readonly BrowserMessage[], index: numbe
 export const pillWords = (text: string): string => text.trim().replace(/:$/, "…").replace(/ (for|to)$/, " $1…");
 
 function When({ at }: { at: string }) {
-  const zone = viewerZone();
-  return <time className="lc-time" dateTime={at} title={fullWhen(at, zone)}>{shortWhen(at, new Date(), zone)}</time>;
+  const zone = renderZone();
+  return <time className="lc-time" dateTime={at} title={fullWhen(at, zone)}>{shortWhen(at, renderNow(), zone)}</time>;
 }
 
 async function copyText(text: string): Promise<boolean> {
@@ -89,62 +92,157 @@ function FaceButton({ label, act, ariaLabel }: { label: string; act: () => Promi
   }} />;
 }
 
-/** Each code block the server rendered gets a Copy button beside it, placed once the guarded HTML is in. */
-function useCodeCopy(region: RefObject<HTMLDivElement | null>, html: string) {
-  useLayoutEffect(() => {
-    region.current?.querySelectorAll("pre").forEach(pre => {
-      if (pre.parentElement?.classList.contains("lc-code")) return;
-      const wrap = document.createElement("div");
-      wrap.className = "lc-code";
-      const copy = document.createElement("button");
-      copy.type = "button";
-      copy.className = "lc-codecopy";
-      copy.dataset["codeCopy"] = "";
-      copy.setAttribute("aria-label", "Copy code");
-      copy.textContent = "Copy";
-      pre.replaceWith(wrap);
-      wrap.append(copy, pre);
-    });
-  }, [region, html]);
-}
-const onCodeCopy = (event: MouseEvent) => {
-  const button = (event.target as Element).closest<HTMLButtonElement>("[data-code-copy]");
-  const code = button?.nextElementSibling?.textContent;
-  if (!button || code == null) return;
-  void copyText(code).then(ok => {
-    button.textContent = ok ? "Copied" : "Couldn't copy";
-    window.setTimeout(() => { button.textContent = "Copy"; }, 1600);
-  });
+type TakeBackAction = {
+  remainingSeconds: number;
+  busy: boolean;
+  error: string | null;
+  onTakeBack: () => void;
 };
 
-function YourMessage({ message, onEdit, arrived = false }: { message: BrowserMessage; onEdit: (() => void) | null; arrived?: boolean }) {
+function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
+  message: BrowserMessage;
+  onEdit: (() => void) | null;
+  takeBack?: TakeBackAction | null;
+  arrived?: boolean;
+}) {
+  const attachments = (message as BrowserMessage & { attachments?: readonly ChatAttachment[] }).attachments ?? [];
   return <article className={arrived ? "lc-msg lc-you lc-new" : "lc-msg lc-you"} data-message-id={message.id} aria-label="You">
-    <div className="lc-bubble"><GuardedHtml html={message.html} /></div>
-    <div className="lc-meta"><When at={message.createdAt} />
+    {attachments.length > 0 && <ul className="lc-msg-files" aria-label="Attachments" data-message-attachments>
+      {attachments.map(one => <li key={one.id} className="lc-msg-file">
+        <span className="lc-msg-file-name" title={one.filename}>{one.filename}</span>
+        <span className="lc-msg-file-size">{formatAttachmentBytes(one.bytes)}</span>
+      </li>)}
+    </ul>}
+    <div className="lc-bubble"><ReplyBlocks blocks={message.blocks} /></div>
+    <div className={takeBack ? "lc-meta lc-meta-undo" : "lc-meta"}><When at={message.createdAt} />
+      {takeBack && <KButton variant="ghost" sm className="lc-act lc-take-back" data-take-back=""
+        disabled={takeBack.busy}
+        label={takeBack.busy ? "Taking back…" : `Take back`}
+        title={`Take back this message (${takeBack.remainingSeconds}s left)`}
+        aria-label={`Take back message (${takeBack.remainingSeconds} seconds left)`}
+        onClick={takeBack.onTakeBack} />}
       {onEdit && <KButton variant="ghost" sm className="lc-act" label="Edit" aria-label="Edit: put these words back in the message box" onClick={onEdit} />}
     </div>
+    {takeBack?.error && <p className="lc-said k-err" role="alert">{takeBack.error}</p>}
   </article>;
 }
 
 function LeadMessage({ message, workspace, onChanged, took, retry, arrived = false }: { message: BrowserMessage; workspace: BrowserWorkspace; onChanged: () => void; took: string | null; retry: (() => Promise<string | null>) | null; arrived?: boolean }) {
-  const body = useRef<HTMLDivElement>(null);
   const [retryError, setRetryError] = useState<string | null>(null);
-  useCodeCopy(body, message.html);
   const name = workspace.leadName ?? "Toolroll";
   const readOnly = retry === null;
   return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
     <header className="lc-who"><ChatMark /><b>{name}</b><When at={message.createdAt} /></header>
     {message.activity && <p className="lc-activity" data-activity>{took === null ? "Worked" : `Worked ${took}`} · {message.activity}</p>}
-    <div className="lc-body" ref={body} onClick={onCodeCopy}><GuardedHtml html={message.html} /></div>
-    {message.cards !== undefined && message.cards.length > 0
-      ? <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />
-      : message.cardsHtml && <GuardedHtml html={message.cardsHtml} className="so-message-cards lc-cards-html" />}
+    <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
+    {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
     {!readOnly && <div className="lc-meta">
       <FaceButton label="Copy" ariaLabel={`Copy ${name}'s answer`} act={async () => (await copyText(message.text)) ? "Copied" : "Couldn't copy"} />
       <FaceButton label="Retry" ariaLabel="Retry: ask the same question again" act={async () => { const said = await retry(); setRetryError(said); return said === null ? "Sent" : null; }} />
     </div>}
     {retryError !== null && <p className="lc-said k-err" role="alert">{retryError}</p>}
   </article>;
+}
+
+function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
+  const hasAny = catchUp.brief !== null || catchUp.coordinatorProposals.length > 0 || catchUp.latchedTurns.length > 0;
+  if (!hasAny) return null;
+  return <div className="so-catch-up lc-brief">
+    {catchUp.brief !== null && <section className="lead-brief" aria-label="Project catch-up" data-brief="">
+      <h2>Catch up</h2>
+      {catchUp.brief.groups.length === 0 ? <p className="meta">Nothing needs you right now.</p> : catchUp.brief.groups.map(group => (
+        <section key={group.title}>
+          <h3>{group.title}</h3>
+          <ul>
+            {group.entries.map(one => <li key={one.rootId}>
+              <a href={`/chat?task=${encodeURIComponent(one.rootId)}`}>{one.title}</a>
+              {one.chipWords !== null && <span className={`lead-brief-state lead-brief-state--${one.state}`}>{one.chipWords}</span>}
+              {one.detail !== null && <span className="lead-brief-detail">{one.detail}</span>}
+              {one.nextAction !== null && <a className="lead-brief-act button-link" href={one.nextAction.href} data-catch-up-action="">{one.nextAction.label}</a>}
+            </li>)}
+          </ul>
+        </section>
+      ))}
+      {catchUp.brief.seeAll && <a href="/">See all tasks</a>}
+    </section>}
+    {catchUp.coordinatorProposals.length > 0 && <>
+      <h2>Proposed by coordinators <span className="meta">{catchUp.coordinatorProposals.length}</span></h2>
+      <div className="coordinator-proposals">
+        {catchUp.coordinatorProposals.map(one => {
+          const { card } = one;
+          const stateClass = card.state === "confirmed" ? "badge-done" : card.state === "refused" ? "badge-failed" : "";
+          const badgeWords = card.state.charAt(0).toUpperCase() + card.state.slice(1);
+          return <article key={card.id} className={`card proposal proposal-${card.kind} ${card.state}`} data-card-kind={card.kind}>
+            <header className="proposal-head">
+              <span><strong>{card.label}</strong><small>proposed by {one.byName} · {one.byAgo}</small></span>
+              <span className={`badge ${stateClass}`}>{badgeWords}</span>
+            </header>
+            <CardBody blocks={card.body} className="proposal-body" />
+            <footer className="proposal-actions">
+              {card.state === "pending" && !one.inert && card.primary?.kind === "confirm" && <div className="acts">
+                <PostForm action={`/proposals/${card.id}/confirm`} className="inline">
+                  {one.returnTo !== null && <input type="hidden" name="return" value={one.returnTo} />}
+                  {card.primary.irreversible && <label className="inline-confirm"><input type="checkbox" name="confirm" value="yes" required /> I understand this cannot be undone</label>}
+                  <button type="submit">{card.primary.label}</button>
+                </PostForm>
+                {card.dismissable && <PostForm action={`/proposals/${card.id}/dismiss`} className="inline">
+                  {one.returnTo !== null && <input type="hidden" name="return" value={one.returnTo} />}
+                  <button type="submit" className="quiet">Dismiss</button>
+                </PostForm>}
+              </div>}
+              {card.state === "pending" && !one.inert && card.primary?.kind === "link" && <a className="button-link" href={card.primary.href}>{card.primary.label}</a>}
+              {card.state === "pending" && one.inert && card.note !== null && <p className="meta proposal-wait">{card.note}</p>}
+              {card.state === "confirmed" && <p className="done">{card.said ?? "confirmed"}{card.links.map(link => <Fragment key={link.href}> — <a href={link.href}>{link.label}</a></Fragment>)}</p>}
+              {card.state === "refused" && <p className="refused">{card.said ?? "refused"}</p>}
+            </footer>
+          </article>;
+        })}
+      </div>
+    </>}
+    {catchUp.latchedTurns.map(turnId => <p key={turnId} className="problem">Chat is paused because usage is unconfirmed. <a href={`/chat/ack/${turnId}`}>Inspect turn #{turnId}</a>.</p>)}
+  </div>;
+}
+
+function ChatControls({ controls }: { controls: BrowserChatControls }) {
+  return <div className="lc-settings">
+    {controls.follow !== null && <details className="lead-follow">
+      <summary>Automatic crew updates{controls.follow.enabled ? " · On" : ""}</summary>
+      <p className="meta">{controls.follow.detail}</p>
+      <PostForm action="/chat/mate/follow">
+        <input type="hidden" name="return" value={controls.returnTo} />
+        <input type="hidden" name="enabled" value={controls.follow.enabled ? "no" : "yes"} />
+        {!controls.follow.enabled && <p>The lead responds when results or decisions arrive. Uses this conversation’s {controls.subscription ? "membership usage, with no dollar maximum" : "remaining spend allowance"} and daily turn limit. Existing task approvals still apply.</p>}
+        <button type="submit" className="quiet">{controls.follow.enabled ? "Pause updates" : "Enable updates"}</button>
+      </PostForm>
+    </details>}
+    <details className="chat-limits chat-session-details">
+      <summary>Conversation details<span className="meta">{controls.subscription ? "membership" : controls.provider}</span></summary>
+      <div className="chat-budget">
+        <span className="mono">{controls.provider} · {controls.model}</span>
+        <span>{controls.turnsToday} / {controls.dailyTurns} turns today</span>
+        {controls.subscription
+          ? <span>membership login · no dollar limit</span>
+          : <>
+            <span>this conversation: {controls.spentWords} of {controls.ceilingWords}</span>
+            <span>this week {controls.weeklySpentWords} of {controls.weeklyCeilingWords}</span>
+          </>}
+      </div>
+      {controls.startedAt === null
+        ? <p className="meta">No conversation yet. Send a message to start one.</p>
+        : <>
+          <p className="meta">Started {controls.startedAt}. It stays open until you end it; only bounded recent context is sent to the model.</p>
+          <PostForm action="/chat/mate/end" className="inline">
+            <input type="hidden" name="return" value={controls.returnTo} />
+            <button type="submit" className="quiet">End the conversation and forget the thread</button>
+          </PostForm>
+        </>}
+      {controls.recentTurns.length > 0 && <p className="meta">Recent turns: {controls.recentTurns.map((turn, index) => <Fragment key={turn.id}>
+        {index > 0 && " · "}
+        <span className="mono">#{turn.id}</span> {turn.state}{turn.failureReason === null ? "" : ` · ${turn.failureReason}`} · {turn.costWords}
+      </Fragment>)}</p>}
+      <p className="meta"><a href="/settings/lead">Chat settings</a> · provider, model and limits</p>
+    </details>
+  </div>;
 }
 
 /** ↓ "Jump to the latest message": shown while the reader is above it; at the bottom the thread follows new words. */
@@ -176,16 +274,108 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const commandList = useId();
   // A refused send keeps the words in the box with the reason under it (KIT.md "Composer").
   const [refused, setRefused] = useState(false);
+  // Pending attachment uploads & attachment-specific validation/upload errors.
+  const [uploading, setUploading] = useState<KComposerAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const uploadSeq = useRef(0);
+  const snippetSeq = useRef(0);
+  const snippetLinesRef = useRef<Map<string, number>>(new Map());
+  const cancelledUploads = useRef<Set<string>>(new Set());
+  // 60-second Take Back state for the newest operator message.
+  const [takeBackBusyId, setTakeBackBusyId] = useState<number | null>(null);
+  const [takeBackError, setTakeBackError] = useState<{ messageId: number; text: string } | null>(null);
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const newestYouId = newestOperatorMessageId(chat.messages);
+  const newestYou = newestYouId === null ? null : chat.messages.find(one => one.id === newestYouId) ?? null;
+  const newestRemainingMs = newestYou ? takeBackRemainingMs(newestYou.createdAt, clockMs) : 0;
+  useEffect(() => {
+    setClockMs(Date.now());
+  }, [newestYouId, newestYou?.createdAt]);
+  useEffect(() => {
+    if (newestYou === null) return;
+    const initial = takeBackRemainingMs(newestYou.createdAt, Date.now());
+    if (initial <= 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setClockMs(now);
+      if (takeBackRemainingMs(newestYou.createdAt, now) <= 0) {
+        window.clearInterval(timer);
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [newestYou?.id, newestYou?.createdAt]);
   // Stop: idle, on its way, or why it didn't go through.
   const [stopping, setStopping] = useState<string>("idle");
   const focusBox = () => requestAnimationFrame(() => { const node = box.current; if (node) { node.focus(); node.setSelectionRange(node.value.length, node.value.length); } });
-  const edit = (text: string) => { setRefused(false); controller.edit(text); };
+  const edit = (text: string) => { setRefused(false); setAttachError(null); controller.edit(text); };
   const applyCommand = (one: { text: string }) => { edit(one.text); setCommandIndex(0); focusBox(); };
   // Watch once the send has returned (the server has begun the turn), or
   // while a turn is known to be running.
   const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), () => { void controller.check(); });
+  const readyAttachments = draft.attachments ?? [];
+  const attachmentChips: KComposerAttachment[] = [
+    ...readyAttachments.map(one => {
+      const lines = snippetLinesRef.current.get(one.id);
+      return { id: one.id, filename: one.filename, mime: one.mime, bytes: one.bytes, ...(lines !== undefined ? { lines } : {}) };
+    }),
+    ...uploading,
+  ];
+  const attachmentIds = readyAttachments.map(one => one.id);
+  const attachFile = (file: File, snippetLines?: number) => {
+    setAttachError(null);
+    const problem = validateAttachmentFile(file);
+    if (problem !== null) { setAttachError(problem); return; }
+    const tempId = `uploading-${++uploadSeq.current}`;
+    setUploading(previous => [...previous, {
+      id: tempId,
+      filename: file.name || "attachment",
+      mime: file.type,
+      bytes: file.size,
+      ...(snippetLines !== undefined ? { lines: snippetLines } : {}),
+      uploading: true,
+    }]);
+    void uploadChatAttachment(file, workspace.csrf).then(result => {
+      setUploading(previous => previous.filter(one => one.id !== tempId));
+      if (cancelledUploads.current.delete(tempId)) return;
+      if (!result.ok) { setAttachError(result.error); return; }
+      if (snippetLines !== undefined) snippetLinesRef.current.set(result.attachment.id, snippetLines);
+      controller.addAttachment(result.attachment);
+    });
+  };
+  const handleLongPaste = (text: string) => {
+    const nextIndex = ++snippetSeq.current;
+    const { file, lines } = makePastedSnippetFile(text, nextIndex);
+    attachFile(file, lines);
+  };
+  const removeAttachment = (id: string) => {
+    setAttachError(null);
+    snippetLinesRef.current.delete(id);
+    if (id.startsWith("uploading-")) {
+      cancelledUploads.current.add(id);
+      setUploading(previous => previous.filter(one => one.id !== id));
+      return;
+    }
+    controller.removeAttachment(id);
+  };
+  const performTakeBack = async (messageId: number) => {
+    if (takeBackBusyId !== null) return;
+    setTakeBackBusyId(messageId);
+    setTakeBackError(null);
+    const outcome = await takeBackMessage(workspace, messageId);
+    setTakeBackBusyId(null);
+    if (!outcome.ok) {
+      setTakeBackError({ messageId, text: outcome.message });
+      return;
+    }
+    edit(outcome.restoredText);
+    for (const att of outcome.attachments) {
+      controller.addAttachment(att);
+    }
+    focusBox();
+    void controller.check();
+  };
   // A reply in progress doesn't block sending: the next message waits in the lead queue.
-  const sendBlocked = sending || stale || offline || draft.pending !== null;
+  const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
   const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : refused ? "" : notice;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.
   useEffect(() => {
@@ -197,6 +387,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [settingsFrom, setSettingsFrom] = useState<HTMLElement | null>(null);
   const submit = async (event: FormEvent) => {
     setRefused(false);
+    setAttachError(null);
     if ((await controller.send(event)) === "refused") setRefused(true);
   };
   // Stop the lead's running turn through the conversation's own door (/chat/mate/stop, the one the page without script
@@ -239,7 +430,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     <Conversation className="so-conversation lc-scroll"><ConversationContent className="lc-thread">
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
-      {!dock && !workspace.home && workspace.catchUpHtml && <GuardedHtml html={workspace.catchUpHtml} className="so-catch-up lc-brief" />}
+      {!dock && !workspace.home && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
       {previous.length > 0 && <>
         <section className="lc-previous" aria-label="Earlier conversation" data-previous-thread>
           {previous.map(message => message.role === "operator"
@@ -260,7 +451,18 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
               {!projectName && workspace.advanced !== false && <nav className="lc-kits" aria-label="Starter kits" data-kit-links><span>Or start from a kit:</span>{KIT_LINKS.map(([id, label]) => <a key={id} href={`/kits/${id}`}>{label}</a>)}</nav>}
             </ChatEmpty>)}
       <div id="chat-thread" className="lc-messages" data-chat-region="thread">{chat.messages.map((message, index) => {
-        if (message.role === "operator") return <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} onEdit={() => { edit(message.text); focusBox(); }} />;
+        if (message.role === "operator") {
+          const canUndo = message.id === newestYouId && newestRemainingMs > 0;
+          const takeBack = canUndo
+            ? {
+                remainingSeconds: Math.max(1, Math.ceil(newestRemainingMs / 1000)),
+                busy: takeBackBusyId === message.id,
+                error: takeBackError?.messageId === message.id ? takeBackError.text : null,
+                onTakeBack: () => { void performTakeBack(message.id); },
+              }
+            : null;
+          return <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={takeBack} onEdit={() => { edit(message.text); focusBox(); }} />;
+        }
         const asked = questionBefore(chat.messages, index);
         return <LeadMessage key={message.id} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
           retry={asked === null ? null : () => controller.steer(asked)} />;
@@ -274,7 +476,12 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         {stale ? <KButton variant="outline" sm onClick={controller.reconnect} label="Reconnect" /> : !sending && !offline && <KButton variant="ghost" sm onClick={() => { void controller.check(); }} label="Check again" />}
       </div>}
       {stopping !== "idle" && stopping !== "busy" && <p className="lc-said k-err" role="alert">{stopping}</p>}
-      <PostForm ref={form} onSubmit={event => { void submit(event); }} action="/chat" data-workspace-composer aria-busy={sending} className="lc-form">
+      <PostForm ref={form} onSubmit={event => { void submit(event); }} action="/chat" data-workspace-composer data-chat-task={chat.taskId ?? ""} data-chat-user={chat.user} data-chat-version={chat.version} aria-busy={sending} className="lc-form">
+        <input type="hidden" name="request" value={chat.requestId} />
+        <input type="hidden" name="request-session" value={String(chat.sessionId)} />
+        {chat.taskId && <input type="hidden" name="task" value={chat.taskId} />}
+        {!chat.taskId && chat.project && <input type="hidden" name="project" value={chat.project} />}
+        {attachmentIds.length > 0 && <input type="hidden" name="attachmentIds" value={JSON.stringify(attachmentIds)} />}
         {commandMatches.length > 0 && <ul id={commandList} role="listbox" aria-label="Commands" className="lc-slash">
           {commandMatches.map((one, index) => <li key={one.command} role="option" aria-selected={index === Math.min(commandIndex, commandMatches.length - 1)}
             onMouseDown={event => { event.preventDefault(); applyCommand(one); }}>
@@ -285,31 +492,25 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           placeholder={dock?.placeholder ?? (projectName ? `Ask about ${projectName}…` : "Ask Toolroll…")} value={draft.text}
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
-          working={busy && draft.text.trim() === ""} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          working={busy && draft.text.trim() === "" && readyAttachments.length === 0} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          attach={file => attachFile(file)} onLongPaste={handleLongPaste} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
           {...(!dock && !chat.taskId ? { project: { current: projectName ?? ALL_PROJECTS, sub: leadName, items: [ALL_PROJECTS, ...workspace.projects.map(one => one.name)] }, onProject: (name: string) => {
             if (name === ALL_PROJECTS) { if (chat.project) window.location.assign("/chat"); return; }
             const chosen = workspace.projects.find(one => one.name === name);
             if (chosen && chosen.path !== chat.project) window.location.assign(`/chat?project=${encodeURIComponent(chosen.path)}`);
           } } : {})}
-          {...(!dock && workspace.controlsHtml ? { menu: [{ label: "Conversation settings", act: () => setSettingsFrom(document.querySelector<HTMLElement>('[data-k-composer="lead-chat"] .k-composer-plus')) }] } : {})}
+          {...(!dock && workspace.controls != null ? { menu: [{ label: "Conversation settings", act: () => setSettingsFrom(document.querySelector<HTMLElement>('[data-k-composer="lead-chat"] .k-composer-plus')) }] } : {})}
           combobox={commandMatches.length > 0 ? { expanded: true, controls: commandList } : null}
           onKeyDown={onKeyDown} enterSends={event => returnSends() || event.metaKey || event.ctrlKey}
-          note={warning} error={refused && notice ? notice : null} />
+          note={warning} error={attachError ?? (refused && notice ? notice : null)} />
       </PostForm>
       {/* The conversation's settings (crew updates, details, End the conversation) open from the composer's + menu,
           so the box stays one object; the page without script still draws them under its form. */}
-      {!dock && workspace.controlsHtml && settingsFrom && <KOverlay kind="popover" title="Conversation settings" trigger={settingsFrom} onClose={() => setSettingsFrom(null)}>
-        <GuardedHtml html={workspace.controlsHtml} immutable className="lc-settings" /></KOverlay>}
+      {!dock && workspace.controls != null && settingsFrom && <KOverlay kind="popover" title="Conversation settings" trigger={settingsFrom} onClose={() => setSettingsFrom(null)}>
+        <ChatControls controls={workspace.controls} /></KOverlay>}
     </div>
   </div>;
 }
 
-/** A phone's on-screen keyboard has no Shift + Enter, so on a phone (a touch screen of the phone layout's width, or
- * whenever mobile-viewport.ts sees its keyboard up) Return writes a new line and Send sends; Cmd/Ctrl + Enter sends
- * anywhere. A desk or a wide tablet, whose keyboards have Shift, sends on Enter. */
 /** The composer chip's choice for the conversation across every project (/chat). */
 const ALL_PROJECTS = "All projects";
-const PHONE_TYPING = "(hover: none) and (pointer: coarse) and (max-width: 900px)";
-export function returnSends(): boolean {
-  return !document.documentElement.hasAttribute("data-mobile-keyboard") && !matchMedia(PHONE_TYPING).matches;
-}

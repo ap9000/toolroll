@@ -88,7 +88,9 @@ self.addEventListener("notificationclick", function (event) {
 export function serveInstallAsset(response: ServerResponse, pathname: string, respond: (response: ServerResponse, status: number, type: string, body: string) => void): boolean {
   const asset = (type: string, body: string | Buffer, csp?: string): true => {
     response.setHeader("x-content-type-options", "nosniff");
-    response.setHeader("cache-control", pathname === "/sw.js" ? "no-store" : "public, max-age=3600");
+    // The typefaces are kept for a year: their bytes are fixed (fonts.ts, a pinned Geist; a new one takes a new address),
+    // and a page paints in Geist from its first frame only while they are cached (late-fonts.ts).
+    response.setHeader("cache-control", pathname === "/sw.js" ? "no-store" : pathname.startsWith("/fonts/") ? "public, max-age=31536000, immutable" : "public, max-age=3600");
     if (csp !== undefined) response.setHeader("content-security-policy", csp);
     respond(response, 200, type, body as string);
     return true;

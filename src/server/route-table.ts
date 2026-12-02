@@ -54,7 +54,8 @@ export type LimitedAccess = "deny" | "collection" | "unscoped" | "resource" | "s
 export type Domain = "tasks" | "flows" | "chat" | "settings" | "people" | "remote" | "pages" | "live";
 /** `edge`: answered before the console's sign-in (its own protocol proves the caller). `console`: after identify(). */
 export type Stage = "edge" | "console";
-export type RouteMethod = "GET" | "POST" | "GET,HEAD";
+type RouteMethod = "GET" | "POST" | "PATCH" | "DELETE" | "GET,HEAD";
+const isWriteMethod = (method: RouteMethod): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
 /** Who among the admitted callers may use the route: anyone, an approver, or an instance operator (an approver with instance-wide access). */
 export type RouteRole = "any" | "approver" | "operator";
 /** What a caller without the role hears: the console's refusal page (plain text for a token), or a protocol answer. */
@@ -91,6 +92,8 @@ export interface RouteDeclaration {
   readonly roleRefusal?: RouteRefusal;
   /** The largest form body a POST here reads (else the console's default). */
   readonly bodyCap?: number;
+  /** Accepts `application/json` in addition to `application/x-www-form-urlencoded` (still enforces CSRF/key/standing). */
+  readonly jsonBody?: true;
   /** Cockpit B2: whether a password remembered on this session may stand in here (`allowlist`), or never. Only the
    * allowlisted acts run their check inside `withFreshness` (scope.ts); every other step-up is `never`. */
   readonly freshness: "never" | "allowlist";
@@ -122,7 +125,7 @@ function row(stage: Stage, domain: Domain, id: string, method: RouteMethod, patt
   rows.push({
     id, domain, stage, method, pattern,
     callers: options.callers ?? (options.scope === "step-up" ? ["cookie"] : console_ ? CONSOLE : ["anonymous"]),
-    scope: options.scope ?? (console_ ? (method === "POST" ? "act" : "read") : "none"),
+    scope: options.scope ?? (console_ ? (isWriteMethod(method) ? "act" : "read") : "none"),
     project: options.project ?? (console_ ? "session" : "none"),
     limited: options.limited ?? "deny",
     needsProject: options.needsProject ?? (console_ && method === "GET"),
@@ -136,6 +139,7 @@ function row(stage: Stage, domain: Domain, id: string, method: RouteMethod, patt
     roleBrowser: options.roleBrowser ?? false,
     ...(options.roleRefusal === undefined ? {} : { roleRefusal: options.roleRefusal }),
     ...(options.bodyCap === undefined ? {} : { bodyCap: options.bodyCap }),
+    ...(options.jsonBody === true ? { jsonBody: true as const } : {}),
     freshness: options.freshness ?? "never",
     ...(options.retired === true ? { retired: true as const } : {}),
     ...localMarkOf(stage, method, id),
@@ -152,11 +156,15 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "tasks.fast": "build-now",
   "chat.file": "file-task",
   "chat.send": "lead-send",
+  "chat.attachments": "lead-send",
+  "engine.chat.send": "lead-send",
+  "engine.chat.take-back": "lead-send",
   "chat.queued-remove": "lead-send",
   "chat.mate-mint": "lead-send",
   "chat.mate-follow": "lead-send",
   "chat.mate-end": "lead-send",
   "chat.mate-stop": "lead-send",
+  "chat.mate-take-back": "lead-send",
   // The confirm door narrows the act to the card's own (lead-doors.ts: LOCAL_OWNER_PROPOSALS and the operation's act).
   "chat.proposal.confirm": "lead-send",
   "chat.proposal.dismiss": "lead-send",
@@ -240,6 +248,21 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "settings.models-agent": "change-models",
   // Global skill library (v186): solo owner manages library cards, bundles, per-project opt-outs and local tool sync without a password.
   "settings.skills-library": "skill-library",
+  // Standing Directions: global and project rules managed via HTTP / Engine API.
+  "api.directions.add": "manage-directions",
+  "api.directions.update": "manage-directions",
+  "api.directions.remove": "manage-directions",
+  "engine.directions.add": "manage-directions",
+  "engine.directions.update": "manage-directions",
+  "engine.directions.remove": "manage-directions",
+  // Shared Browser (`browser.v1`): open, human takeover/input and close. The 1Password fill is a credential act, so it is
+  // not here: a password-free local owner is refused it, as every other credential act refuses one.
+  "api.browser.open": "shared-browser",
+  "api.browser.takeover": "shared-browser",
+  "api.browser.close": "shared-browser",
+  "engine.browser.open": "shared-browser",
+  "engine.browser.takeover": "shared-browser",
+  "engine.browser.close": "shared-browser",
   "task.act.archive": "archive-task",
   "task.act.restore": "archive-task",
   "projects.open": "add-project",
@@ -351,7 +374,7 @@ function localMarkOf(stage: Stage, method: RouteMethod, id: string): Pick<RouteD
     if (decided === undefined) throw new Error(`route table: edge row ${id} has no local-owner mark (EDGE_LOCAL)`);
     return { local: decided.local, localAct: decided.local === "allow" ? "read" : null };
   }
-  if (method !== "POST") return LOCAL_GET_DENY.has(id) ? { local: "deny", localAct: null } : { local: "allow", localAct: "read" };
+  if (!isWriteMethod(method)) return LOCAL_GET_DENY.has(id) ? { local: "deny", localAct: null } : { local: "allow", localAct: "read" };
   const act = Object.prototype.hasOwnProperty.call(LOCAL_POSTS, id) ? LOCAL_POSTS[id]! : null;
   return act === null ? { local: "deny", localAct: null } : { local: "allow", localAct: act };
 }
@@ -360,6 +383,8 @@ export const LOCAL_MARKED_IDS: readonly string[] = Object.freeze([...Object.keys
 const edge = (domain: Domain, id: string, method: RouteMethod, path: string, options: Options = {}) => row("edge", domain, id, method, path.startsWith("^") ? path : exact(path), options);
 const get = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "GET", path.startsWith("^") ? path : exact(path), options);
 const post = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "POST", path.startsWith("^") ? path : exact(path), options);
+const patch = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "PATCH", path.startsWith("^") ? path : exact(path), options);
+const del = (domain: Domain, id: string, path: string, options: Options = {}) => row("console", domain, id, "DELETE", path.startsWith("^") ? path : exact(path), options);
 
 const ID = "[0-9]{1,15}";
 const FLOW = "[1-9][0-9]{0,9}";
@@ -416,7 +441,8 @@ edge("remote", "edge.connect-pair-poll", "POST", "/api/connect/pair/poll");
 edge("remote", "edge.connect-pair-page", "GET", "^\\/connect\\/pair\\/[A-Z2-9]{4}-[A-Z2-9]{4}$", { sample: "/connect/pair/ABCD-EFGH" });
 edge("remote", "edge.connect-pair-confirm", "POST", "^\\/connect\\/pair\\/[A-Z2-9]{4}-[A-Z2-9]{4}$", { callers: ["cookie"], scope: "step-up", viewer: true, proof: "adapter", sample: "/connect/pair/ABCD-EFGH" });
 edge("remote", "edge.teams", "POST", "/teams/messages", { callers: ["service"], proof: "adapter" });
-edge("pages", "edge.browser-asset", "GET,HEAD", "^\\/assets\\/((workspace|terminal)(\\.[0-9a-f]{64})?\\.(js|css)|THIRD_PARTY_NOTICES\\.txt)$", { sample: `/assets/workspace.${"0".repeat(64)}.js` });
+// The bundles, the split workspace's chunks (browser-shell.ts CHUNK) and the notices.
+edge("pages", "edge.browser-asset", "GET,HEAD", "^\\/assets\\/((workspace|terminal)(\\.[0-9a-f]{64})?\\.(js|css)|chunk-[a-z0-9-]{1,40}\\.[0-9a-f]{64}\\.js|THIRD_PARTY_NOTICES\\.txt)$", { sample: `/assets/workspace.${"0".repeat(64)}.js` });
 edge("pages", "edge.workspace-style", "GET,HEAD", "^\\/assets\\/workspace-[0-9a-f]{64}\\.css$", { sample: `/assets/workspace-${"0".repeat(64)}.css` });
 edge("pages", "edge.install-asset", "GET", "^\\/(manifest\\.webmanifest|favicon\\.ico|icon\\.svg|icon-attention\\.svg|icon-192\\.png|icon-512\\.png|apple-touch-icon\\.png|sw\\.js)$", { sample: "/sw.js" });
 edge("pages", "edge.font", "GET", "^\\/fonts\\/geist-(sans|mono)-(400|500|600)\\.woff2$", { sample: "/fonts/geist-sans-400.woff2" });
@@ -495,6 +521,34 @@ get("pages", "engine.hello", "/engine/hello", { limited: "unscoped", ...free });
 get("pages", "engine.agents", "/engine/agents", { limited: "unscoped", callers: ["cookie"], ...free });
 // The installation's model choices as data (Settings → Models' own view), for a browser or terminal session.
 get("settings", "engine.models", "/engine/models", { limited: "unscoped", callers: ["cookie"], ...free });
+// Standing Directions API (Web + CLI/bearer + macOS engine mirror).
+const DIR_ID = "[A-Za-z0-9_-]{1,64}";
+get("settings", "api.directions.list", "/api/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
+post("settings", "api.directions.add", "/api/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+patch("settings", "api.directions.update", `^\\/api\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+del("settings", "api.directions.remove", `^\\/api\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/api/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+get("settings", "engine.directions.list", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", ...free });
+post("settings", "engine.directions.add", "/engine/directions", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+patch("settings", "engine.directions.update", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+del("settings", "engine.directions.remove", `^\\/engine\\/directions\\/${DIR_ID}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: "/engine/directions/dir_1", ...anyApprover("Sign in as an approver to change standing directions.", "/settings") });
+// Shared Browser (`browser.v1`) HTTP + Engine API (approver-only, instance-wide, zero-leak 1Password broker). A person's
+// own signed-in session only: its frames are the human view (a takeover can show a revealed password), and takeover and
+// fill act as the person, so no token ever reaches them. A password-free local owner is refused the fill (LOCAL_POSTS).
+const SHARED_BROWSER = { callers: ["cookie"], project: "none", limited: "deny", ...free, ...anyApprover("Sign in as an approver to use the shared browser.", "/agents") } as const;
+get("pages", "api.browser.state", "/api/browser/state", SHARED_BROWSER);
+get("pages", "api.browser.frame", "/api/browser/frame", SHARED_BROWSER);
+post("pages", "api.browser.open", "/api/browser/open", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "api.browser.takeover", "/api/browser/takeover", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "api.browser.credentials", "/api/browser/credentials", SHARED_BROWSER);
+post("pages", "api.browser.fill", "/api/browser/fill", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "api.browser.close", "/api/browser/close", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "engine.browser.state", "/engine/browser/state", SHARED_BROWSER);
+get("pages", "engine.browser.frame", "/engine/browser/frame", SHARED_BROWSER);
+post("pages", "engine.browser.open", "/engine/browser/open", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "engine.browser.takeover", "/engine/browser/takeover", { ...SHARED_BROWSER, jsonBody: true });
+get("pages", "engine.browser.credentials", "/engine/browser/credentials", SHARED_BROWSER);
+post("pages", "engine.browser.fill", "/engine/browser/fill", { ...SHARED_BROWSER, jsonBody: true });
+post("pages", "engine.browser.close", "/engine/browser/close", { ...SHARED_BROWSER, jsonBody: true });
 // The engine API's Lead chat read: the person's central Lead conversation as structured data (no HTML), admitted as /chat is.
 // The engine API's Automations read: the flows the web /flows list shows, as data, admitted as /flows is.
 get("flows", "engine.automations", "/engine/automations", { limited: "resource", ...free });
@@ -538,12 +592,14 @@ get("tasks", "queue", "/queue", RETIRED);
 get("pages", "peek", "/peek", free);
 get("pages", "agents", "/agents", { limited: "unscoped", ...free });
 // The Agents view's Live grid (docs/plans/agents-view.md §3): read-only, every request filtered to what the viewer may see.
-// Browser sessions only, like the transcript and the peek: no token (a lead's, a runner's, a remote one) reads live output.
-get("pages", "agents.live", "/agents/live", { limited: "unscoped", callers: ["cookie"], ...free });
+// Browser sessions and admitted `terminal-remote` bearer tokens (the handler proves project scope and standing before & after).
+get("pages", "agents.live", "/agents/live", { limited: "unscoped", callers: ["cookie", "bearer"], ...free });
 get("pages", "agents.live.read", `^\\/agents\\/live\\/${ID}$`, { limited: "unscoped", callers: ["cookie"], ...free, sample: "/agents/live/1" });
 // The engine API's LiveSession (solo-workbench plan A0): one session's window, admitted as the Live grid's reads (and terminal-remote API tokens).
 // A run now; a Flexible thread on the same road, refused while interactive agent threads are off.
 get("pages", "agents.live.run", `^\\/agents\\/live\\/run\\/${ID}$`, { limited: "unscoped", callers: ["cookie", "bearer"], ...free, sample: "/agents/live/run/1" });
+// Live worktree diff while active, or sealed post-run diff once finished: same admission as `/agents/live/run/<id>`.
+get("pages", "agents.live.run.diff", `^\\/agents\\/live\\/run\\/${ID}\\/diff$`, { limited: "unscoped", callers: ["cookie", "bearer"], ...free, sample: "/agents/live/run/1/diff" });
 get("pages", "agents.live.thread", "^\\/agents\\/live\\/thread\\/[0-9a-f]{32}$", { limited: "unscoped", callers: ["cookie"], ...free, sample: `/agents/live/thread/${"a".repeat(32)}` });
 // What a thread changed since it started (its committed work, read in a quarantine), its owner's only: a read.
 get("pages", "agents.live.thread.diff", "^\\/agents\\/live\\/thread\\/[0-9a-f]{32}\\/diff$", { limited: "unscoped", callers: ["cookie"], ...free, sample: `/agents/live/thread/${"a".repeat(32)}/diff` });
@@ -853,7 +909,7 @@ post("settings", "settings.learning-change", "/settings/learning/change", { proj
 // A page shows the last check; these ask again (docs/plans/get-side-effects.md).
 post("settings", "control.models-refresh", "/control/models-refresh", anyApprover("Project setup requires an approver."));
 post("settings", "settings.connection-check", "/settings/connection/check", anyApprover("An approver checks a sign-in.", "/settings"));
-for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, { ...(one.endsWith("approve") ? { scope: "step-up" as const } : {}) });
+for (const one of ["setup-preview", "setup-approve", "instructions-preview", "instructions-approve"]) post("settings", `control.${one}`, `/control/${one}`, one.endsWith("approve") ? { scope: "step-up" as const } : {});
 for (const [service, name] of [["slack", "Slack"], ["teams", "Teams"], ["discord", "Discord"]] as const) {
   for (const one of ["connect", "pair", "unpair", "disconnect", "alerts"]) post("settings", `settings.${service}-${one}`, `/settings/${service}/${one}`, { scope: "step-up", ...approver(`An installation approver can connect ${name}.`, "/settings") });
 }
@@ -866,6 +922,7 @@ post("settings", "settings.phone-pair", "/settings/phone/pair", { limited: "self
 post("settings", "settings.phone-confirm", "/settings/phone/confirm", { limited: "self", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.phone-cancel", "/settings/phone/cancel", { limited: "self", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.phone-rename", "/settings/phone/rename", { limited: "self", ...approver("An approver can rename their own phone.", "/settings") });
+post("settings", "settings.phone-approvals", "/settings/phone/approvals", { limited: "self", scope: "step-up", ...approver("An approver can set how often their own phone asks for its passkey.", "/settings") });
 post("settings", "settings.phone-remove", "/settings/phone/remove", { limited: "self", scope: "step-up", ...approver("An approver can remove their own phone.", "/settings") });
 post("settings", "settings.phone-passkey-enable", "/settings/phone/passkey/enable", { limited: "self", scope: "step-up", ...approver("An approver can enable passkey approvals for their own iPhone.", "/settings") });
 post("settings", "settings.phone-passkey-revoke", "/settings/phone/passkey/revoke", { limited: "self", scope: "step-up", ...approver("An approver can revoke their own passkey.", "/settings") });
@@ -956,6 +1013,7 @@ for (const one of ["identity", "about", "promise/cancel", "on"]) post("settings"
 post("settings", "settings.lead-quick", "/settings/lead/quick", { callers: ["cookie"], ...operator("An instance operator chooses how the lead answers.", "/settings/lead") });
 post("chat", "chat.config", "/chat/config", { scope: "step-up" });
 for (const one of ["mint", "follow", "end", "stop"]) post("chat", `chat.mate-${one}`, `/chat/mate/${one}`, { callers: ["cookie"], ...(one === "mint" ? { scope: "step-up" as const } : {}) });
+post("chat", "chat.mate-take-back", "/chat/mate/take-back", { callers: ["cookie"], jsonBody: true });
 // Remove a message still waiting in the person's lead queue (docs/plans/lead-message-queue.md): their own, while it waits.
 post("chat", "chat.queued-remove", "^\\/chat\\/queued\\/[1-9][0-9]{0,14}\\/remove$", { callers: ["cookie"], sample: "/chat/queued/1/remove" });
 // Confirming a proposal may approve a scope (scope_approve): that one act takes the same standard-approval freshness as
@@ -963,6 +1021,9 @@ post("chat", "chat.queued-remove", "^\\/chat\\/queued\\/[1-9][0-9]{0,14}\\/remov
 for (const one of ["confirm", "dismiss"]) post("chat", `chat.proposal.${one}`, `^\\/chat\\/proposal\\/${ID}\\/${one}$`, { project: "proposal", limited: "proposal", sample: `/chat/proposal/1/${one}`, ...(one === "confirm" ? { freshness: "allowlist" as const } : {}) });
 for (const one of ["confirm", "dismiss"]) post("chat", `coordinator.proposal.${one}`, `^\\/proposals\\/${ID}\\/${one}$`, { sample: `/proposals/1/${one}` });
 post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", freshness: "allowlist", bodyCap: 16 * 1024 * 1024 });
+post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
+post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });

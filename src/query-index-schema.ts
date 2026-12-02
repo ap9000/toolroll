@@ -31,7 +31,3 @@ export const V190_INDEXES: readonly (readonly [string, string, string])[] = Obje
 /** Indexes a v190 file no longer has. */
 export const V190_DROPPED_INDEXES: readonly string[] = Object.freeze(["claim_by_task", "idx_direct_chat_ship_thread"]);
 
-export const V190_SCHEMA = [
-  ...V190_INDEXES.map(([, , ddl]) => `${ddl};`),
-  ...V190_DROPPED_INDEXES.map(name => `DROP INDEX IF EXISTS ${name};`),
-].join("\n");

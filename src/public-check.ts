@@ -9,7 +9,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { HSTS_VALUE, isLoopbackAddress, isTailnetAddress, USE_HTTPS } from "./public-access.js";
 
-export type ProbeRequest = { url: string; headers: Record<string, string> };
+type ProbeRequest = { url: string; headers: Record<string, string> };
 export type ProbeAnswer = { status: number; headers: Record<string, string | string[] | undefined>; body: string } | { error: string };
 /** One bounded GET: no credentials, no redirects. */
 export type Probe = (request: ProbeRequest) => Promise<ProbeAnswer>;
@@ -41,7 +41,7 @@ const codeOf = (error: unknown): string =>
   typeof error === "object" && error !== null && typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "EUNKNOWN";
 
 /** The exact https origin --public-url must be, as serve.ts requires it; else what is wrong with it. */
-export function publicOriginOf(value: string | undefined): URL | string {
+function publicOriginOf(value: string | undefined): URL | string {
   if (value === undefined) return "--public-url is missing. Pass the address engineers will use, like --public-url https://toolroll.example.com.";
   let parsed: URL;
   try { parsed = new URL(value); } catch { return `--public-url ${value} is not a URL. Use https://<your domain>.`; }

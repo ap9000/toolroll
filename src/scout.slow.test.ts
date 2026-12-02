@@ -10,7 +10,7 @@ import * as projectSkills from "./project-skills.js";
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +31,7 @@ import { chmodSync, existsSync, mkdirSync, symlinkSync } from "node:fs";
 import { createHash } from "node:crypto";
 import type { Runner } from "./builder.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-09-02T22:00:00.000Z");
@@ -248,13 +249,7 @@ describe("scout tasks, against real git", () => {
     db = join(base, "queue.db");
     pool = join(base, "pool");
     prompts = [];
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -1137,7 +1132,7 @@ describe("scout tasks, against real git", () => {
     const { acquireIfReady } = await import("./claim.js");
     const refused = acquireIfReady(store, ref.id, "builder-1", { now: T0, ttlMs: 60_000, dispatchRole: "builder", token: runnerToken });
     expect(refused.ok).toBe(false);
-    if (!refused.ok) expect(refused.message).toContain("delivers a report");
+    expect(refused).toMatchObject({ message: expect.stringContaining("delivers a report") });
     store.close();
   });
 });

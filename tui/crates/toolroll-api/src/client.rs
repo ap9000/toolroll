@@ -13,8 +13,8 @@ use crate::connection::{
     parse_connection_refusal, parse_remote_connection, ConnectionAccess, ConnectionBinding,
     ConnectionRefusal, ConnectionRole, RemoteCapabilities,
 };
-use crate::models::*;
 use crate::sse::{SseEvent, SseParser};
+use crate::{model_helpers::*, models::*};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use std::fmt;
@@ -1185,6 +1185,43 @@ impl Client {
                 "the file's changes",
             )
             .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Live worktree diff index for an active run (`GET /agents/live/run/<id>/diff`).
+    pub async fn fetch_live_run_diff(&self, run_id: i64) -> Result<crate::LiveRunDiff, ApiError> {
+        versioned(
+            self.get::<crate::LiveRunDiff>(
+                &format!("/agents/live/run/{run_id}/diff"),
+                "the live worktree changes",
+            )
+            .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Live worktree diff hunks for one file of an active run (`GET /agents/live/run/<id>/diff?file=<n>`).
+    pub async fn fetch_live_run_diff_file(
+        &self,
+        run_id: i64,
+        file: i64,
+    ) -> Result<crate::LiveRunDiffFile, ApiError> {
+        versioned(
+            self.get::<crate::LiveRunDiffFile>(
+                &format!("/agents/live/run/{run_id}/diff?file={file}"),
+                "the live file's changes",
+            )
+            .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Live Fleet overview of currently running and recently ended agents (`GET /agents/live`).
+    pub async fn agents_live(&self) -> Result<crate::LiveFleetResponse, ApiError> {
+        versioned(
+            self.get::<crate::LiveFleetResponse>("/agents/live", "the live fleet")
+                .await?,
             |r| r.version,
         )
     }

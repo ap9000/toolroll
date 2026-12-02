@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// One screen full size: pinch to zoom, double-tap to zoom in or out, drag to pan, swipe down to close. Light/Dark (or
 /// Desktop/Mobile) when both were captured, the share sheet, and the pins left on it.
@@ -18,9 +19,18 @@ struct CanvasScreenViewer: View {
     @State private var lastOffset: CGSize = .zero
     @State private var dismissDrag: CGFloat = 0
     @State private var showPins = true
-    @State private var selectedPin: CanvasPin?
+    @State private var selectedPinId: String?
+    @State private var droppingPin = false
+    @State private var draftPinPoint: DraftPinPoint?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollAppearance) private var appearance
+
+    private struct DraftPinPoint: Identifiable, Equatable {
+        let id = UUID()
+        let x: Double
+        let y: Double
+    }
 
     /// DEBUG launch route only: the first pin's sheet opens with the screen.
     private let openFirstPin: Bool
@@ -37,6 +47,15 @@ struct CanvasScreenViewer: View {
 
     private var pins: [CanvasPin] {
         store.pins(project: project.id, screen: screen.id).filter { $0.shows(on: variant.variant) }
+    }
+
+    private var selectedPin: CanvasPin? {
+        guard let selectedPinId else { return nil }
+        return pins.first(where: { $0.id == selectedPinId }) ?? store.pins(project: project.id, screen: screen.id).first(where: { $0.id == selectedPinId })
+    }
+
+    private var canPin: Bool {
+        store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
     }
 
     private var shown: UIImage? {
@@ -69,21 +88,45 @@ struct CanvasScreenViewer: View {
                             CanvasPinMarker(number: index + 1, pin: pin)
                                 .scaleEffect(1 / scale)
                                 .position(x: fitted.width * pin.clampedX, y: fitted.height * pin.clampedY)
-                                .onTapGesture { selectedPin = pin }
+                                .onTapGesture { selectedPinId = pin.id }
                                 .accessibilityElement(children: .ignore)
                                 .accessibilityLabel("Pin \(index + 1), \(pin.status.label): \(pin.body)")
                                 .accessibilityAddTraits(.isButton)
-                                .accessibilityAction { selectedPin = pin }
+                                .accessibilityAction { selectedPinId = pin.id }
                         }
+                    }
+                    if let draft = draftPinPoint, shown != nil {
+                        Image(systemName: "mappin")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(appearance.onSignal)
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(appearance.signal))
+                            .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
+                            .shadow(color: .black.opacity(0.24), radius: 4, y: 1)
+                            .scaleEffect(1 / scale)
+                            .position(x: fitted.width * draft.x, y: fitted.height * draft.y)
+                            .accessibilityHidden(true)
                     }
                 }
                 .frame(width: fitted.width, height: fitted.height)
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(ToolrollTheme.border, lineWidth: shown == nil ? 0 : 1))
+                .contentShape(Rectangle())
+                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(droppingPin ? appearance.signal : ToolrollTheme.border, lineWidth: shown == nil ? 0 : (droppingPin ? 2 : 1)))
+                .highPriorityGesture(
+                    SpatialTapGesture(coordinateSpace: .local).onEnded { value in
+                        guard droppingPin, shown != nil, fitted.width > 1, fitted.height > 1 else { return }
+                        let x = min(0.98, max(0.02, Double(value.location.x / fitted.width)))
+                        let y = min(0.98, max(0.02, Double(value.location.y / fitted.height)))
+                        draftPinPoint = DraftPinPoint(x: x, y: y)
+                        droppingPin = false
+                        showPins = true
+                    },
+                    including: droppingPin ? .all : .none
+                )
                 .scaleEffect(scale)
                 .offset(x: offset.width, y: offset.height + dismissDrag)
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
                 .gesture(magnify.simultaneously(with: drag))
-                .onTapGesture(count: 2) { toggleZoom() }
+                .onTapGesture(count: 2) { if !droppingPin { toggleZoom() } }
             }
             .padding(.top, 64)
             .padding(.bottom, 76)
@@ -94,17 +137,70 @@ struct CanvasScreenViewer: View {
                     .accessibilityLabel("Loading the full screenshot")
             }
         }
-        .overlay(alignment: .top) { topBar }
+        .overlay(alignment: .top) {
+            VStack(spacing: 8) {
+                topBar
+                if droppingPin {
+                    HStack(spacing: 10) {
+                        Image(systemName: "mappin.and.ellipse")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(appearance.onSignal)
+                        Text("Tap anywhere on the screen to drop a pin")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(appearance.onSignal)
+                        Spacer(minLength: 4)
+                        Button("Cancel") { droppingPin = false }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(appearance.onSignal)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(appearance.signal, in: Capsule())
+                    .padding(.horizontal, 16)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+        }
         .overlay(alignment: .bottom) { bottomBar }
+        .sensoryFeedback(.selection, trigger: droppingPin)
+        .sensoryFeedback(.impact(flexibility: .soft), trigger: draftPinPoint)
         .task(id: variant.key) {
             await load()
-            if openFirstPin, selectedPin == nil { selectedPin = pins.first }
+            if openFirstPin, selectedPinId == nil { selectedPinId = pins.first?.id }
         }
-        .sheet(item: $selectedPin) { pin in
-            CanvasPinSheet(pin: pin, number: (pins.firstIndex(of: pin) ?? 0) + 1) { task in
-                selectedPin = nil
-                openTask(task)
+        .sheet(isPresented: Binding(get: { selectedPin != nil }, set: { if !$0 { selectedPinId = nil } })) {
+            if let pin = selectedPin {
+                CanvasPinSheet(
+                    store: store,
+                    project: project,
+                    pin: pin,
+                    number: (pins.firstIndex(where: { $0.id == pin.id }) ?? 0) + 1,
+                    openTask: { task in
+                        selectedPinId = nil
+                        openTask(task)
+                    }
+                )
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
             }
+        }
+        .sheet(item: $draftPinPoint) { point in
+            NewCanvasPinSheet(
+                store: store,
+                project: project,
+                screen: screen,
+                variant: variant.variant,
+                x: point.x,
+                y: point.y,
+                onCreated: { created in
+                    draftPinPoint = nil
+                    if let pin = created.pin { selectedPinId = pin.id }
+                },
+                onOpenTask: { taskId in
+                    draftPinPoint = nil
+                    openTask(taskId)
+                }
+            )
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
@@ -113,7 +209,9 @@ struct CanvasScreenViewer: View {
         .onChange(of: store.isRetired) { _, retired in
             guard retired else { return }
             image = nil
-            selectedPin = nil
+            selectedPinId = nil
+            draftPinPoint = nil
+            droppingPin = false
             dismiss()
         }
     }
@@ -185,6 +283,15 @@ struct CanvasScreenViewer: View {
                     .frame(maxWidth: 200)
                 }
                 Spacer(minLength: 0)
+                if canPin, shown != nil {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { droppingPin.toggle() }
+                    } label: {
+                        Label(droppingPin ? "Tap screen" : "Pin", systemImage: "mappin.and.ellipse")
+                    }
+                    .buttonStyle(PillButtonStyle(filled: droppingPin))
+                    .accessibilityLabel(droppingPin ? "Cancel dropping pin" : "Drop a pin on this screen")
+                }
                 if !pins.isEmpty {
                     Button {
                         showPins.toggle()
@@ -276,18 +383,20 @@ struct CanvasScreenViewer: View {
     }
 }
 
-/// A numbered pin on the screenshot, coloured by where it stands: open (ink), task filed (blue), done (green).
+/// A numbered pin on the screenshot, coloured by where it stands: open (Signal accent), task filed (blue), done (green).
 struct CanvasPinMarker: View {
     let number: Int
     let pin: CanvasPin
+    @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
+        let isOpen = pin.status == .open || pin.status == .other
         Text("\(number)")
             .font(.caption.weight(.bold))
             .monospacedDigit()
-            .foregroundStyle(pin.status == .open || pin.status == .other ? ToolrollTheme.onInk : Color.white)
+            .foregroundStyle(isOpen ? appearance.onSignal : Color.white)
             .frame(minWidth: 26, minHeight: 26)
-            .background(Circle().fill(CanvasPinStyle.tone(pin.status)))
+            .background(Circle().fill(CanvasPinStyle.tone(pin.status, appearance: appearance)))
             .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
             .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
             .frame(width: 44, height: 44)
@@ -296,20 +405,29 @@ struct CanvasPinMarker: View {
 }
 
 enum CanvasPinStyle {
-    static func tone(_ status: CanvasPinStatus) -> Color {
+    static func tone(_ status: CanvasPinStatus, appearance: ToolrollAppearance? = nil) -> Color {
         switch status {
-        case .open, .other: return ToolrollTheme.ink
+        case .open, .other: return appearance?.signal ?? ToolrollTheme.ink
         case .filed: return ToolrollTheme.info
         case .done: return ToolrollTheme.success
         }
     }
 }
 
-/// A pin's text (repo content, shown as plain text) and the task it became.
+/// A pin's text (repo content, shown as plain text), its task, and live actions (create task, mark done / reopen).
 struct CanvasPinSheet: View {
+    let store: CanvasStore
+    let project: CanvasProject
     let pin: CanvasPin
     let number: Int
     let openTask: (String) -> Void
+    @Environment(\.toolrollAppearance) private var appearance
+    @State private var busy = false
+    @State private var problem: String?
+
+    private var canWrite: Bool {
+        store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
+    }
 
     var body: some View {
         ScrollView {
@@ -318,12 +436,13 @@ struct CanvasPinSheet: View {
                     Text("Pin \(number)")
                         .font(.headline)
                         .foregroundStyle(ToolrollTheme.ink)
+                    let tone = CanvasPinStyle.tone(pin.status, appearance: appearance)
                     Text(pin.status.label)
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(CanvasPinStyle.tone(pin.status))
+                        .foregroundStyle(tone)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .overlay(Capsule().strokeBorder(CanvasPinStyle.tone(pin.status), lineWidth: 1))
+                        .overlay(Capsule().strokeBorder(tone, lineWidth: 1))
                     Spacer(minLength: 0)
                     Text(pin.kind.label)
                         .font(.caption)
@@ -340,11 +459,17 @@ struct CanvasPinSheet: View {
                     }
                     Text(verbatim: byline).font(.footnote).foregroundStyle(ToolrollTheme.muted)
                 }
+                if let problem {
+                    Text(problem)
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.danger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let task = pin.task {
                     Button { openTask(task.id) } label: {
                         HStack(spacing: 12) {
                             Image(systemName: "checklist")
-                                .foregroundStyle(ToolrollTheme.ink)
+                                .foregroundStyle(appearance.signalText)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(verbatim: task.title ?? task.id)
@@ -368,9 +493,38 @@ struct CanvasPinSheet: View {
                     .card(radius: 12)
                     .accessibilityHint("Opens the task")
                 } else if pin.status == .open {
-                    Text("No task yet. Create one from the Canvas on your Mac.")
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
+                    if canWrite {
+                        Button {
+                            Task { await createTask() }
+                        } label: {
+                            HStack(spacing: 8) {
+                                if busy { ProgressView().tint(appearance.onSignal) }
+                                Text(busy ? "Creating task…" : "Create task")
+                            }
+                        }
+                        .buttonStyle(InkButtonStyle())
+                        .disabled(busy)
+                        Text("Files a planned task on your Mac. Nothing builds until you approve its plan.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    } else if !store.appState.canWriteCanvas {
+                        Text("Update Toolroll on your Mac to create tasks from Canvas pins here.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    } else {
+                        Text("Connect to your Mac to create a task from this pin.")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                }
+                if canWrite {
+                    Button {
+                        Task { await toggleStatus() }
+                    } label: {
+                        Text(pin.status == .done ? "Reopen pin" : "Mark pin done")
+                    }
+                    .buttonStyle(OutlineButtonStyle(compact: true))
+                    .disabled(busy)
                 }
             }
             .padding(20)
@@ -379,9 +533,166 @@ struct CanvasPinSheet: View {
         .discardingLinks()
     }
 
+    private func createTask() async {
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            _ = try await store.createTaskFromPin(project: project.id, pin: pin.id)
+        } catch {
+            problem = loadFailureMessage(error)
+        }
+    }
+
+    private func toggleStatus() async {
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            let next = pin.status == .done ? "open" : "addressed"
+            _ = try await store.setPinStatus(project: project.id, pin: pin.id, status: next)
+        } catch {
+            problem = loadFailureMessage(error)
+        }
+    }
+
     private var byline: String {
         var text = "By \(pin.author)"
         if let date = RelativeTime.date(pin.createdAt) { text += " · \(RelativeTime.ago(date))" }
         return text
+    }
+}
+
+/// Drops a new pin on a Canvas screen (Change or Comment), optionally filing a planned task immediately.
+struct NewCanvasPinSheet: View {
+    let store: CanvasStore
+    let project: CanvasProject
+    let screen: CanvasScreen
+    let variant: CanvasVariant
+    let x: Double
+    let y: Double
+    let onCreated: (CanvasPinActionResult) -> Void
+    let onOpenTask: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.toolrollAppearance) private var appearance
+    @State private var kind: CanvasPinKind = .change
+    @State private var note = ""
+    @State private var createTask = true
+    @State private var saving = false
+    @State private var problem: String?
+    @FocusState private var noteFocused: Bool
+
+    private var trimmedNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(screen.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(ToolrollTheme.ink)
+                        Text("\(project.name) · \(variant.label)")
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+
+                    Picker("Pin type", selection: $kind) {
+                        Text("Change").tag(CanvasPinKind.change)
+                        Text("Comment").tag(CanvasPinKind.comment)
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: kind) { _, next in
+                        createTask = (next == .change)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(kind == .change ? "What should change here?" : "Note")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        TextField(
+                            kind == .change ? "e.g. Give the Approve chip more breathing room" : "Leave a note on this screen…",
+                            text: $note,
+                            axis: .vertical
+                        )
+                        .lineLimit(3...8)
+                        .focused($noteFocused)
+                        .padding(12)
+                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
+                    }
+
+                    Toggle(isOn: $createTask) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Create a task now")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(ToolrollTheme.ink)
+                            Text("Files a planned task on your Mac right away")
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.muted)
+                        }
+                    }
+                    .tint(appearance.toggleTint)
+                    .padding(14)
+                    .card(radius: 12)
+
+                    if let problem {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            if saving { ProgressView().tint(appearance.onSignal) }
+                            Text(saving ? "Saving…" : (createTask ? "Save pin & create task" : "Save pin"))
+                        }
+                    }
+                    .buttonStyle(InkButtonStyle())
+                    .disabled(saving || trimmedNote.isEmpty)
+
+                    Text("Saved to this project's Canvas. Nothing builds until you approve its plan.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                .padding(20)
+            }
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationTitle("New pin")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .foregroundStyle(ToolrollTheme.ink)
+                }
+            }
+            .onAppear { noteFocused = true }
+        }
+    }
+
+    private func submit() async {
+        guard !trimmedNote.isEmpty else { return }
+        saving = true
+        problem = nil
+        defer { saving = false }
+        do {
+            let result = try await store.createPin(
+                project: project.id,
+                screen: screen.id,
+                variant: variant,
+                kind: kind,
+                body: trimmedNote,
+                x: x,
+                y: y,
+                createTask: createTask
+            )
+            onCreated(result)
+        } catch {
+            problem = loadFailureMessage(error)
+        }
     }
 }

@@ -7,6 +7,7 @@
  * what. The console asks for the name, then the password; so does the CLI's
  * --yes.
  */
+import { listenLocal } from "../test/test-world.js";
 import { setLiveCommands } from "./live-detail.js";
 import { verifiedAuthor } from "./store.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -261,10 +262,7 @@ test("the console asks for the project's name, then the password, and only an in
   populate(repo);
   populate(OTHER);
   const server = createDecisionServer({ store, evidenceRoot: evidence, repo, poolRoot: pool });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -272,7 +270,7 @@ test("the console asks for the project's name, then the password, and only an in
     const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie } })).text();
     expect(page).toContain("<summary>Delete project</summary>");
     expect(page).toContain('<span class="k-frow-t">Type shop to continue</span>');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>, who = cookie) => fetch(`${base}/settings/project/delete`, { method: "POST", headers: { cookie: who, origin: base }, body: new URLSearchParams({ csrf, repo, ...fields }), redirect: "manual" });
     // The wrong name goes back with nothing deleted.
     expect(decodeURIComponent((await post({ name: "shoe" })).headers.get("location")!)).toContain("Type shop exactly to delete it.");
@@ -282,10 +280,10 @@ test("the console asks for the project's name, then the password, and only an in
     expect(confirm).toContain("1 task and 1 version, with 2 runs and their evidence");
     expect(confirm).toContain('name="password"');
     expect(confirm).toContain('name="step" value="delete"');
-    expect(await (await post({ name: "shop", step: "delete", password: "wrong" })).text()).toContain("That password didn&#39;t match. Nothing was deleted.");
+    expect(await (await post({ name: "shop", step: "delete", password: "wrong" })).text()).toMatch(/That password didn(?:'|&#x27;|&#39;)t match\. Nothing was deleted\./);
     expect(projectHoldings(store, repo).tasks).toBe(1);
     // Someone who isn't an instance operator can't, even with the right password.
-    const samCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie: await signIn("sam", sam.token) } })).text())![1]!;
+    const samCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(repo)}`, { headers: { cookie: await signIn("sam", sam.token) } })).text())![1]!;
     const samCookie = await signIn("sam", sam.token);
     expect((await fetch(`${base}/settings/project/delete`, { method: "POST", headers: { cookie: samCookie, origin: base }, body: new URLSearchParams({ csrf: samCsrf, repo, name: "shop", step: "delete", password: sam.token }), redirect: "manual" })).status).toBe(403);
     const deleted = await post({ name: "shop", step: "delete", password: alex.token });
@@ -305,7 +303,7 @@ test("the command line previews, then deletes with --yes for an instance operato
   populate(repo);
   store.close();
   let lines: string[] = [];
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("project", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: evidence }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("project", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect((await run(["delete", "--repo", repo])).code).toBe(3);
     const preview = await run(["delete", "--repo", repo, "--as", "alex", "--token", alex.token]);

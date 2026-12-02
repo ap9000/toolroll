@@ -16,7 +16,7 @@ import { RUNNER_CAPACITY_MAX } from "./runner.js";
 
 export const PROJECT_CONCURRENCY_DEFAULT = 2;
 
-export const projectConcurrencyPath = (databaseFile: string): string => join(dirname(databaseFile), "project-concurrency.json");
+const projectConcurrencyPath = (databaseFile: string): string => join(dirname(databaseFile), "project-concurrency.json");
 
 /** A number as typed: a whole number from 1 to RUNNER_CAPACITY_MAX, or null. */
 export function parseProjectConcurrency(value: string): number | null {

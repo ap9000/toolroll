@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,10 +50,7 @@ beforeEach(async () => {
   store = openStore(join(dir, "orders.db"));
   ran = []; budgetTime = Date.now();
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/shop", configDir: dir, runOperateAs: fakeRunAs, requestBudgetClock: () => budgetTime });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   close = () => new Promise(resolve => server.close(() => resolve()));
 });
 afterEach(async () => {

@@ -5,7 +5,7 @@ import * as projectSkills from "./project-skills.js";
  * a planner interrogates and drafts, the operator approves the proposed
  * scope, and only then does a builder spend — with the plan in its brief.
  *
- * Only the agent is a stub. The workspace-proof ordering (Codex planning
+ * Only the agent is a stub. The workspace ordering (Codex planning
  * review, finding 1) is exercised adversarially: a planner that touches the
  * tree gets nothing ingested, question included.
  */
@@ -1364,7 +1364,7 @@ describe("the filed contract reaches planning and survives it", () => {
     const cookie = (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
     const page = async (path: string) => (await fetch(`${url}${path}`, { headers: { cookie } })).text();
     const post = async (path: string, fields: Record<string, string>) => {
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await page("/"))?.[1];
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await page("/"))?.[1];
       if (!csrf) throw Error("no CSRF token");
       return fetch(`${url}${path}`, { method: "POST", headers: { cookie, origin: url }, body: new URLSearchParams({ ...fields, csrf }), redirect: "manual" });
     };

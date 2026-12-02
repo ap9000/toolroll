@@ -8,7 +8,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import type { BrowserLimits, BrowserTaskRow, BrowserTasksView } from "../../browser-workspace.js";
 import {
   KBoard, KBoardCol, KButton, KCard, KChip, KCount, KDock, KEmpty, KFilter, KGroup, KIcon, KLinkButton, KLinkSeg, KPageHeader, KRow, KSeg, KSelect, useKMenu,
-} from "../kit/index.js";
+} from "../ui/kit/index.js";
 import { PostForm } from "../ui/post-form.js";
 
 const go = (href: string): void => { window.location.assign(href); };
@@ -103,7 +103,7 @@ export function TasksView({ view }: { view: BrowserTasksView }) {
   const statusChoices = [...view.tabs.map(tab => ({ key: tab.key ?? tab.label, label: tab.label, href: tab.href, count: tab.count })),
     ...(view.archived ? [{ key: "archived", label: view.archived.label, href: view.archived.href, count: view.archived.count }] : [])];
   const layouts = [{ key: "list", label: "List", href: view.layouts.list, icon: <KIcon name="list" /> }, { key: "board", label: "Board", href: view.layouts.board, icon: <KIcon name="board" /> }];
-  const usage = view.limits !== null && view.limits.tiles.length > 0 ? usageSummary(view.limits).map(one => one.text).join(" · ") : null;
+  const usageTiles = view.limits !== null && view.limits.tiles.length > 0 ? usageSummary(view.limits) : null;
   const empty: ReactNode = view.empty !== null
     ? <KEmpty title={view.empty.text} {...(view.empty.action ? { action: <KLinkButton sm label={view.empty.action.label} href={view.empty.action.href} /> } : {})} />
     : rows.length === 0 ? <KEmpty title="Nothing on this page matches." action={<KButton sm variant="ghost" label="Clear the filter" onClick={() => setQuery("")} />} /> : null;
@@ -133,7 +133,7 @@ export function TasksView({ view }: { view: BrowserTasksView }) {
     </p>}
     {/* The text filter narrows what this page loaded, and says so when there is more than it shows. */}
     {needle !== "" && partial && <p className="k-foot" data-filter-partial>Filtering the tasks loaded here. Search (⌘K) finds every task.</p>}
-    {usage && <p className="k-foot" data-usage-summary>Usage: <a href="/spend">{usage}</a></p>}
+    {usageTiles && <p className="k-foot" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <span key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></span>)}</a></p>}
     {/* On a phone the top bar's New task is the page's one primary, in the dock. */}
     <KDock><KLinkButton variant="primary" lead="plus" label={view.newTask.label} href={view.newTask.href} /></KDock>
   </div>;

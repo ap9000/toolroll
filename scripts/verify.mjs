@@ -533,6 +533,7 @@ async function exercise(feature, context) {
     }
     case 'palette': shown = await press(':', /Commands/); await normal(); break;
     case 'help': shown = await press('?', /Press s for settings/); await normal(); break;
+    case 'live-fleet': shown = await press('L', / Live fleet /); term.send(esc); await seen(() => !/ Live fleet /.test(term.text()), 'live fleet closed'); break;
     case 'settings': await press('?', /Press s for settings/); shown = await press('s', / Settings /); await normal(); break;
     case 'approval': await approval(); shown = term.text(); break;
     case 'approval-fold': {
@@ -580,7 +581,7 @@ async function exercise(feature, context) {
       }
       break;
     }
-    case 'take-over': await ready(); shown = await press('t', / Open build shell /); await press('t', /back to the workbench/); term.send('printf \"VERIFY_TERMINAL_OK\\n\"\r'); await wait(/VERIFY_TERMINAL_OK/); term.send('\x1d'); await wait(/Toolroll/); break;
+    case 'take-over': await ready(); shown = await press('t', / Open build shell /); await press('t', /back to the workbench/); term.send('printf "VERIFY_TERMINAL_OK\\n"\r'); await wait(/VERIFY_TERMINAL_OK/); term.send('\x1d'); await wait(/Toolroll/); break;
     case 'send-back': {
       await ready(); await press('r', /Send back/); term.send('Please add a test for negative numbers.');
       shown = await press('enter', /Build #.*goes back/); await press('enter', /Sent back\. The revision is filed\./);
@@ -702,7 +703,7 @@ async function exercise(feature, context) {
       break;
     }
     case 'restore': {
-      const before = JSON.stringify(stableView()); term.send('L');
+      const before = JSON.stringify(stableView()); term.send('V');
       await seen(() => JSON.stringify(stableView()) !== before, 'changed layout saved');
       const saved = stableView(); await term.quit(); await context.relaunch();
       shown = await context.term.wait(/Toolroll/);

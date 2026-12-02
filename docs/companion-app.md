@@ -13,9 +13,17 @@ being written. Messages you send from the phone wait in the same queue as the on
 nothing gets ahead of anything else.
 
 - **Approvers only.** A viewer sees that the lead talks with approvers.
-- **Text only for now.** You can't attach photos or files yet. Cards the lead suggests show what they would do, with
-  **Open task** and **Open on your Mac**. Confirm them on your Mac.
-- **Nothing sends by itself.** If your Mac can't be reached, what you type stays as a draft until you tap Send. A send
+- **Photos and files.** Tap **+** in the message box to attach photos (from your library or the camera), screenshots,
+  pasted images, PDFs, or text, Markdown, JSON and log files: up to 4 photos and 3 files a message. Photos are resized
+  and their details (such as where they were taken) removed before they leave the phone; a PDF also sends its first
+  4 pages as pictures, since the lead reads images. Your Mac checks every file again and refuses one that carries a
+  password or key. Images the lead shows you (result screenshots) open full screen; files open in Quick Look.
+- **Cards** the lead suggests show what they would do. The ones your Mac allows from a phone (a new task, a pause, a
+  stop, putting a task away, and others that can be undone) have a button that confirms them as your tap; a Stop card
+  asks first. A plan approval, a result acceptance or a resume shows your Mac's own terms beside the card and asks for
+  your passkey. Everything else offers **Open task** and **Open on your Mac**. **Dismiss** puts a card away.
+- **Nothing sends by itself.** A message goes only when you send it: tap Send, or press ⌘↵ while typing with a
+  keyboard. If your Mac can't be reached, what you type stays as a draft until you send it. A send
   that may not have arrived is retried safely: your Mac never takes the same message twice.
 - **Limits.** Up to 2,000 characters a message. Anything that looks like a password or key is refused and not saved.
   A phone can send 6 messages a minute and 60 an hour.
@@ -25,7 +33,86 @@ nothing gets ahead of anything else.
 The lead treats messages from the phone as its own work. It can draft suggestions, but it can't approve, accept, land,
 ship or resume anything for you. Removing the phone in Settings → Phone stops anything it sent that hasn't run yet.
 
+## Starting work and sending it back
+
+**New task** (the pencil at the top of Work) files a task on your Mac, as New task there does: pick the project, say what
+should change (and any details), and choose whether the agent reads the code before planning; without it, your words
+are the plan you approve. You can start from a GitHub issue or pull request instead: your Mac reads the link with its
+own `gh` and shows it to you first, and its text is the plan you approve. Text that looks like a password or key is
+refused, typed or linked. Nothing is built until you approve the task's plan.
+
+In a result's changes, tap a line to comment on it. **Send back** sends your comments (and an optional note) to your Mac
+as one revision of the task, which plans afresh and waits for your approval. You can comment only on a task's current
+result. Comments stay on the phone until you tap Send back, and they're forgotten when the app quits.
+
+Both are for approvers, and follow the chat limits: 6 a minute and 60 an hour per phone. If your Mac didn't confirm a
+tap, tap again on the same screen: your Mac remembers each tap for as long as the phone is paired and never files it
+twice.
+
+Changes show with syntax colours and the changed words marked. Long stretches of unchanged lines fold away; tap to show
+them. A large file arrives in parts as you read.
+
 Notifications aren't built yet. Open the app to check what needs you.
+
+## On iPad
+
+The same app runs on iPad. In a full-screen window, a Stage Manager window or the wider side of Split View, Work and
+your Lead conversations sit in a sidebar, and the task, its changes or the conversation open beside them. In Slide
+Over or a narrow split it looks like the iPhone. Everything works as on the iPhone; only the layout differs.
+
+The app says "iPad" on an iPad wherever it talks about the device itself ("Save a passkey on this iPad"); the Mac's own
+labels (Settings → Phone, **Pair an iPhone**) keep their names. The app opens one window: every window would share one
+connection, one unlock and one approvals window per Mac, so a second window could show or act for a Mac the first one
+just left.
+
+With a keyboard: **⌘N** new task, **⌘K** jump to a task, conversation or Mac, **⌘1**–**⌘4** Needs you, Running, Done,
+All, **⇧⌘L** the Lead, **⇧⌘M** All Macs, **⌘R** refresh, **⌘,** Settings, and **⌘↵** sends a message. Drag photos or
+files onto the conversation to attach them; they go through the same checks as **+**, and nothing is sent until you
+send it (tap Send, or ⌘↵). No shortcut approves anything: approvals always take the passkey sheet.
+
+## Several Macs
+
+You can pair the app with more than one Mac (up to 8): **Settings → Pair another Mac**, or the Mac's name at the top
+of Work. Each Mac keeps its own keys, saved work, drafts, attachments and passkey, and the app talks to one Mac at a
+time: whatever you approve, send or attach goes to the Mac on screen, never another. Switching Macs locks approvals on
+the Mac you left.
+
+- **Switch** from the Mac's name at the top of Work (or the iPad's sidebar).
+- **All Macs** shows how many things need you on each Mac and what they are. It only reads: tapping a task switches to
+  its Mac and opens it there.
+- **Remove** one Mac in Settings → Macs (**…**). Only that Mac's keys and saved work leave this iPhone; the others stay
+  paired.
+
+Pairing a Mac you already paired replaces that Mac's pairing. If you used the app before it could keep several Macs,
+your pairing carries over by itself.
+
+## Widgets, the Live Activity, Siri and Control Center
+
+These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
+them connects to your Mac on its own: they read a small summary the app keeps on the iPhone, and a tap lands in the
+app behind its unlock.
+
+- **Widgets.** Home Screen (small, medium, large) and Lock Screen (circle, rectangle, inline): how many things need
+  you, what's running, and the last result. Tap a row to open that task.
+- **Live Activity.** While work runs or something needs you, the Lock Screen and the Dynamic Island show the counts
+  and the next task. It updates while the app is open and says "Open to refresh" once it's 15 minutes old. Turn it off
+  in Settings → Widgets and Live Activity.
+- **Siri and Shortcuts.** "What needs me in Toolroll?", "What's running in Toolroll?", "Ask the lead in Toolroll"
+  (your words go into the Lead tab as a draft; nothing is sent until you tap Send; with several Macs paired, the app
+  asks which Mac's conversation it's for, the one on screen listed first), and Open task / Open Toolroll.
+  Answers are as of the app's last update and say how old they are.
+- **Control Center.** "Open Needs you" opens the app on what needs you. Add it from Control Center's edit mode, or as a
+  Lock Screen button.
+
+**Show task titles** (Settings → Widgets and Live Activity) is off by default, so anyone holding your iPhone sees
+counts only, and your Mac's name shows as "Your Mac" ("2 Macs" with two; their counts add up, and a tap opens the
+task on its own Mac). Turned on, titles, project names and the Mac's name appear on
+these surfaces (hidden on the Lock Screen while the iPhone is locked, and Siri says counts only until you unlock);
+anything that looks like a password or key is hidden whole, the same rule your Mac uses for messages. Removing the
+phone clears all of it; if the iPhone can't update or remove that copy, widgets and Siri show nothing and Settings
+says so.
+
+There's no "Lock approvals" control: leaving the app already locks this iPhone's approvals on your Mac.
 
 ## Getting the app
 
@@ -44,9 +131,11 @@ Steps:
 1. Open `ios/ToolrollCompanion.xcodeproj` in Xcode.
 2. Select the **ToolrollCompanion** target, open **Signing & Capabilities**, and choose your own **Team**.
 3. Change the **Bundle Identifier** to one of your own, for example `com.example.toolroll`. The checked-in identifier
-   belongs to the project's own team, so Xcode can't sign it for you.
+   belongs to the project's own team, so Xcode can't sign it for you. Do the same for the **ToolrollWidgets** target
+   (it must start with the app's, for example `com.example.toolroll.widgets`), and set the project's
+   `TOOLROLL_APP_GROUP` build setting to a group of your own, for example `group.com.example.toolroll`.
 4. If Xcode says your account can't use a capability listed there, remove that capability. The app doesn't need any
-   capability beyond signing.
+   capability beyond signing; without App Groups the widgets and Siri answers just stay empty.
 5. Connect your iPhone and pick it as the run destination. The first time, turn on Developer Mode on the iPhone
    (Settings → Privacy & Security → Developer Mode) and restart it when asked.
 6. Press Run. If the iPhone says the developer isn't trusted, open Settings → General → VPN & Device Management, tap

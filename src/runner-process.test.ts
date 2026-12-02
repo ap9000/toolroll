@@ -56,7 +56,8 @@ test.each([
 
 test("editing a process list or replaying an unsigned record never proves a holder gone", () => {
   const signed = record();
-  for (const forged of [{ ...signed, signature: undefined }, { ...signed, processes: [{ pid: fakePid(99), role: "up" as const, started: "2026-10-29T11:59:59.000Z" }] }]) {
+  const { signature: _signature, ...unsigned } = signed;
+  for (const forged of [unsigned, { ...signed, processes: [{ pid: fakePid(99), role: "up" as const, started: "2026-10-29T11:59:59.000Z" }] }]) {
     expect(holderProvedGone(forged, holder, "here", probe({})).gone).toBe(false);
   }
 });

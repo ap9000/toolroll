@@ -15,7 +15,7 @@ import { leadClaimOf } from "./lead-voice.js";
 import { leadNameOf } from "./lead-identity.js";
 import { chatTitle } from "./chat-voice.js";
 import { manualReviewOnly } from "./proof.js";
-import { failedCheckExit } from "./workspace-ui.js";
+import { failedCheckExit } from "./workspace-projection.js";
 
 /** Offsets are UTF-16, as required by Telegram. Only our two headings are bold;
  * user text stays literal, including angle brackets and Markdown characters. */

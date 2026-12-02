@@ -19,6 +19,8 @@ class Events extends EventTarget {
   emit(name: string, data: unknown) { this.dispatchEvent(new MessageEvent(name, { data: JSON.stringify(data) })); }
 }
 
+/** The Live grid the view host hands in (views/index.tsx); none of these views is the Live page. */
+const LiveGrid = () => null;
 const NOW = Date.parse("2026-10-11T12:00:00.000Z");
 const ago = (minutes: number) => new Date(NOW - minutes * 60_000).toISOString();
 const row = (runId: number, extra: Partial<BrowserAgentRow>): BrowserAgentRow => ({
@@ -57,7 +59,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
-const render = (view: BrowserAgentsView) => act(() => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+const render = (view: BrowserAgentsView) => act(() => { root = createRoot(host); root.render(createElement(AgentsView, { LiveGrid, view })); });
 
 describe("the Agents board", () => {
   test("groups in order, each row with its task, project, line, elapsed time and diff", () => {
@@ -93,15 +95,15 @@ describe("the Agents board", () => {
     // One agent is a reading page of its own: back to Agents, no list beside it.
     expect(host.querySelector('a.k-backlink')?.getAttribute("href")).toBe("/agents");
     expect(host.querySelector("[data-agent-row]")).toBeNull();
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ question: null })) })));
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null })) })));
     const steer = host.querySelector<HTMLFormElement>('[data-agent-composer="steer"]')!;
     expect(steer.getAttribute("action")).toBe("/t/t-7/steer");
     expect([...steer.querySelectorAll<HTMLInputElement>('input[type="hidden"]')].map(one => [one.name, one.value])).toEqual(expect.arrayContaining([["return", "agents"], ["run", "7"]]));
     // A finished agent has nothing left to steer.
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ question: null, steer: null, live: false })) })));
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null, steer: null, live: false })) })));
     expect(host.querySelector("[data-agent-composer]")).toBeNull();
     // A viewer sees the question but gets no composer: replying and steering are an approver's acts.
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ canAct: false })) })));
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ canAct: false })) })));
     expect(host.querySelector('[data-agent-question="keep-button"]')?.textContent).toContain("Keep the old button?");
     expect(host.querySelector("[data-agent-composer]")).toBeNull();
   });
@@ -120,25 +122,25 @@ describe("the Agents board", () => {
     act(() => { document.querySelector<HTMLButtonElement>('.k-pop [data-k-close]')!.click(); });
     expect(host.querySelector('[data-agent-composer="steer"]')).not.toBeNull();
     // Paused: Resume instead of Pause.
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ question: null, controls: { send: "live", words: "Notes reach the agent right away.",
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null, controls: { send: "live", words: "Notes reach the agent right away.",
       pause: { action: "/t/t-7/pause", run: 7, state: "paused", requests, until: null }, stop: { action: "/t/t-7/stop", run: 7, label: "Stop" } } })) })));
     expect(host.querySelector("[data-agent-pause]")).toBeNull();
     expect(host.querySelector<HTMLFormElement>("[data-agent-resume]")?.querySelector<HTMLInputElement>('input[name="mode"]')?.value).toBe("resume");
     // Repairing its handoff: no box, the words say why, and Stop names the owning attempt.
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ question: null, steer: null, controls: { send: null,
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null, steer: null, controls: { send: null,
       words: "It's repairing its handoff and reads no notes now. Stop this attempt to change its course.", pause: null, stop: { action: "/t/t-7/stop", run: 7, label: "Stop this attempt" } } })) })));
     expect(host.querySelector("[data-agent-composer]")).toBeNull();
     expect(host.querySelector("[data-agent-unsent]")).toBeNull();
     expect(host.querySelector('[data-agent-stop-open="7"]')?.textContent).toBe("Stop this attempt");
     // A viewer gets no controls.
-    act(() => root?.render(createElement(AgentsView, { view: board(detail({ canAct: false, controls: { send: "mailbox", words: "x", pause: null, stop: { action: "/t/t-7/stop", run: 7, label: "Stop" } } })) })));
+    act(() => root?.render(createElement(AgentsView, { LiveGrid, view: board(detail({ canAct: false, controls: { send: "mailbox", words: "x", pause: null, stop: { action: "/t/t-7/stop", run: 7, label: "Stop" } } })) })));
     expect(host.querySelector("[data-agent-controls]")).toBeNull();
   });
 
   test("the opened agent's room nudges the workspace to read again", async () => {
     const nudged = vi.fn();
     window.addEventListener(WORKSPACE_NUDGE, nudged);
-    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view: board(detail()) })); });
+    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { LiveGrid, view: board(detail()) })); });
     expect(Events.latest?.url).toBe(`/live?room=${encodeURIComponent("agent:7")}`);
     await act(async () => { Events.latest!.emit("change", { room: "agent:7", at: "x" }); });
     expect(nudged).toHaveBeenCalledTimes(1);
@@ -164,7 +166,7 @@ describe("the opened agent's conversation", () => {
       { k: "done", at: at(14), id: "s2", ok: false, out },
       { k: "step", at: at(20), id: "s3", kind: "command", target: "npm run lint" },
     ] })));
-    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view: board(detail({ question: null, transcript: "/r/7?fragment=transcript&shape=records" })) })); });
+    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null, transcript: "/r/7?fragment=transcript&shape=records" })) })); });
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     const toTerminal = [...host.querySelectorAll<HTMLButtonElement>('[data-conversation-view] button')].find(one => one.textContent === "Terminal")!;
     await act(async () => { toTerminal.click(); });
@@ -195,7 +197,7 @@ describe("the opened agent's conversation", () => {
       { k: "done", at: at(2), id: "s1", ok: true },
       { k: "cut", at: at(3) },
     ] })));
-    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view: board(detail({ question: null, transcript: "/r/7?fragment=transcript&shape=records" })) })); });
+    await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { LiveGrid, view: board(detail({ question: null, transcript: "/r/7?fragment=transcript&shape=records" })) })); });
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     const terminal = host.querySelector("[data-terminal]")!;
     expect(terminal).not.toBeNull();
@@ -343,7 +345,7 @@ describe("after the attempt ends", () => {
 });
 
 test("an answer that does not say whether a key block is open keeps the last answer's word", async () => {
-  const { applyWindow, emptyConversation } = await import("./kit/k-work.js");
+  const { applyWindow, emptyConversation } = await import("./ui/kit/k-work.js");
   const inside = applyWindow(emptyConversation("/r/7"), { records: [], nextOffset: 10, gen: "g", inKey: true, final: false, notes: [], older: 0 });
   expect(applyWindow(inside, { error: "off", notes: [], older: 0 }).inKey).toBe(true);
   expect(applyWindow(inside, { records: [], nextOffset: 10, gen: "g", final: false }).inKey).toBe(true);
@@ -351,14 +353,14 @@ test("an answer that does not say whether a key block is open keeps the last ans
 });
 
 test("a key tail is carried only in the shape this code produces", async () => {
-  const { applyWindow, emptyConversation } = await import("./kit/k-work.js");
+  const { applyWindow, emptyConversation } = await import("./ui/kit/k-work.js");
   const base = emptyConversation("/r/7");
   expect(applyWindow(base, { records: [], nextOffset: 0, keyTail: "TOPSECRET" }).keyTail).toBe("");
   expect(applyWindow(base, { records: [], nextOffset: 0, keyTail: "-----BE|--||C" }).keyTail).toBe("-----BE|--||C");
 });
 
 test("past the kept limit, every row keeps its own identity: no duplicates as older rows drop", async () => {
-  const { applyWindow, emptyConversation, KEEP_ITEMS } = await import("./kit/k-work.js");
+  const { applyWindow, emptyConversation, KEEP_ITEMS } = await import("./ui/kit/k-work.js");
   const at = new Date(NOW).toISOString();
   let conversation = emptyConversation("/r/7");
   for (let window = 0; window < 4; window += 1) {
@@ -378,7 +380,7 @@ describe("Agents on the kit (UI revamp wave B): the window and the computers", (
   const listView = (extra: Partial<BrowserAgentsView> = {}): BrowserAgentsView => ({ ...board(null), ...extra });
   const renderIn = (view: BrowserAgentsView, passwordless = false) => act(() => {
     root = createRoot(host);
-    root.render(createElement(Passwordless.Provider, { value: passwordless }, createElement(FormToken.Provider, { value: "csrf-1" }, createElement(AgentsView, { view }))));
+    root.render(createElement(Passwordless.Provider, { value: passwordless }, createElement(FormToken.Provider, { value: "csrf-1" }, createElement(AgentsView, { LiveGrid, view }))));
   });
 
   test("Finished shows what ended inside the window; the window is a choice the address keeps", () => {

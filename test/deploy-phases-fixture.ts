@@ -9,9 +9,9 @@ import { basename, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { openStore } from '../src/store.js';
-import { CodingWorkspace } from '../src/coding-workspace.js';
-import * as gate from '../src/desktop-update-gate.js';
-import { durableJson } from '../src/desktop-update.js';
+import { CodingWorkspace } from '../src/agent-thread/coding-compat.js';
+import * as gate from '../src/update-gate.js';
+import { durableJson } from '../src/update-primitives.js';
 import { browserDeployment } from '../scripts/deploy-phases.mjs';
 import { programArguments } from '../scripts/deploy-launchd.mjs';
 import { commandKind } from '../scripts/deploy-stop.mjs';
@@ -37,7 +37,7 @@ export type DeploymentOptions = {
   stageLink?: boolean;
 };
 /** The scrubbed shape of one `launchctl print gui/<uid>/<label>` block (as macOS prints a LaunchAgent). */
-export function launchdBlock({ target, path, args, pid }: { target: string; path: string; args: string[]; pid: number | null }): string {
+function launchdBlock({ target, path, args, pid }: { target: string; path: string; args: string[]; pid: number | null }): string {
   return [
     `${target} = {`, '\tactive count = 1', `\tpath = ${path}`, '\ttype = LaunchAgent', `\tstate = ${pid === null ? 'waiting' : 'running'}`, '',
     `\tprogram = ${args[0]}`, '\targuments = {', ...args.map(arg => `\t\t${arg}`), '\t}', '',

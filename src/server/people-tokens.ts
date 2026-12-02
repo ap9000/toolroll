@@ -1,21 +1,21 @@
-import { flexibleSignInStatus } from "../flexible-sign-in.js";
+import { flexibleSignInStatus } from "../agent-thread/sign-in.js";
 import { handlersOf } from './handler-registry.js';
 import { adapterPolicy } from "./route-policy.js";
 /** settings handlers, moved without changing their route bodies. */
-import { mintApiToken,TOKEN_DAYS } from "../api-tokens.js";
+import { daysLeft, expiryNoticeDue, mintApiToken, TOKEN_DAYS, tokenLive } from "../api-tokens.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
-import { html, htmlString, joinHtml, postForm, reauth, replaceMarkup, scriptElement, type Html, type HtmlValue } from "../html.js";
-import { credentialsHtml,tokenShownHtml } from "../credentials-ui.js";
+import { html, htmlString, replaceMarkup, scriptElement, type Html, type HtmlValue } from "../html.js";
 import {
 projectName
 } from "../project.js";
-import { requestLimitsHtml,tokenLimitWords } from "../request-budget-ui.js";
+import { limitOverrides, PER_DAY_MAX, PER_MINUTE_MAX, REQUEST_BUDGET_DEFAULTS, tokenLimitWords } from "../request-budget.js";
 import { authenticateAccount } from "../scope.js";
 import { SSO_CALLBACK } from "../sso-settings.js";
 import type { EdgeContext,HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
-import { personChip,refuse,screen } from "./chrome.js";
-import { inviteLinkHtml,ownAccessHtml,peopleHtml,settingsSubPage } from "../settings-groups-ui.js";
+import { oneTimeInviteScreen, oneTimeTokenScreen, settingsViewScreen } from "./one-time-secret.js";
+import { refuse } from "./refuse.js";
+import type { SessionsViewData } from "../browser/views/settings-types.js";
 import { redirect,respond,sayTo } from "./http.js";
 /** people handlers, moved without changing their route bodies. */
 import { randomBytes } from "node:crypto";
@@ -24,20 +24,21 @@ import { type FormFieldOf,type FormView } from "../contracts/console-api.js";
 import { listCoordinators } from "../coordinator.js";
 import { logEvent } from "../log.js";
 import { accessFromGroups,accountNameFor,exchangeOidcCode,newOidcVisit,oidcAuthorizeUrl,verifyIdToken } from "../oidc.js";
-import { personAuditHtml,personHref } from "../people-audit-ui.js";
-import { cursorOf as auditCursorOf,remoteAudit } from "../remote-audit.js";
+import { cursorOf as auditCursorOf,personHref,remoteAudit } from "../remote-audit.js";
 import { credentialProof,hashPassword,proveAccountNow } from "../scope.js";
 import { form,HANDOFF_STYLE,loginHref,loginReturn,page,passwordSetNext,SIGN_IN_COOKIE,signInSpent,startedHere } from "./http.js";
-import { joinDeadPage,joinFormPage,loginPage,passwordAlreadySetPage,passwordSetPage,reconnectPage,SIGNUP_NAME,SIGNUP_PASSWORD_MIN,signupPage,type PasswordSetProblem } from "./render-people.js";
+import { joinDeadPage,joinFormPage,loginPage,passwordAlreadySetPage,passwordSetPage,reconnectPage,signupPage } from "./bare-auth-pages.js";
+import { deviceWords, SIGNUP_NAME,SIGNUP_PASSWORD_MIN,type PasswordSetProblem } from "../settings-data.js";
 import { enrollOwnerPassword, liveInviteTerms } from "../store.js";
 import { KEY_FILL_SCRIPT } from "./mutation-key.js";
 import { LOCAL_OWNER_LAPSED } from "../local-owner.js";
 import { withFormToken } from "./request-context.js";
 import { loginHelpOf } from "./login-help.js";
-import type { Store } from "../store.js";
+import type { ApiTokenRow, Store, WebSessionRow } from "../store.js";
 import { FULL_SESSION,SESSION_COOKIE,SIGN_IN_LINK_PATH,type SsoIntent } from "./session.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { setupCodeMatches,signupCookie,signupFromHere } from "./signup-gate.js";
+import { csrfMatches } from "./csrf-mask.js";
 
 /** Clock skew allowed between the provider and this server when reading auth_time — forward only (a provider clock
  * running ahead). auth_time is in whole seconds, so a check made in the visit's own second is floored below startedAt:
@@ -62,19 +63,49 @@ export function sameVisitCheck(authTime: number | null, startedAt: number, now: 
   return Math.min(Math.max(at, startedAt), now);
 }
 export function createPeopleHandlers(runtime: ServerRuntime) {
-  const { joinBySource, ssoOffer, ssoVisits, ssoSettings, options, clock, ssoHandoffs, managedRepos, store, visible, admissionList, sendScreen, chromeFor, restricted, sessions, consoleProjects, authenticateApprover, authenticateCredential, bustBadge, projectOf, signInLinks, linkKey, fromThisComputer, recordSignIn, passwordAllowed, arrival, cookieSecure, consoleOrigin, providerFor, providerKnown, joinSourceOf, signInBudget, signInActor, minutesWords, browserKeys } = runtime;
+  const { joinBySource, ssoOffer, ssoVisits, ssoSettings, options, clock, ssoHandoffs, managedRepos, store, visible, admissionList, sendScreen, chromeFor, restricted, sessions, consoleProjects, authenticateApprover, authenticateCredential, bustBadge, projectOf, fromThisComputer, recordSignIn, passwordAllowed, arrival, cookieSecure, consoleOrigin, providerKnown, joinSourceOf, signInBudget, signInActor, minutesWords, browserKeys } = runtime;
 
   // v101: Settings → Sessions & tokens: where you're signed in, and your API tokens. An instance operator can see everyone's.
   async function sessionsPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { url, who, response, project, now } = ctx;
     if (who.via !== "cookie") return refuse(response, who, 403, "Sign in in a browser to see your sessions.", "/settings");
-    const everyone = url.searchParams.get("everyone") === "1" && store.isInstanceOperator(who.name);
+    const isOperator = store.isInstanceOperator(who.name);
+    const everyone = url.searchParams.get("everyone") === "1" && isOperator;
     const here = sessions.hashOf(who.session);
-    const view = { who: who.name, everyone, canSeeEveryone: store.isInstanceOperator(who.name), now: Date.now(),
-      sessions: store.webSessions(everyone ? null : who.name).map(one => ({ ...one, here: one.idHash === here })), tokens: store.apiTokens(everyone ? null : who.name),
-      limits: { note: tokenLimitWords.bind(null, store.handle), section: store.isInstanceOperator(who.name) ? requestLimitsHtml(store.handle, store.apiTokens(null), Date.now()) : html`` } };
-    return sendScreen(response, 200, screen("Sessions & tokens", settingsSubPage("access", "Sessions and tokens", html`${credentialsHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") })}`),
-      { chrome: chromeFor(project, "settings") }));
+    const sessionsRows = store.webSessions(everyone ? null : who.name);
+    const tokensRows = store.apiTokens(everyone ? null : who.name);
+    const requestLimits = !isOperator ? null : (() => {
+      const overrides = limitOverrides(store.handle);
+      const all = overrides.get("*") ?? { readPerMinute: null, actPerMinute: null, perDay: null };
+      const allTokens = store.apiTokens(null);
+      const liveTokens = allTokens
+        .filter(one => one.revokedAt === null && Date.parse(one.expiresAt) > now.getTime())
+        .map(row => {
+          const set = overrides.get(row.id);
+          return {
+            id: row.id,
+            label: `${row.name} (${row.account}, ${row.access === "act" ? "act" : "read"})${set === undefined ? "" : " · own limits"}`,
+          };
+        });
+      return {
+        everyone: all,
+        defaults: REQUEST_BUDGET_DEFAULTS,
+        maxPerMinute: PER_MINUTE_MAX,
+        maxPerDay: PER_DAY_MAX,
+        liveTokens,
+      };
+    })();
+    const data = {
+      ...credentialsViewData({ who: who.name, everyone, canSeeEveryone: isOperator, hasPassword: store.accountOf(who.name)?.passwordSet === true, here,
+        sessions: sessionsRows, tokens: tokensRows, now: now.getTime(), limitWords: one => tokenLimitWords(store.handle, one) }),
+      requestLimits,
+    };
+    return sendScreen(response, 200, settingsViewScreen("Sessions & tokens", {
+      kind: "settings-sessions",
+      data,
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
 
   async function peoplePage(ctx: HandlerContext): Promise<void> {
@@ -91,14 +122,41 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
           { person, token, source: null, since: null }, { before: cursor })
         : null;
       if (page === null || !page.ok) return refuse(response, who, 404, "No such person.", "/people");
-      return sendScreen(response, 200, screen("people", personAuditHtml({ name: person, tokens: store.apiTokens(person), actions: page.actions, token, nextCursor: page.nextCursor, now }),
-        { chrome: chromeFor(project, "people") }));
+      const fmtIso = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+      return sendScreen(response, 200, settingsViewScreen("people", {
+        kind: "people",
+        mode: "person-audit",
+        audit: {
+          name: person,
+          tokens: store.apiTokens(person).map(tok => ({
+            id: tok.id,
+            name: tok.name,
+            access: tok.access === "act" ? "Read and act" : "Read only",
+            expires: fmtIso(tok.expiresAt),
+            revoked: tok.revokedAt === null ? null : `Revoked ${fmtIso(tok.revokedAt)}`,
+          })),
+          events: page.actions.map(act => ({
+            at: fmtIso(act.at),
+            action: act.name,
+            detail: [act.source.toUpperCase(), act.command || act.tool, act.token ? `token ${act.token}` : null, act.reason].filter(Boolean).join(" · "),
+            project: act.repo === null ? null : projectName(act.repo),
+            outcome: act.outcome,
+          })),
+          tokenFilter: token,
+          nextCursor: page.nextCursor,
+          backHref: "/people",
+        },
+      }, { chrome: chromeFor(project, "people") }));
     }
     // Approvers see everyone (D7's ceiling: every fact already passed
     // the process admission); a viewer sees exactly themselves (U3).
     if (restricted()) {
       const projects = admissionList() ?? [];
-      return sendScreen(response, 200, screen("Your access", ownAccessHtml({ name: who.name, approver: who.role === "approver", projects: projects.map(repo => projectName(repo)), activity: personHref(who.name) }), { chrome: chromeFor(project, "people") }));
+      return sendScreen(response, 200, settingsViewScreen("Your access", {
+        kind: "people",
+        mode: "own-access",
+        ownAccess: { name: who.name, approver: who.role === "approver", projects: projects.map(repo => projectName(repo)), activity: personHref(who.name) },
+      }, { chrome: chromeFor(project, "people") }));
     }
     const approverView = store.isInstanceOperator(who.name);
     const accounts = store.accountFacts().filter(one => approverView || one.name === who.name);
@@ -128,11 +186,15 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     return sendScreen(
       response,
       200,
-      screen("People", peopleHtml({
-        operator: approverView, you: who.name, said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), people,
-        invites: invites.map(one => ({ id: one.id, role: one.role, projects: one.projects === null ? "All projects" : one.projects.map(repo => projectName(repo)).join(", "), from: one.mintedBy, expires: `${one.expiresAt.slice(0, 16).replace("T", " ")} UTC`, attempts: one.attempts })),
-        projects: projectChoices.map(repo => ({ repo, name: projectName(repo) })), openProject: project !== null && projectChoices.includes(project) ? project : null, filers,
-      }), { chrome: chromeFor(project, "people") }),
+      settingsViewScreen("People", {
+        kind: "people",
+        mode: "list",
+        list: {
+          operator: approverView, you: who.name, said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), people,
+          invites: invites.map(one => ({ id: one.id, role: one.role, projects: one.projects === null ? "All projects" : one.projects.map(repo => projectName(repo)).join(", "), from: one.mintedBy, expires: `${one.expiresAt.slice(0, 16).replace("T", " ")} UTC`, attempts: one.attempts })),
+          projects: projectChoices.map(repo => ({ repo, name: projectName(repo) })), openProject: project !== null && projectChoices.includes(project) ? project : null, filers,
+        },
+      }, { chrome: chromeFor(project, "people"), sensitive: true }),
     );
   }
 
@@ -184,7 +246,20 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
       const expiresAt = new Date(now.getTime() + days * 86_400_000).toISOString();
       store.createApiToken({ id: minted.id, account: who.name, name, secretHash: minted.hash, access, expiresAt, by: who.name }, now);
       // The token, once, on a page with no script.
-      return sendScreen(response, 200, screen("API token", tokenShownHtml(name, minted.token, access, expiresAt), { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), forceSensitive: true }));
+      return sendScreen(response, 200, oneTimeTokenScreen({
+        chrome: chromeFor(projectOf(who, request) ?? null, "settings"),
+        group: "access",
+        title: "API token",
+        token: minted.token,
+        facts: [
+          { label: "Name", value: name },
+          { label: "Access", value: access === "act" ? "Read and act" : "Read only" },
+          { label: "Expires", value: `${expiresAt.slice(0, 16).replace("T", " ")} UTC` },
+        ],
+        note: "Copy this token now; Toolroll does not store it in readable form and never shows it again.",
+        backHref: "/settings/sessions",
+        backLabel: "Back to Sessions and tokens",
+      }));
     }
     return back("problem", "Choose an action.");
   }
@@ -218,12 +293,13 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     if (access.projects !== null && access.projects.length === 0) return refuse(response, who, 400, "Select at least one project for this invitation.", "/people");
     const minted = store.mintInvite(role, who.name, now, undefined, access.projects);
     const origin = options.publicUrl !== undefined ? options.publicUrl.replace(/\/$/, "") : `http://${request.headers.host ?? "this-console"}`;
-    const linkScreen = screen(
-      "Invite link",
-      inviteLinkHtml({ link: `${origin}/join/${minted.token}`, approver: role === "approver", projects: access.projects === null ? "all projects" : access.projects.map(repo => projectName(repo)).join(", "), expires: `${minted.expiresAt.slice(0, 16).replace("T", " ")} UTC` }),
-      // A one-time secret on screen: no script of any kind rides along.
-      { chrome: chromeFor(projectOf(who, request) ?? null, "people"), forceSensitive: true },
-    );
+    const linkScreen = oneTimeInviteScreen({
+      chrome: chromeFor(projectOf(who, request) ?? null, "people"),
+      link: `${origin}/join/${minted.token}`,
+      approver: role === "approver",
+      projects: access.projects === null ? "all projects" : access.projects.map(repo => projectName(repo)).join(", "),
+      expires: `${minted.expiresAt.slice(0, 16).replace("T", " ")} UTC`,
+    });
     return sendScreen(response, 200, linkScreen);
   }
 
@@ -829,7 +905,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     const origin = request.headers.origin, referer = request.headers.referer;
     const named = typeof origin === "string" && origin !== "null" ? origin : typeof referer === "string" ? referer : null;
     if (named !== null && !runtime.allowedHost(named.replace(/^https?:\/\//, "").split("/")[0])) return again({ field: null, text: "Set your password from Toolroll's own page." }, 403);
-    if (body.get("csrf") !== who.session.csrf) return again({ field: null, text: "This form had expired, so it was reloaded. Enter the password again." }, 403);
+    if (!csrfMatches(body.get("csrf"), who.session.csrf)) return again({ field: null, text: "This form had expired, so it was reloaded. Enter the password again." }, 403);
     const keyed = browserKeys.check(who, request, body.sent);
     if (keyed !== null) return again({ field: null, text: keyed.message }, keyed.status);
     if (account.revokedAt !== null || account.generation !== who.session.generation || !sessions.savedNow(who.session) || who.session.localGeneration === null) {
@@ -911,4 +987,47 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
  * (fromThisComputer: loopback, no proxy headers) — only then does the footer name the saved file's path. */
 function loginWith(store: Store, here: boolean, problem: HtmlValue | null, returnTo = "/", sso: { label: string; operatorsOnly: boolean } | null = null): Html {
   return loginPage(problem, returnTo, sso, loginHelpOf(store, { here }));
+}
+
+/** Settings → Sessions & tokens (v101): where this person is signed in (sign any of them out) and their live API tokens
+ * (make one, revoke one), each in a person's words; an instance operator may see everyone's. */
+export function credentialsViewData(view: {
+  who: string; everyone: boolean; canSeeEveryone: boolean; hasPassword: boolean; here: string | null;
+  sessions: readonly WebSessionRow[]; tokens: readonly ApiTokenRow[]; now: number;
+  /** A token's request limits in words (request-budget.ts tokenLimitWords). */
+  limitWords: (token: ApiTokenRow) => string;
+}): Omit<SessionsViewData, "requestLimits"> {
+  // How long ago, in a person's words (a minute, an hour, then the day).
+  const ago = (value: string | number | null): string => {
+    if (value === null) return "never";
+    const at = typeof value === "number" ? value : Date.parse(value);
+    const minutes = Math.round((view.now - at) / 60_000);
+    return minutes < 1 ? "just now" : minutes < 60 ? `${minutes} min ago` : minutes < 60 * 24 ? `${Math.round(minutes / 60)} h ago` : new Date(at).toISOString().slice(0, 10);
+  };
+  // v111: a token's projects, and one state: when it stops (soon, said once) or, once replaced, when it ends.
+  const ends = (one: ApiTokenRow): string => {
+    if (one.replacedBy !== null && one.overlapUntil !== null) return `Replaced · stops ${one.overlapUntil.slice(11, 16)} UTC`;
+    if (expiryNoticeDue(one, view.now) === null) return `Expires ${one.expiresAt.slice(0, 10)}`;
+    const days = daysLeft(one.expiresAt, view.now);
+    return `Expires ${days <= 1 ? "within a day" : `in ${days} days`}`;
+  };
+  const scope = (one: ApiTokenRow) => one.projects === null ? "All projects" : one.projects.length === 0 ? "No projects" : one.projects.map(repo => projectName(repo)).join(", ");
+  const sessions = view.sessions.map(one => ({ ...one, here: one.idHash === view.here }));
+  return {
+    hasPassword: view.hasPassword,
+    everyone: view.everyone,
+    canSeeEveryone: view.canSeeEveryone,
+    daysChoices: TOKEN_DAYS,
+    others: sessions.filter(one => !one.here && one.account === view.who).length,
+    sessions: sessions.map(one => ({
+      idHash: one.idHash, idShort: one.idHash.slice(0, 12), account: one.account, here: one.here, device: deviceWords(one.agent),
+      sub: `${one.ssoAt === null ? "Password" : "Identity provider"} · ${one.address ?? "unknown address"} · signed in ${ago(one.createdAt)}`,
+      when: `Active ${ago(one.lastSeen)}`,
+    })),
+    tokens: view.tokens.filter(one => tokenLive(one, view.now)).map(one => ({
+      id: one.id, account: one.account, name: one.name,
+      sub: `${one.access === "act" ? "Can act" : "Read only"} · ${scope(one)} · ${ends(one)} · ${view.limitWords(one)}`,
+      when: `Last used ${ago(one.lastUsedAt)}`,
+    })),
+  };
 }

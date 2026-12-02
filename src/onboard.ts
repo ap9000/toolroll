@@ -54,7 +54,7 @@ export function parseGithubRepo(raw: string): { ok: true; owner: string; name: s
   return { ok: true, owner, name };
 }
 
-export type GhTreeResult = {
+type GhTreeResult = {
   code: number;
   stdout: string;
   stderr: string;
@@ -78,7 +78,7 @@ const GH_ENV = {
  * provider-owned (finding 12), and this contract — poll the group to
  * ESRCH before anyone may clean up — is onboarding's own.
  */
-export function runGhTree(
+function runGhTree(
   args: readonly string[],
   options: { cwd?: string; timeoutMs: number },
 ): Promise<GhTreeResult> {
@@ -157,7 +157,7 @@ export function runGhTree(
 }
 
 /** Capped, control-stripped stderr for refusal text — never unbounded. */
-export function ghWords(stderr: string): string {
+function ghWords(stderr: string): string {
   const line = stderr.split("\n").find(one => one.trim() !== "") ?? "";
   return line.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 200).trim();
 }
@@ -170,7 +170,7 @@ export type RepoPreview = {
   description: string;
 };
 
-export const LARGE_REPO_KIB = 1_048_576; // 1 GiB in KiB
+const LARGE_REPO_KIB = 1_048_576; // 1 GiB in KiB
 
 export function isLargeRepo(preview: RepoPreview): boolean {
   return preview.diskUsageKib === null || preview.diskUsageKib >= LARGE_REPO_KIB;
@@ -215,7 +215,7 @@ export async function previewGithubRepo(owner: string, name: string): Promise<Pr
   };
 }
 
-export type RepoListing = {
+type RepoListing = {
   nameWithOwner: string;
   isPrivate: boolean;
   /** ISO stamp of the last push, "" when GitHub omitted it. */

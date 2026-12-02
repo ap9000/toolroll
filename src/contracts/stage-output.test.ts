@@ -168,9 +168,9 @@ describe("template references, checked when a flow is saved", () => {
         ...(starter.ownSteps === undefined ? [] : [[`starter ${starter.id} (own)`, () => flowFromSteps(starter.ownSteps!, null)]])] as [string, () => FlowDefinition][]),
       ...KITS.map(kit => [`kit ${kit.id}`, () => flowFromSteps(kit.steps, null)] as [string, () => FlowDefinition]),
     ];
-    const stored = JSON.parse(readFileSync(new URL("../../test/fixtures/flows/stored-definitions.json", import.meta.url), "utf8")) as { valid: { name: string; input: unknown }[] };
+    const stored = JSON.parse(readFileSync(new URL("../../test/fixtures/flows/stored-definitions.json", import.meta.url), "utf8")) as { valid: { name: string; input?: unknown; canonical: string | string[] }[] };
     const files = JSON.parse(readFileSync(new URL("../../test/fixtures/flows/flow-files.json", import.meta.url), "utf8")) as { files: { name: string; json: string; imported: string | null; refused: string | null }[] };
-    for (const one of stored.valid) all.push([`saved ${one.name}`, () => validateFlowDefinition(one.input, { stored: true })]);
+    for (const one of stored.valid) all.push([`saved ${one.name}`, () => validateFlowDefinition(one.input ?? JSON.parse([one.canonical].flat().join("")), { stored: true })]);
     for (const one of files.files) if (one.refused === null && one.imported !== null) all.push([`file ${one.name}`, () => { parseFlowFile(one.json); return JSON.parse(one.imported!) as FlowDefinition; }]);
     expect(all.length).toBeGreaterThan(150);
     for (const [name, make] of all) {

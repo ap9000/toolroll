@@ -17,13 +17,13 @@ import { chatCardSchema } from "./chat-card.js";
 import { isRecord } from "../is-record.js";
 
 /** A link the message carries: a page of Toolroll's (a button) or the one outside page, a pull request. */
-export const flowSendLinkSchema = z.union([
+const flowSendLinkSchema = z.union([
   z.strictObject({ label: z.string(), path: z.string().regex(/^\//, { error: "must be a path in Toolroll, starting with /" }) }),
   z.strictObject({ label: z.string(), url: z.string().regex(/^https:\/\/[^\s<>"]+$/, { error: "must be an https:// address" }) }),
 ]);
 
 /** One item of a research report, as the message lists it (flow-items.ts). */
-export const flowSendItemSchema = z.strictObject({
+const flowSendItemSchema = z.strictObject({
   title: z.string(),
   why: z.string(),
   url: z.string().regex(/^https?:\/\//, { error: "must be a web address" }),
@@ -38,7 +38,7 @@ export const flowSendItemSchema = z.strictObject({
 export type FlowSendLink = z.infer<typeof flowSendLinkSchema>;
 export type FlowSendItem = z.infer<typeof flowSendItemSchema>;
 
-export const FLOW_SEND_VERSION = 1;
+const FLOW_SEND_VERSION = 1;
 
 const sendShape = {
   /** The card's title and the step it comes from. */
@@ -55,7 +55,7 @@ const sendShape = {
   card: chatCardSchema.optional(),
 };
 
-export const flowChoiceOptionSchema = z.strictObject({ choice: z.int().min(0), label: z.string() });
+const flowChoiceOptionSchema = z.strictObject({ choice: z.int().min(0), label: z.string() });
 
 export const flowSendPayloadSchema = versioned(FLOW_SEND_VERSION, sendShape);
 export const flowChoosePayloadSchema = versioned(FLOW_SEND_VERSION, {
@@ -66,8 +66,8 @@ export const flowChoosePayloadSchema = versioned(FLOW_SEND_VERSION, {
   reply: z.boolean(),
 });
 
-export type FlowSendPayload = z.infer<typeof flowSendPayloadSchema>;
-export type FlowChoosePayload = z.infer<typeof flowChoosePayloadSchema>;
+type FlowSendPayload = z.infer<typeof flowSendPayloadSchema>;
+type FlowChoosePayload = z.infer<typeof flowChoosePayloadSchema>;
 /** A visit's content as the console and chat apps read it: a send's, or a choice's with its options. */
 export type FlowSendContent = Omit<FlowSendPayload, "version"> & { options?: FlowChoosePayload["options"]; reply?: boolean };
 
@@ -84,7 +84,7 @@ export function readFlowItems(raw: unknown): FlowSendItem[] {
 }
 
 /** Version 0: content kept before it carried `version`, in this contract's shape (what can't be read is left for the schema to refuse by path). */
-export function upgradeSavedSend(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeSavedSend(body: Record<string, unknown>): Record<string, unknown> {
   if (typeof body["title"] !== "string" || typeof body["summary"] !== "string" || !Array.isArray(body["links"])) return body;
   const items = readFlowItems(body["items"]);
   const shots = sendShape.shots.safeParse(body["shots"]);

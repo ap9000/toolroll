@@ -1,0 +1,711 @@
+/**
+ * Companion APNs push token storage, Noise RPC (`push.register.v1`), and
+ * PresenceHold -> APNs Alert + Silent Withdrawal + Live Activity coordinator.
+ *
+ * Security / privacy invariants:
+ * - Raw APNs device tokens and Live Activity tokens are NEVER logged or echoed back in RPC responses.
+ * - Device standing (`companion_paired_device`, `recovery_generation`, `deviceAccountStands`) is
+ *   re-proved on every `push.register.v1` RPC and before every outbound APNs push.
+ * - Tokens are deleted automatically when a device is revoked, swept, restored (ADR 0001), or when
+ *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
+ */
+
+import type { Notification, Store } from "../store.js";
+import { ACTIVITY_ONLY_KINDS } from "../needs-you.js";
+import { readNotification } from "../notification-rows.js";
+import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
+import {
+  ApnsSender,
+  isTimeSensitiveNotification,
+  loadApnsConfig,
+  normalizeApnsToken,
+  type ApnsConfig,
+  type ApnsDeliveryResult,
+  type ApnsLiveActivityContentState,
+  type ApnsTransport,
+} from "../apns-push.js";
+import { PresenceHold, type PresenceProbe } from "../presence-hold.js";
+import {
+  deviceAccountStands,
+  getPairedDevice,
+  type CompanionDb,
+} from "./store.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+
+export type CompanionPushTokenKind = "alert" | "liveactivity";
+
+export interface CompanionPushTokenRow {
+  deviceId: string;
+  accountName: string;
+  deviceCreatedAt: string;
+  tokenHex: string;
+  kind: CompanionPushTokenKind;
+  activityId: string;
+  sandbox: boolean;
+  updatedAt: string;
+}
+
+export interface CompanionPushHandlers {
+  register: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+}
+
+/** Max concurrent Live Activity tokens kept per paired device (oldest evicted first). */
+const MAX_LIVE_ACTIVITY_TOKENS_PER_DEVICE = 8;
+const ACTIVITY_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+/** Ignore notifications older than 24h when seeding APNs alerts. */
+const APNS_MAX_NOTIFICATION_AGE_MS = 24 * 60 * 60 * 1000;
+
+function rpcError(code: string, message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code });
+}
+
+// ---- SQLite token persistence -----------------------------------------------
+
+function upsertCompanionPushToken(
+  db: CompanionDb,
+  row: {
+    deviceId: string;
+    tokenHex: string;
+    kind: CompanionPushTokenKind;
+    activityId: string;
+    sandbox: boolean;
+    updatedAt: string;
+  },
+): void {
+  db.prepare(`
+    INSERT INTO companion_push_token (device_id, token_hex, kind, activity_id, sandbox, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(device_id, kind, activity_id) DO UPDATE SET
+      token_hex = excluded.token_hex,
+      sandbox = excluded.sandbox,
+      updated_at = excluded.updated_at
+  `).run(row.deviceId, row.tokenHex, row.kind, row.activityId, row.sandbox ? 1 : 0, row.updatedAt);
+
+  if (row.kind === "liveactivity") {
+    const excess = db
+      .prepare(`
+        SELECT activity_id FROM companion_push_token
+        WHERE device_id = ? AND kind = 'liveactivity'
+        ORDER BY updated_at DESC, activity_id DESC
+        LIMIT -1 OFFSET ?
+      `)
+      .all(row.deviceId, MAX_LIVE_ACTIVITY_TOKENS_PER_DEVICE) as { activity_id?: unknown }[];
+    for (const stale of excess) {
+      db.prepare("DELETE FROM companion_push_token WHERE device_id = ? AND kind = 'liveactivity' AND activity_id = ?").run(
+        row.deviceId,
+        String(stale.activity_id),
+      );
+    }
+  }
+}
+
+function deleteCompanionPushToken(
+  db: CompanionDb,
+  filter: { deviceId: string; kind: CompanionPushTokenKind; activityId?: string; tokenHex?: string },
+): number {
+  if (filter.tokenHex !== undefined) {
+    return Number(
+      db.prepare("DELETE FROM companion_push_token WHERE device_id = ? AND kind = ? AND token_hex = ?")
+        .run(filter.deviceId, filter.kind, filter.tokenHex).changes,
+    );
+  }
+  if (filter.activityId !== undefined) {
+    return Number(
+      db.prepare("DELETE FROM companion_push_token WHERE device_id = ? AND kind = ? AND activity_id = ?")
+        .run(filter.deviceId, filter.kind, filter.activityId).changes,
+    );
+  }
+  return Number(
+    db.prepare("DELETE FROM companion_push_token WHERE device_id = ? AND kind = ?")
+      .run(filter.deviceId, filter.kind).changes,
+  );
+}
+
+/** Auto-prune an invalidated token reported by APNs (`410 Unregistered` / `BadDeviceToken`). */
+function prunePushTokenByHex(db: CompanionDb, tokenHex: string): number {
+  const normalized = normalizeApnsToken(tokenHex) ?? tokenHex.trim().toLowerCase();
+  return Number(db.prepare("DELETE FROM companion_push_token WHERE token_hex = ?").run(normalized).changes);
+}
+
+/** List active push tokens belonging to live, standing paired devices in this recovery generation. */
+export function listActivePushTokens(
+  store: Store,
+  opts: { kind?: CompanionPushTokenKind; approver?: string | null } = {},
+): CompanionPushTokenRow[] {
+  const generation = store.workspaceIdentity().recoveryGeneration;
+  const rows = (
+    opts.kind === undefined
+      ? store.handle.prepare(`
+          SELECT t.device_id, t.token_hex, t.kind, t.activity_id, t.sandbox, t.updated_at,
+                 d.account_name, d.account_generation, d.created_at AS device_created_at
+          FROM companion_push_token t
+          JOIN companion_paired_device d ON d.device_id = t.device_id
+          WHERE d.revoked_at IS NULL AND d.activated_at IS NOT NULL AND d.recovery_generation = ?
+          ORDER BY t.updated_at DESC
+        `).all(generation)
+      : store.handle.prepare(`
+          SELECT t.device_id, t.token_hex, t.kind, t.activity_id, t.sandbox, t.updated_at,
+                 d.account_name, d.account_generation, d.created_at AS device_created_at
+          FROM companion_push_token t
+          JOIN companion_paired_device d ON d.device_id = t.device_id
+          WHERE t.kind = ? AND d.revoked_at IS NULL AND d.activated_at IS NOT NULL AND d.recovery_generation = ?
+          ORDER BY t.updated_at DESC
+        `).all(opts.kind, generation)
+  ) as Record<string, unknown>[];
+
+  const out: CompanionPushTokenRow[] = [];
+  for (const r of rows) {
+    const accountName = String(r["account_name"]);
+    if (opts.approver != null && accountName !== opts.approver) continue;
+    const account = store.accountOf(accountName);
+    if (!deviceAccountStands({ accountGeneration: Number(r["account_generation"]) }, account)) continue;
+    out.push({
+      deviceId: String(r["device_id"]),
+      accountName,
+      deviceCreatedAt: String(r["device_created_at"]),
+      tokenHex: String(r["token_hex"]),
+      kind: String(r["kind"]) as CompanionPushTokenKind,
+      activityId: String(r["activity_id"]),
+      sandbox: Number(r["sandbox"]) === 1,
+      updatedAt: String(r["updated_at"]),
+    });
+  }
+  return out;
+}
+
+// ---- Noise RPC handler (`push.register.v1`) ---------------------------------
+
+export function createCompanionPush(opts: {
+  store: Store;
+  nowMs?: () => number;
+}): CompanionPushHandlers {
+  const nowMs = opts.nowMs ?? (() => Date.now());
+
+  return {
+    register(principal: PairedDevicePrincipal, params: Record<string, unknown>) {
+      const identity = opts.store.workspaceIdentity();
+      const device = getPairedDevice(opts.store.handle, principal.deviceId);
+      if (
+        device === null ||
+        device.revokedAt !== null ||
+        device.activatedAt === null ||
+        device.recoveryGeneration !== identity.recoveryGeneration ||
+        !deviceAccountStands(device, opts.store.accountOf(device.accountName))
+      ) {
+        throw rpcError("standing_revoked", "This device no longer has standing on this Mac.");
+      }
+
+      const rawAction = params["action"] ?? "register";
+      if (rawAction !== "register" && rawAction !== "unregister") {
+        throw rpcError("invalid_params", "action must be 'register' or 'unregister'.");
+      }
+
+      const rawKind = params["kind"];
+      if (rawKind !== "alert" && rawKind !== "liveactivity") {
+        throw rpcError("invalid_params", "kind must be 'alert' or 'liveactivity'.");
+      }
+
+      const rawActivityId = params["activityId"];
+      let activityId = "";
+      if (rawKind === "liveactivity") {
+        if (rawAction === "register") {
+          if (typeof rawActivityId !== "string" || !ACTIVITY_ID_PATTERN.test(rawActivityId)) {
+            throw rpcError("invalid_params", "liveactivity registration requires a valid activityId.");
+          }
+          activityId = rawActivityId;
+        } else if (rawActivityId !== undefined) {
+          if (typeof rawActivityId !== "string" || !ACTIVITY_ID_PATTERN.test(rawActivityId)) {
+            throw rpcError("invalid_params", "invalid activityId.");
+          }
+          activityId = rawActivityId;
+        }
+      } else if (rawActivityId !== undefined && rawActivityId !== "" && rawActivityId !== null) {
+        throw rpcError("invalid_params", "alert tokens do not take an activityId.");
+      }
+
+      if (rawAction === "unregister") {
+        const rawToken = params["tokenHex"];
+        let tokenHex: string | undefined;
+        if (rawToken !== undefined) {
+          if (typeof rawToken !== "string") throw rpcError("invalid_params", "tokenHex must be a string.");
+          const normalized = normalizeApnsToken(rawToken);
+          if (normalized === null) throw rpcError("invalid_params", "tokenHex must be a valid hex APNs token.");
+          tokenHex = normalized;
+        }
+        const removed = deleteCompanionPushToken(opts.store.handle, {
+          deviceId: principal.deviceId,
+          kind: rawKind,
+          ...(rawKind === "liveactivity" && activityId !== "" ? { activityId } : {}),
+          ...(tokenHex !== undefined ? { tokenHex } : {}),
+        });
+        return {
+          ok: true,
+          registered: false,
+          removed,
+          kind: rawKind,
+          activityId: activityId === "" ? null : activityId,
+        };
+      }
+
+      const rawToken = params["tokenHex"];
+      if (typeof rawToken !== "string") {
+        throw rpcError("invalid_params", "tokenHex is required.");
+      }
+      const tokenHex = normalizeApnsToken(rawToken);
+      if (tokenHex === null) {
+        throw rpcError("invalid_params", "tokenHex must be a valid hex APNs token.");
+      }
+
+      const rawSandbox = params["sandbox"];
+      if (rawSandbox !== undefined && typeof rawSandbox !== "boolean") {
+        throw rpcError("invalid_params", "sandbox must be a boolean.");
+      }
+      const sandbox = rawSandbox ?? false;
+
+      upsertCompanionPushToken(opts.store.handle, {
+        deviceId: principal.deviceId,
+        tokenHex,
+        kind: rawKind,
+        activityId,
+        sandbox,
+        updatedAt: new Date(nowMs()).toISOString(),
+      });
+
+      // Never echo raw tokenHex in RPC responses.
+      return {
+        ok: true,
+        registered: true,
+        kind: rawKind,
+        activityId: activityId === "" ? null : activityId,
+        sandbox,
+      };
+    },
+  };
+}
+
+// ---- APNs + PresenceHold + Silent Withdrawal coordinator --------------------
+
+export interface ApnsPassReport {
+  sent: number;
+  held: number;
+  flushed: number;
+  cancelled: number;
+  withdrawn: number;
+  pruned: number;
+  failed: number;
+}
+
+export type AlertLineFormatter = (
+  notification: Notification,
+  release: { link: string } | null,
+) => { body: string; url: string };
+
+interface PendingApnsAlert {
+  notificationId: number;
+  deviceId: string;
+  tokenHex: string;
+  sandbox: boolean;
+  body: string;
+  url: string;
+  detailedTitle: string | null;
+  detailedBody: string | null;
+  timeSensitive: boolean;
+  taskId: string | null;
+}
+
+export interface ApnsPushCoordinatorOptions {
+  store: Store;
+  sender?: ApnsSender;
+  config?: ApnsConfig;
+  transport?: ApnsTransport;
+  probe?: PresenceProbe;
+  idleThresholdMs?: number;
+  holdWindowMs?: number;
+  clock?: () => number;
+  formatLine?: AlertLineFormatter;
+}
+
+export class ApnsPushCoordinator {
+  readonly sender: ApnsSender;
+  readonly presenceHold: PresenceHold<PendingApnsAlert>;
+  private readonly store: Store;
+  private readonly clock: () => number;
+  private readonly formatLine: AlertLineFormatter;
+  private readonly seenPairs = new Set<string>();
+  /** notificationId -> Map<tokenHex, { sandbox }> for alerts actually sent to APNs (eligible for withdrawal). */
+  private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean }>>();
+  /** notificationId -> Set<holdKey> currently waiting in PresenceHold. */
+  private readonly heldByNotification = new Map<number, Set<string>>();
+  private prunedCounter = 0;
+  private lastPassFailed = 0;
+
+  constructor(opts: ApnsPushCoordinatorOptions) {
+    this.store = opts.store;
+    this.clock = opts.clock ?? (() => Date.now());
+    this.formatLine = opts.formatLine ?? defaultAlertLine;
+
+    if (opts.sender !== undefined) {
+      this.sender = opts.sender;
+    } else if (opts.config !== undefined) {
+      this.sender = new ApnsSender({
+        config: opts.config,
+        ...(opts.transport === undefined ? {} : { transport: opts.transport }),
+        clock: this.clock,
+        onInvalidToken: tokenHex => {
+          this.prunedCounter += prunePushTokenByHex(this.store.handle, tokenHex);
+        },
+      });
+    } else {
+      throw new Error("ApnsPushCoordinator requires sender or config");
+    }
+
+    this.presenceHold = new PresenceHold<PendingApnsAlert>({
+      ...(opts.idleThresholdMs === undefined ? {} : { idleThresholdMs: opts.idleThresholdMs }),
+      ...(opts.holdWindowMs === undefined ? {} : { holdWindowMs: opts.holdWindowMs }),
+      ...(opts.probe === undefined ? {} : { probe: opts.probe }),
+      clock: this.clock,
+      isStillPending: item => this.isNotificationStillUnresolved(item.notificationId),
+      deliver: async item => {
+        await this.deliverAlert(item);
+      },
+    });
+  }
+
+  private isNotificationStillUnresolved(notificationId: number): boolean {
+    const row = this.store.notificationById(notificationId);
+    if (row === null || row.resolvedAt !== null) return false;
+    if (releaseReadyObsolete(this.store, row)) return false;
+    return true;
+  }
+
+  private async deliverAlert(item: PendingApnsAlert): Promise<void> {
+    const holdKey = `${item.notificationId}:${item.tokenHex}`;
+    this.heldByNotification.get(item.notificationId)?.delete(holdKey);
+    if (this.heldByNotification.get(item.notificationId)?.size === 0) {
+      this.heldByNotification.delete(item.notificationId);
+    }
+
+    // A held alert is re-proved at send time, not when it was queued (liveAlertToken), and the notification is still
+    // one that phone's account may open: anything else drops the alert.
+    const live = this.liveAlertToken(item.tokenHex, item.deviceId);
+    if (live === undefined) return;
+    const notif = this.store.notificationById(item.notificationId);
+    if (notif === null || notif.resolvedAt !== null) return;
+    if (notif.recipient !== null && notif.recipient !== live.accountName) return;
+    if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
+
+    const now = new Date(this.clock());
+    const badge = this.badgeFor(live.accountName, now);
+    const res = await this.sender.sendAlert(
+      item.tokenHex,
+      {
+        notificationId: String(item.notificationId),
+        body: item.body,
+        detailedTitle: item.detailedTitle,
+        detailedBody: item.detailedBody,
+        timeSensitive: item.timeSensitive,
+        badge,
+        url: item.url,
+        taskId: item.taskId,
+      },
+      { sandbox: item.sandbox },
+    );
+
+    if (res.ok) {
+      let sentForNotif = this.deliveredAlerts.get(item.notificationId);
+      if (sentForNotif === undefined) {
+        sentForNotif = new Map();
+        this.deliveredAlerts.set(item.notificationId, sentForNotif);
+      }
+      sentForNotif.set(item.tokenHex, { sandbox: item.sandbox });
+    } else if (res.invalidToken) {
+      // Auto-prune even if caller supplied a custom ApnsSender without an onInvalidToken hook.
+      this.prunedCounter += prunePushTokenByHex(this.store.handle, item.tokenHex);
+    } else {
+      this.lastPassFailed += 1;
+    }
+  }
+
+  /** The alert token, if it still belongs to an activated, unrevoked device of a standing account in this recovery
+   * generation (and to `deviceId`, when given): every send re-proves it here, never from what was true when queued. */
+  private liveAlertToken(tokenHex: string, deviceId?: string): CompanionPushTokenRow | undefined {
+    return listActivePushTokens(this.store, { kind: "alert" }).find(one => one.tokenHex === tokenHex && (deviceId === undefined || one.deviceId === deviceId));
+  }
+
+  /** The app badge for a phone: only what its account may open. */
+  private badgeFor(accountName: string, now: Date): number {
+    const projects = this.store.accountOf(accountName)?.projects;
+    return this.store.countInboxScoped(null, now, 100, projects == null ? null : [...projects]).count;
+  }
+
+  /**
+   * Cancel any held alerts for `notificationId` (zero buzz!) and send silent withdrawal pushes
+   * for any APNs alert already delivered for `notificationId`.
+   */
+  async withdrawNotification(notificationId: number, now: Date = new Date(this.clock())): Promise<{ cancelled: number; withdrawn: number }> {
+    let cancelled = 0;
+    const heldKeys = this.heldByNotification.get(notificationId);
+    if (heldKeys !== undefined) {
+      for (const key of heldKeys) {
+        if (this.presenceHold.cancel(key)) cancelled += 1;
+      }
+      this.heldByNotification.delete(notificationId);
+    }
+
+    let withdrawn = 0;
+    const delivered = this.deliveredAlerts.get(notificationId);
+    if (delivered !== undefined) {
+      this.deliveredAlerts.delete(notificationId);
+      for (const [tokenHex, meta] of delivered.entries()) {
+        // A phone retired since its alert was delivered gets nothing more; a standing one, its own account's badge.
+        const live = this.liveAlertToken(tokenHex);
+        if (live === undefined) continue;
+        const res = await this.sender.sendWithdrawal(tokenHex, String(notificationId), {
+          sandbox: meta.sandbox,
+          badge: this.badgeFor(live.accountName, now),
+        });
+        if (res.ok) {
+          withdrawn += 1;
+        } else if (res.invalidToken) {
+          this.prunedCounter += prunePushTokenByHex(this.store.handle, tokenHex);
+        } else {
+          this.lastPassFailed += 1;
+        }
+      }
+    }
+
+    return { cancelled, withdrawn };
+  }
+
+  /**
+   * Run one APNs pass:
+   * 1. Withdraw / cancel any tracked notification that was resolved on Mac/Web.
+   * 2. Enqueue new unresolved waiting notifications through `PresenceHold`.
+   * 3. Flush due held alerts (Mac locked, idle >= 5m, or hold window elapsed).
+   */
+  async pass(now: Date = new Date(this.clock())): Promise<ApnsPassReport> {
+    const prunedBefore = this.prunedCounter;
+    this.lastPassFailed = 0;
+    const report: ApnsPassReport = {
+      sent: 0,
+      held: 0,
+      flushed: 0,
+      cancelled: 0,
+      withdrawn: 0,
+      pruned: 0,
+      failed: 0,
+    };
+
+    if (this.store.isDemo()) return report;
+
+    // 1. Check tracked notifications for resolution -> cancel held (zero buzz) or send silent withdrawal!
+    const trackedIds = new Set<number>([
+      ...this.heldByNotification.keys(),
+      ...this.deliveredAlerts.keys(),
+    ]);
+    for (const id of trackedIds) {
+      if (!this.isNotificationStillUnresolved(id)) {
+        const out = await this.withdrawNotification(id, now);
+        report.cancelled += out.cancelled;
+        report.withdrawn += out.withdrawn;
+      }
+    }
+
+    // 2. Discover new eligible unresolved notifications for active companion alert tokens.
+    const tokens = listActivePushTokens(this.store, { kind: "alert" });
+    if (tokens.length > 0) {
+      const cutoffIso = new Date(now.getTime() - APNS_MAX_NOTIFICATION_AGE_MS).toISOString();
+      const rows = this.store.handle
+        .prepare(`
+          SELECT * FROM notification
+          WHERE push_class IS NOT NULL
+            AND resolved_at IS NULL
+            AND created_at >= ?
+            AND kind NOT IN (SELECT value FROM json_each(?))
+          ORDER BY id ASC
+          LIMIT 64
+        `)
+        .all(cutoffIso, JSON.stringify([...ACTIVITY_ONLY_KINDS]))
+        .map(raw => readNotification(raw));
+
+      for (const notif of rows) {
+        if (/^lead-promise:(telegram|slack|discord|teams):/.test(notif.dedupeKey)) continue;
+        if (releaseReadyObsolete(this.store, notif)) continue;
+        const release = releasePushOf(this.store, notif);
+        const line = this.formatLine(notif, release);
+        const timeSensitive = isTimeSensitiveNotification({
+          pushClass: release !== null ? "release" : notif.pushClass,
+          kind: notif.kind,
+        });
+
+        for (const token of tokens) {
+          if (notif.recipient !== null && notif.recipient !== token.accountName) continue;
+          // Never backfill notifications from before this phone was paired.
+          if (notif.createdAt < token.deviceCreatedAt) continue;
+          // The phone's account must be able to open the notification's project, as every other delivery road checks.
+          if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) continue;
+
+          const pairKey = `${notif.id}:${token.tokenHex}`;
+          if (this.seenPairs.has(pairKey)) continue;
+          this.seenPairs.add(pairKey);
+
+          const pending: PendingApnsAlert = {
+            notificationId: notif.id,
+            deviceId: token.deviceId,
+            tokenHex: token.tokenHex,
+            sandbox: token.sandbox,
+            body: line.body,
+            url: line.url,
+            detailedTitle: notif.subject,
+            detailedBody: notif.body,
+            timeSensitive,
+            taskId: notif.taskId,
+          };
+
+          const outcome = await this.presenceHold.enqueue(pairKey, pending);
+          if (outcome === "sent") {
+            report.sent += 1;
+          } else if (outcome === "held") {
+            report.held += 1;
+            let keys = this.heldByNotification.get(notif.id);
+            if (keys === undefined) {
+              keys = new Set();
+              this.heldByNotification.set(notif.id, keys);
+            }
+            keys.add(pairKey);
+          }
+        }
+      }
+    }
+
+    // 3. Flush due held alerts (Mac locked / idle >= threshold / hold window expired).
+    const tick = await this.presenceHold.tick();
+    report.flushed += tick.flushed.length;
+    report.cancelled += tick.cancelled.length;
+
+    // Prevent unbounded growth of seenPairs on long-running daemons.
+    if (this.seenPairs.size > 4096) {
+      const keep = [...this.seenPairs].slice(-2048);
+      this.seenPairs.clear();
+      for (const k of keep) this.seenPairs.add(k);
+    }
+
+    report.pruned = this.prunedCounter - prunedBefore;
+    report.failed = this.lastPassFailed;
+    return report;
+  }
+
+  /** Push a remote Live Activity update (or end event) to every active registered Live Activity token. */
+  async pushLiveActivityUpdate(
+    contentState: ApnsLiveActivityContentState,
+    opts: { event?: "update" | "end"; staleDateSec?: number; dismissalDateSec?: number; approver?: string | null } = {},
+  ): Promise<{ sent: number; pruned: number; failed: number; results: ApnsDeliveryResult[] }> {
+    const tokens = listActivePushTokens(this.store, {
+      kind: "liveactivity",
+      ...(opts.approver === undefined ? {} : { approver: opts.approver }),
+    });
+    const prunedBefore = this.prunedCounter;
+    let sent = 0;
+    let failed = 0;
+    const results: ApnsDeliveryResult[] = [];
+
+    for (const token of tokens) {
+      const res = await this.sender.sendLiveActivity(
+        token.tokenHex,
+        {
+          event: opts.event ?? "update",
+          contentState,
+          ...(opts.staleDateSec === undefined ? {} : { staleDateSec: opts.staleDateSec }),
+          ...(opts.dismissalDateSec === undefined ? {} : { dismissalDateSec: opts.dismissalDateSec }),
+        },
+        { sandbox: token.sandbox },
+      );
+      results.push(res);
+      if (res.ok) {
+        sent += 1;
+      } else if (res.invalidToken) {
+        this.prunedCounter += prunePushTokenByHex(this.store.handle, token.tokenHex);
+      } else {
+        failed += 1;
+      }
+    }
+
+    return { sent, pruned: this.prunedCounter - prunedBefore, failed, results };
+  }
+
+  close(): void {
+    this.presenceHold.clear();
+    this.sender.close();
+  }
+}
+
+function defaultAlertLine(notification: Notification, release: { link: string } | null): { body: string; url: string } {
+  if (release !== null) {
+    return { body: "a release is ready for your approval", url: release.link };
+  }
+  const num = notification.taskRef;
+  if (typeof num === "number" && Number.isSafeInteger(num) && num > 0) {
+    if (notification.kind === "plan-ready") return { body: `#${num}: plan ready`, url: `/n/${num}` };
+    if (notification.pushClass === "decision" || notification.kind === "task-ask" || notification.kind === "decision") {
+      return { body: `#${num} has a question`, url: `/n/${num}` };
+    }
+    if (
+      notification.pushClass === "merge" ||
+      notification.pushClass === "pick" ||
+      notification.kind === "pull-request-ready" ||
+      notification.kind === "acceptance-ready"
+    ) {
+      return { body: `#${num} is ready to review`, url: `/n/${num}` };
+    }
+    return { body: `#${num} needs you`, url: `/n/${num}` };
+  }
+  return { body: "Toolroll needs your attention", url: "/" };
+}
+
+// ---- Per-store coordinator registry for pushPass & immediate withdrawals ----
+
+const storeCoordinators = new WeakMap<Store, ApnsPushCoordinator>();
+
+/** Register an explicit coordinator on a store (useful for tests or custom server wiring). */
+export function setStoreApnsCoordinator(store: Store, coordinator: ApnsPushCoordinator | null): void {
+  if (coordinator === null) {
+    storeCoordinators.delete(store);
+  } else {
+    storeCoordinators.set(store, coordinator);
+  }
+}
+
+/** Retrieve the active APNs coordinator for a store, auto-creating one if APNs config is available. */
+export function getOrCreateStoreApnsCoordinator(
+  store: Store,
+  opts: { configDir?: string; clock?: () => number; formatLine?: AlertLineFormatter } = {},
+): ApnsPushCoordinator | null {
+  const existing = storeCoordinators.get(store);
+  if (existing !== undefined) return existing;
+
+  const config = loadApnsConfig({ ...(opts.configDir === undefined ? {} : { configDir: opts.configDir }) });
+  if (config === null) return null;
+
+  const coordinator = new ApnsPushCoordinator({
+    store,
+    config,
+    ...(opts.clock === undefined ? {} : { clock: opts.clock }),
+    ...(opts.formatLine === undefined ? {} : { formatLine: opts.formatLine }),
+  });
+  storeCoordinators.set(store, coordinator);
+  return coordinator;
+}
+
+/**
+ * Trigger immediate APNs cancellation / silent withdrawal when notifications are resolved on Mac/Web.
+ * Safe no-op if no APNs coordinator is active for this store.
+ */
+export function triggerApnsWithdrawalsForStore(store: Store, notificationIds: readonly number[], now: Date = new Date()): void {
+  const coordinator = storeCoordinators.get(store);
+  if (coordinator === undefined || notificationIds.length === 0) return;
+  for (const id of notificationIds) {
+    void coordinator.withdrawNotification(id, now).catch(() => {
+      // Best-effort immediate withdrawal; next pushPass tick retries if needed.
+    });
+  }
+}

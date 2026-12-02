@@ -17,8 +17,15 @@ export type RoomCommand = { kind: "list" } | { kind: "select"; index: number } |
 /** `/team` lists, `/team <n>` chooses, `/team off` (or `private`) leaves.
  * The bare word works too, because Slack and Discord keep unregistered
  * slash text for themselves. Any other text is not ours. */
-export function roomCommand(text: string): RoomCommand | null {
+export function roomCommand(text: string, requireSlash = false): RoomCommand | null {
   const trimmed = text.trim();
+  if (requireSlash) {
+    if (/^\/team(?:@\w+)?\s*$/.test(trimmed)) return { kind: "list" };
+    const pick = /^\/team(?:@\w+)?\s+([1-9][0-9]{0,2})\s*$/.exec(trimmed);
+    if (pick !== null) return { kind: "select", index: Number(pick[1]) };
+    if (/^\/team(?:@\w+)?\s+(?:off|private)\s*$/i.test(trimmed)) return { kind: "off" };
+    return /^\/team(?:@\w+)?(?:\s|$)/.test(trimmed) ? { kind: "list" } : null;
+  }
   if (/^\/?team(?:@\w+)?\s*$/i.test(trimmed)) return { kind: "list" };
   const pick = /^\/?team(?:@\w+)?\s+([1-9][0-9]{0,2})\s*$/i.exec(trimmed);
   if (pick !== null) return { kind: "select", index: Number(pick[1]) };
@@ -26,7 +33,10 @@ export function roomCommand(text: string): RoomCommand | null {
   return /^\/team(?:@\w+)?(?:\s|$)/i.test(trimmed) ? { kind: "list" } : null;
 }
 
+export const teamCommand = (text: string): RoomCommand | null => roomCommand(text, true);
+
 export const PAIR_FIRST = "Pair your account first: open Settings in Toolroll, choose this chat service, and send the code here in a private chat.";
+export const TELEGRAM_PAIR_FIRST = "Pair your phone first: open Settings → Telegram in Toolroll, then send the code here in a private chat.";
 
 /** A room is a grant from one exact pairing (`binding`): its delivery and its
  * sends are rechecked against that person's current membership. */
@@ -41,7 +51,7 @@ export type RoomBackend = {
   unbind(chatId: string, by: string): boolean;
 };
 
-export type RoomCounts = { ignored: number; chatQueued?: number; chatRefused?: number; statusReplies?: number };
+type RoomCounts = { ignored: number; chatQueued?: number; chatRefused?: number; statusReplies?: number };
 
 export type RoomInbound = {
   store: Store;
@@ -62,6 +72,10 @@ export type RoomInbound = {
   report: RoomCounts;
   /** Queue one reply into the chat the message came from. */
   say: (text: string, link?: PhoneLink) => void;
+  /** Require a leading `/` on `/team` (Telegram); defaults to false. */
+  requireSlash?: boolean;
+  /** Copy customization for Telegram ("group" + Telegram pairing prompt). */
+  words?: { noun?: "room" | "group"; pairFirst?: string };
 };
 
 export function teamRequestId(channel: string, chatId: string, updateKey: string): string {
@@ -100,13 +114,13 @@ function privateListing(rows: { conversation: TeamConversation; leadName: string
   return lines.join("\n");
 }
 
-function groupListing(rows: { conversation: TeamConversation; leadName: string }[], current: string | null): string {
-  if (rows.length === 0) return "No team conversation you manage is available to this room. Create one in Toolroll under Chat → Team chat, then send /team again.";
-  const lines = [current === null ? "Choose the conversation this room follows" : "This room follows a conversation", ""];
+function groupListing(rows: { conversation: TeamConversation; leadName: string }[], current: string | null, noun: "room" | "group"): string {
+  if (rows.length === 0) return `No team conversation you manage is available to this ${noun}. Create one in Toolroll under Chat → Team chat, then send /team again.`;
+  const lines = [current === null ? `Choose the conversation this ${noun} follows` : `This ${noun} follows a conversation`, ""];
   rows.forEach((row, index) => {
     lines.push(`${index + 1}. ${phoneText(row.conversation.title, 80)} — lead ${phoneText(row.leadName, 40)}${row.conversation.id === current ? " (current)" : ""}`);
   });
-  lines.push("", "Send /team <number> to follow it (managers only), or /team off to stop. Everyone in this room will read its replies.");
+  lines.push("", `Send /team <number> to follow it (managers only), or /team off to stop. Everyone in this ${noun} will read its replies.`);
   return lines.join("\n");
 }
 
@@ -118,7 +132,9 @@ function groupListing(rows: { conversation: TeamConversation; leadName: string }
  */
 export function applyRoomInbound(input: RoomInbound): boolean {
   const { store, backend, chatId, isGroup, sender, now, report, say } = input;
-  const command = roomCommand(input.text);
+  const noun = input.words?.noun ?? "room";
+  const pairFirst = input.words?.pairFirst ?? PAIR_FIRST;
+  const command = roomCommand(input.text, input.requireSlash);
   const room = backend.room(chatId);
   const domain = domainFor(store, input.projects);
   const paired = sender !== null && store.accountOf(sender.approver)?.role === "approver";
@@ -126,21 +142,26 @@ export function applyRoomInbound(input: RoomInbound): boolean {
 
   if (command !== null) {
     report.statusReplies = (report.statusReplies ?? 0) + 1;
-    if (!paired || actor === null) { say(PAIR_FIRST); return true; }
+    if (!paired || actor === null) { say(pairFirst); return true; }
     const rows = conversationsFor(domain, actor).filter(row => !isGroup || (row.conversation.visibility === "team" && managerOf(domain, actor, row.conversation.id)));
     const current = room?.conversation ?? null;
-    if (command.kind === "list") { say(isGroup ? groupListing(rows, current) : privateListing(rows, current)); return true; }
+    if (command.kind === "list") { say(isGroup ? groupListing(rows, current, noun) : privateListing(rows, current)); return true; }
     if (command.kind === "off") {
       const ended = room !== null && (!isGroup || managerOf(domain, actor, room.conversation) || room.boundBy === actor.name) && backend.unbind(chatId, actor.name);
-      say(ended ? (isGroup ? "This room no longer follows a conversation." : "Back to your private assistant.") : isGroup ? "This room follows nothing you can change." : "This chat already talks to your private assistant.");
+      say(ended ? (isGroup ? `This ${noun} no longer follows a conversation.` : "Back to your private assistant.") : isGroup ? `This ${noun} follows nothing you can change.` : "This chat already talks to your private assistant.");
       return true;
     }
     const chosen = rows[command.index - 1];
     if (chosen === undefined) { say("Choose a number from the list: send /team to see it."); return true; }
     const bound = backend.bind({ chatId, kind: isGroup ? "group" : "private", conversation: chosen.conversation.id, by: actor.name, binding: sender!.binding });
-    if (!bound.ok) { say("Another room already follows that conversation. Stop it there first, or choose a different conversation."); return true; }
+    if (!bound.ok) {
+      say(noun === "group"
+        ? "Another group already follows that conversation. Stop it there first, or choose a different one."
+        : "Another room already follows that conversation. Stop it there first, or choose a different conversation.");
+      return true;
+    }
     say(isGroup
-      ? `This room now follows ${phoneText(chosen.conversation.title, 80)} (lead ${phoneText(chosen.leadName, 40)}). Paired members' messages go there; everyone here reads its replies. Send /team off to stop.`
+      ? `This ${noun} now follows ${phoneText(chosen.conversation.title, 80)} (lead ${phoneText(chosen.leadName, 40)}). Paired members' messages go there; everyone here reads its replies. Send /team off to stop.`
       : `This chat now talks in ${phoneText(chosen.conversation.title, 80)} (lead ${phoneText(chosen.leadName, 40)}). Send /team off for your private assistant.`);
     return true;
   }
@@ -152,7 +173,7 @@ export function applyRoomInbound(input: RoomInbound): boolean {
   }
   if (!paired || actor === null) {
     // Unpaired members' chatter is nobody's message. A slash attempt gets the one hint.
-    if (input.text.trimStart().startsWith("/")) { say(PAIR_FIRST); report.statusReplies = (report.statusReplies ?? 0) + 1; }
+    if (input.text.trimStart().startsWith("/")) { say(pairFirst); report.statusReplies = (report.statusReplies ?? 0) + 1; }
     else report.ignored++;
     return true;
   }
@@ -163,8 +184,8 @@ export function applyRoomInbound(input: RoomInbound): boolean {
   if (row === null) { backend.unbind(chatId, "system"); report.ignored++; return true; }
   // A current sender must not queue into a destination whose sharing grant
   // ended: it could run successfully while every reply is withheld.
-  if (!roomGrantAllowed(store, domain, backend, room)) {
-    say(isGroup ? "This room's connection ended. Ask a conversation manager to send /team and connect it again." : "This chat's connection ended. Send /team and choose the conversation again.");
+  if (!roomGrantAllowed(domain, backend, room)) {
+    say(isGroup ? `This ${noun}'s connection ended. Ask a conversation manager to send /team and connect it again.` : "This chat's connection ended. Send /team and choose the conversation again.");
     report.chatRefused = (report.chatRefused ?? 0) + 1;
     return true;
   }
@@ -189,7 +210,7 @@ export function applyRoomInbound(input: RoomInbound): boolean {
 /** Whether the pairing a room was granted from still holds: live, the same
  * person, still a manager of a team conversation for a group (a viewer for a
  * private selection). */
-export function roomGrantAllowed(store: Store, domain: TeamLeads, backend: RoomBackend, room: Room): boolean {
+export function roomGrantAllowed(domain: TeamLeads, backend: RoomBackend, room: Room): boolean {
   const grant = backend.grant(room.binding);
   if (grant === null || grant.approver !== room.boundBy || (room.kind === "private" && grant.chatId !== room.chatId)) return false;
   try {

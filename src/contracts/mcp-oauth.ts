@@ -13,9 +13,9 @@ import { parseContract, type ContractResult } from "./contract.js";
 /** The most redirects one client registers, and how long each and the client's name may be. */
 export const OAUTH_LIMITS = { redirects: 5, redirect: 512, name: 100 } as const;
 
-export const OAUTH_GRANTS = ["authorization_code", "refresh_token"] as const;
+const OAUTH_GRANTS = ["authorization_code", "refresh_token"] as const;
 
-export const oauthRegistrationSchema = z.object({
+const oauthRegistrationSchema = z.object({
   redirect_uris: z.array(z.string().min(1).max(OAUTH_LIMITS.redirect)).min(1).max(OAUTH_LIMITS.redirects),
   client_name: z.string().max(OAUTH_LIMITS.name).optional(),
   token_endpoint_auth_method: z.literal("none").optional(),
@@ -24,13 +24,13 @@ export const oauthRegistrationSchema = z.object({
 });
 
 /** A PKCE verifier (RFC 7636 §4.1) and a S256 challenge (43 base64url characters). */
-export const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
+const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 export const PKCE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
 const bounded = z.string().min(1).max(2048);
 
 /** A token request, by grant type. Every value is one form field. */
-export const oauthTokenRequestSchema = z.discriminatedUnion("grant_type", [
+const oauthTokenRequestSchema = z.discriminatedUnion("grant_type", [
   z.object({ grant_type: z.literal("authorization_code"), code: bounded, redirect_uri: bounded, client_id: bounded, code_verifier: z.string().regex(PKCE_VERIFIER), resource: bounded.optional() }),
   z.object({ grant_type: z.literal("refresh_token"), refresh_token: bounded, client_id: bounded, resource: bounded.optional(), scope: bounded.optional() }),
 ]);

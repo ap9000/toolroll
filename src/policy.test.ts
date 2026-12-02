@@ -5,10 +5,11 @@
  * build() before a run starts, race lanes, chats,
  * subagents and flow steps.
  */
+import { listenLocal } from "../test/test-world.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { htmlString } from "./html.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -25,8 +26,10 @@ import { toolLaunchFor, validateToolSpec } from "./project-tools.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
 import { flowFromSteps } from "./flows.js";
 import { setAuthMode } from "./keys.js";
-import { policyHtml } from "./policy-ui.js";
+import { buildPolicySections } from "./server/settings.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const T0 = new Date("2026-09-28T09:00:00.000Z");
 const REPO = "/repos/shop";
@@ -88,14 +91,14 @@ describe("the rules", () => {
     expect(checkPolicy({ providers: null, models: null, tools: null, ceiling: "root" })).toMatchObject({ ok: false, problem: "Choose a permission ceiling: safe, standard or escalated." });
     // The refusal names every provider the policy knows, in plain words.
     expect(checkPolicy({ providers: ["mistral"], models: null, tools: null, ceiling: "safe" })).toMatchObject({ ok: false,
-      problem: "mistral isn't a provider here. Choose from Claude, Codex, Gemini, OpenRouter, OpenCode, Cursor, Cline, Qwen Code, Goose and Antigravity." });
+      problem: "mistral isn't a provider here. Choose from Claude, Codex, Gemini, OpenRouter, OpenCode, Cursor, Cline, Qwen Code, Goose, Antigravity, Grok Build, GitHub Copilot, Kiro CLI, Amp and Factory Droid." });
   });
 
   test("the form's ticks: every known provider is any; fewer is that list; an unknown one is left for the check to refuse", () => {
     expect(chosenProviders(["claude", "codex", "gemini", "openrouter"])).toEqual(["claude", "codex", "gemini", "openrouter"]);
     expect(chosenProviders([...POLICY_PROVIDERS])).toBeNull();
     // Repeats and variants count once; order doesn't matter.
-    expect(chosenProviders([...POLICY_PROVIDERS].reverse().concat("claude-subscription"))).toBeNull();
+    expect(chosenProviders([...[...POLICY_PROVIDERS].reverse(), "claude-subscription"])).toBeNull();
     expect(chosenProviders(POLICY_PROVIDERS.slice(1))).toEqual(POLICY_PROVIDERS.slice(1));
     // All of them plus an unknown one: never "any", and the check refuses it.
     const withUnknown = chosenProviders([...POLICY_PROVIDERS, "mistral"]);
@@ -287,17 +290,14 @@ describe("the page and the command line", () => {
     // Someone with one project isn't an instance operator.
     expect(store.setAccountProjects("sam", [REPO], "alex", T0)).toEqual({ ok: true });
     const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     try {
       const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const cookie = await signIn("alex", alex.token);
       const page = await (await fetch(`${base}/settings/policy`, { headers: { cookie } })).text();
       expect(page).toContain('<h2 class="k-same">Policy</h2>');
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
       const post = (fields: [string, string][], who = cookie) => fetch(`${base}/settings/policy`, { method: "POST", headers: { cookie: who, origin: base }, body: new URLSearchParams([["csrf", csrf], ...fields]), redirect: "manual" });
       const wanted: [string, string][] = [["provider", "claude"], ["provider", "codex"], ["models", "claude-sonnet-*\ngpt-6-astra"], ["tools", ""], ["ceiling", "standard"]];
       const wrong = await post([...wanted, ["password", "wrong"]]);
@@ -323,8 +323,20 @@ describe("the page and the command line", () => {
       expect((await post([...wanted, ["ceiling", "escalated"], ["password", sam.token]], samCookie)).status).toBe(403);
       expect(store.orgPolicy().ceiling).toBe("standard");
       // Read-only, it says what's in force and who sets it, with no form.
-      const readOnly = htmlString(policyHtml({ policy: store.orgPolicy(), history: store.policyHistory(), canChange: false, toolNames: [] }, {}));
+      const readOnly = renderToStaticMarkup(createElement(SettingsAreaPageView, {
+        view: {
+          kind: "settings-area",
+          group: "approval",
+          title: "Policy",
+          said: null,
+          problem: null,
+          jump: [],
+          askedSection: null,
+          sections: buildPolicySections(store.orgPolicy(), store.policyHistory(), false, []),
+        },
+      }));
       expect(readOnly).not.toContain("<form");
+      expect(readOnly).toContain("An instance operator sets the policy.");
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
@@ -369,14 +381,8 @@ describe("the tick, against real git", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
     const git = (args: string[]) => exec("git", args, { cwd: repo });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
     argvs.length = 0;
   });
   afterEach(() => rmSync(base, { recursive: true, force: true }));

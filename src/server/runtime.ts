@@ -11,8 +11,7 @@ import type { TaskRooms } from '../task-live.js';
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { type AssignmentSnapshot } from '../assignment.js';
 import { type BrowserPhoneCard,type BrowserResultView,type BrowserTaskTab,type BrowserUpdates } from '../browser-workspace.js';
-import type { Html } from '../html.js';
-import { CodingWorkspace } from '../coding-workspace.js';
+import { CodingWorkspace } from '../agent-thread/coding-compat.js';
 import { type FormFieldOf,type FormView } from "../contracts/console-api.js";
 import type { DemoLead } from "../demo.js";
 import { type FirstRunStep,type FirstTaskSuggestion } from "../first-run.js";
@@ -23,7 +22,7 @@ import { type FailureExplanation } from '../needs-you.js';
 import { type OidcClaims,type OidcProvider,type OidcVisit } from "../oidc.js";
 import { type Principal } from "../operate-remote.js";
 import { type VerifiedApprover } from "../principal.js";
-import { type ProjectSettingsView } from "../project-delete-ui.js";
+import { type ProjectSettingsView, type ToolsView } from "../settings-data.js";
 import { type ProviderConnection } from "../provider-connection.js";
 import { type ProviderId } from "../provider.js";
 import {
@@ -43,17 +42,14 @@ type TaskState
 import type { TeamChatProviderResolver } from '../team-chat-authorization.js';
 import type { TeamResponse } from '../team-contract.js';
 import { createTeamRuntime } from '../team-runtime.js';
-import { type ToolsView } from "../tools-ui.js";
-import {
-type ReviewFacts
-} from "../workspace-ui.js";
+import { type ReviewFacts } from "../workspace-projection.js";
 import { WorktreePool } from "../worktree.js";
-import { type Chrome,type Screen } from "./chrome.js";
+import { type Chrome,type Screen } from "./screen.js";
 import { type ServeOptions } from "./http.js";
-import { type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./render-chat.js";
-import { type ProjectPeek } from "./render-pages.js";
-import { type ResultDetail } from "./render-results.js";
-import { taskBody,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView } from "./render-tasks.js";
+import { type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./chat-projection.js";
+import { type ProjectPeek, type PlanContractView, type PlanRevisionLedgerView, type RevisionDocView, type RevisionView, type RouteView } from "../task-projection.js";
+import { type ResultDetail } from "../result-projection.js";
+import { type TaskViewInput } from "./task-view-data.js";
 import { PersistentSessions,type Session,type SsoIntent,type Who } from "./session.js";
 
 export interface ServerRuntime {
@@ -62,7 +58,7 @@ export interface ServerRuntime {
   codingProjectAllowed: (repo: string) => boolean;
   store: Store;
   sendScreen: (response: ServerResponse, status: number, s: Screen) => void;
-  chromeFor: (project: string | null, active: Chrome["active"], listPane?: import("../html.js").Html, scope?: Chrome["scope"]) => Chrome;
+  chromeFor: (project: string | null, active: Chrome["active"], listPane?: unknown, scope?: Chrome["scope"]) => Chrome;
   visible: (repo: string | null) => boolean;
   managedRepos: () => string[];
   codingProblem: string | undefined;
@@ -104,7 +100,7 @@ export interface ServerRuntime {
   resultDetailOf: (run: Run, who: Who, now: Date) => ResultDetail;
   taskRepoOf: (taskRef: number) => string | null;
   ceiling: ProjectCeiling;
-  taskViewData: (taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean; }) => Parameters<typeof taskBody>[0] | null;
+  taskViewData: (taskId: string, who: Who, problem: string | null, render?: { mintNonce?: boolean; }) => TaskViewInput | null;
   consoleProjects: () => string[];
   flowRooms: FlowRooms;
   providerHome: string;
@@ -116,14 +112,14 @@ export interface ServerRuntime {
   liveTurnStarted: (thread: number) => void;
   leadConversationRows: (who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject?: string | null) => { messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, import("../lead-queue.js").LeadQueueRow>; previous: ReplacedThread | null; failure: string | null; };
   demoLeadHere: () => DemoLead | null;
-  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }, csrf: string) => TeamResponse;
+  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }) => TeamResponse;
   team: ReturnType<typeof createTeamRuntime>;
   /** The personal lead queue (lead-queue-runtime.ts): a message sent while the person's lead is busy waits here. */
   personalQueue: ReturnType<typeof createPersonalQueueRuntime>;
   teamChatProvider: TeamChatProviderResolver;
   pullRequestTargetOf: (runId: number) => string | null;
   chatEnablement: () => ChatEnablement;
-  startLeadConversation: (who: Who & { via: "cookie"; }, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: boolean, now: Date, scope?: LeadThreadScope, request?: string) => number;
+  startLeadConversation: (who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: boolean, now: Date, scope?: LeadThreadScope, request?: string) => number;
   projectFamilyPeek: (repo: string, now: Date) => ProjectPeek;
   needsYouBadge: (project: string | null) => { count: number; saturated: boolean; };
   liveRefreshSeconds: () => number;
@@ -168,7 +164,7 @@ export interface ServerRuntime {
   revisionDestination: (child: string, back: string) => string;
   deletedRepos: Set<string>;
   lookupSession: (candidate: string, touch?: boolean) => Session | null;
-  authorizeMutation: (request: IncomingMessage, who: Who, body: FormView<FormFieldOf<"mutationGuard">>) => { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null;
+  authorizeMutation: (request: IncomingMessage, who: Who, body: FormView<FormFieldOf<"mutationGuard">>, options?: { allowJson?: boolean }) => { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null;
   leadSaid: Map<string, { turn: number | null; message: string; }>;
   armTaskResume: (response: ServerResponse, who: Who, taskId: string, named: string, returnTo: "chat" | "task", now: Date) => void;
   chatFetcher: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; };
@@ -224,10 +220,9 @@ export interface ServerRuntime {
   firstTasks: Map<string, { until: number; found: FirstTaskSuggestion[] | null; reading: boolean; }>;
 }
 
-/** What the task page's GET adds (docs/plans/one-page-task-and-agent.md): the tab its address names, and the Result tab's
- * selected result (its no-script HTML and its view), whether it is the task's current one. Refusals re-render without. */
-export type TaskPageExtras = { tab?: BrowserTaskTab; result?: { html: Html; selected: NonNullable<BrowserResultView["selected"]>; current: boolean } | null;
-  /** The result runs the attempt picker may offer (the Result tab would show each); absent: every finished result run. */
+export type TaskPageExtras = {
+  tab?: BrowserTaskTab;
+  result?: { selected: NonNullable<BrowserResultView["selected"]>; current: boolean } | null;
   admissible?: ReadonlySet<number>;
-  /** The task's Record section (`?tab=record`): the evidence record, read only when the address asked for it. */
-  record?: Html | null };
+  recordPack?: import("../evidence-pack.js").EvidencePack | null;
+};

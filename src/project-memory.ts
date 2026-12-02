@@ -21,55 +21,6 @@ import { DECISION_CHANGE_VERSION, decisionChangeSchema, decisionRecordSchema, de
 
 export type { Decision, DecisionDraft, DecisionLine };
 
-export const MEMORY_SCHEMA = `
-CREATE TABLE IF NOT EXISTS project_decision (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, identity TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
- claim TEXT NOT NULL, why TEXT NOT NULL,
- status TEXT NOT NULL CHECK(status IN ('active','superseded','retired')),
- supersedes INTEGER REFERENCES project_decision(id),
- decided_by TEXT NOT NULL, decided_at TEXT NOT NULL,
- source_kind TEXT NOT NULL CHECK(source_kind IN ('conversation','task','result','manual','backward-pass')),
- source_ref TEXT, recorded_by TEXT NOT NULL, sha TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS project_decision_repo ON project_decision(repo, status, id);
-CREATE TABLE IF NOT EXISTS decision_change (
- id INTEGER PRIMARY KEY, decision INTEGER NOT NULL REFERENCES project_decision(id), revision INTEGER NOT NULL,
- actor TEXT NOT NULL, at TEXT NOT NULL, action TEXT NOT NULL, payload TEXT NOT NULL, sha TEXT NOT NULL,
- UNIQUE(decision, revision)
-);
-CREATE TRIGGER IF NOT EXISTS decision_change_no_update BEFORE UPDATE ON decision_change BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS decision_change_no_delete BEFORE DELETE ON decision_change BEGIN SELECT RAISE(ABORT,'Decision history is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS project_decision_no_delete BEFORE DELETE ON project_decision BEGIN SELECT RAISE(ABORT,'Decisions are retired, never deleted'); END;
-CREATE VIRTUAL TABLE IF NOT EXISTS memory_search USING fts5(kind UNINDEXED, ref UNINDEXED, repo UNINDEXED, scope UNINDEXED, title, body, tokenize='unicode61');
--- The backward pass (memory-pass.ts): sessions analysed once per surface
--- version, gaps that accumulate corroboration across runs, and the
--- proposals a person accepts or rejects. Rejections are remembered.
-CREATE TABLE IF NOT EXISTS memory_session (
- id TEXT PRIMARY KEY, repo TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('claude','codex','lead','crew')),
- source TEXT NOT NULL, seen_at TEXT NOT NULL, surface TEXT NOT NULL, trace_sha TEXT NOT NULL,
- analyzed_at TEXT, verdict TEXT, problem TEXT
-);
-CREATE INDEX IF NOT EXISTS memory_session_repo ON memory_session(repo, seen_at);
-CREATE TABLE IF NOT EXISTS memory_gap (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, key TEXT NOT NULL, mistake TEXT NOT NULL, proposed TEXT NOT NULL,
- domain TEXT NOT NULL CHECK(domain IN ('project','orchestration')), first_seen TEXT NOT NULL, last_seen TEXT NOT NULL,
- retired_at TEXT, retired_reason TEXT, UNIQUE(repo, key)
-);
-CREATE TABLE IF NOT EXISTS memory_sighting (
- gap INTEGER NOT NULL REFERENCES memory_gap(id), session TEXT NOT NULL REFERENCES memory_session(id),
- at TEXT NOT NULL, quote TEXT NOT NULL, PRIMARY KEY(gap, session)
-);
-CREATE TABLE IF NOT EXISTS memory_proposal (
- id INTEGER PRIMARY KEY, repo TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('instruction-add','instruction-remove','decision-add')),
- fingerprint TEXT NOT NULL, title TEXT NOT NULL, rationale TEXT NOT NULL, before_text TEXT, after_text TEXT NOT NULL,
- evidence TEXT NOT NULL, sessions INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','accepted','rejected','stale')),
- created_at TEXT NOT NULL, decided_by TEXT, decided_at TEXT, surface TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS memory_proposal_pending ON memory_proposal(repo, status, fingerprint);
-CREATE TABLE IF NOT EXISTS memory_rejection (
- repo TEXT NOT NULL, fingerprint TEXT NOT NULL, rejected_at TEXT NOT NULL, rejected_by TEXT NOT NULL, sessions INTEGER NOT NULL, PRIMARY KEY(repo, fingerprint)
-);
-`;
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 function clean(value: string, bytes: number, label: string): string {
@@ -248,7 +199,7 @@ export function reindexProjectMemory(store: Store, repo: string): void {
 /** Index conversation messages incrementally: private threads under their person, team conversations under their id and each project they cover.
  * A message still waiting for a turn is not indexed: it is indexed when a turn takes it (the admitted-turn pass below,
  * with the words the turn took), so a withdrawn, removed or edited waiting message never reaches search. */
-export function reindexConversations(store: Store): void {
+function reindexConversations(store: Store): void {
   const key = 'memory-search:messages', admittedKey = 'memory-search:admitted';
   const cursor = store.serviceCursor(key);
   const rows = store.handle.prepare('SELECT m.id,m.thread,m.role,m.text,m.pending,t.approver FROM lead_message m JOIN lead_thread t ON t.id=m.thread WHERE m.id>? ORDER BY m.id LIMIT 500').all(cursor);

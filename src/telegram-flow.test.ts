@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store, type TelegramBinding, type TelegramFlowPrompt } from "./store.js";
 import { flowFromSteps } from "./flows.js";
-import { applyFlowReply } from "./telegram-flow.js";
+import { applyFlowReply } from "./chat-flow.js";
 import { decideFlowCard } from "./flow-engine.js";
 
 const T0 = new Date("2026-10-04T09:00:00.000Z");

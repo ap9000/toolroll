@@ -17,7 +17,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { envValue } from "./names.js";
 
-export type WebhookKind = "slack" | "discord";
+type WebhookKind = "slack" | "discord";
 export type WebhookTarget = { kind: WebhookKind; url: string };
 const FILE_OF = { slack: "slack-webhook", discord: "discord-webhook" };
 const POST_TIMEOUT_MS = 10_000;
@@ -29,7 +29,7 @@ const CONSOLE_FILE = "console-url";
 const PRIMARY_FILE = "messaging-primary";
 
 export type MessagingChannel = "telegram" | "slack" | "discord" | "teams";
-export const MESSAGING_CHANNELS: readonly MessagingChannel[] = ["telegram", "slack", "discord", "teams"];
+const MESSAGING_CHANNELS: readonly MessagingChannel[] = ["telegram", "slack", "discord", "teams"];
 
 export function isMessagingChannel(value: string): value is MessagingChannel {
   return (MESSAGING_CHANNELS as readonly string[]).includes(value);
@@ -207,7 +207,7 @@ export function phoneOrigin(env: Record<string, string | undefined>, dir: string
 }
 
 /** Where in the console this notification wants a person. */
-export function linkFor(consoleUrl: string | null, notification: Notification): string | null {
+function linkFor(consoleUrl: string | null, notification: Notification): string | null {
   if (consoleUrl === null) return null;
   const decision = /^decision:(\d+)$/.exec(notification.dedupeKey);
   if (decision !== null) return `${consoleUrl}/d/${decision[1]}`;

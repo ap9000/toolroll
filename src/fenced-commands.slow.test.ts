@@ -3,9 +3,8 @@
  * state, and under a workspace approval they write only the checkout, their own temp folder and the project's caches,
  * which their package managers are pointed at.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";

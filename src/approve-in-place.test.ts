@@ -4,6 +4,7 @@
  * what was kept in the store and the status, and checks each outcome's JSON. What the dispatcher answers before the
  * route (a refused form token, a signed-out caller) is answered as today. Isolated stores and fixture sessions only.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,10 +24,7 @@ beforeEach(async () => {
   password = added.token;
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", new Date());
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -37,7 +35,7 @@ afterEach(async () => {
 
 const IN_PLACE = { "x-toolroll-act": "in-place", accept: "application/json" };
 const cookieOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const nonceOf = (html: string) => /name="nonce" value="([0-9a-f]{32})"/.exec(html)?.[1] ?? "";
 
 async function signIn(name: string, token: string) {
@@ -202,7 +200,7 @@ test("Home's road against the real console (Passwordless on): a selection read m
   const read = async (headers: Record<string, string>) => {
     const answer = await fetch(`${base}/t/t-home?format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json", ...headers } });
     expect(answer.status).toBe(200);
-    return (await answer.json() as { sensitive: boolean; view: { approve: { action: string; fields: Record<string, string>; planHtml: string; sheetHtml?: string } } });
+    return (await answer.json() as { sensitive: boolean; view: { approve: { action: string; fields: Record<string, string>; sheet: { digest: string } | null; editor: { action: string } | null } } });
   };
   // A page that carries a password field (here, the approval's own, for a remembered password) is a password page:
   // Home offers only the link to it there.
@@ -214,10 +212,10 @@ test("Home's road against the real console (Passwordless on): a selection read m
   expect(selection.view.approve.fields["nonce"]).toBe("unminted");
   expect(selection.view.approve.fields["digest"]).toMatch(/^[0-9a-f]{32,64}$/);
   expect(selection.view.approve.action).toBe("/t/t-home/approve");
-  // The task page's plan carries its editor; Home's sheet is the plan alone.
-  expect(selection.view.approve.planHtml).toMatch(/<(textarea|input|form)\b/);
-  expect(selection.view.approve.sheetHtml).toContain("data-plan-sheet");
-  expect(selection.view.approve.sheetHtml).not.toMatch(/<\s*(input|form|button|select|textarea)\b/i);
+  // The task page's plan carries its editor; Home's sheet is the structured plan alone (no HTML/controls).
+  expect(selection.view.approve.editor?.action).toBe("/t/t-home/scope");
+  expect(selection.view.approve.sheet?.digest).toBe(plan.digest);
+  expect(JSON.stringify(selection.view.approve.sheet)).not.toMatch(/<\s*(input|form|button|select|textarea)\b/i);
   // An unminted value never approves.
   const unminted = await alex.post("/t/t-home/approve", { nonce: "unminted", digest: selection.view.approve.fields["digest"]!, return: "next" }, IN_PLACE);
   expect(await unminted.json()).toMatchObject({ outcome: "refused" });

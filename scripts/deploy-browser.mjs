@@ -109,7 +109,11 @@ const load = async (root, name) => {
   signal.throwIfAborted();
   return module;
 };
-const oldRt = { scope: await load(priorDist, "scope.js"), assignment: await load(priorDist, "assignment.js"), store: await load(priorDist, "store.js"), gate: await load(priorDist, "desktop-update-gate.js"), evidence: await load(priorDist, "verification-evidence.js"), update: await load(priorDist, "desktop-update.js") };
+const loadAny = async (root, names) => {
+  const file = names.find(name => existsSync(join(root, name))) ?? names[0];
+  return load(root, file);
+};
+const oldRt = { scope: await load(priorDist, "scope.js"), assignment: await load(priorDist, "assignment.js"), store: await load(priorDist, "store.js"), gate: await loadAny(priorDist, ["update-gate.js", "desktop-update-gate.js"]), evidence: await load(priorDist, "verification-evidence.js"), update: await loadAny(priorDist, ["update-primitives.js", "desktop-update.js"]) };
 oldRt.coding = await loadCodingDeploymentRuntime(priorDist);
 // GitHub's nightly lane debt (evals-nightly.md, A2): the installed runtime's own reader, when it has one.
 oldRt.nightly = existsSync(join(priorDist, "nightly-github.js")) ? await load(priorDist, "nightly-github.js") : null;

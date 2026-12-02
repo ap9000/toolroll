@@ -515,8 +515,8 @@ public struct CanvasWorkspaceView: View {
                 if tool == .compare,
                    let basePath = board.baselineImagePath,
                    let latestPath = board.latestImagePath,
-                   let baseImg = CanvasImageCache.shared.image(atPath: basePath, maxPixelDimension: 1080),
-                   let latestImg = CanvasImageCache.shared.image(atPath: latestPath, maxPixelDimension: 1080) {
+                   let baseImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1080),
+                   let latestImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 1080) {
                     beforeAfterScrubView(board: board, before: baseImg, after: latestImg, width: scaledW, height: scaledH)
                 } else if needsWebView && !store.canvasBaseURL.isEmpty {
                     let logW = store.canvasViewport.logicalWidth
@@ -557,7 +557,7 @@ public struct CanvasWorkspaceView: View {
                     .frame(width: scaledW, height: scaledH, alignment: .topLeading)
                     .clipped()
                     .allowsHitTesting(board.isLiveInteractive)
-                } else if let imgPath = board.latestImagePath, let img = CanvasImageCache.shared.image(atPath: imgPath, maxPixelDimension: 1080) {
+                } else if let imgPath = board.latestImagePath, let img = CanvasThumbnailCache.shared.image(atPath: imgPath, maxPixelDimension: 1080) {
                     Image(nsImage: img)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
@@ -1253,7 +1253,7 @@ extension CanvasWorkspaceView {
 
     fileprivate func appTileImage(_ board: CanvasArtboard) -> NSImage? {
         guard let path = board.latestImagePath else { return nil }
-        return CanvasImageCache.shared.image(key: path, maxPixelDimension: 1080) { store.appCaptureImage(board) }
+        return CanvasThumbnailCache.shared.image(key: path, maxPixelDimension: 1080) { store.appCaptureImage(board) }
     }
 
     fileprivate func appArtboardView(_ board: CanvasArtboard) -> some View {

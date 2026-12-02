@@ -7,7 +7,7 @@
  * costs nothing extra).
  */
 import type { Store } from "./store.js";
-import { budgetLabel, subagentNames, usd, type BudgetState } from "./spend.js";
+import { budgetLabel, subagentNames, usd } from "./spend.js";
 
 const MARKS = [100, 80, 50] as const;
 
@@ -50,4 +50,3 @@ export function startBudgetAlerts(store: Store, everyMs = 60_000): () => void {
   return () => { stopped = true; clearInterval(timer); clearTimeout(first); };
 }
 
-export type { BudgetState };

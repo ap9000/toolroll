@@ -18,7 +18,7 @@
 
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile, readFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { existsSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +28,7 @@ import { openStore } from "./store.js";
 import { register } from "./runner.js";
 import { assignmentOf, assignmentEvidenceIntact } from "./assignment.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 
 /** The exact route authority a fixture PRESENTS at admission (v48 authority repair): the
@@ -144,13 +145,7 @@ describe("the night: twelve tasks, one fake clock", () => {
     pool = join(base, "pool");
     spawns = 0;
     failuresSoFar.clear();
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -302,7 +297,7 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
   const run = (argv: string[], now: Date) => {
     const [command = "", ...rest] = argv;
     lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now, agentRunner: zeroSpendAgent, evidenceRoot });
+    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now, agentRunner: zeroSpendAgent });
   };
   const payload = () => JSON.parse(lines.join("\n"));
 
@@ -311,15 +306,10 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
+    // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
     evidenceRoot = join(base, "evidence");
     spawns = 0;
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
 
   afterEach(async () => {
@@ -424,7 +414,7 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     };
     const tick = async (now: Date, expected: number = EXIT.ok) => {
       const output: string[] = [];
-      expect(await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, evidenceRoot, now, agentRunner: provider }), output.join("\n")).toBe(expected);
+      expect(await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, agentRunner: provider }), output.join("\n")).toBe(expected);
       return JSON.parse(output.join("\n"));
     };
     await tick(at(1));
@@ -511,7 +501,7 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       };
       const tick = async (now: Date, expected: number = EXIT.ok) => {
         const output: string[] = [];
-        const code = await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, evidenceRoot, now, agentRunner: provider });
+        const code = await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, agentRunner: provider });
         expect(code, output.join("\n")).toBe(expected);
         return JSON.parse(output.join("\n"));
       };
@@ -596,7 +586,7 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
     };
     const tick = async (now: Date) => {
       const output: string[] = [];
-      await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, evidenceRoot, agentRunner: provider });
+      await runOperate("tick", ["--runner", "builder-1", "--token", "tok-builder-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"], line => output.push(line), { databaseFile: db, now, agentRunner: provider });
       return output.join("\n");
     };
     await tick(at(1));

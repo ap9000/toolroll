@@ -2,12 +2,12 @@
 //! - Slice 1: `GET /engine/chat`, `POST /chat`, `POST /chat/proposal/<id>/(confirm|dismiss)`, `POST /chat/queued/<id>/remove`, and SSE `event: turn`
 //! - Slice 2: Pinned `Lead` rail entry, structured `ChatCard` blocks, collapsible tool steps, live `LiveTurn` streaming, composer, and `seen_end`/irreversible proposal confirmation gate
 //! - Slice 3: Docked `Work rail | Central Lead Chat | Peeked Task` layout, task-link peeking into `Diff`, and responsive degradation across wide/normal/narrow viewports
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+mod common;
+use common::{answer, code, key, pairs, parse};
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::sync::mpsc;
 use toolroll_api::{
     ChatSendOutcome, LeadCardPrimary, LeadChat, LiveSignal, LiveTurn, LiveTurnStep, LiveTurnTool,
@@ -19,52 +19,6 @@ use toolroll_tui::chat::{ChatFocus, ChatHit};
 use toolroll_tui::theme::{Depth, Glyphs, Theme, ThemeName};
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-
-fn answer(app: &mut App, fx: Vec<Effect>) {
-    let state = fake::scenario();
-    let mut todo = fx;
-    for _ in 0..8 {
-        let mut next = vec![];
-        for e in todo.drain(..) {
-            match e {
-                Effect::FetchLeadChat => {
-                    next.extend(app.update(Msg::LeadChat(Ok(parse(state.lead_chat.clone())))));
-                }
-                Effect::FetchSteps(task) => {
-                    if let Some(steps) = state.steps.get(&task) {
-                        next.extend(app.update(Msg::Steps(task, Ok(parse(steps.clone())))));
-                    }
-                }
-                Effect::FetchDiff(ask) => {
-                    if let Some(diff) = state.diffs.get(&ask.task) {
-                        next.extend(app.update(Msg::Diff(ask, Ok(parse(diff.clone())))));
-                    }
-                }
-                Effect::FetchDiffFile(ask) => {
-                    let k = format!("{}:{}", ask.task, ask.file);
-                    if let Some(f) = state.diff_files.get(&k) {
-                        next.extend(app.update(Msg::DiffFile(ask, Ok(parse(f.clone())))));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if next.is_empty() {
-            break;
-        }
-        todo = next;
-    }
-}
 
 fn loaded_app() -> App {
     let mut app = App::new(true, Some("/home/me/shop".into()));

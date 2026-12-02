@@ -50,9 +50,58 @@ public struct ParsedMessageAttachment: Identifiable, Sendable, Equatable {
 }
 
 public enum ComposerAttachmentStore {
+    public static let longPasteMaxLines = 20
+    public static let longPasteMaxChars = 2000
+
     public static let imageExtensions: Set<String> = [
         "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "tiff", "tif", "bmp", "svg"
     ]
+
+    public static func countPasteLines(_ text: String) -> Int {
+        guard !text.isEmpty else { return 0 }
+        return text.components(separatedBy: .newlines).count
+    }
+
+    public static func shouldConvertLongPaste(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        return text.count > longPasteMaxChars || countPasteLines(text) > longPasteMaxLines
+    }
+
+    public static func formatByteSize(_ bytes: Int) -> String {
+        if bytes < 1024 { return "\(max(0, bytes)) B" }
+        if bytes < 1024 * 1024 {
+            return "\(max(1, Int((Double(bytes) / 1024.0).rounded()))) KB"
+        }
+        return String(format: "%.1f MB", Double(bytes) / (1024.0 * 1024.0))
+    }
+
+    public static func savePastedTextSnippet(
+        _ text: String,
+        in directory: URL? = nil
+    ) throws -> ComposerAttachment {
+        let dir = directory ?? defaultDirectory()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let stamp = fmt.string(from: Date())
+        let shortId = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6).lowercased())
+        let fileName = "pasted-snippet-\(stamp)-\(shortId).txt"
+        let targetURL = dir.appendingPathComponent(fileName)
+        let data = Data(text.utf8)
+        try data.write(to: targetURL, options: .atomic)
+
+        let lines = countPasteLines(text)
+        let lineWord = lines == 1 ? "line" : "lines"
+        let subtitle = "\(lines) \(lineWord) · \(formatByteSize(data.count))"
+        return ComposerAttachment(
+            kind: .file,
+            path: targetURL.path,
+            displayName: "pasted-snippet.txt",
+            subtitle: subtitle
+        )
+    }
 
     public static func defaultDirectory() -> URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first

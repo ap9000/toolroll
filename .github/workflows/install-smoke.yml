@@ -6,7 +6,9 @@ name: Install smoke
 # `curl … | sh` runs it, installing the same tarball (SO_PACKAGE) with SO_NO_START=1. On Linux and macOS.
 #
 # And the first terminal start, the way people's Linux machines have it (scripts/container-smoke.sh, one container per
-# lane): the packed tarball installed, then `toolroll` at a real pseudo-terminal, first and again, asserting the
+# lane): the packed tarball, carrying this runner's terminal workbench binary as the published package carries all four
+# (package-build.yml; one static musl binary per architecture serves glibc and musl alike), installed, then `toolroll`
+# at a real pseudo-terminal, first and again, asserting the
 # outcome and the state it leaves (local mode on, or nothing made): a desktop user with umask 0002 (refused with the
 # exact repair; after it, a clean start), on x64 and arm64; Docker's default profile with no user namespaces; Alpine
 # (musl, busybox ps); Fedora without procps-ng; Debian 12 (refused at the git floor), Debian 13 (opens), and Node 26
@@ -49,6 +51,8 @@ on:
       - "src/git-floor.ts"
       - "src/doctor.ts"
       - "scripts/container-smoke.*"
+      - "scripts/tui-build.mjs"
+      - "src/tui-launch.ts"
       - ".github/workflows/install-smoke.yml"
   workflow_dispatch:
 
@@ -131,10 +135,26 @@ jobs:
           check-latest: true
           cache: npm
       - run: npm ci
-      - name: Pack
+      # The terminal start opens the workbench a person who installs the published package gets: this runner's binary,
+      # built and checked the way tui-bundle.yml's bundle job does (tui-build.mjs --bundle, then --verify: static, mode
+      # 0755, its self-check naming this build's contract, and `npm pack` listing it), so the tarball carries it.
+      - name: Toolchain (tui/rust-toolchain.toml's exact Rust) and this runner's workbench platform
         shell: bash
         run: |
+          case "$RUNNER_ARCH" in X64) platform=linux-x64 target=x86_64-unknown-linux-musl ;; ARM64) platform=linux-arm64 target=aarch64-unknown-linux-musl ;; *) echo "::error::no workbench platform for $RUNNER_ARCH"; exit 1 ;; esac
+          echo "PLATFORM=$platform" >> "$GITHUB_ENV"
+          toolchain="$(sed -n 's/^channel = "\(.*\)"$/\1/p' tui/rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --target "$target"
+          cd tui && cargo --version && rustc --version
+      - name: Pack
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
           npm run build
+          node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
+          node scripts/tui-build.mjs --verify --targets "$PLATFORM"
           mkdir -p "$RUNNER_TEMP/smoke"
           npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/smoke"
           cp scripts/container-smoke.sh scripts/container-smoke.mjs "$RUNNER_TEMP/smoke/"

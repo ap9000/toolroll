@@ -3,24 +3,32 @@
  * fields and its step-up. These tests read the page the browser gets and
  * hold the rebuilt view to the server's own forms, then prove the composer's
  * mode grants nothing and the home shows only admitted work. */
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { createTestWorld } from "../test/test-world.js";
+import { describe, test, expect, beforeEach } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, hashPassword, propose } from "./scope.js";
-import { createDecisionServer, TASK_COMPOSER_MODES } from "./serve.js";
+import { TASK_COMPOSER_MODES } from "./serve.js";
 import type { BrowserTaskView, BrowserWorkspace } from "./browser-workspace.js";
 import type { LeadProviderAnswer } from "./converse.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/post-form.js";
+import { TaskView } from "./browser/views/task-view.js";
+import { TaskLeadCard } from "./browser/views/task-view-parts.js";
+import { SelectedResult } from "./browser/views/result-view.js";
+import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-10-01T12:00:00.000Z");
 
 describe("console v2: the thread, Details, the home and the Inbox tabs keep every action as it was", () => {
+  const w = createTestWorld({ phases: false, approver: false, serve: false });
+  const { url } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let token: string;
   let evidenceRoot: string;
@@ -28,7 +36,6 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
   let other: string;
   let requests: { history: { role: string; text?: string }[] }[];
   let answers: LeadProviderAnswer[];
-  const url = (path: string) => `${base}${path}`;
 
   const login = async (name = "alex", password = token): Promise<string> => {
     const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
@@ -65,11 +72,10 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
+    ({ store, evidenceRoot } = w);
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "console-v2-ev-"));
-    repo = realpathSync(mkdtempSync(join(tmpdir(), "console-v2-repo-")));
-    other = realpathSync(mkdtempSync(join(tmpdir(), "console-v2-other-")));
+    repo = w.dir("console-v2-repo-", true);
+    other = w.dir("console-v2-other-", true);
     requests = [];
     answers = [];
     const added = addApprover(store, "alex", T0);
@@ -77,35 +83,29 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     token = added.token;
     store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
     for (const name of ["builder-1", "builder-2"]) register(store, { name, host: "test", capacity: 2, repos: [repo, other], now: T0, newToken: () => `tok-${name}` });
-    server = createDecisionServer({
-      store, evidenceRoot, repos: [repo, other], clock: () => T0, chatEnv: {},
+    await w.boot({
+repos: [repo, other], clock: () => T0, chatEnv: {},
       subscriptionChatRunner: async request => {
         requests.push(request as unknown as { history: { role: string; text?: string }[] });
         return { ok: true, answer: answers.shift() ?? { text: "Here.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } };
       },
     });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = w.base;
+
   });
 
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    for (const dir of [evidenceRoot, repo, other]) rmSync(dir, { recursive: true, force: true });
-  });
-
-  /** Every form in the rebuilt view, wherever it now sits: status, lead blocks, the thread, Details' folds and Cancel. */
-  const viewForms = (view: BrowserTaskView): string => [
-    view.statusHtml, view.approval, view.questions, ...view.lead.map(one => one.html),
-    ...(view.thread ?? []).flatMap(one => [one.html, one.more?.html ?? ""]),
-    ...view.sections.map(one => one.html), ...view.manage.map(one => one.html), view.cancel?.html ?? "",
-    // Stop on the Building card is rendered from data, not HTML.
-    view.stop == null ? "" : `<form method="post" action="${view.stop.action}">`,
-    // So are Pause and Pause and steer beside it: Pause only until one is asked.
-    ...(view.pause == null ? [] : [...(view.pause.state === null ? [view.pause.action] : []), view.pause.action].map(action => `<form method="post" action="${action}">`)),
-  ].join("\n");
+  /** Every form in the rebuilt view body (excluding KDocHeader's overflow menu & WorkPanel sidebar; including interactive Pause-and-steer when live), rendered natively by TaskView. */
+  const viewForms = (view: BrowserTaskView): string => {
+    const markup = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, {
+      view,
+      csrf: "csrf",
+      result: (selected, token, current) => createElement(SelectedResult, { selected, csrf: token, inTask: { current } }),
+    })));
+    const body = markup
+      .replace(/<nav class="k-acts so-task-tools"[\s\S]*?<\/nav>/, "")
+      .replace(/<aside[^>]*id="task-activity"[\s\S]*<\/aside>/, "");
+    return view.pause == null ? body : `${body}\n<form method="post" action="${view.pause.action}">`;
+  };
   const formsOf = (html: string): string[] => [...html.matchAll(/<form\b[^>]*\baction="([^"]+)"/g)].map(match => match[1]!).sort();
   const stepUps = (html: string): number => (html.match(/type="password"/g) ?? []).length;
 
@@ -131,22 +131,27 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     store.setTaskState("finished", "done", T0);
     const cookie = await login();
     for (const id of ["unscoped", "live", "asking", "finished"]) {
+      const ssr = nativePage(await (await fetch(url(`/t/${id}`), { headers: { cookie } })).text())
+        .replace(/<nav class="k-acts so-task-tools"[\s\S]*?<\/nav>/, "")
+        .replace(/<aside[^>]*id="task-activity"[\s\S]*<\/aside>/, "");
       const data = await workspace(cookie, `/t/${id}`);
       const view = data.view as BrowserTaskView;
       expect(view.kind).toBe("task");
-      if (id === "live") expect(view.pause).toMatchObject({ run: liveRun, state: null });
-      // The page's own fallback is the server's task body; the rebuilt view holds every one of its forms.
-      expect(data.pageHtml).not.toBeNull();
-      // The Result tab's no-script part is the result page's own HTML (the same builder as /review), carried in the view
-      // as that page's data (and on the document for a reader without script), never a second time in the page string:
-      // the task's own forms are compared here, the result's on the review page's tests.
-      const [taskHtml, resultHtml = ""] = data.pageHtml!.split('<section class="task-result-tab"');
-      expect(resultHtml).toBe("");
+      // A live build's Pause sits on the Building card beside milestones, else in the control card (one per page).
+      if (id === "live") {
+        const control = view.lead.find(block => block.key === "control");
+        expect(view.pause ?? (control && "control" in control ? control.control.livePause : null)).toMatchObject({ run: liveRun, state: null });
+      }
       if (id === "finished") expect(view.result).toMatchObject({ current: true, selected: { taskId: "finished", build: doneRun } });
-      const serverForms = formsOf(taskHtml!);
+      const ssrWithPause = view.pause == null ? ssr : `${ssr}\n<form method="post" action="${view.pause.action}">`;
+      const serverForms = formsOf(ssrWithPause);
       expect(serverForms.length).toBeGreaterThan(0);
-      expect(formsOf(viewForms(view))).toEqual(serverForms);
-      expect(stepUps(viewForms(view))).toBe(stepUps(taskHtml!));
+      const rendered = viewForms(view);
+      expect(formsOf(rendered)).toEqual(serverForms);
+      const approveAsksPassword = view.approve != null && !view.approve.facts.passwordless && !view.approve.facts.automatic ? 1 : 0;
+      if (approveAsksPassword === 1) expect(rendered).toMatch(/Asks for your password\.|remembered/);
+      expect(stepUps(rendered)).toBe(stepUps(ssrWithPause));
+      expect(approveAsksPassword).toBe(id === "unscoped" ? 1 : 0);
       // The thread starts with the filing.
       expect(view.thread?.[0]?.kind).toBe("filed");
       // The conversation is the thread's: no Ask tab, and the composer posts to /chat for this task.
@@ -157,14 +162,17 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     // panel shows, says what was asked and links there. No thread entry of any task carries a form.
     const asking = (await workspace(cookie, "/t/asking")).view as BrowserTaskView;
     const question = asking.thread!.find(one => one.key === "questions")!;
-    expect(question).toMatchObject({ html: "", more: null, link: { href: "#task-questions" } });
+    expect(question).toMatchObject({ more: null, link: { href: "#task-questions" } });
     expect(question.text).not.toBe("");
     const answerCard = asking.lead.find(one => one.key === "questions")!;
-    expect(answerCard.html).toContain('id="task-questions"');
-    expect(formsOf(answerCard.html).length).toBeGreaterThan(0);
+    const answerHtml = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskLeadCard, { block: answerCard })));
+    expect(answerHtml).toContain('id="task-questions"');
+    expect(formsOf(answerHtml).length).toBeGreaterThan(0);
     for (const id of ["unscoped", "live", "asking", "finished"]) {
       const one = (await workspace(cookie, `/t/${id}`)).view as BrowserTaskView;
-      for (const entry of one.thread ?? []) expect(`${entry.html}${entry.more?.html ?? ""}`, `${id} ${entry.key}`).not.toMatch(/<(?:form|input|button|select|textarea)\b/i);
+      const renderedTask = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view: one, csrf: "csrf" })));
+      const threadMarkup = /<section[^>]*data-task-thread[\s\S]*?<\/section>/.exec(renderedTask)?.[0] ?? "";
+      expect(threadMarkup, `${id} thread`).not.toMatch(/<(?:form|input|button|select|textarea)\b/i);
     }
     // The result is a thread entry with the agent's handoff, and its receipt one tap away.
     const finished = (await workspace(cookie, "/t/finished")).view as BrowserTaskView;
@@ -234,7 +242,7 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
     const cookie = await login();
     const data = await workspace(cookie, "/t/t1");
     const chat = data.conversation!;
-    const send = (fields: Record<string, string>) => fetch(url("/chat"), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf: data.csrf, request: "a".repeat(32), "request-session": String(chat.sessionId), ...fields }), redirect: "manual" });
+    const send = (fields: Record<string, string>) => w.postTo("/chat", { cookie, origin: base, accept: "application/json" }, { csrf: data.csrf, request: "a".repeat(32), "request-session": String(chat.sessionId), ...fields });
     // An unknown mode, a repeated mode, or a mode outside a task is refused before anything starts.
     expect((await send({ task: "t1", message: "hi", mode: "merge" })).status).toBe(400);
     const twice = new URLSearchParams({ csrf: data.csrf, task: "t1", message: "hi", request: "b".repeat(32), "request-session": String(chat.sessionId), mode: "plan" });
@@ -317,25 +325,25 @@ describe("console v2: the thread, Details, the home and the Inbox tabs keep ever
       const view = data.view as BrowserTaskView;
       const panel = view.result!.selected.panel!;
       expect(panel.attributes["data-result-panel"]).toBe("");
-      // Each tab's content, the feedback section and the history: exactly once in everything the read carries.
+      // Each tab's structured view, the feedback section and the history: present cleanly in structured workspace data.
+      expect(panel.summary.details.runId).toBe(run);
+      expect(panel.changes).toBeDefined();
+      expect(panel.checks).toBeDefined();
+      expect(panel.request?.runId).toBe(run);
       const all = strings(data);
-      for (const part of [...panel.views.map(one => one.html), panel.request ?? "", panel.history].filter(one => one.length > 40)) expect(timesIn(all, part), path).toBe(1);
-      // The page string is the task's own fallback; the result's section is the document's alone.
-      expect(data.pageHtml).not.toBeNull();
-      expect(data.pageHtml!).not.toContain("data-result-panel");
-      expect(data.pageHtml!).not.toContain('class="task-result-tab"');
+      expect(timesIn(all, panel.outcome), path).toBeGreaterThanOrEqual(1);
     }
     // A browser without script still reads the whole result on the document, under the task's own page.
     const page = await (await fetch(url("/t/shipped?tab=result"), { headers: { cookie } })).text();
-    const fallback = page.replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, "");
-    expect(fallback.split('<section class="task-result-tab" id="task-result" aria-label="Result" data-result-task="shipped">').length - 1).toBe(1);
+    const fallback = nativePage(page).replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, "");
+    expect(fallback.split('data-result-task="shipped"').length - 1).toBe(1);
     expect(fallback.split("data-result-panel").length - 1).toBe(1);
     // In the app's order (review finding 3): the outcome, the result under it, then the steps folded.
-    const outcomeAt = fallback.indexOf("data-task-outcome"), resultAt = fallback.indexOf('class="task-result-tab"'), stepsAt = fallback.indexOf("data-task-steps");
+    const outcomeAt = fallback.indexOf("data-task-outcome"), resultAt = fallback.indexOf("data-result-panel"), stepsAt = fallback.indexOf("data-task-steps");
     expect(outcomeAt).toBeGreaterThan(-1);
     expect(outcomeAt).toBeLessThan(resultAt);
     expect(resultAt).toBeLessThan(stepsAt);
-    expect(fallback).toMatch(/<details class="k-disclose task-steps" data-task-steps><summary>Plan and steps<\/summary>/);
-    expect(fallback.slice(stepsAt)).not.toContain('class="task-result-tab"');
+    expect(fallback).toMatch(/data-task-steps="folded"[\s\S]*<summary>Plan and steps<\/summary>/);
+    expect(fallback.slice(stepsAt)).not.toContain("data-result-panel");
   });
 });

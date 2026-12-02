@@ -31,7 +31,7 @@ describe("Put away old tasks on the console", () => {
     expect(response.status).toBe(303);
     return (response.headers.get("set-cookie") ?? "").split(";")[0]!;
   };
-  const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+  const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
   const digestOf = (html: string): string => /name="digest" value="([0-9a-f]{32})"/.exec(html)?.[1] ?? "";
   const page = async (cookie: string, path: string) => fetch(url(path), { headers: { cookie }, redirect: "manual" });
   const post = (cookie: string, path: string, fields: [string, string][], headers: Record<string, string> = {}) =>
@@ -69,7 +69,7 @@ describe("Put away old tasks on the console", () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("Old routine runs");
-    for (const d of [28, 29, 30]) expect(html).toContain(`value="site-oct-${d}" checked`);
+    for (const d of [28, 29, 30]) expect(html).toMatch(new RegExp(`<input[^>]*value="site-oct-${d}"[^>]*checked|<input[^>]*checked=""[^>]*value="site-oct-${d}"`));
     expect(html).not.toContain('value="site-oct-31"');
     expect(html).toContain("A newer run, “Is the site current? — Oct 31”, replaces it.");
     const digest = digestOf(html);

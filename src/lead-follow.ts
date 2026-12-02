@@ -13,7 +13,7 @@ import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDelivery
 import { sweepLine, sweepTable } from './lead-sweep.js';
 import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
-import { updateAdmissionPaused } from './desktop-update-gate.js';
+import { updateAdmissionPaused } from './update-gate.js';
 import { checkLeadCommitments } from './lead-commitments.js';
 import { sweepIfMoved } from './sweep-gate.js';
 
@@ -177,7 +177,7 @@ export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
 }
 
 /** How long a burst of one sweep's updates is held so it lands on one page (docs/plans/lead-fan-out.md). */
-export const SWEEP_SETTLE_MS = 2 * 60_000;
+const SWEEP_SETTLE_MS = 2 * 60_000;
 
 /**
  * Whether to hold this pass's page for a sweep: every unread event is a sweep child's, a sweep among them still has
@@ -257,7 +257,7 @@ async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Da
       + (sweeps.length === 0 ? "" : `\nSome are items of a sweep: say ONE line per sweep (its count and verdicts, and its table link), not one per item.\n${JSON.stringify(sweeps)}`);
     const result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
       requestId: request, message: LEAD_FOLLOW_MESSAGE,
-      context, revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
+      context, effort: 'low', revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
       ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
     if (!result.ok && 'refused' in result) return noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock());
     turn = store.getLeadTurn(result.turn);

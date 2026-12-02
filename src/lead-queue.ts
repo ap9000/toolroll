@@ -10,15 +10,17 @@
 import { createHash } from "node:crypto";
 import type { Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
+import { attachConsoleImages, attachConsoleReady, consoleImagesFit, imageHashes, readyConsoleAttachments, type AttachmentFiles } from "./companion/attachments.js";
+import type { LeadImageAttachment } from "./converse.js";
 
 /** At most this many messages wait per person, and this many characters in all; a waiting message expires after 7 days. */
 export const LEAD_QUEUE_MAX_MESSAGES = 10;
-export const LEAD_QUEUE_MAX_CHARS = 20_000;
+const LEAD_QUEUE_MAX_CHARS = 20_000;
 export const LEAD_QUEUE_EXPIRY_MS = 7 * 86_400_000;
 
 /** What a queued message was sent with: resolved and validated at send, re-validated before its turn. */
 export type LeadQueueContext = { task?: string; result?: number; mode?: string; project?: string };
-export type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
+type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
 export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
   requestId: string; payloadHash: string; context: LeadQueueContext | null; status: LeadQueueStatus; revision: number;
@@ -29,9 +31,10 @@ export type LeadQueueRow = {
 /** A claimed row: the fence every later step re-proves (status running, this runner, this generation and revision). */
 export type LeadQueueClaim = LeadQueueRow & { runner: string; status: "running" };
 
-/** The identity of a send: the same request with the same words and context is the same message. */
-export function leadQueuePayloadHash(thread: number, text: string, context: LeadQueueContext | null): string {
-  return createHash("sha256").update(JSON.stringify([thread, text, context === null ? null : canonical(context)])).digest("hex");
+/** The identity of a send: the same request with the same words, context and images is the same message (images, by
+ * their hashes in order, only when there are any: a message without keeps the identity it always had). */
+function leadQueuePayloadHash(thread: number, text: string, context: LeadQueueContext | null, images: readonly string[] = []): string {
+  return createHash("sha256").update(JSON.stringify([thread, text, context === null ? null : canonical(context), ...(images.length === 0 ? [] : [images])])).digest("hex");
 }
 const canonical = (context: LeadQueueContext): LeadQueueContext => Object.fromEntries(Object.entries(context).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b)));
 
@@ -53,7 +56,9 @@ export type SendDecision =
   | { kind: "full"; message: string };
 
 export class PersonalQueue {
-  constructor(private readonly store: Store) {}
+  /** `attachments`: where a waiting console message's images are kept (beside the database), or null (an in-memory
+   * store keeps none: such a message waits with its words only). */
+  constructor(private readonly store: Store, private readonly attachments: () => AttachmentFiles | null = () => null) {}
   private get db() { return this.store.handle; }
 
   /** The approver's backlog: rows waiting or claimed but not yet bound to a turn, oldest first. */
@@ -78,9 +83,12 @@ export class PersonalQueue {
    * queued or running, or something of theirs already waits.
    */
   sendOrQueue(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    requestId: string; context: LeadQueueContext | null }, now: Date): SendDecision {
+    requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[] }, now: Date): SendDecision {
     return this.store.transact(() => {
-      const hash = leadQueuePayloadHash(input.thread, input.text, input.context);
+      const files = (input.images?.length ?? 0) > 0 ? this.attachments() : null;
+      const images = files === null ? [] : input.images ?? [];
+      const attachmentIds = input.attachmentIds ?? [];
+      const hash = leadQueuePayloadHash(input.thread, input.text, input.context, [...imageHashes(images), ...attachmentIds]);
       const seen = this.db.prepare(`${SELECT} WHERE q.session = ? AND q.request_id = ?`).get(input.session, input.requestId);
       if (seen !== undefined) return String(seen["payload_hash"]) === hash ? { kind: "queued" as const, row: readRow(seen), already: true } : { kind: "conflict" as const };
       const live = this.db.prepare(`SELECT 1 FROM mate_turn WHERE approver = ? AND state IN ('queued','running')
@@ -91,10 +99,18 @@ export class PersonalQueue {
       if (waiting.reduce((sum, one) => sum + one.text.length, 0) + input.text.length > LEAD_QUEUE_MAX_CHARS) {
         return { kind: "full" as const, message: "The messages waiting are already long. Remove one, or wait for a reply." };
       }
+      // Its images are kept until it runs: they must fit the account's attachment space.
+      if (images.length > 0 && !consoleImagesFit(this.store, input.approver, images)) {
+        return { kind: "full" as const, message: "Your attachments use all the space Toolroll keeps for them. Send this without images, or wait for older conversations to end." };
+      }
+      if (attachmentIds.length > 0) readyConsoleAttachments(this.store, input.approver, attachmentIds, now);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
         input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), now.toISOString());
+      // The images and uploaded attachments it was sent with wait with it.
+      if (attachmentIds.length > 0) attachConsoleReady(this.store, input.approver, attachmentIds, message, input.thread, now);
+      if (files !== null && images.length > 0) attachConsoleImages(this.store, files, { account: input.approver, message, thread: input.thread, images }, now);
       return { kind: "queued" as const, row: this.get(message)!, already: false };
     });
   }

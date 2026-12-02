@@ -195,9 +195,10 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       history: [{ role: "operator", text: "what color is this?", images }],
       tools: [],
     }).body) as { messages: { content: unknown }[] };
-    const anthropicBlocks = anthropicReq.messages[1]!.content as { type: string; source?: { media_type: string; data: string } }[];
+    const anthropicBlocks = anthropicReq.messages[0]!.content as { type: string; text?: string; source?: { media_type: string; data: string } }[];
     expect(anthropicBlocks[0]).toMatchObject({ type: "image", source: { media_type: "image/png", data: png1x1 } });
     expect(anthropicBlocks[1]).toMatchObject({ type: "text", text: "what color is this?" });
+    expect(anthropicBlocks[2]).toMatchObject({ type: "text", text: expect.stringContaining("DATA:\n{}") });
 
     const orReq = JSON.parse(composeLeadRequest({
       provider: "openrouter-api",
@@ -208,7 +209,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       history: [{ role: "operator", text: "check screenshot", images }],
       tools: [],
     }).body) as { messages: { content: unknown }[] };
-    const orBlocks = orReq.messages[2]!.content as { type: string; image_url?: { url: string } }[];
+    const orBlocks = orReq.messages[1]!.content as { type: string; image_url?: { url: string } }[];
     expect(orBlocks[0]).toMatchObject({ type: "image_url", image_url: { url: `data:image/png;base64,${png1x1}` } });
   });
 

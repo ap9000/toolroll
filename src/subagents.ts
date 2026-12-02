@@ -21,7 +21,7 @@ import { Buffer } from "node:buffer";
 import { strictJsonParse } from "./converse.js";
 import { scanForSecrets } from "./evidence.js";
 import { run } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { ContractResult } from "./contracts/contract.js";
 import { readTurnAnswer, TURN_MODEL_SCHEMA, type TurnAction, type TurnAnswer } from "./contracts/subagent-turn.js";
@@ -29,6 +29,9 @@ import { LIMITS } from "./decision.js";
 import { overruns, TEXT_LIMITS, type Overrun } from "./text-limits.js";
 
 export const SOUL_CHARS = 12_000;
+
+/** A blank soul file: the sections a subagent reads, to fill in. */
+export const BLANK_SOUL = `---\nname: \nrole: \n---\n\n## Who you are\n\n\n## How you write\n\n\n## What you know\n\n\n## Decide on your own\n- \n\n## Ask first\n- \n\n## Never\n- \n`;
 
 export type Soul = { name: string; role: string; sections: { title: string; body: string }[] };
 
@@ -53,7 +56,7 @@ export function parseSoul(text: string): { ok: true; soul: Soul } | { ok: false;
     const [title, ...rest] = part.split("\n");
     sections.push({ title: title!.trim(), body: rest.join("\n").trim() });
   }
-  if (sections.length === 0 || sections.every(one => one.body === "")) return { ok: false, problem: "Write at least one section, like “## Who you are”, saying who the subagent is." };
+  if (sections.every(one => one.body === "")) return { ok: false, problem: "Write at least one section, like “## Who you are”, saying who the subagent is." };
   return { ok: true, soul: { name, role, sections } };
 }
 
@@ -120,7 +123,7 @@ export const SUBAGENT_TEMPLATES: readonly { id: string; label: string; about: st
   },
 ];
 
-export type { TurnAction, TurnAnswer } from "./contracts/subagent-turn.js";
+export type { TurnAnswer } from "./contracts/subagent-turn.js";
 /** Each field's limit, in characters: stated in the prompt before it answers (turnPrompt), and an answer over one is
  * asked once to shorten (subagentTurn); one still over is kept whole, never cut. "text" is what the next zones read;
  * "note" is a decision or send-back note. Not in the turn's schema (src/contracts/subagent-turn.ts): the CLI would
@@ -244,7 +247,7 @@ export function readTurn(value: unknown, context: Pick<TurnContext, "kind" | "ca
 
 export type TurnRequest = { model: string; prompt: string; timeoutMs: number };
 /** v97: what the turn cost, as the CLI estimates it (a Claude plan covers it; the figure is at API prices), and its tokens. */
-export type TurnCost = { costUsd?: number; tokensIn?: number; tokensOut?: number };
+type TurnCost = { costUsd?: number; tokensIn?: number; tokensOut?: number };
 export type TurnReply = ({ ok: true; value: unknown; ms: number } & TurnCost) | ({ ok: false; said: string; backupReason?: "usage-limit" | "unavailable" } & TurnCost);
 /** Runs one turn; injectable so tests never spend a subscription turn. */
 export type TurnRunner = (request: TurnRequest) => Promise<TurnReply>;
@@ -259,7 +262,7 @@ export function claudeTurnRunner(runner: CommandRunner = run): TurnRunner {
       const started = Date.now();
       const result = await runner("claude", [
         "-p", "--output-format", "json", "--json-schema", JSON.stringify(TURN_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 512 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer.", backupReason: "unavailable" };
       if (result.timedOut) return { ok: false, said: "Claude took too long to decide." };
       const body = claudeJsonBody(result.stdout, 512 * 1024);

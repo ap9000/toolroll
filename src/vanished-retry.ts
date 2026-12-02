@@ -23,7 +23,7 @@ import { moveTask } from "./task-moves.js";
 
 /** The automatic-retry limits, in one place. */
 export const RETRY_LIMIT = 3;
-export const RETRY_SPEND_TIMES = 2;
+const RETRY_SPEND_TIMES = 2;
 /** claim.ts MAX_STRIKES (store.ts loads this file, so the claim road isn't imported here; a test pins them equal). */
 export const VANISHED_MAX_STRIKES = 3;
 

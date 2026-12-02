@@ -3,6 +3,7 @@
  * card (Telegram, Slack, Discord and Teams send the same card) and `toolroll
  * status`. Red appears only when the headline is Failed. Real HTTP against an
  * ephemeral port over a seeded throwaway store; no GitHub, no model. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -141,10 +142,7 @@ beforeAll(async () => {
   filed("wishlist-share-link", "Share a wishlist by link", ago(5));
 
   server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => NOW, publishExec: async () => ({ code: 0, stdout: "", stderr: "", timedOut: false, notFound: false }) });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
 });
@@ -181,7 +179,9 @@ describe("one headline on every surface", () => {
     expect(view.status!.status.details.filter(one => one.mark === "note").map(one => [one.label, one.text, one.action?.label])).toEqual([["Pull request", "Couldn't open", "Open it on GitHub"]]);
     expect(view.status!.status.details.every(one => one.mark !== "failed")).toBe(true);
     // The server-rendered fallback says the same, and never in red.
-    const card = /<section class="card assignment-summary"[\s\S]*?<\/section>/.exec(html)![0];
+    const start = html.indexOf('data-task-status="');
+    expect(start).toBeGreaterThan(-1);
+    const card = html.slice(start, start + 3000);
     expect(card).toContain('data-headline="Complete"');
     expect(card).toContain('data-status-detail="pull-request" data-mark="note"');
     expect(html).not.toContain("Publish failed");
@@ -202,7 +202,7 @@ describe("one headline on every surface", () => {
 
   test("the Chat result and the build page", async () => {
     const result = await page(`/chat?task=fix-checkout-tax&result=${runs["fix-checkout-tax"]}`);
-    expect(result).toContain('data-current-outcome data-headline="Complete"');
+    expect(result).toMatch(/data-current-outcome(?:="")? data-headline="Complete"/);
     expect(result).not.toContain("Publish failed");
     const failing = await page(`/chat?task=coupon-stacking&result=${runs["coupon-stacking"]}`);
     expect(failing).toContain('data-headline="Failed"');

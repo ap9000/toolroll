@@ -375,7 +375,7 @@ A missing credential is **not** this. `SetupRequest` is simpler — what is miss
 3. **Capacity** — a runner has this repo, a free slot, the role's agent, **and remaining provider quota.** A free CPU slot against an exhausted quota is not capacity.
 4. **Capabilities verified** — §3.
 5. **Claim acquired** — CAS on the lease generation. Losing is normal, not an error.
-6. **Attention budget** — above `--max-open-decisions` (default 5), stop dispatching tasks whose measured `park_rate` exceeds threshold.
+6. ~~**Attention budget**~~ — removed (2026-11-30): open decisions never hold dispatch back; `--max-open-decisions` is accepted and ignored.
 
 **Cut in v0.2:** refusing dispatch on predicted file-glob overlap. Tasks cannot honestly predict their file surface before exploring, and inferring it converts uncertainty into authoritative-looking bad data. Branch isolation is the concurrency boundary; `zones[]` survive as protected-path policy and advisory scoring; real overlap is computed after the fact from `git diff --name-only` across in-flight branches, before integration.
 

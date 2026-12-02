@@ -12,8 +12,9 @@ import { teamChatAuthorization, subscriptionTeamChatProvider } from './team-chat
 import { PROPOSAL_CHAT_REASON } from './lead-doors.js';
 import { TeamLeads } from "./team-leads.js";
 import { ceilingDigestOf } from "./principal.js";
-import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
-import { teamCommand, teamRequestId, PAIR_FIRST } from "./telegram-team.js";
+import { bridgePass, deliverTelegramTeam, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type BridgeReport, type TelegramTransport } from "./telegram.js";
+import { drainTelegramUpdates } from "./telegram-chat.js";
+import { teamCommand, teamRequestId, PAIR_FIRST } from "./telegram.js";
 
 const BOT = "777000";
 const REPO = "/test/project";
@@ -331,7 +332,8 @@ describe("Telegram team chats", () => {
     const proposal = replyWithCard();
     await pass(script);
     const card = sentCard(script), before = store.getLeadProposal(proposal);
-    store.setChatConfig({ ...store.getChatConfig()!, dailyTurns: 51 }, 'alex', T0);
+    const config = store.getChatConfig()!;
+    store.setChatConfig({ ...config, priceInMicrousd: config.priceInMicrousd!, priceOutMicrousd: config.priceOutMicrousd!, dailyTurns: 51 }, 'alex', T0);
     script.updates.push([groupTap(2, SAM.user, card.token, card.messageId)]);
     const refused = await pass(script);
     expect(refused).toMatchObject({ ok: true });
@@ -387,6 +389,24 @@ describe("Telegram team chats", () => {
     expect(await pass(script)).toMatchObject({ ok: true, report: { chatRefused: 1 } });
     expect(queued()).toEqual([]);
     expect(script.texts(SAM.chat).at(-1)).toContain("Send /team and choose the conversation again");
+  });
+
+  test("direct deliverTelegramTeam and drainTelegramUpdates work without a prior chat_runtime lease", async () => {
+    const script = scripted();
+    script.updates.push([textUpdate(1, group, ALEX.user, "/team 1")]);
+    await pass(script);
+    const proposal = replyWithCard();
+    const emptyReport = (): BridgeReport => ({ sent: 0, answered: 0, paired: 0, ignored: 0, backlog: false, problems: [] });
+    const outReport = emptyReport();
+    await deliverTelegramTeam(store, BOT, script.transport, () => T0, outReport, async () => [REPO], undefined, () => "https://console.example");
+    expect(outReport.sent).toBe(2);
+    const card = sentCard(script);
+    const inReport = emptyReport();
+    script.updates.push([groupTap(2, ALEX.user, card.token, card.messageId)]);
+    await drainTelegramUpdates(store, BOT, script.transport, "direct-worker", 1, 1, () => T0, inReport, 0, undefined, async () => [REPO], { evidenceRoot: dir, phoneOrigin: () => "https://console.example" });
+    expect(inReport.chatConfirmed).toBe(1);
+    expect(script.calls.filter(call => call.method === "answerCallbackQuery").at(-1)!.params["text"]).toBe("✓ done");
+    expect(store.getLeadProposal(proposal)!.state).toBe("confirmed");
   });
 
 });

@@ -45,6 +45,7 @@ export const LANES = 4;
  * Every group through `run(group, folder, first)`, at most `limit` at once, in the order given. A failed group (with
  * `retry`) runs again as `<group>-retry` as soon as its first run ends, `first` its first result; the retry takes a
  * lane like any start. Each result gets `ms` and `minutes`, timed by `now`.
+ * @param {{ groups: string[], limit: number, run: (group: string, folder: string, first: boolean) => Promise<unknown>, retry?: boolean, signal?: AbortSignal | null, now?: () => number }} options
  */
 export async function runGroups({ groups, limit, run, retry = true, signal = null, now = () => Date.now() }) {
   const slot = limiter(limit);

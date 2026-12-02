@@ -20,10 +20,9 @@ export type CheckPart = typeof CHECK_PARTS[number];
  * live database upgraded by it and the candidate started against that copy, isolated. Never part of a full check. */
 export const DEPLOY_PART = "rehearsal" as const;
 /** Every part a report or an inventory may name: a full or targeted check's, and the deploy check's rehearsal. */
-export const REPORT_PARTS = [...CHECK_PARTS, DEPLOY_PART] as const;
+const REPORT_PARTS = [...CHECK_PARTS, DEPLOY_PART] as const;
 export type ReportPart = typeof REPORT_PARTS[number];
 export const JOURNEY_SCRIPTS = ["app", "flows"] as const;
-export type JourneyScript = typeof JOURNEY_SCRIPTS[number];
 
 const hex64 = z.string().regex(/^[0-9a-f]{64}$/);
 /** A repository path as a tree names it: relative, normalized, no control characters. */
@@ -37,7 +36,7 @@ const count = z.int().min(0).max(1_000_000);
 export const CHECK_REPORT_PREFIX = "TOOLROLL_CHECK_REPORT ";
 export const CHECK_REPORT_MAX_BYTES = 256 * 1024;
 
-export const checkReportSchema = versioned(1, {
+const checkReportSchema = versioned(1, {
   /** The nonce the plane wrote on the check's stdin: the report is this run's. */
   nonce: hex64,
   /** `deploy`: a release from main's deploy check (its parts: build, rehearsal, and the upgrade path when owed). */
@@ -175,12 +174,6 @@ export const obligationSnapshotSchema = versioned(1, {
 });
 export type ObligationSnapshot = z.infer<typeof obligationSnapshotSchema>;
 
-/** What the plane writes on the check's stdin before closing it. `learn` (docs/plans/learning-loops.md) is advisory and
- * apart from everything else: exact case identities the check is asked to say it ran, on their own line
- * (LEARN_PREFIX), never in the report and never part of what the check owes. */
-export type CheckHandshake = { nonce: string; mode: "full" | "targeted" | "deploy"; plan: TargetedPlan | null; watch: string[]; owed?: ReportPart[]; ciSubstitute?: boolean; learn?: string[];
-  /** The deploy check's copy of the live database, made by the plane (SQLite's online backup) in a folder of its own. */
-  copy?: string };
 
 // ------------------------------------------------------------------ advisory learning lines (docs/plans/learning-loops.md)
 
@@ -202,7 +195,6 @@ export const learnLineSchema = z.strictObject({
   nonce: hex64,
   results: z.array(z.strictObject({ identity: z.string().min(1).max(2600), state: z.enum(["passed", "failed", "skipped"]) })).max(LEARN_MAX_IDENTITIES),
 });
-export type LearnLine = z.infer<typeof learnLineSchema>;
 
 // ------------------------------------------------------------------ identities
 

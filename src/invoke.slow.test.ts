@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import ts from "typescript-parser";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, realpathSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resetAttestationCache } from "./attest.js";
 import { dirname, join } from "node:path";
@@ -25,7 +25,6 @@ vi.mock("./exec.js", { spy: true });
 vi.mock("./agent-fence.js", { spy: true });
 vi.mock("./project-tools.js", { spy: true });
 
-import { fakePid } from "../test/fake-pid.js";
 
 // Gateway tests must use a disposable provider home, never the operator's
 // credentials. Private-home setup is mandatory even with an injected runner.
@@ -218,7 +217,7 @@ describe("the invocation gateway", () => {
     await invokeRan(store, runId, CLAUDE, ASK, {
       env: { STANDING_ORDERS_DB: "/operator/live/orders.db" },
       runner: async (_file, _args, options) => {
-        childDb = options.env?.["STANDING_ORDERS_DB"];
+        childDb = options?.env?.["STANDING_ORDERS_DB"];
         expect(childDb).toBeDefined();
         expect(childDb).not.toBe("/operator/live/orders.db");
         expect(existsSync(dirname(childDb!))).toBe(true);
@@ -1117,7 +1116,7 @@ describe("checkout Git preflight", () => {
       registerBuilder(store);
       if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
       store.setAccountProjects("alex", [repo], "alex", T0);
-      store.setProjectSandbox(repo, { readDeny: ["~/.aws"], machLookup: [], writeUnlock: [] }, "alex", T0);
+      store.setProjectSandbox(repo, { readDeny: ["~/.aws"], machLookup: [] }, "alex", T0);
       store.createTask({ id: "probe", title: "probe" }, T0);
       const runId = store.startRun({ taskRef: claimTask(store, "probe", "probe-lease"), leaseId: "probe-lease", runner: RUNNER,
         branch: "probe", worktree: tree, ...bareLegacy("build"), now: T0 });

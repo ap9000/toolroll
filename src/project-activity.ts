@@ -2,7 +2,7 @@
  * from projectOutcomes. No alternate counting or status interpretation. */
 import type { ActivityFamily, ProjectOutcomes } from './project-outcomes.js';
 export const activityAge = (ms: number | null) => ms === null ? 'Unknown' : ms < 3600000 ? `${Math.floor(ms / 60000)}m` : ms < 86400000 ? `${(ms / 3600000).toFixed(1)}h` : `${(ms / 86400000).toFixed(1)}d`;
-export const activityMoney = (usd: number | null) => usd === null ? 'Unknown' : `$${usd.toFixed(2)}`;
+const activityMoney = (usd: number | null) => usd === null ? 'Unknown' : `$${usd.toFixed(2)}`;
 export const ACTIVITY_ACTORS = { human: 'Human', lead: 'Lead', landed: 'Automatically landed', 'machine-or-unknown': 'Machine or unknown' };
 export type ActivityMetric = { label: string; value: string; detail: string; rows: ActivityFamily[] };
 export const activityScope = (report: ProjectOutcomes) => `Current Ready backlog; completions in the last ${report.days} days. Completion does not mean checks passed or work deployed.`;

@@ -11,10 +11,11 @@
  * Anything that is not that exact answer is "elsewhere" (the task page loads as a document), and no answer at all is
  * "lost": the approval may have been written before the answer was lost, so the caller reads the task again.
  */
-import type { BrowserTaskView, BrowserWorkspace } from "../browser-workspace.js";
+import type { BrowserPlanSheet, BrowserTaskView, BrowserWorkspace } from "../browser-workspace.js";
 import { approvalAsk, termsOf, type ApprovalFacts, type ApprovalKind } from "../design/kit.js";
 import { keyed } from "./mutation-key.js";
 import { isWorkspace, localUrl, readPage } from "./workspace-client.js";
+import { clockWords } from "./render-env.js";
 
 /** How long a press waits for each request before it counts as no answer. */
 export const ACT_TIMEOUT_MS = 15_000;
@@ -24,11 +25,11 @@ export const REDRAW_HOLD_MS = 600;
 /** The one approval Home shows: everything the press needs and everything the person read, from one read. */
 export type ApprovalSnapshot = {
   taskId: string; action: string; digest: string; rebuild: string | null;
-  heading: string; text: string; termsWords: string; planHtml: string | null;
+  heading: string; text: string; termsWords: string; sheet: BrowserPlanSheet | null;
   kind: ApprovalKind; facts: ApprovalFacts;
 };
 
-export type ApprovalOutcome = "approved" | "vote" | "approved-not-rebuilt" | "refused";
+type ApprovalOutcome = "approved" | "vote" | "approved-not-rebuilt" | "refused";
 export type InPlaceAnswer = { kind: "answer"; outcome: ApprovalOutcome; words: string } | { kind: "elsewhere" } | { kind: "lost" };
 
 /** A form control in server HTML: Home renders none (B2.1), so a plan carrying one is not shown there. */
@@ -57,22 +58,21 @@ export function snapshotOf(workspace: BrowserWorkspace | null): ApprovalSnapshot
   const rebuild = approve.fields["rebuild"] ?? null;
   if (!DIGEST.test(digest) || (rebuild !== null && !RUN.test(rebuild))) return null;
   if (approve.action !== `/t/${encodeURIComponent(view.id)}/approve`) return null;
-  const until = approve.rememberedUntil === null ? null : new Date(approve.rememberedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
   const facts: ApprovalFacts = { ...approve.facts, rememberedUntil: until };
-  // Only the plan sheet, never the task page's editor; a sheet that holds a form control is not shown at all.
-  const sheet = typeof approve.sheetHtml === "string" ? approve.sheetHtml : null;
+  const sheet = approve.sheet != null && typeof approve.sheet === "object" && typeof approve.sheet.digest === "string" ? approve.sheet : null;
   return {
     taskId: view.id, action: approve.action, digest, rebuild,
     heading: approve.heading, text: approve.text, termsWords: approve.termsWords ?? termsOf(approve.kind, facts),
-    planHtml: sheet !== null && !holdsFormControl(sheet) ? sheet : null,
+    sheet,
     kind: approve.kind, facts,
   };
 }
 
 /** Whether Home may offer its one-click Approve for this snapshot (B2.1): the rules ask for no password, the page is
- * not a password page, and the plan it shows passed the form-control check. Anything else is "Review the plan". */
+ * not a password page, and the plan sheet is present. Anything else is "Review the plan". */
 export function offersApprove(snapshot: ApprovalSnapshot | null, sensitive: boolean): boolean {
-  if (snapshot === null || sensitive || snapshot.planHtml === null) return false;
+  if (snapshot === null || sensitive || snapshot.sheet === null) return false;
   const ask = approvalAsk(snapshot.kind, snapshot.facts);
   return ask === "click" || ask === "automatic";
 }

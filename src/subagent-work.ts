@@ -37,7 +37,7 @@ export const ASKED = "9999-12-31T00:00:00.000Z";
 /** What "handle" zones with no answers of their own offer: going on to the next zone. */
 const CARRY_ON = "Carry on";
 /** v94: tool calls one visit of a card may make, and turns one step run may take, before it must decide with what it has. */
-export const CALLS_PER_VISIT = 12;
+const CALLS_PER_VISIT = 12;
 const TURNS_PER_RUN = 8;
 /** The two answers an ask-first call offers; words instead tell the subagent what to do. */
 export const APPROVE = "approve", DENY = "deny";
@@ -47,7 +47,7 @@ export type SubagentOutcome = { state: "passed" | "failed" | "retry" | "waiting"
 const startOfDay = (now: Date) => { const day = new Date(now); day.setHours(0, 0, 0, 0); return day.toISOString(); };
 
 /** The Claude model a subagent's turns run on: its own, or the lead chat's Claude model, or Claude's default. */
-export function subagentModel(store: Store, mate: SubagentRow): string {
+function subagentModel(store: Store, mate: SubagentRow): string {
   const config = store.getChatConfig();
   return mate.model ?? (config?.provider === "claude-subscription" ? config.model : "default");
 }
@@ -68,7 +68,7 @@ export function subagentReady(store: Store, mate: SubagentRow | null, now: Date)
 }
 
 /** The answers a "Subagent handles it" zone offers, each with the zone it leads to. */
-export function handleAnswers(stage: FlowStage): { answer: string; to: string | null }[] {
+function handleAnswers(stage: FlowStage): { answer: string; to: string | null }[] {
   return stage.routes !== undefined && stage.routes.length > 0 ? stage.routes : [{ answer: CARRY_ON, to: stage.next }];
 }
 

@@ -18,7 +18,7 @@ import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { labelOf, nameOf } from "./subagent-admin.js";
 
 /** The zone on a desk where the subagent handles what it's asked. */
-export const DESK_ZONE = "handle";
+const DESK_ZONE = "handle";
 const DESK_INSTRUCTIONS = "Someone asked you this directly, or it's one of your routines. Do what they ask within your rules, using your tools when it needs them, and write your answer to them in \"text\": it goes back to whoever asked. Pick Done when you've answered, Needs a code change when what they want is a change to this project's code (it's filed as a task for a person to approve), and Needs a person when it's beyond you.";
 
 type Done = { ok: true; said: string } | { ok: false; said: string };
@@ -30,7 +30,7 @@ export function deskOf(store: Store, mate: SubagentRow): FlowRow | null {
 }
 
 /** Its desk, made the first time it's needed: owned by its manager, drawn like any flow. */
-export function ensureDesk(store: Store, mate: SubagentRow, now: Date): FlowRow {
+function ensureDesk(store: Store, mate: SubagentRow, now: Date): FlowRow {
   const had = deskOf(store, mate);
   if (had !== null) return had;
   const name = nameOf(mate);
@@ -48,7 +48,7 @@ export function ensureDesk(store: Store, mate: SubagentRow, now: Date): FlowRow 
 }
 
 /** Who a desk card's answer goes to: the person who asked (when they can see the project), else its manager. */
-export function askerOf(store: Store, flow: FlowRow, card: FlowCardRow, mate: SubagentRow): string {
+function askerOf(store: Store, flow: FlowRow, card: FlowCardRow, mate: SubagentRow): string {
   return store.accountOf(card.createdBy) !== null && store.accountCanAccess(card.createdBy, flow.repo) ? card.createdBy : mate.manager;
 }
 

@@ -1,0 +1,166 @@
+import Foundation
+
+/// A source that predates work.v1 (a test double, an older build) says so instead of failing to build.
+public extension CompanionDataSource {
+    func workProjects() async throws -> WorkProjects { throw Self.workUnsupported }
+    func readLink(project: String, url: String) async throws -> LinkPreview { throw Self.workUnsupported }
+    func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult { throw Self.workUnsupported }
+    func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult { throw Self.workUnsupported }
+    func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
+        ResultDiffFilePart(whole: try await taskDiffFile(task: task, run: run, file: file))
+    }
+    func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext { throw Self.workUnsupported }
+
+    // MARK: Wave 2 Task Controls (`work.v2`) & Lead Cards (`chat.cards.v1`)
+    func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult { throw Self.workUnsupported }
+    func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult { throw Self.workUnsupported }
+    func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult { throw Self.workUnsupported }
+    func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult { throw Self.workUnsupported }
+    func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult { throw Self.workUnsupported }
+    func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult { throw Self.workUnsupported }
+    func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult { throw Self.workUnsupported }
+    func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult { throw Self.workUnsupported }
+
+    static var workUnsupported: CompanionRPCError {
+        CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to do this from your \(CompanionDeviceName.current).")
+    }
+}
+
+// MARK: - Live
+
+extension LiveCompanionSource {
+    private struct NoParams: Encodable, Sendable {}
+
+    private struct LinkParams: Encodable, Sendable {
+        let project: String
+        let url: String
+    }
+
+    private struct PartParams: Encodable, Sendable {
+        let task: String
+        let run: String
+        let file: Int
+        let part: Int
+    }
+
+    private struct ContextParams: Encodable, Sendable {
+        let task: String
+        let run: String
+        let file: Int
+        let from: Int
+        let count: Int
+    }
+
+    public func workProjects() async throws -> WorkProjects {
+        try await client.call("task.projects", params: NoParams())
+    }
+
+    public func readLink(project: String, url: String) async throws -> LinkPreview {
+        try await client.call("task.link.read", params: LinkParams(project: project, url: url))
+    }
+
+    public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult {
+        try await client.call("task.create", params: request)
+    }
+
+    public func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult {
+        try await client.call("task.revise", params: request)
+    }
+
+    public func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
+        try await client.call("task.diff", params: PartParams(task: task, run: String(run), file: file, part: part))
+    }
+
+    public func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext {
+        try await client.call("task.diff", params: ContextParams(task: task, run: String(run), file: file, from: from, count: count))
+    }
+
+    public func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult {
+        try await client.call("decision.answer", params: request)
+    }
+
+    public func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult {
+        try await client.call("task.unhold", params: request)
+    }
+
+    public func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult {
+        try await client.call("task.requeue", params: request)
+    }
+
+    public func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult {
+        try await client.call("task.plan", params: request)
+    }
+
+    public func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult {
+        try await client.call("task.steer", params: request)
+    }
+
+    public func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult {
+        try await client.call("task.stop", params: request)
+    }
+
+    public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {
+        try await client.call("chat.card.confirm", params: request)
+    }
+
+    public func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult {
+        try await client.call("chat.card.dismiss", params: request)
+    }
+}
+
+// MARK: - Demo (sample data: it reads, and says plainly that it can't file or send back)
+
+extension DemoCompanionSource {
+    static var demoCantWrite: CompanionRPCError {
+        CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo can't file tasks or send work back. Pair with your Mac to try it.")
+    }
+
+    public func workProjects() async throws -> WorkProjects {
+        WorkProjects(canCreate: true, problem: nil, projects: [WorkProject(id: "p0000000000000001", name: "toolroll"), WorkProject(id: "p0000000000000002", name: "payments-api")])
+    }
+
+    public func readLink(project: String, url: String) async throws -> LinkPreview { throw Self.demoCantWrite }
+    public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult { throw Self.demoCantWrite }
+    public func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult { throw Self.demoCantWrite }
+
+    public func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
+        guard part == 0 else { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such part of this file.") }
+        return ResultDiffFilePart(whole: try await taskDiffFile(task: task, run: run, file: file))
+    }
+
+    public func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo has only the changed lines.")
+    }
+
+    public func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult {
+        DecisionAnswerResult(decision: request.decision, choice: request.choice, label: nil, task: nil, replayed: false)
+    }
+
+    public func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult {
+        TaskUnholdResult(task: request.task, released: true, replayed: false)
+    }
+
+    public func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult {
+        TaskRequeueResult(task: request.task, requeued: true, noteFiled: request.note != nil, replayed: false)
+    }
+
+    public func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult {
+        TaskPlanAgainResult(task: request.task, planned: true, replayed: false)
+    }
+
+    public func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult {
+        TaskSteerResult(task: request.task, run: request.run, noteId: 1, replayed: false)
+    }
+
+    public func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult {
+        TaskStopResult(task: request.task, run: request.run, stopping: true, repeated: false, replayed: false)
+    }
+
+    public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {
+        ChatCardConfirmResult(card: request.card, ok: true, state: "confirmed", said: "Confirmed in demo.", task: nil, replayed: false)
+    }
+
+    public func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult {
+        ChatCardDismissResult(card: request.card, dismissed: true, replayed: false)
+    }
+}

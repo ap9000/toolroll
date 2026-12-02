@@ -27,11 +27,12 @@ import { dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fenceFor, runFolders, taskBoundary, trustedWorktreeBinding } from "../../src/agent-fence.js";
-import { flexibleThread, flexibleThreadFence, flexibleThreadSpawn, prepareFlexibleThread, removeFlexibleThread, stopFlexibleThreadAgent, type FlexibleThreadPaths } from "../../src/flexible-thread.js";
+import { flexibleThread, prepareFlexibleThread, removeFlexibleThread, type FlexibleThreadPaths } from "../../src/agent-thread/git-workspace.js";
+import { flexibleThreadFence, flexibleThreadSpawn, stopFlexibleThreadAgent } from "../../src/agent-thread/fence.js";
 import { objectsInventory, tgit, threadWorld, type ThreadWorld } from "../flexible-thread-world.js";
 import { marker, needs, osFence, q, seatbelt, underSandbox, underSandboxAsync, write } from "./harness.js";
 
-vi.mock("../../src/flexible-available.js", async original => ({ ...await original<typeof import("../../src/flexible-available.js")>(), flexibleAvailable: () => true }));
+vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => true }));
 
 const NOW = new Date("2026-11-14T12:00:00.000Z");
 const STORAGE = { names: [], denies: [] };

@@ -28,7 +28,7 @@ describe("release coverage requires validated non-check evidence", () => {
     expect(requirementWordOf(row, null, "covered")).toBe("Met");
     expect(requirementWordOf({ ...row, assessment: { evidenceState: "missing", detail: row.detail } }, null, "covered")).toBe("Met");
     expect(requirementWordOf({ ...row, assessment: { evidenceState: "failed", detail: ["Screenshot could not be verified"] } }, null, "covered")).toBe("Not shown yet");
-    expect(requirementWordOf({ ...row, answered: [{ kind: "changed-path", ref: "evidence/checkout.png" }] }, null, "covered")).toBe("Not shown yet");
+    expect(requirementWordOf({ ...row, answered: [{ kind: "changed-path" }] }, null, "covered")).toBe("Not shown yet");
   });
 });
 

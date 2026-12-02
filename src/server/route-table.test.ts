@@ -10,7 +10,8 @@ import { RETIRED_ROUTES, SETTINGS_RETIRED, TASK_VIEW_REDIRECTS } from "./retired
 const consoleRoutes = ROUTES.filter(route => route.stage === "console");
 const edgeRoutes = ROUTES.filter(route => route.stage === "edge");
 const ids = (routes: readonly RouteDeclaration[]): string[] => routes.map(route => route.id);
-const methodOf = (route: RouteDeclaration): string => route.method === "POST" ? "POST" : "GET";
+const methodOf = (route: RouteDeclaration): string => route.method === "GET,HEAD" ? "GET" : route.method;
+const isWriteMethod = (method: RouteDeclaration["method"]): boolean => method === "POST" || method === "PATCH" || method === "DELETE";
 
 // Hand-kept access decisions, independent of ROUTES. Equality catches additions and policy changes as well as removals;
 // a deny row must not disappear from the HTTP refusal matrix by silently becoming unscoped/collection/resource.
@@ -24,7 +25,7 @@ const LIMITED_ACCESS = {
   'people.page': 'unscoped', 'tasks': 'collection', 'tasks.new': 'collection', 'welcome': 'collection',
   'task.page': 'resource', 'task.evidence': 'resource',
   // The engine API (solo-workbench plan A0): each read admitted as the page it mirrors (Work, the task page, the Live grid).
-  'work.rows': 'collection', 'task.steps': 'resource', 'task.approval': 'resource', 'task.diff': 'resource', 'task.result': 'resource', 'agents.live.run': 'unscoped', 'agents.live.thread': 'unscoped', 'agents.live.thread.diff': 'unscoped', 'agents.live.threads': 'unscoped', 'agents.live.thread.answer': 'unscoped', 'agents.live.thread.start': 'unscoped', 'agents.live.thread.turn': 'unscoped', 'agents.live.thread.stop': 'unscoped', 'agents.live.thread.end': 'unscoped', 'agents.live.thread.ship': 'unscoped', 'agents.live.thread.ship-cancel': 'unscoped', 'agents.live.thread.ship-send-back': 'unscoped', 'agents.live.thread.save': 'unscoped', 'engine.hello': 'unscoped', 'engine.agents': 'unscoped', 'engine.agents-check': 'unscoped', 'engine.models': 'unscoped', 'engine.chat': 'conversation',
+  'work.rows': 'collection', 'task.steps': 'resource', 'task.approval': 'resource', 'task.diff': 'resource', 'task.result': 'resource', 'agents.live.run': 'unscoped', 'agents.live.run.diff': 'unscoped', 'agents.live.thread': 'unscoped', 'agents.live.thread.diff': 'unscoped', 'agents.live.threads': 'unscoped', 'agents.live.thread.answer': 'unscoped', 'agents.live.thread.start': 'unscoped', 'agents.live.thread.turn': 'unscoped', 'agents.live.thread.stop': 'unscoped', 'agents.live.thread.end': 'unscoped', 'agents.live.thread.ship': 'unscoped', 'agents.live.thread.ship-cancel': 'unscoped', 'agents.live.thread.ship-send-back': 'unscoped', 'agents.live.thread.save': 'unscoped', 'engine.hello': 'unscoped', 'engine.agents': 'unscoped', 'engine.agents-check': 'unscoped', 'engine.models': 'unscoped', 'api.directions.list': 'unscoped', 'api.directions.add': 'unscoped', 'api.directions.update': 'unscoped', 'api.directions.remove': 'unscoped', 'engine.directions.list': 'unscoped', 'engine.directions.add': 'unscoped', 'engine.directions.update': 'unscoped', 'engine.directions.remove': 'unscoped', 'engine.chat': 'conversation',
   // One-tap release approval: the sheet and the push's locator are each one task's own page, admitted by its project.
   'task.release': 'resource', 'release.locate': 'resource',
   'ledger.export': 'unscoped', 'runs': 'collection', 'menu': 'collection',
@@ -38,7 +39,7 @@ const LIMITED_ACCESS = {
   'recipes': 'collection', 'recipes.run': 'collection', 'recipes.start': 'collection',
   'recipes.new': 'collection', 'recipes.edit': 'collection', 'recipes.from-task': 'collection',
   'recipes.preview': 'collection', 'recipes.export': 'collection', 'routines': 'collection',
-  'chat.page': 'conversation', 'routine.page': 'resource', 'chat.action': 'proposal',
+  'chat.page': 'conversation', 'chat.attachments': 'unscoped', 'routine.page': 'resource', 'chat.action': 'proposal',
   'settings.skills': 'unscoped', 'settings.flows': 'collection', 'settings.knowledge': 'unscoped',
   'settings.learning': 'unscoped', 'settings.telegram': 'self', 'settings.page': 'unscoped',
   'settings.group-general': 'unscoped', 'settings.group-agents': 'unscoped', 'settings.group-alerts': 'unscoped', 'settings.group-projects': 'unscoped', 'settings.group-access': 'unscoped', 'settings.group-system': 'unscoped', 'settings.group-advanced': 'unscoped', 'settings.group-computers': 'unscoped',
@@ -68,7 +69,7 @@ const LIMITED_ACCESS = {
   'settings.telegram-retry': 'self', 'settings.chat-approval-confirm': 'self',
   'settings.chat-approval-save': 'self', 'settings.chat-approval-off': 'self',
   'settings.telegram-pair': 'self', 'settings.telegram-unpair': 'self',
-  'settings.phone': 'self', 'settings.phone-pairing': 'self', 'settings.phone-rename': 'self', 'settings.phone-pair': 'self', 'settings.phone-confirm': 'self', 'settings.phone-cancel': 'self', 'settings.phone-remove': 'self', 'settings.phone-passkey-enable': 'self', 'settings.phone-passkey-revoke': 'self',
+  'settings.phone': 'self', 'settings.phone-pairing': 'self', 'settings.phone-rename': 'self', 'settings.phone-pair': 'self', 'settings.phone-confirm': 'self', 'settings.phone-cancel': 'self', 'settings.phone-remove': 'self', 'settings.phone-approvals': 'self', 'settings.phone-passkey-enable': 'self', 'settings.phone-passkey-revoke': 'self',
   'projects.select': 'unscoped', 'agents': 'unscoped', 'agents.live': 'unscoped', 'agents.live.read': 'unscoped', 'agents.seen': 'unscoped', 'agents.watch': 'unscoped', 'tasks.add': 'collection', 'tasks.fast': 'collection', 'task.act.keep-grown': 'resource', 'task.act.follow-through': 'resource', 'task.release.go-on': 'resource', 'decision.answer': 'resource',
   'task.act.hold': 'resource', 'task.act.unhold': 'resource', 'task.act.requeue': 'resource',
   'task.act.cancel': 'resource', 'task.act.scope': 'resource', 'task.act.approve': 'resource',
@@ -110,7 +111,7 @@ describe("the route table", () => {
     for (const route of consoleRoutes) {
       expect({ proof: route.proof, host: route.host }, route.id).toEqual({ proof: "console", host: "after" });
       expect(route.callers.every(caller => caller === "cookie" || caller === "bearer"), route.id).toBe(true);
-      expect(route.scope, route.id).toEqual(route.method === "POST" ? expect.stringMatching(/^(act|step-up)$/) : "read");
+      expect(route.scope, route.id).toEqual(isWriteMethod(route.method) ? expect.stringMatching(/^(act|step-up)$/) : "read");
     }
     // Only health and the signed hooks answer before Host validation.
     expect(ids(ROUTES.filter(one => one.host === "before"))).toEqual(["edge.healthz", ...ids(edgeRoutes.filter(one => one.sample.startsWith("/hooks/")))]);

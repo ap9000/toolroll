@@ -3,12 +3,12 @@
  * helpers folder with its own Chrome for Testing, outside the agent fence under its launch contract (sandbox parity
  * C4), Chrome's own sandbox on, behind the scout's public-web-only proxy; a client inside the fence (as the scout is)
  * reaches it only by its loopback address, opens a public page and saves a screenshot in the image folder. The helper
- * is installed once into a test-only folder in the system temp folder and reused. Skipped, with the reason, on a
- * machine without npm or the web, or when this test itself runs inside a sandbox (Chrome's sandbox can't start there;
+ * is installed once into a test-only folder in the system temp folder and reused. Skipped, with the reason, where the
+ * running Node has no npm beside it or the machine no web, or when this test itself runs inside a sandbox (Chrome's sandbox can't start there;
  * that is the failure the preflight reports).
  */
 import { describe, test, expect, beforeAll, afterAll } from "vitest";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
@@ -17,7 +17,7 @@ import { pathToFileURL } from "node:url";
 import { readReportImage, scoutBrowserLaunch, scoutProxyEnv } from "./scout.js";
 import { startScoutProxy, type ScoutProxy } from "./scout-net.js";
 import { installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn } from "./agent-fence.js";
-import { SCOUT_BROWSER_ENV, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
+import { ownNpm, SCOUT_BROWSER_ENV, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
 
 describe("a browser that can't start", () => {
   let folder = "";
@@ -42,9 +42,22 @@ describe("a browser that can't start", () => {
   });
 });
 
+test("the npm beside Toolroll's Node is found in an official build's layout and in Homebrew's keg, never elsewhere", () => {
+  const prefix = (lib: string[] | null): string => {
+    const at = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-own-npm-")));
+    if (lib !== null) { mkdirSync(join(at, ...lib, "node_modules", "npm", "bin"), { recursive: true }); writeFileSync(join(at, ...lib, "node_modules", "npm", "bin", "npm-cli.js"), ""); }
+    return at;
+  };
+  const official = prefix(["lib"]), keg = prefix(["libexec", "lib"]), bare = prefix(null);
+  expect(ownNpm(join(official, "bin", "node"))).toBe(join(official, "lib", "node_modules", "npm", "bin", "npm-cli.js"));
+  expect(ownNpm(join(keg, "bin", "node"))).toBe(join(keg, "libexec", "lib", "node_modules", "npm", "bin", "npm-cli.js"));
+  expect(ownNpm(join(bare, "bin", "node"))).toBeNull();
+  for (const one of [official, keg, bare]) rmSync(one, { recursive: true, force: true });
+});
+
 const online = await lookup("example.com").then(() => true, () => false);
 const why =
-  spawnSync("npm", ["--version"], { stdio: "ignore" }).status !== 0 ? "npm is not installed"
+  ownNpm() === null ? "the Node running these tests has no npm beside it (the one the helper is installed with)"
   : !online ? "this machine can't reach the web"
   : process.platform === "darwin" && existsSync("/usr/bin/sandbox-exec") && !macosFenceAvailable() ? "this test runs inside a sandbox, where Chrome's own sandbox can't start; run it from an unsandboxed shell"
   : null;

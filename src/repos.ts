@@ -17,7 +17,7 @@ import { dirname } from "node:path";
 import { configBase, namedPath } from "./names.js";
 import { sleep } from "./sleep.js";
 
-export const CONFIG_VERSION = 2;
+const CONFIG_VERSION = 2;
 const FILE_NAME = "repos.json";
 
 export type ProjectRegistry = { repos: string[]; roots: string[] };
@@ -267,7 +267,7 @@ function sortUnique(repos: readonly string[]): string[] {
 }
 
 /** Beside the saved list: how many times each line has been removed from it (written under its lock). */
-export function registryRemovalsFile(file: string): string {
+function registryRemovalsFile(file: string): string {
   return `${file}.removals.json`;
 }
 

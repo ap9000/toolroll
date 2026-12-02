@@ -8,6 +8,7 @@
  * projects by name with their active decisions, then the rest. Over 8 KB, the
  * least important goes first: the rest, then people, then decisions. */
 import { html, type Html } from './html.js';
+import type { BrowserCatchUpBrief } from './browser-workspace.js';
 import { PLATFORM_LIMITS, TEXT_LIMITS } from './text-limits.js';
 import type { Store } from './store.js';
 import { LEAD_CONTEXT_COUNTS, leadContextSchema, type LeadChannel, type LeadContextBundle } from './contracts/lead-context.js';
@@ -192,6 +193,45 @@ export function leadContext(store: Store, repos: readonly string[], now: Date, o
 }
 
 const STATE_WORDS: Record<string, string> = { 'needs-decision': 'Needs you', 'ready-to-check': 'Ready', working: 'Working', checking: 'Checking', complete: 'Complete', cancelled: 'Cancelled' };
+/** Structured catch-up brief matching `leadBriefHtml`. */
+export function leadBriefData(brief: AssignmentCatchUp): NonNullable<BrowserCatchUpBrief["brief"]> {
+  const groups = [
+    { title: 'Needs you', states: ['needs-decision', 'ready-to-check'] },
+    { title: 'Working', states: ['working', 'checking'] },
+    { title: 'Finished', states: ['complete', 'cancelled'] },
+  ];
+  let remaining = 3;
+  const outGroups: NonNullable<BrowserCatchUpBrief["brief"]>["groups"] = [];
+  for (const group of groups) {
+    const entries = brief.assignments.filter(one => group.states.includes(one.state)).slice(0, remaining);
+    remaining -= entries.length;
+    if (entries.length === 0) continue;
+    const quiet = group.title === 'Finished';
+    outGroups.push({
+      title: group.title,
+      entries: entries.map(one => {
+        const words = one.state === 'cancelled' && /^Replaced by \S+/.test(one.detail ?? '')
+          ? one.detail!.replace(/\.$/, '')
+          : STATE_WORDS[one.state] ?? one.state;
+        return {
+          rootId: one.rootId,
+          title: one.title,
+          state: one.state,
+          chipWords: words === group.title ? null : words,
+          detail: quiet ? null : publicChatText(one.detail || one.outcome || '', 160),
+          nextAction: one.state === 'needs-decision' && one.nextAction !== null && one.nextHref
+            ? { label: one.nextAction.label, href: one.nextHref }
+            : null,
+        };
+      }),
+    });
+  }
+  return {
+    groups: outGroups,
+    seeAll: brief.assignments.length > 3 || brief.omissions.candidateScanLimited || brief.omissions.assignments > 0,
+  };
+}
+
 /** The same saved brief is useful before chat spending is authorized. */
 export function leadBriefHtml(brief: AssignmentCatchUp): Html {
   const groups = [
@@ -222,4 +262,3 @@ export function leadBriefHtml(brief: AssignmentCatchUp): Html {
   return html`<section class="lead-brief" aria-label="Project catch-up"><h2>Catch up</h2>${sections.length ? sections : html`<p class="meta">Nothing needs you right now.</p>`}${brief.assignments.length > 3 || brief.omissions.candidateScanLimited || brief.omissions.assignments > 0 ? html`<a href="/">See all tasks</a>` : ''}</section>`;
 }
 
-export const LEAD_CONTEXT_CSS = '.lead-subagent-list{list-style:none;margin:0 0 .5rem;padding:0}.lead-subagent-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:.75rem;align-items:center;border-bottom:1px solid var(--border);min-width:0}.lead-subagent-list li:last-child{border-bottom:0}.lead-subagent-list a{display:flex;min-height:44px;align-items:center;font-weight:500;overflow-wrap:anywhere;min-width:0}.lead-subagent-list .meta{text-align:right;overflow-wrap:anywhere}@media(max-width:600px){.lead-subagent-list li{grid-template-columns:minmax(0,1fr)}.lead-subagent-list .meta{text-align:left;padding-bottom:.4rem}}.lead-subagents .button-link{min-height:44px;display:inline-flex;align-items:center}.lead-promise-list{list-style:none;margin:0;padding:0}.lead-promise-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:.75rem;align-items:center;padding:.5rem 0;border-bottom:1px solid var(--border);min-width:0}.lead-promise-list li:last-child{border-bottom:0}.lead-promise-list p{margin:0;overflow-wrap:anywhere}.lead-promise-list form{grid-column:2;grid-row:1/span 2;margin:0}.lead-promise-list button{min-height:44px;width:auto;white-space:nowrap}.lead-promise-list .nowrap{white-space:nowrap}.lead-brief{margin:1rem 0;min-width:0}.lead-brief h2{font-size:1.1rem;margin:0 0 .8rem}.repository-context input[name=q]{display:block;box-sizing:border-box;min-height:44px;width:100%;margin:.4rem 0 .75rem;padding:.6rem .75rem;border:1px solid var(--border);border-radius:8px;background:var(--surface);color:inherit;font:inherit}.repository-context form{margin:.5rem 0 1rem}.repository-context summary{min-height:44px;padding:.75rem 0;overflow-wrap:anywhere}.lead-brief h3{font-size:.85rem;margin:1rem 0 .4rem;color:var(--muted-foreground)}.lead-brief ul{list-style:none;margin:0;padding:0}.lead-brief li{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:.75rem;align-items:center;padding:.35rem 0;border-bottom:1px solid var(--border);min-width:0}.lead-brief li a{display:flex;min-height:44px;align-items:center;font-weight:500;overflow-wrap:anywhere;text-decoration:none}.lead-brief li a:hover{text-decoration:underline}.lead-brief-state{font-size:.75rem;font-weight:600;padding:.15rem .5rem;border-radius:.375rem;background:var(--so-neutral-soft);color:var(--so-neutral-ink);white-space:nowrap}.lead-brief-state--needs-decision,.lead-brief-state--ready-to-check{background:var(--so-attention-soft);color:var(--so-attention)}.lead-brief-state--working,.lead-brief-state--checking{background:var(--so-info-soft);color:var(--so-info)}.lead-brief-state--complete{background:var(--so-success-soft);color:var(--so-success)}.lead-brief li a.lead-brief-act{grid-column:1/-1;justify-self:start;display:inline-flex;min-height:40px;margin:.15rem 0 .4rem;font-weight:600}@media(max-width:760px){.lead-brief li a.lead-brief-act{justify-self:stretch;justify-content:center;min-height:44px}}.lead-brief-detail{grid-column:1/-1;font-size:.85rem;color:var(--muted-foreground);overflow-wrap:anywhere;padding-bottom:.35rem}@media(max-width:760px){.lead-brief{margin:.5rem 0}.lead-brief h2{margin:0 0 .25rem}.lead-brief h3{margin:.5rem 0 0}.lead-brief li{padding:0 0 .375rem}.lead-brief-detail{margin-top:-.375rem;padding-bottom:0;line-height:1.35;pointer-events:none}}';

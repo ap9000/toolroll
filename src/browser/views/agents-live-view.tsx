@@ -1,54 +1,89 @@
-/** The Agents view's Live grid (docs/plans/agents-view.md §1): every running agent as a tile with its live lines, its
- * repairs and subagents nested under it, and nothing on it that acts. Read-only: it reads the grid's JSON and each
- * run's live windows (one scheduler: four reads at most, one per file, a deadline each, backoff on failure, all of it
- * stopped when the page goes), and hears its own room. Tiles keep their order; nothing leaves while the grid is being
- * looked at (pointer over it or focus in it) — changes wait, and the header says so. */
+/** The Agents view's Live grid (docs/plans/agents-view.md §1): every running agent as an actionable tile with its live
+ * lines, its repairs and subagents nested under it, quick Pause/Resume/Stop controls, and a slide-over Unified
+ * Inspector drawer (Live + inline Steer, Live Worktree Diff, Terminal). One scheduler reads each run's live windows
+ * (four reads at most, one per file, a deadline each, backoff on failure, all stopped when the page goes), and hears
+ * its own room. Tiles keep their order; nothing leaves while the grid is being looked at (pointer over it or focus in
+ * it) — changes wait, and the header says so. */
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
-import { Badge, cn } from "../components/ui/index.js";
+import { Badge, cn } from "../ui/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow } from "../live-task.js";
-import { elapsedWords } from "./agents-view.js";
-import { applyWindow as applyWorkWindow, emptyConversation, KButton, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../kit/index.js";
+import { elapsedWords } from "./elapsed-words.js";
+import { applyWindow as applyWorkWindow, emptyConversation, KButton, KTabs, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../ui/kit/index.js";
 import { Excerpt } from "./result-view.js";
 import { FormToken } from "../ui/post-form.js";
 import { keyed } from "../mutation-key.js";
+import { useBrowserState } from "../render-env.js";
+import { SharedBrowserDrawer } from "./shared-browser-panel.js";
 
 type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; startedAt: string; endedAt: string | null;
   state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
   taskHref: string | null;
+  /** Optional peek summary metadata emitted by the live fleet endpoint (graceful fallback when omitted). */
+  now?: string | null;
+  paused?: boolean;
+  pauseState?: "paused" | "pausing" | null;
+  subagentCount?: number;
+  changedFiles?: number;
+  insertions?: number;
+  deletions?: number;
   /** The viewer's own lead chat that filed this task (docs/plans/lead-dispatched-tiles.md): it nests under that lead. */
   filedBy?: { thread: number; chat: "lead" | "project" | "task" } | null };
 type Wire = { k: string; at?: string; s?: number; t?: string[]; id?: string; kind?: string; target?: string; once?: boolean; ok?: boolean | null; out?: string[]; parent?: string | null; via?: number; desc?: string };
 type FileState = "loading" | "ready" | "off" | "unavailable" | "error";
-/** One stream's lines and its open steps (by id, in order), so the current step is the newest still open. */
-type Feed = { lines: string[]; open: [string, string][] };
+/** One stream's lines, open steps (by id, in order), and edited file paths observed in-flight. */
+type Feed = { lines: string[]; open: [string, string][]; editedFiles: string[] };
 type Child = Feed & { s: number; via?: number; desc: string; startedAt: number; endedAt: number | null; ok: boolean | null; expired: boolean };
 export type Stream = { main: Feed; children: Map<number, Child>; mainState: FileState; subState: FileState; earlier: boolean; restarted: boolean;
   /** The subagents' file started over (its earlier subagents are gone from view), or more started than it keeps. */
   subRestarted: boolean; over: boolean };
 export type Answer = { records?: Wire[]; error?: string; earlier?: boolean; restarted?: boolean };
 
+/** Live worktree diff wire contract (GET /agents/live/run/<id>/diff[?file=<n>]). */
+export type LiveDiffFileSummary = { index?: number; path: string; status?: string; added: number; removed: number; binary?: boolean };
+export type LiveDiffLine = { kind: string; oldLine?: number | null; newLine?: number | null; text: string };
+export type LiveDiffHunk = { header: string; lines: LiveDiffLine[] };
+export type LiveDiffResponse = {
+  version: number;
+  live?: boolean;
+  files: LiveDiffFileSummary[];
+  totals?: { files: number; added: number; removed: number };
+  file?: { path: string; hunks: LiveDiffHunk[] };
+};
+
+type RunActionState = {
+  paused?: boolean;
+  busy?: "pause" | "resume" | "stop" | null;
+  message?: string | null;
+};
+
 /** A tile keeps its last 200 lines; the agent open full screen keeps 2,000. */
 export const FULL_LINES = 2_000;
 export const KEEP_LINES = 200, STREAMED = 24, MAX_READS = 4, READ_DEADLINE_MS = 10_000, CHILD_DONE_MS = 30_000, MAX_BACKOFF_MS = 30_000;
+const LIVE_DIFF_POLL_MS = 5_000;
 const STATE_WORDS: Record<Tile["state"], string> = { working: "Working", "needs-you": "Needs you", done: "Done", failed: "Failed", stopped: "Stopped", parked: "Parked" };
 const STEP_WORDS: Record<string, string> = { edit: "Editing", command: "Running", read: "Reading", search: "Searching for", lookup: "Looking up", plan: "Planning", delegate: "Handing off", tool: "Using a tool", session: "Starting", message: "" };
 const NO_TARGET: Record<string, string> = { command: "Running a command", edit: "Editing files", read: "Reading the code", search: "Searching the code", lookup: "Looking something up" };
 
 const stepLine = (one: Wire): string => one.target ? `${STEP_WORDS[one.kind ?? "tool"] ?? "Working"} ${one.target}` : NO_TARGET[one.kind ?? ""] ?? STEP_WORDS[one.kind ?? "tool"] ?? "Working";
-const emptyFeed = (): Feed => ({ lines: [], open: [] });
+const emptyFeed = (): Feed => ({ lines: [], open: [], editedFiles: [] });
 /** One stream's record, folded into its feed: words, steps (a one-off step opens nothing), closes by id, output. */
 function fold(feed: Feed, one: Wire, keep: number): Feed {
   const lines = [...feed.lines];
   let open = feed.open;
+  let editedFiles = feed.editedFiles;
   if (one.k === "say") lines.push(...(one.t ?? []));
-  else if (one.k === "step") { const words = stepLine(one); lines.push(`→ ${words}`); if (one.once !== true && one.id !== undefined) open = [...open.filter(([id]) => id !== one.id), [one.id, words]]; }
-  else if (one.k === "done") { open = open.filter(([id]) => id !== one.id); lines.push(...(one.out ?? []).map(line => `  ${line}`)); if (one.ok === false) lines.push("✗ failed"); }
+  else if (one.k === "step") {
+    const words = stepLine(one);
+    lines.push(`→ ${words}`);
+    if (one.once !== true && one.id !== undefined) open = [...open.filter(([id]) => id !== one.id), [one.id, words]];
+    if (one.kind === "edit" && one.target && !editedFiles.includes(one.target)) editedFiles = [...editedFiles, one.target];
+  } else if (one.k === "done") { open = open.filter(([id]) => id !== one.id); lines.push(...(one.out ?? []).map(line => `  ${line}`)); if (one.ok === false) lines.push("✗ failed"); }
   else if (one.k === "start") lines.push("The agent session started.");
   else if (one.k === "cut") lines.push("A line was too long to show.");
   else if (one.k === "cap") lines.push("Output stopped at its size limit.");
-  return { lines: lines.slice(-keep), open };
+  return { lines: lines.slice(-keep), open, editedFiles };
 }
 const stepNow = (feed: Feed): string | null => feed.open.at(-1)?.[1] ?? null;
 
@@ -64,7 +99,7 @@ export function applyWindow(stream: Stream, file: "main" | "sub", answer: Answer
     return file === "main" ? { ...stream, mainState: state } : { ...stream, subState: state };
   }
   const restarted = answer.restarted === true;
-  let main = file === "main" && restarted ? { lines: ["Output restarted."], open: [] } : stream.main;
+  let main = file === "main" && restarted ? { lines: ["Output restarted."], open: [], editedFiles: [] } : stream.main;
   const children = file === "sub" && restarted ? new Map<number, Child>() : new Map(stream.children);
   let over = stream.over && !(file === "sub" && restarted);
   for (const one of answer.records ?? []) {
@@ -242,13 +277,84 @@ function Output({ tile, stream, streamed, showLive, tall = false, lost = false }
   </>;
 }
 
-function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, showLive, openRun, nested }: { tile: Tile; stream: Stream; streamed: boolean; now: number;
-  repairs: Tile[]; streams: Map<number, Stream>; streamedIds: Set<number>; showLive: (run: number) => void; openRun: (run: number) => void;
+function actionNonce(prefix: string): string {
+  const rand = typeof crypto !== "undefined" && "randomUUID" in crypto
+    ? crypto.randomUUID().replace(/-/g, "").slice(0, 16)
+    : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${rand}`;
+}
+
+function nowLineOf(tile: Tile, stream: Stream, now: number): string {
+  if (tile.why === "quiet" && tile.quietSince !== null) return `Quiet for ${elapsedWords(tile.quietSince, now)}`;
+  if (tile.why === "question") return "Asked a question";
+  if (tile.endedAt !== null) return "";
+  return stepNow(stream.main) ?? tile.now ?? "";
+}
+
+const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:border-[var(--so-field-line)] hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-danger)]/35 bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors hover:border-[var(--so-danger)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-9 phone:px-3";
+
+function RunPills({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
+  const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
+  const touched = tile.changedFiles ?? stream.main.editedFiles.length;
+  if (helpers <= 0 && touched <= 0) return null;
+  return <div className="agents-live-pills">
+    {helpers > 0 && <span className="agents-live-pill agents-live-pill--signal inline-flex items-center rounded-full border border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--so-signal)]" data-live-helpers={helpers}>
+      {helpers} {helpers === 1 ? "helper" : "helpers"}
+    </span>}
+    {touched > 0 && <span className="agents-live-pill inline-flex items-center rounded-full border border-[var(--so-line)] bg-[var(--so-raised)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground" data-live-files={touched}>
+      +{touched} {touched === 1 ? "file" : "files"}
+    </span>}
+  </div>;
+}
+
+function RunActionButtons({
+  tile,
+  actionState,
+  onAction,
+  onInspect,
+}: {
+  tile: Tile;
+  actionState: RunActionState | undefined;
+  onAction: (tile: Tile, kind: "pause" | "resume" | "stop") => void;
+  onInspect?: () => void;
+}) {
+  if (tile.endedAt !== null || tile.taskId === "") {
+    if (onInspect === undefined) return null;
+    return <div className="agents-live-tile-acts flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-live-actions={tile.runId}>
+      <button type="button" className={ACT_BTN} data-live-inspect={tile.runId} onClick={onInspect}>Inspect</button>
+    </div>;
+  }
+  const paused = actionState?.paused ?? (tile.paused === true || tile.pauseState === "paused");
+  const busy = actionState?.busy ?? null;
+  return <div className="agents-live-tile-acts flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-live-actions={tile.runId}>
+    {onInspect !== undefined && <button type="button" className={ACT_BTN_PRIMARY} data-live-inspect={tile.runId}
+      onClick={onInspect}>Inspect</button>}
+    <div className="flex flex-wrap items-center gap-2 ml-auto">
+      {paused
+        ? <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} data-live-action="resume" disabled={busy !== null}
+            onClick={() => onAction(tile, "resume")}>{busy === "resume" ? "Resuming…" : "Resume"}</button>
+        : <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} data-live-action="pause" disabled={busy !== null}
+            onClick={() => onAction(tile, "pause")}>{busy === "pause" ? "Pausing…" : "Pause"}</button>}
+      <button type="button" className={cn("agents-live-act-btn agents-live-act-btn--danger", ACT_BTN_DANGER)} data-live-action="stop" disabled={busy !== null}
+        onClick={() => onAction(tile, "stop")}>{busy === "stop" ? "Stopping…" : "Stop"}</button>
+    </div>
+    {actionState?.message && <p className="agents-live-act-msg w-full text-[11.5px] text-muted-foreground" role="status" data-live-action-status>{actionState.message}</p>}
+  </div>;
+}
+
+function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, showLive, openRun, actionStates, onAction, nested }: {
+  tile: Tile; stream: Stream; streamed: boolean; now: number;
+  repairs: Tile[]; streams: Map<number, Stream>; streamedIds: Set<number>;
+  showLive: (run: number) => void; openRun: (run: number) => void;
+  actionStates: ReadonlyMap<number, RunActionState>;
+  onAction: (tile: Tile, kind: "pause" | "resume" | "stop") => void;
   /** Nested under the lead that filed it: its place among its siblings, for the connector. */
-  nested?: { last: boolean } }) {
+  nested?: { last: boolean };
+}) {
   const needsYou = tile.state === "needs-you";
-  // What it is doing right now; nothing rather than the chip's word again.
-  const line = tile.why === "quiet" && tile.quietSince !== null ? `Quiet for ${elapsedWords(tile.quietSince, now)}` : tile.why === "question" ? "Asked a question" : tile.endedAt === null ? stepNow(stream.main) ?? "" : "";
+  const line = nowLineOf(tile, stream, now);
   const children = [...stream.children.values()].filter(child => !child.expired).sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
   const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ");
@@ -258,65 +364,279 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
       <header className="flex flex-col gap-1">
         <div className="flex items-start gap-2">
           <h2 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.3]" title={tile.title}>
-            {/* Opens this agent full screen inside Live (watching only: no seen mark, no watch). */}
             <button type="button" data-live-open={tile.runId} onClick={() => openRun(tile.runId)} className="text-left hover:underline hover:underline-offset-4 phone:min-h-11">{tile.title}</button>
           </h2>
           <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>
         </div>
         <p className="truncate font-mono text-[11px] text-muted-foreground" title={meta}>{meta}</p>
       </header>
-      <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 truncate">{line}</span>
+      <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 truncate" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
+      <RunPills tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
+      <RunActionButtons tile={tile} actionState={actionStates.get(tile.runId)} onAction={onAction} onInspect={() => openRun(tile.runId)} />
     </article>
     {repairs.length > 0 && <ul aria-label={`Repairs of ${tile.title}`} className="ml-4 flex flex-col gap-2">
-      {repairs.map(repair => <LiveTile key={repair.runId} tile={repair} stream={streams.get(repair.runId) ?? EMPTY} streamed={streamedIds.has(repair.runId)} now={now} repairs={[]} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} />)}</ul>}
+      {repairs.map(repair => <LiveTile key={repair.runId} tile={repair} stream={streams.get(repair.runId) ?? EMPTY} streamed={streamedIds.has(repair.runId)} now={now} repairs={[]} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} />)}</ul>}
     {top.length > 0 && <ul aria-label={`Subagents of ${tile.title}`} className="ml-4 flex flex-col">
       {top.map((child, index) => <ChildTile key={child.s} child={child} all={children} now={now} last={index === top.length - 1} />)}</ul>}
   </li>;
 }
 
-/** One agent full screen (a sheet on a phone): the same facts and output states as its tile, every kept line, every
- * subagent open, and its task's page when this console keeps the task. A modal dialog (Radix: focus held inside, the page
- * behind it hidden from assistive tech, Escape closes); focus starts on Close and returns to the tile it came from, or to
- * the grid when that tile has gone. Watching only: nothing here acts. */
-function FullScreen({ runId, tile, stream, streamed, now, lost, onClose, showLive }: { runId: number; tile: Tile | null; stream: Stream; streamed: boolean; now: number; lost: boolean;
-  onClose: () => void; showLive: () => void }) {
+/** Expandable unified hunks for a single changed file inside the Live Diff tab. */
+function LiveDiffFileHunks({ runId, fileIndex, initialHunks }: { runId: number; fileIndex: number; initialHunks: LiveDiffHunk[] | null }) {
+  const [hunks, setHunks] = useState<LiveDiffHunk[] | null | "error">(initialHunks);
+  useEffect(() => {
+    if (initialHunks !== null) { setHunks(initialHunks); return; }
+    let current = true;
+    fetch(`/agents/live/run/${runId}/diff?file=${fileIndex}`, { credentials: "same-origin" })
+      .then(response => response.ok ? response.json() : null)
+      .then((answer: LiveDiffResponse | null) => {
+        if (!current) return;
+        setHunks(Array.isArray(answer?.file?.hunks) ? answer.file.hunks : "error");
+      })
+      .catch(() => { if (current) setHunks("error"); });
+    return () => { current = false; };
+  }, [runId, fileIndex, initialHunks]);
+  if (hunks === null) return <p className="px-3 py-2 text-[12px] text-muted-foreground">Reading hunks…</p>;
+  if (hunks === "error") return <p className="px-3 py-2 text-[12px] text-muted-foreground">This file's diff couldn't be read.</p>;
+  if (hunks.length === 0) return <p className="px-3 py-2 text-[12px] text-muted-foreground">No hunks for this file.</p>;
+  return <div data-live-diff-hunks={fileIndex}>
+    {hunks.map((hunk, hunkIdx) => <div key={hunkIdx} className="agents-diff-hunk">
+      <div className="agents-diff-hunk-head">{hunk.header}</div>
+      <ol className="agents-diff-lines">
+        {hunk.lines.map((line, lineIdx) => {
+          const isAdd = line.kind === "addition" || line.kind === "add" || line.kind === "+";
+          const isDel = line.kind === "deletion" || line.kind === "del" || line.kind === "-";
+          return <li key={lineIdx} className={cn("agents-diff-line", isAdd && "agents-diff-line--addition", isDel && "agents-diff-line--deletion")} data-diff-line-kind={line.kind}>
+            <span className="agents-diff-ln">{line.oldLine ?? ""}</span>
+            <span className="agents-diff-ln">{line.newLine ?? ""}</span>
+            <span aria-hidden="true" className="agents-diff-sigil">{isAdd ? "+" : isDel ? "−" : " "}</span>
+            <span className="agents-diff-code">{line.text}</span>
+          </li>;
+        })}
+      </ol>
+    </div>)}
+  </div>;
+}
+
+/** Diff tab inside the Slide-Over Unified Inspector Drawer: fetches GET /agents/live/run/<id>/diff with gentle
+ * auto-refresh while running, renders changed files & expandable unified hunks, and falls back gracefully. */
+function LiveDiffPane({ runId, running, active }: { runId: number; running: boolean; active: boolean }) {
+  const [state, setState] = useState<{ status: "loading" } | { status: "empty" } | { status: "ready"; data: LiveDiffResponse }>({ status: "loading" });
+  const [expanded, setExpanded] = useState<number | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let stopped = false;
+    let timer = 0;
+    const read = async () => {
+      try {
+        const response = await fetch(`/agents/live/run/${runId}/diff`, { cache: "no-store", credentials: "same-origin" });
+        if (stopped) return;
+        if (response.status === 404 || !response.ok) {
+          setState(previous => previous.status === "ready" ? previous : { status: "empty" });
+        } else {
+          const data = await response.json() as Partial<LiveDiffResponse> | null;
+          if (stopped) return;
+          const files = Array.isArray(data?.files) ? data.files : [];
+          if (files.length === 0) setState({ status: "empty" });
+          else setState({
+            status: "ready",
+            data: {
+              version: data?.version ?? 1,
+              files,
+              ...(data?.live === undefined ? {} : { live: data.live }),
+              ...(data?.totals === undefined ? {} : { totals: data.totals }),
+              ...(data?.file === undefined ? {} : { file: data.file }),
+            },
+          });
+        }
+      } catch {
+        if (!stopped) setState(previous => previous.status === "ready" ? previous : { status: "empty" });
+      }
+      if (!stopped && running) timer = window.setTimeout(() => void read(), LIVE_DIFF_POLL_MS);
+    };
+    void read();
+    return () => { stopped = true; window.clearTimeout(timer); };
+  }, [runId, running, active]);
+
+  if (state.status === "loading") return <p className="text-[12.5px] text-muted-foreground" data-live-diff-loading>Reading worktree diff…</p>;
+  if (state.status === "empty") return <div className="flex flex-col gap-2" data-live-diff-empty>
+    {running && <div className="agents-diff-head"><span className="agents-diff-badge agents-diff-badge--live" data-live-diff-badge>Live worktree</span></div>}
+    <p className="text-[12.5px] text-muted-foreground">No changes yet</p>
+  </div>;
+  const { data } = state;
+  const isLiveWorktree = data.live !== false && running;
+  const totalFiles = data.totals?.files ?? data.files.length;
+  const totalAdded = data.totals?.added ?? data.files.reduce((sum, one) => sum + one.added, 0);
+  const totalRemoved = data.totals?.removed ?? data.files.reduce((sum, one) => sum + one.removed, 0);
+  return <div className="flex flex-col gap-3" data-live-diff>
+    <div className="agents-diff-head">
+      <span className={cn("agents-diff-badge inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium", isLiveWorktree ? "agents-diff-badge--live border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] text-[var(--so-signal)]" : "border-[var(--so-line)] bg-[var(--so-raised)] text-foreground")} data-live-diff-badge>
+        {isLiveWorktree ? "Live worktree" : "Diff snapshot"}
+      </span>
+      <span className="agents-diff-totals">
+        {totalFiles} {totalFiles === 1 ? "file" : "files"} · <span className="agents-add">+{totalAdded}</span> <span className="agents-del">−{totalRemoved}</span>
+      </span>
+    </div>
+    <ul className="agents-diff-list" data-live-diff-files>
+      {data.files.map((file, idx) => {
+        const fileIndex = file.index ?? idx;
+        const isOpen = expanded === fileIndex;
+        const inlineHunks = data.file?.path === file.path && Array.isArray(data.file.hunks) ? data.file.hunks : null;
+        return <li key={`${fileIndex}:${file.path}`} className="agents-diff-file" data-live-diff-file={file.path}>
+          <div className="agents-diff-file-row">
+            <span className="agents-diff-file-path" title={file.path}>{file.path}</span>
+            <span className="agents-diff-file-stat">
+              {file.binary ? <span className="text-muted-foreground">binary</span>
+                : <><span className="agents-add">+{file.added}</span><span className="agents-del">−{file.removed}</span></>}
+            </span>
+            {!file.binary && <button type="button" className={cn("agents-live-act-btn", ACT_BTN)} aria-expanded={isOpen} data-live-diff-toggle={fileIndex}
+              onClick={() => setExpanded(isOpen ? null : fileIndex)}>{isOpen ? "Hide" : "Show"}</button>}
+          </div>
+          {isOpen && <LiveDiffFileHunks runId={runId} fileIndex={fileIndex} initialHunks={inlineHunks} />}
+        </li>;
+      })}
+    </ul>
+  </div>;
+}
+
+/** Inline steer composer inside the Unified Inspector Drawer (POST /t/<taskId>/steer). */
+function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string; onSent: () => void }) {
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(null);
+  if (tile.endedAt !== null || tile.taskId === "") return null;
+  const submit = async () => {
+    const trimmed = note.trim();
+    if (busy || trimmed === "") return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const response = await fetch(`/t/${encodeURIComponent(tile.taskId)}/steer`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "manual",
+        headers: keyed({ accept: "application/json" }),
+        body: new URLSearchParams({ csrf, run: String(tile.runId), key: actionNonce("live"), note: trimmed, return: "agents" }),
+      });
+      if (response.type === "opaqueredirect" || response.ok) {
+        setNote("");
+        setStatus({ ok: true, text: "Sent to agent." });
+        onSent();
+      } else {
+        setStatus({ ok: false, text: "Couldn't send note. Try again." });
+      }
+    } catch {
+      setStatus({ ok: false, text: "Couldn't reach Toolroll. Your note is kept." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="agents-inspector-steer" data-inspector-steer>
+    <div className="agents-inspector-steer-row">
+      <textarea
+        className="agents-inspector-steer-input min-h-[38px] max-h-[120px] min-w-0 flex-1 resize-y rounded-md border border-[var(--so-input-line)] bg-[var(--so-raised)] px-2.5 py-2 text-[13px] leading-[1.45] text-foreground placeholder:text-muted-foreground focus-visible:border-[var(--so-signal)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--so-signal)]"
+        aria-label="Steer this agent"
+        placeholder="Steer this agent…"
+        rows={2}
+        maxLength={4000}
+        value={note}
+        disabled={busy}
+        onChange={event => { setNote(event.target.value); if (status !== null) setStatus(null); }}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            void submit();
+          }
+        }}
+      />
+      <button type="button" className="agents-inspector-steer-send inline-flex h-[38px] shrink-0 items-center justify-center rounded-md border border-[var(--so-signal)] bg-[var(--so-signal)] px-3.5 text-[12.5px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 disabled:opacity-45" data-inspector-steer-send disabled={busy || note.trim() === ""}
+        onClick={() => { void submit(); }}>{busy ? "Sending…" : "Steer"}</button>
+    </div>
+    {status !== null && <p className={cn("text-[12px]", status.ok ? "text-muted-foreground" : "text-destructive")} role="status" data-inspector-steer-status>{status.text}</p>}
+  </div>;
+}
+
+type InspectorTab = "live" | "diff" | "terminal";
+
+/** Slide-Over Unified Inspector Drawer (replaces read-only FullScreen modal): keyboard-accessible with Escape to close,
+ * focus starts on Close and returns to the tile opener. Tabs: Live (main + sub + Steer + Pause/Resume/Stop),
+ * Diff (live worktree hunks), Terminal (link to /term?task=<id>&run=<runId>). */
+function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actionState, onAction, onSent, onClose, showLive }: {
+  runId: number; tile: Tile | null; stream: Stream; streamed: boolean; now: number; lost: boolean; csrf: string;
+  actionState: RunActionState | undefined;
+  onAction: (tile: Tile, kind: "pause" | "resume" | "stop") => void;
+  onSent: () => void;
+  onClose: () => void;
+  showLive: () => void;
+}) {
   const close = useRef<HTMLButtonElement>(null);
+  const [tab, setTab] = useState<InspectorTab>("live");
   const children = [...stream.children.values()].sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
+  const termHref = tile !== null && tile.taskId !== ""
+    ? `/term?task=${encodeURIComponent(tile.taskId)}&run=${tile.runId}`
+    : `/term?run=${runId}`;
   return <DialogPrimitive.Root open onOpenChange={open => { if (!open) onClose(); }}>
     {/* Inside the view, so its styles (and its scoped reset) apply. */}
     <DialogPrimitive.Portal container={typeof document === "undefined" ? undefined : document.querySelector<HTMLElement>("[data-view]") ?? undefined}>
       <DialogPrimitive.Overlay className="ui-dialog-overlay" />
-      <DialogPrimitive.Content data-live-full aria-describedby={undefined}
+      <DialogPrimitive.Content data-live-full data-live-inspector={runId} aria-describedby={undefined}
         onOpenAutoFocus={event => { event.preventDefault(); close.current?.focus(); }}
         onCloseAutoFocus={event => {
           event.preventDefault();
           const opener = document.querySelector(`[data-live-open="${runId}"]`) as HTMLElement | null;
           (opener ?? document.querySelector("[data-live-grid]") as HTMLElement | null)?.focus();
         }}
-        className="ui-dialog-content flex !w-[min(1100px,calc(100vw-48px))] flex-col gap-3 !p-5 phone:!bottom-0 phone:!left-0 phone:!top-auto phone:!max-h-[calc(100dvh-2rem)] phone:!w-full phone:!rounded-b-none phone:!p-4 phone:!pb-[max(1rem,env(safe-area-inset-bottom))] phone:![transform:none]">
+        className="ui-dialog-content agents-inspector-drawer">
         <header className="flex items-start gap-3">
           <div className="min-w-0 flex-1">
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{tile?.title ?? "This agent isn't on the grid anymore"}</DialogPrimitive.Title>
             {tile !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
           {tile !== null && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
-          <DialogPrimitive.Close ref={close} className="shrink-0 rounded-sm border border-border px-2.5 py-1 text-[12.5px] phone:min-h-11">Close</DialogPrimitive.Close>
+          <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
-        {tile !== null && <>
-          <p className="flex items-center gap-3 text-[13px]">
-            <span className="min-w-0 flex-1 truncate">{tile.why === "quiet" && tile.quietSince !== null ? `Quiet for ${elapsedWords(tile.quietSince, now)}` : tile.why === "question" ? "Asked a question" : tile.endedAt === null ? stepNow(stream.main) ?? "" : ""}</span>
-            <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
-            {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
-          </p>
-          <Output tile={tile} stream={stream} streamed={streamed} showLive={showLive} tall lost={lost} />
-          {top.length > 0 && <section aria-label="Subagents" className="flex flex-col gap-2">
-            <h3 className="text-[13px] font-semibold">Subagents <span className="font-normal tabular-nums text-muted-foreground">{children.length}</span></h3>
-            <ul className="flex flex-col">{top.map((child, index) => <ChildTile key={child.s} child={child} all={children} now={now} last={index === top.length - 1} />)}</ul>
-          </section>}
-        </>}
+        <KTabs
+          label="Inspector"
+          current={tab}
+          onChange={key => setTab(key === "diff" || key === "terminal" ? key : "live")}
+          items={[
+            { key: "live", label: "Live" },
+            { key: "diff", label: "Diff" },
+            { key: "terminal", label: "Terminal" },
+          ]}
+        />
+        <div className="agents-inspector-body">
+          {tab === "live" && <div role="tabpanel" aria-label="Live" data-inspector-panel="live" className="flex flex-col gap-3">
+            {tile !== null && <>
+              <p className="flex items-center gap-3 text-[13px]">
+                <span className="min-w-0 flex-1 truncate">{nowLineOf(tile, stream, now)}</span>
+                <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
+                {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
+              </p>
+              <RunPills tile={tile} stream={stream} childrenCount={children.length} />
+              <RunActionButtons tile={tile} actionState={actionState} onAction={onAction} />
+              <Output tile={tile} stream={stream} streamed={streamed} showLive={showLive} tall lost={lost} />
+              {top.length > 0 && <section aria-label="Subagents" className="flex flex-col gap-2">
+                <h3 className="text-[13px] font-semibold">Subagents <span className="font-normal tabular-nums text-muted-foreground">{children.length}</span></h3>
+                <ul className="flex flex-col">{top.map((child, index) => <ChildTile key={child.s} child={child} all={children} now={now} last={index === top.length - 1} />)}</ul>
+              </section>}
+              <InlineSteerComposer tile={tile} csrf={csrf} onSent={onSent} />
+            </>}
+          </div>}
+          {tab === "diff" && <div role="tabpanel" aria-label="Diff" data-inspector-panel="diff" className="flex flex-col gap-3">
+            <LiveDiffPane runId={runId} running={tile !== null && tile.endedAt === null} active={tab === "diff"} />
+          </div>}
+          {tab === "terminal" && <div role="tabpanel" aria-label="Terminal" data-inspector-panel="terminal" className="flex flex-col gap-3">
+            <div className="agents-term-card">
+              <p className="text-[13px] text-foreground">Attach to this run's live PTY session in the interactive terminal.</p>
+              {tile !== null && <p className="font-mono text-[11.5px] text-muted-foreground">Run #{tile.runId} · {tile.taskId}</p>}
+              <a href={termHref} className="agents-term-link" data-inspector-terminal-link>Open interactive terminal ↗</a>
+            </div>
+          </div>}
+        </div>
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
   </DialogPrimitive.Root>;
@@ -386,7 +706,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
             {lead !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{leadMeta(lead)}</p>}
           </div>
           {lead !== null && <Chip tone={TONE[lead.state] ?? "info"}>{STATE_WORDS[lead.state]}</Chip>}
-          <DialogPrimitive.Close ref={close} className="shrink-0 rounded-sm border border-border px-2.5 py-1 text-[12.5px] phone:min-h-11">Close</DialogPrimitive.Close>
+          <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         {lead !== null && <>
           <p className="flex items-center gap-3 text-[13px]">
@@ -578,20 +898,23 @@ function Threads({ refreshKey }: { refreshKey: number }) {
 }
 
 export function LiveGrid() {
+  const csrf = useContext(FormToken);
   const [tiles, setTiles] = useState<Tile[]>([]);
   const [leads, setLeads] = useState<Lead[]>([]);
   const [shown, setShown] = useState<Tile[]>([]);
   const [streams, setStreams] = useState<Map<number, Stream>>(new Map());
+  const [actionStates, setActionStates] = useState<Map<number, RunActionState>>(() => new Map());
   const [loaded, setLoaded] = useState<"loading" | "ready" | "error">("loading");
   const [lost, setLost] = useState(false);
   const [terminals, setTerminals] = useState(0);
+  const [browserOpen, setBrowserOpen] = useState(false);
   const pointerIn = useRef(false), focusIn = useRef(false);
   const [holding, setHolding] = useState(false);
   const now = useNow(1_000);
   const scheduler = useRef<Scheduler | null>(null);
   // The agent open full screen (?view=live&run=…, so back and reload work).
   const runOf = () => { const run = Number(new URLSearchParams(location.search).get("run")); return Number.isSafeInteger(run) && run > 0 ? run : null; };
-  const [openRunId, setOpenRunId] = useState<number | null>(runOf);
+  const [openRunId, setOpenRunId] = useBrowserState<number | null>(() => null, runOf);
   const openRef = useRef<number | null>(openRunId);
   openRef.current = openRunId;
   const streamedIdsRef = useRef<Set<number>>(new Set());
@@ -653,7 +976,7 @@ export function LiveGrid() {
   }, [openRunId]);
   // A lead turn open full screen (?view=live&lead=…), the same way.
   const leadOf = () => { if (runOf() !== null) return null; const thread = Number(new URLSearchParams(location.search).get("lead")); return Number.isSafeInteger(thread) && thread > 0 ? thread : null; };
-  const [openLeadId, setOpenLeadId] = useState<number | null>(leadOf);
+  const [openLeadId, setOpenLeadId] = useBrowserState<number | null>(() => null, leadOf);
   const leadRef = useRef<number | null>(openLeadId);
   leadRef.current = openLeadId;
   useEffect(() => {
@@ -731,6 +1054,47 @@ export function LiveGrid() {
     setHolding(on);
     if (!on) settle(false);
   };
+  const onAction = useCallback((tile: Tile, kind: "pause" | "resume" | "stop") => {
+    if (tile.taskId === "") return;
+    setActionStates(previous => {
+      const next = new Map(previous);
+      next.set(tile.runId, { ...previous.get(tile.runId), busy: kind, message: null });
+      return next;
+    });
+    const base = `/t/${encodeURIComponent(tile.taskId)}`;
+    const url = kind === "stop" ? `${base}/stop` : `${base}/pause`;
+    const body = new URLSearchParams({ csrf, run: String(tile.runId), return: "agents" });
+    if (kind === "pause") body.set("request", actionNonce("live"));
+    else if (kind === "resume") { body.set("request", actionNonce("live")); body.set("mode", "resume"); }
+    void fetch(url, { method: "POST", credentials: "same-origin", redirect: "manual", headers: keyed({ accept: "application/json" }), body })
+      .then(response => {
+        const ok = response.type === "opaqueredirect" || response.ok;
+        setActionStates(previous => {
+          const next = new Map(previous);
+          const current = previous.get(tile.runId);
+          if (ok) {
+            next.set(tile.runId, {
+              ...current,
+              busy: null,
+              ...(kind === "pause" ? { paused: true, message: "Paused." }
+                : kind === "resume" ? { paused: false, message: "Resuming…" }
+                : { message: "Stopping…" }),
+            });
+          } else {
+            next.set(tile.runId, { ...current, busy: null, message: `Couldn't ${kind}. Try again.` });
+          }
+          return next;
+        });
+        if (ok) refresh();
+      })
+      .catch(() => {
+        setActionStates(previous => {
+          const next = new Map(previous);
+          next.set(tile.runId, { ...previous.get(tile.runId), busy: null, message: `Couldn't ${kind}. Check your connection.` });
+          return next;
+        });
+      });
+  }, [csrf, refresh]);
   const ids = new Set(shown.map(tile => tile.runId));
   const repairsOf = (runId: number) => shown.filter(tile => tile.role === "repair" && tile.parentRun === runId);
   const parents = shown.filter(tile => !(tile.role === "repair" && tile.parentRun !== null && ids.has(tile.parentRun)));
@@ -738,7 +1102,7 @@ export function LiveGrid() {
   // stands where the first of them stands in the grid's stable order. A run is shown once: nested, never also on its own.
   const filedOf = (thread: number) => parents.filter(tile => tile.filedBy?.thread === thread);
   const renderRun = (tile: Tile, last: boolean) => <LiveTile key={tile.runId} tile={tile} stream={streams.get(tile.runId) ?? EMPTY} streamed={streamedIds.has(tile.runId)} now={now}
-    repairs={repairsOf(tile.runId)} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} nested={{ last }} />;
+    repairs={repairsOf(tile.runId)} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} nested={{ last }} />;
   const working = shown.filter(tile => tile.endedAt === null).length + leads.filter(lead => lead.endedAt === null).length;
   const needsYou = shown.filter(tile => tile.state === "needs-you").length;
   const waiting = tiles.length !== shown.length || tiles.some(tile => !ids.has(tile.runId));
@@ -747,6 +1111,16 @@ export function LiveGrid() {
       <Headline working={working} needsYou={needsYou} shownLive={streamedIds.size} local={tiles.filter(tile => tile.local).length} />
       {waiting && holding && <p className="text-[12px] text-muted-foreground">Changes wait while you look.</p>}
       {lost && <p className="text-[12px] text-muted-foreground" role="status">Reconnecting…</p>}
+      <div className="ml-auto flex items-center gap-2">
+        <button
+          type="button"
+          data-open-shared-browser=""
+          onClick={() => setBrowserOpen(true)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md !border !border-[var(--so-input-line)] !bg-[var(--so-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:!border-[var(--so-field-line)] hover:!bg-[var(--so-soft)]"
+        >
+          Shared browser
+        </button>
+      </div>
     </div>
     {loaded === "error" ? <p className="text-[13px] text-muted-foreground" role="status">Couldn't load the agents. Retrying.</p>
       : loaded === "ready" && parents.length === 0 && leads.length === 0 ? <p className="text-[13px] text-muted-foreground">No agents running.</p>
@@ -757,15 +1131,16 @@ export function LiveGrid() {
         {parents.map(tile => {
           const thread = tile.filedBy?.thread;
           if (thread === undefined) return <LiveTile key={tile.runId} tile={tile} stream={streams.get(tile.runId) ?? EMPTY} streamed={streamedIds.has(tile.runId)} now={now}
-            repairs={repairsOf(tile.runId)} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} />;
+            repairs={repairsOf(tile.runId)} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} />;
           // The group stands where the first of its runs stands: its lead's tile while that is shown, else its header.
           const group = filedOf(thread), lead = leads.find(one => one.thread === thread);
           return group[0] !== tile ? null : <LeadGroup key={`group-${thread}`} thread={thread} lead={lead ?? null} runs={group} now={now} openLead={openLead} render={renderRun} />;
         })}
       </ul>}
-    {openRunId !== null && <FullScreen key={openRunId} runId={openRunId} tile={[...tiles, ...shown].find(tile => tile.runId === openRunId) ?? null} stream={streams.get(openRunId) ?? EMPTY}
-      streamed={streamedIds.has(openRunId)} now={now} lost={lost} onClose={closeRun} showLive={() => showLive(openRunId)} />}
+    {openRunId !== null && <InspectorDrawer key={openRunId} runId={openRunId} tile={[...tiles, ...shown].find(tile => tile.runId === openRunId) ?? null} stream={streams.get(openRunId) ?? EMPTY}
+      streamed={streamedIds.has(openRunId)} now={now} lost={lost} csrf={csrf} actionState={actionStates.get(openRunId)} onAction={onAction} onSent={refresh} onClose={closeRun} showLive={() => showLive(openRunId)} />}
     {openLeadId !== null && <LeadFull key={`lead-${openLeadId}`} thread={openLeadId} lead={leads.find(lead => lead.thread === openLeadId) ?? null} now={now} lost={lost} onClose={closeLead} filed={shown.filter(tile => tile.filedBy?.thread === openLeadId)} />}
+    <SharedBrowserDrawer open={browserOpen} onOpenChange={setBrowserOpen} />
     <Threads refreshKey={tiles.length + leads.length} />
     {terminals > 0 && <p className="border-t border-border pt-3 text-[12px] text-muted-foreground">
       <a href="/term" className="inline-block underline decoration-border underline-offset-4 hover:text-foreground hover:decoration-current phone:min-h-11 phone:py-3"><span className="tabular-nums">{terminals}</span> {terminals === 1 ? "terminal" : "terminals"} you're driving</a></p>}

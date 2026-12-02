@@ -12,16 +12,16 @@ import { join } from "node:path";
 import { addApprover } from "../scope.js";
 import { mintApiToken } from "../api-tokens.js";
 import { createDecisionServer } from "../serve.js";
-import { setFlexibleSetting } from "../flexible-available.js";
-import { flexibleSignInStatus } from "../flexible-sign-in.js";
+import { setFlexibleSetting } from "../agent-thread/guards.js";
+import { flexibleSignInStatus } from "../agent-thread/sign-in.js";
 import { threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS } from "../../test/local-owner-world.js";
 import { standInToken } from "../../test/flexible-sign-in-kit.js";
 
 const scripted = vi.hoisted(() => ({ origin: "http://127.0.0.1:9", calls: 0, status: 200 }));
-vi.mock("../flexible-relay-upstreams.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../flexible-relay-upstreams.js")>();
-  return { FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, get origin() { return scripted.origin; } } } };
+vi.mock("../agent-thread/guards.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../agent-thread/guards.js")>();
+  return { ...real, FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, get origin() { return scripted.origin; } } } };
 });
 
 const NOW = new Date();
@@ -58,7 +58,7 @@ beforeAll(async () => {
   for (const [name, password] of [["alex", alex.token], ["pat", pat.token]] as const) {
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token: password }), redirect: "manual" });
     const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/general`, { headers: { cookie } })).text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings/general`, { headers: { cookie } })).text())![1]!;
     people[name] = { password, cookie, csrf };
     // No remembered password: each step-up below stands on the password typed for it.
     await post(name, "/session/forget-password", { return: "/settings/general" });
@@ -90,7 +90,7 @@ describe("your own sign-in, from the browser", () => {
     expect(general).toContain('href="/settings/change/flexible-sign-in"');
     const form = await page("alex", "/settings/change/flexible-sign-in");
     expect(form).toContain('action="/settings/flexible-sign-in"');
-    expect(form).toMatch(/<input[^>]*name="token"[^>]*type="password"/);
+    expect(form).toMatch(/<input(?=[^>]*name="token")(?=[^>]*type="password")/);
     expect(form).toContain('name="password"');
     const first = standInToken();
     // Refused, nothing kept, nothing sent: no or a wrong password, a person field, a doubled field, an API key, garbage.
@@ -178,11 +178,11 @@ test("a laptop's owner with no password: the sign-in document and the switch's t
   try {
     const { cookie } = await laptop.localSession();
     const signIn = (await laptop.send("/settings/change/flexible-sign-in", "GET", { cookie })).body;
-    expect(signIn).toContain("This needs a Toolroll password, and you haven't set one.");
+    expect(signIn).toMatch(/This needs a Toolroll password, and you haven(?:'|&#x27;|&#39;)t set one\./);
     expect(signIn).toContain("toolroll password set");
     expect(signIn).not.toContain('action="/settings/flexible-sign-in"');
     const turnOn = (await laptop.send("/settings/change/flexible", "GET", { cookie })).body;
-    expect(turnOn).toContain("This needs a Toolroll password, and you haven't set one.");
+    expect(turnOn).toMatch(/This needs a Toolroll password, and you haven(?:'|&#x27;|&#39;)t set one\./);
     expect(turnOn).not.toContain('action="/settings/flexible"');
     // The terminal's w on a thread's next step: a one-time link lands on the named page from the fixed table; a name not
     // in it (or a path) lands on the console's start.

@@ -12,9 +12,9 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
-import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView, WorkNeedsGroup } from "../../browser-workspace.js";
-import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KRadios, KRow, pressedByPerson } from "../kit/index.js";
+import { KButton, KChip, KComposer, KCount, KDisclose, KDock, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KRadios, KRow, pressedByPerson } from "../ui/kit/index.js";
 import { FormToken } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { matchesTeamFilter, presenceSummary, useWorkspacePresence, type TeamFilter } from "../presence.js";
@@ -24,16 +24,16 @@ import { HomeApproval, SELECTION_SETTLE_MS } from "./home-approval.js";
 import { AgentReport } from "./agent-report.js";
 import { ShellOverlay } from "../shell.js";
 import { RestoreAct, TaskBoard, ToolsMenu, usageSummary } from "./tasks-view.js";
-import { TaskVitals, WithCode } from "./task-view.js";
-import "./home.css";
-import "./work.css";
+import { TaskVitals, WithCode } from "./task-facts.js";
+import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups } from "../needs-order.js";
+import { ON_SERVER, renderMatches, searchOf, useBrowserState, usePagePath } from "../render-env.js";
 
 const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-const matches = (query: string): boolean => typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+const matches = (query: string): boolean => renderMatches(query);
 /** One column: a row is a link to the task's own page. */
-export const WORK_ONE_COLUMN = "(max-width: 900px)";
+const WORK_ONE_COLUMN = "(max-width: 900px)";
 /** The panel opens as a drawer over the list. */
-export const WORK_DRAWER = "(max-width: 1149px)";
+const WORK_DRAWER = "(max-width: 1149px)";
 
 function useMedia(query: string): boolean {
   const [on, setOn] = useState(() => matches(query));
@@ -131,15 +131,13 @@ const REST: readonly { key: string; label: string; ranks: readonly number[]; act
 
 /** The sections this view shows: All leads with Needs you, then the rest; Needs you is its groups; any other view is
  * the list's own rows. */
-export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
+function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Section[] {
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
-  // A group's rows: the list's own waiting rows (each carrying what it asks), then the asks that are no task's row.
-  const waitingRows = view.list.rows.flatMap(row => row.need === undefined ? [] : [row.need]);
   // The specific chip each task row's source gave it (Plan didn't pass, No builder, Builder offline…).
   const chipOf = new Map(view.list.rows.map(row => [row.id, row.chip ?? null] as const));
-  const groupOfRow = (row: BrowserHomeRow): string => row.group ?? (row.ask === "review" ? "review" : row.ask === "wrong" || row.ask === "setup" || row.ask === "other" ? "unblock" : "decide");
-  const needs: Section[] = view.needs.map(group => {
-    const all = [...waitingRows.filter(row => groupOfRow(row) === group.key), ...group.rows];
+  // Every group lists every row it holds, in the person's order (no cap: the list's own pages hold later tasks).
+  const needs: Section[] = workNeedGroups(view).map(group => {
+    const all = group.rows;
     const items = all.filter(row => !gone.has(row.id)).map(row => homeItem(row, chipOf.get(row.id) ?? null));
     return { key: group.key, label: group.label, count: Math.max(0, group.count - (all.length - items.length)), items };
   }).filter(section => section.items.length > 0 || section.count > 0);
@@ -160,7 +158,6 @@ export function sectionsOf(view: BrowserWorkView, gone: ReadonlySet<string>): Se
 
 /** The task a link names (`?task=`), when it isn't a row on screen: read through its own page like any other. */
 const namedItem = (id: string): Item => ({ id, title: id, href: `/t/${encodeURIComponent(id)}`, meta: "", reason: null, chip: { word: "", tone: "" }, act: "Open", home: null, task: null });
-const selectedFromUrl = (): string | null => typeof window === "undefined" ? null : new URL(window.location.href).searchParams.get("task");
 /** The address with the selection in it (replaced, never pushed: Back leaves Work, as it always did). */
 function keepSelection(id: string | null): void {
   const url = new URL(window.location.href);
@@ -182,7 +179,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
   const [teamFilter, setTeamFilter] = useState<TeamFilter>("everyone");
   useEffect(() => { setGone(new Set()); }, [view]);
   const rawSections = sectionsOf(view, gone);
-  const sections = teamFilter === "everyone" || presence === null
+  const sections = teamFilter === "everyone" || presence === null || presence.seeded === true
     ? rawSections
     : rawSections
         .map(section => {
@@ -191,13 +188,15 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
         })
         .filter(section => section.items.length > 0);
   const items = sections.flatMap(section => section.items);
-  const [selected, setSelected] = useState<string | null>(() => selectedFromUrl() ?? null);
+  // The task a link named (?task=), as the page's own address says it: the server's render and the browser's agree.
+  const named = searchOf(usePagePath()).get("task");
+  const [selected, setSelected] = useState<string | null>(named);
   // The drawer opens only for a row the person chose (or one a link named); a wide desk always shows the panel.
-  const [open, setOpen] = useState<boolean>(() => selectedFromUrl() !== null);
+  const [open, setOpen] = useState<boolean>(named !== null);
   const list = useRef<HTMLDivElement>(null);
   const choose = (id: string, opened = true) => { setSelected(id); setSaid(null); if (opened) { setOpen(true); keepSelection(id); } };
   // A wide desk shows the first row when nothing is chosen, and the first again when a re-read took the chosen one away.
-  const shownId = selected !== null && (items.some(one => one.id === selected) || selected === selectedFromUrl()) ? selected : drawer || oneColumn ? null : items[0]?.id ?? null;
+  const shownId = selected !== null && (items.some(one => one.id === selected) || selected === named) ? selected : drawer || oneColumn ? null : items[0]?.id ?? null;
   const shown = shownId === null ? null : items.find(one => one.id === shownId) ?? namedItem(shownId);
   const done = (id: string, words: string) => {
     const at = items.findIndex(one => one.id === id);
@@ -229,12 +228,19 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
   const panel = shown === null ? null
     : <WorkPanel key={shown.id} item={shown} onDone={done} onSettled={settled} onClose={drawer ? () => setOpen(false) : null} />;
   const board = view.list.layout === "board";
+  // Newest / Oldest first, beside the views, wherever two or more decisions are listed (never a line of its own).
+  const order = view.list.order ?? "newest";
+  const sortable = !board && view.needsCount > 1 && (current === "needs-you" || current === "all");
   // The plan's windows and budgets in one line, for whoever runs the installation (the server sends them to no one else).
-  const usage = view.list.limits !== null && view.list.limits.tiles.length > 0 ? usageSummary(view.list.limits).map(one => one.text).join(" · ") : null;
+  const usageTiles = view.list.limits !== null && view.list.limits.tiles.length > 0 ? usageSummary(view.list.limits) : null;
   return <div className="so-home so-work" data-kit-page data-work data-work-view={current}>
     <header className="so-work-h">
       <div className="so-work-hl"><h1 className="so-work-t">Work</h1><span className="so-work-p">{view.projectName}</span></div>
       <div className="so-work-tools"><KLinkSeg label="Show" current={board ? "" : current} items={segments} />
+        {sortable && <span data-needs-order={order}><NeedsOrderSelect compact order={order} onChange={next => {
+          // The server sorts and pages it: read the list again in that order, from its first page.
+          keepNeedsOrder(next); window.location.assign(withNeedsOrder(window.location.href, next));
+        }} /></span>}
         <ToolsMenu view={view.list} more={[board ? { label: "List", href: view.list.layouts.list } : { label: "Board", href: view.list.layouts.board }]} /></div>
     </header>
     {view.setup && <p className="so-work-setup" data-work-setup><a className="k-link" href={view.setup}>Finish setup</a></p>}
@@ -274,7 +280,7 @@ export function WorkView({ view }: { view: BrowserWorkView }) {
                 action={item.task?.tidy?.label === "Restore" ? <RestoreAct tidy={item.task.tidy} /> : <KLinkButton sm label={item.act} href={item.href} tabIndex={-1} />} />
             </div>)}
           </section>)}
-        {usage && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usage}</a></p>}
+        {usageTiles && <p className="k-foot so-work-pages" data-usage-summary>Usage: <a href="/spend">{usageTiles.map((one, idx) => <Fragment key={one.key}>{idx > 0 && " · "}<span data-limit={one.key}>{one.text}</span></Fragment>)}</a></p>}
         {!board && current === "completed" && view.list.archived && !view.list.archived.active && <p className="k-foot so-work-pages"><a href={view.list.archived.href}>Archived tasks · {view.list.archived.count}</a></p>}
         {!board && (view.list.pages.first || view.list.pages.next) && <p className="k-foot so-work-pages">
           {view.list.pages.first && <a href={view.list.pages.first}>First page</a>}{view.list.pages.first && view.list.pages.next && " · "}{view.list.pages.next && <a href={view.list.pages.next} rel="next">Next page</a>}
@@ -406,10 +412,10 @@ function TaskPanel({ item, kicker, onDone, onSettled }: { item: Item; kicker: Re
 }
 
 /** More than this many caveats sit in one disclosure, open, so the act stays near. */
-export const CAVEATS_SHOWN = 4;
+const CAVEATS_SHOWN = 4;
 /** What the result and the task say before anyone decides: the problem, the report's disagreements (each, with the
  * changed lines it concerns), every attention line, every limit on what was saved, and a failure's line. */
-export function caveatsOf(view: BrowserTaskView): string[] {
+function caveatsOf(view: BrowserTaskView): string[] {
   const result = view.result?.current === true && view.historical == null ? view.result.selected : null;
   const mismatch = result?.mismatch ?? null;
   return [result?.problem ?? null, mismatch?.headline ?? null,
@@ -425,7 +431,7 @@ function toneOf(view: BrowserTaskView): "" | "needs" | "live" | "done" | "failed
 }
 
 /** The result's acts as the panel pins them: everything a press needs and everything the person read, from one read. */
-export type ResultSnapshot = {
+type ResultSnapshot = {
   taskId: string; run: number; revision: string;
   /** Accept (and finish): the task's complete route, the exact receipt read, and whether it also records the acceptance. */
   accept: { action: string; receipt: string; withAcceptance: boolean; label: string } | null;
@@ -444,7 +450,7 @@ const REQUEST = /^[0-9a-f]{32}$/;
  * is open, and the page asks no password. The routes must be exactly this task's and this run's: a read never chooses
  * where a press posts.
  */
-export function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | null {
+function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | null {
   const view = taskViewOf(workspace);
   const loaded = view?.result ?? null;
   if (view === null || loaded === null || !loaded.current || view.historical != null || workspace!.sensitive) return null;
@@ -468,7 +474,7 @@ export function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnap
 }
 
 /** Whether two snapshots are the same terms: the same task, run, result and routes (the request token may be fresh). */
-export function sameTerms(a: ResultSnapshot, b: ResultSnapshot | null): boolean {
+function sameTerms(a: ResultSnapshot, b: ResultSnapshot | null): boolean {
   return b !== null && a.taskId === b.taskId && a.run === b.run && a.revision === b.revision
     && a.accept?.action === b.accept?.action && a.accept?.receipt === b.accept?.receipt && a.accept?.withAcceptance === b.accept?.withAcceptance
     && a.sendBack?.action === b.sendBack?.action && a.sendBack?.batch === b.sendBack?.batch && a.sendBack?.source === b.sendBack?.source
@@ -643,7 +649,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
 
 /** Whether a read shows this very accept kept: the pinned run's result is the task's current one, and the task is
  * complete. A permission change (no read), a newer result or acts that merely went away are not that. */
-export function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<ResultSnapshot, "taskId" | "run">): boolean {
+function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<ResultSnapshot, "taskId" | "run">): boolean {
   const view = taskViewOf(workspace);
   if (view === null || view.id !== shown.taskId || view.result?.current !== true || view.historical != null) return false;
   return view.result.selected.build === shown.run && view.status?.status.headline === "Complete";
@@ -653,7 +659,7 @@ export function acceptedHere(workspace: BrowserWorkspace | null, shown: Pick<Res
  * token among them; never the form token). `in-flight` until its answer is in; `unconfirmed` for good when the answer
  * was lost, until the person checks the task or the act is resolved (a replay of the same request, or a read that shows
  * it kept). Kept for the page's life, and in this tab's storage across a reload. */
-export type PendingAct = { task: string; run: number; act: "accept" | "send"; action: string; fields: [string, string][]; state: "in-flight" | "unconfirmed" };
+type PendingAct = { task: string; run: number; act: "accept" | "send"; action: string; fields: [string, string][]; state: "in-flight" | "unconfirmed" };
 const PENDING_KEY = "toolroll.work.pending";
 const pendingActs = new Map<string, PendingAct>();
 const pendingListeners = new Set<() => void>();
@@ -673,11 +679,11 @@ function loadPending(): void {
   } catch { /* nothing kept: this document's own map is all there is */ }
 }
 /** The act this tab has pending for a task, or null. */
-export function pendingAct(task: string): PendingAct | null {
+function pendingAct(task: string): PendingAct | null {
   loadPending();
   return pendingActs.get(task) ?? null;
 }
-export function setPendingAct(task: string, act: PendingAct | null): void {
+function setPendingAct(task: string, act: PendingAct | null): void {
   loadPending();
   if (act === null) pendingActs.delete(task); else pendingActs.set(task, act);
   try { window.sessionStorage.setItem(PENDING_KEY, JSON.stringify([...pendingActs.values()])); } catch { /* kept in memory, for this document */ }
@@ -686,11 +692,13 @@ export function setPendingAct(task: string, act: PendingAct | null): void {
 /** TESTS ONLY: forget every pending act (a test's document is not a new one). */
 export function forgetPendingActs(): void { pendingActs.clear(); pendingLoaded = false; try { window.sessionStorage.removeItem(PENDING_KEY); } catch { /* none */ } }
 function usePendingAct(task: string): PendingAct | null {
+  // This tab's acts are read once the page has hydrated: the server has none, and keeps none between requests.
+  const [read] = useBrowserState(() => false, () => true);
   const [, render] = useState(0);
   useEffect(() => {
     const listener = () => render(n => n + 1);
     pendingListeners.add(listener);
     return () => { pendingListeners.delete(listener); };
   }, []);
-  return pendingAct(task);
+  return read && !ON_SERVER ? pendingAct(task) : null;
 }

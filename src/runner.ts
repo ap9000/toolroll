@@ -25,7 +25,7 @@ import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { verifyLaunch } from "./acp-attest.js";
 import type { AcpAttestation } from "./store.js";
 import { inspectAcpAgent, inspectionWords } from "./acp-inspect.js";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
 import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Store, type Mutation } from "./store.js";
@@ -35,7 +35,7 @@ import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservati
 import { homedir } from "node:os";
 import { readAuthMode, type AuthMode } from "./keys.js";
 import { signInFacts } from "./provider-connection.js";
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 
 /** A runner's repo binding, in the same canonical form task filing uses —
  * the claim gate compares these by equality, so both sides must resolve

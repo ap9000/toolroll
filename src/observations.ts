@@ -15,7 +15,7 @@ export const OBSERVATION_CAPTURE = "machine focused observations v1";
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const revision = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{40,64}$/.test(value);
 const pathOkay = (value: unknown): value is string => typeof value === "string" && value.length > 0 && value.length <= 500 &&
-  !value.startsWith("-") && !/[\\\u0000-\u0020\u007f:*?\[\]]/.test(value) && value.split("/").every(p => p !== "" && p !== "." && p !== "..");
+  !value.startsWith("-") && !/[\\\u0000-\u0020\u007f:*?[\]]/.test(value) && value.split("/").every(p => p !== "" && p !== "." && p !== "..");
 
 export type ObservationBrief = {
   kind: "evidence-observation"; sourceTask: string; sourceRun: number; sourceScopeDigest: string;

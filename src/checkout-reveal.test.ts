@@ -4,6 +4,7 @@
  * Finder proves it again and asks Finder to reveal exactly that path; a stale path, a viewer and a bearer are refused;
  * nothing is ever launched in it.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,10 +37,7 @@ beforeEach(async () => {
   finderAnswers = true;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [repo], clock: () => new Date(), localRunner: "builder-1", poolRoot: pool,
     revealPath: path => { revealed.push(path); return finderAnswers; } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -74,7 +72,7 @@ test("a local running checkout is offered and revealed exactly; a finished one i
   const run = running("t-files");
   const view = workspaceOf(await (await fetch(`${base}/agents?run=${run}`, { headers: { cookie } })).text()).view as BrowserAgentsView;
   expect(view.selected?.checkout).toEqual({ path: join(pool, "wt-t-files"), cd: `cd '${join(pool, "wt-t-files")}'`, reveal: `/r/${run}/reveal` });
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings`, { headers: { cookie } })).text())![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings`, { headers: { cookie } })).text())![1]!;
   const reveal = (headers: Record<string, string>) => fetch(`${base}/r/${run}/reveal`, { method: "POST", redirect: "manual", headers: { origin: base, "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ csrf, return: "agents" }).toString() });
   expect((await reveal({ cookie })).headers.get("location")).toBe(`/agents?run=${run}&said=revealed`);
   expect(revealed).toEqual([join(pool, "wt-t-files")]);
@@ -96,7 +94,7 @@ test("a checkout outside this machine's pool is never offered or revealed", asyn
   expect(view.selected?.checkout ?? null).toBeNull();
 });
 
-const csrfFor = async (cookie: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings`, { headers: { cookie } })).text())![1]!;
+const csrfFor = async (cookie: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/settings`, { headers: { cookie } })).text())![1]!;
 const revealAs = async (cookie: string, run: number) => fetch(`${base}/r/${run}/reveal`, { method: "POST", redirect: "manual",
   headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf: await csrfFor(cookie), return: "agents" }).toString() });
 

@@ -199,7 +199,7 @@ describe("the lead restyles the person's own workbench", () => {
       };
       const read = executeLeadTool(ctx({ view: real }), "toolroll_view_read", {});
       expect(read.ok).toBe(true);
-      expect(String((read.ok ? read.body : {} as Record<string, unknown>) && (read.body as Record<string, unknown>)["guide"])).toMatch(/Keys can't be changed here/);
+      expect(String(read.ok && (read.body as Record<string, unknown>)["guide"])).toMatch(/Keys can't be changed here/);
       const set = executeLeadTool(ctx({ view: real }), "toolroll_view_set", { save_theme: { name: "sumi", base: "dark", colors: { paper: "#1b1a17", ink: "#ece6d8" }, use: true } });
       expect(set.ok, set.ok ? "" : set.message).toBe(true);
       const file = join(home, ".config", "toolroll", "tui.toml");

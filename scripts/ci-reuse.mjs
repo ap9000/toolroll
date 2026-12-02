@@ -24,13 +24,13 @@
  *      `package-lock.json`) and changed ONLY its version string(s) (`versionOnly`, strict JSON token equality).
  * 3. GitHub's API (read with the job's own read-only GITHUB_TOKEN) proves that `base` passed EACH requested check
  *    by exact name and workflow (concluding `success`, never `skipped`), either:
- *    - via `release-proof.mjs proveRelease` (base is the squash merge of a single PR into `main` whose head tree
+ *    - via `release-verify.mjs proveRelease` (base is the squash merge of a single PR into `main` whose head tree
  *      equals `base`'s and passed that exact check in `.github/workflows/ci.yml`), OR
  *    - via `main-push.yml` (newest completed `push` run on `head_branch === "main"`, `head_sha === base`, with
  *      exactly one job `main · full CI / <check>` concluding `success`, race-checked on latest attempt).
  *
  * Every required job in ci.yml runs `verify` independently for its own exact check name and concludes `success`
- * (never `skipped`), so `release-proof.mjs`, `main-push.yml`, `publish.yml`, `toolroll release` and subsequent reuse
+ * (never `skipped`), so `release-verify.mjs`, `main-push.yml`, `publish.yml`, `toolroll release` and subsequent reuse
  * PRs work inductively without weakening any release check.
  */
 import { randomBytes } from "node:crypto";
@@ -38,7 +38,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { objectsOf, readGit, treeOf } from "./deploy-git.mjs";
 import { docsPath } from "./ci-scope.mjs";
-import { parseRequired, proveRelease } from "./release-proof.mjs";
+import { parseRequired, proveRelease } from "./release-verify.mjs";
 import { VERSIONED } from "./upgrade-rule.mjs";
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -79,7 +79,7 @@ export function versionOnly(path, before, after) {
   const rest = bytes => {
     const text = utf8.decode(bytes);
     const json = JSON.parse(text);
-    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}\[\]:,]+|[{}\[\]:,]/g));
+    const tokens = value => JSON.stringify(value.match(/"(?:\\.|[^"\\])*"|[^\s"{}[\]:,]+|[{}[\]:,]/g));
     if (tokens(text) !== tokens(JSON.stringify(json))) throw new Error("ambiguous JSON");
     if (json === null || typeof json !== "object" || Array.isArray(json)) throw new Error("not an object");
     if (typeof json.version !== "string") throw new Error("not a version string");
@@ -156,6 +156,11 @@ export function diffTreesEligibility(baseEntries, headEntries, readBlobs) {
 /**
  * Hash-verified diff eligibility between `base` and `head` in `root`, read exclusively through `deploy-git.mjs`
  * (isolated view, no repo/system/global config, no filters, no replace objects, SHA-verified commits/trees/blobs).
+ * @param {string} root
+ * @param {string} base
+ * @param {string} head
+ * @param {Record<string, string | undefined>} [env]
+ * @returns {{ ok: true, kind: string, changed: { path: string, kind: string }[] } | { ok: false, why: string }}
  */
 export function verifiedDiffEligible(root, base, head, env = { PATH: process.env.PATH ?? "/usr/bin:/bin" }) {
   if (!SHA.test(base ?? "") || !SHA.test(head ?? "")) return { ok: false, why: "base and head must be full commit ids" };
@@ -267,7 +272,7 @@ export async function proveMainPush({ repo, sha, required }, api = fetchApi) {
 
 /**
  * Prove that `base` passed every check in `required` (exact check name -> workflow file), either on its squash-merged
- * pull request (`release-proof.mjs proveRelease`) or on a direct `main-push.yml` full CI run on `main`.
+ * pull request (`release-verify.mjs proveRelease`) or on a direct `main-push.yml` full CI run on `main`.
  */
 export async function proveBaseChecks({ repo, base, required }, api = fetchApi) {
   if (!REPO.test(repo ?? "") || !SHA.test(base ?? "")) return { ok: false, why: "repo and base commit are required" };
@@ -281,6 +286,7 @@ export async function proveBaseChecks({ repo, base, required }, api = fetchApi) 
 
 /**
  * End-to-end reuse decision: checks event + target branch, hash-verified Git diff, and per-check GitHub API proof.
+ * @param {{ event: string, baseRef: string, base: string, head: string, repo: string, root: string, required: Record<string, string>, env?: Record<string, string | undefined> }} pr
  */
 export async function evaluateReuse({ event, baseRef, base, head, repo, root, required, env }, api = fetchApi) {
   if (event !== "pull_request") return { ok: false, why: `event ${String(event)} cannot reuse CI` };

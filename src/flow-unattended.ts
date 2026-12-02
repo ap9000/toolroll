@@ -39,37 +39,6 @@ import { accountReachesSql } from "./project-access.js";
 import type { FlowRow, FlowTriggerRow, Store } from "./store.js";
 import { canonicalJson } from "./canonical-json.js";
 
-/** Grant history, run reservations and the last prepared script snapshots shared by UI/worker processes. Additive only. */
-export const FLOW_UNATTENDED_SCHEMA = `
-CREATE TABLE IF NOT EXISTS flow_script_provenance (
-  repo TEXT NOT NULL, name TEXT NOT NULL, snapshot TEXT, PRIMARY KEY (repo, name)
-);
-CREATE TABLE IF NOT EXISTS flow_unattended_grant (
-  id              INTEGER PRIMARY KEY AUTOINCREMENT,
-  flow            INTEGER NOT NULL,
-  repo            TEXT NOT NULL,
-  flow_revision   INTEGER NOT NULL,
-  terms_json      TEXT NOT NULL,
-  digest          TEXT NOT NULL,
-  signed_by       TEXT NOT NULL,
-  signed_at       TEXT NOT NULL,
-  absolute_expiry TEXT NOT NULL,
-  revoked_at      TEXT,
-  revoked_by      TEXT,
-  revoke_reason   TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS flow_unattended_live ON flow_unattended_grant (flow) WHERE revoked_at IS NULL;
-CREATE INDEX IF NOT EXISTS flow_unattended_digest ON flow_unattended_grant (digest);
-CREATE TABLE IF NOT EXISTS flow_unattended_run (
-  grant_id INTEGER NOT NULL,
-  day      TEXT NOT NULL,
-  task_id  TEXT NOT NULL,
-  at       TEXT NOT NULL,
-  PRIMARY KEY (grant_id, task_id)
-);
-CREATE INDEX IF NOT EXISTS flow_unattended_run_day ON flow_unattended_run (grant_id, day);
-`;
-
 /** The fixed acceptance criteria a flow's work zones file with: the same for every card, so a grant can freeze them. */
 export const FLOW_ACCEPTANCE: { report: AcceptanceCriterion[]; task: AcceptanceCriterion[] } = {
   report: [{ id: "c1", statement: "The report answers the request, citing where in the repository each point comes from", how: null, evidence: ["manual-review"] }],
@@ -77,7 +46,7 @@ export const FLOW_ACCEPTANCE: { report: AcceptanceCriterion[]; task: AcceptanceC
 };
 
 /** The limits a grant may name, and their one parser, live with its words (the flow page validates with them too). */
-export { UNATTENDED_MAX_BUDGET_MICROUSD, UNATTENDED_MAX_RUNS } from "./flow-unattended-words.js";
+export { UNATTENDED_MAX_RUNS } from "./flow-unattended-words.js";
 
 /** The code a script schedule runs, as signed: the script's version and content digest, and for one that runs a project
  * file, that file's path and, sorted by path, the digest of its bytes and of every project file it statically imports. */
@@ -85,7 +54,7 @@ export type SignedScript = { provenance: 2; name: string; version: number; diges
 
 /** One schedule a grant covers: which trigger, what sort, the digest of its settings when signed, and its name in words.
  * `script` is there exactly when the kind is "script". */
-export type CoveredTrigger = { id: number; kind: "schedule" | "script" | "plane-review"; digest: string; words: string; script?: SignedScript };
+type CoveredTrigger = { id: number; kind: "schedule" | "script" | "plane-review"; digest: string; words: string; script?: SignedScript };
 
 export type UnattendedTerms = {
   flow: number;
@@ -162,7 +131,7 @@ function coveredTriggers(value: unknown): CoveredTrigger[] | null {
 }
 
 /** Strict rehydration: anything unexpected is null, never a guess. */
-export function unattendedTermsFromJson(json: string | null): UnattendedTerms | null {
+function unattendedTermsFromJson(json: string | null): UnattendedTerms | null {
   if (json === null) return null;
   let t: Record<string, unknown>;
   try { const parsed: unknown = JSON.parse(json); if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null; t = parsed as Record<string, unknown>; } catch { return null; }
@@ -574,7 +543,7 @@ export function parseUnattendedAsk(input: { days: unknown; budget?: unknown; run
 }
 
 /** The exact terms a signature would cover now, for these schedules. */
-export function unattendedTermsFor(flow: FlowRow, owner: string, ask: UnattendedAsk, triggers: readonly CoveredTrigger[], now: Date): UnattendedTerms {
+function unattendedTermsFor(flow: FlowRow, owner: string, ask: UnattendedAsk, triggers: readonly CoveredTrigger[], now: Date): UnattendedTerms {
   return { flow: flow.id, flowRevision: flow.revision, repo: flow.repo, owner, triggers: triggers.map(({ id, kind, digest, words, script }) => ({ id, kind, digest, words, ...(kind === "script" && script !== undefined ? { script: structuredClone(script) } : {}) })), permissions: "safe",
     acceptance: structuredClone(FLOW_ACCEPTANCE), perAttemptBudgetMicrousd: ask.budgetMicrousd, dailyRunCap: ask.dailyRunCap,
     absoluteExpiry: new Date(now.getTime() + ask.days * 24 * 60 * 60_000).toISOString() };
@@ -657,7 +626,7 @@ export function cardFromSignedSchedule(store: Store, grant: UnattendedGrant, car
 const utcDay = (now: Date) => now.toISOString().slice(0, 10);
 
 /** How many runs a grant has filed on `now`'s UTC day. */
-export function unattendedRunsToday(store: Store, grantId: number, now: Date): number {
+function unattendedRunsToday(store: Store, grantId: number, now: Date): number {
   return Number(store.handle.prepare("SELECT COUNT(*) AS n FROM flow_unattended_run WHERE grant_id = ? AND day = ?").get(grantId, utcDay(now))?.["n"] ?? 0);
 }
 

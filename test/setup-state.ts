@@ -1,8 +1,54 @@
 import { afterAll, vi } from "vitest";
+
+if (typeof window !== "undefined") {
+  let missing = false;
+  try {
+    missing = (globalThis as { localStorage?: unknown }).localStorage === undefined;
+  } catch {
+    missing = true;
+  }
+  if (missing) {
+    const store = new Map<string, string>();
+    const proto = Object.create(null);
+    Object.defineProperties(proto, {
+      length: { get() { return store.size; }, enumerable: false },
+      clear: { value() { store.clear(); }, enumerable: false },
+      getItem: { value(key: string) { return store.has(key) ? store.get(key)! : null; }, enumerable: false },
+      key: { value(index: number) { return [...store.keys()][index] ?? null; }, enumerable: false },
+      removeItem: { value(key: string) { store.delete(key); }, enumerable: false },
+      setItem: { value(key: string, value: string) { store.set(String(key), String(value)); }, enumerable: false },
+    });
+    const target = Object.create(proto) as Storage;
+    const storage = new Proxy(target, {
+      ownKeys() { return [...store.keys()]; },
+      getOwnPropertyDescriptor(_t, prop) {
+        if (typeof prop === "string" && store.has(prop)) {
+          return { enumerable: true, configurable: true, value: store.get(prop) };
+        }
+        return Reflect.getOwnPropertyDescriptor(target, prop);
+      },
+      get(_t, prop, receiver) {
+        if (typeof prop === "string" && !(prop in target) && store.has(prop)) return store.get(prop);
+        return Reflect.get(target, prop, receiver);
+      },
+      set(_t, prop, value) {
+        if (typeof prop === "string") store.set(prop, String(value));
+        return true;
+      },
+      deleteProperty(_t, prop) {
+        if (typeof prop === "string") store.delete(prop);
+        return true;
+      },
+    });
+    Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true, writable: true });
+    if ((window as { localStorage?: unknown }).localStorage === undefined) {
+      Object.defineProperty(window, "localStorage", { value: storage, configurable: true, writable: true });
+    }
+  }
+}
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { approvedTools, passes } from "../scripts/isolated-env.mjs";
 
 // Runs before each test file's imports. A reporting command, subprocess, or failed fixture must never fall back to the
@@ -66,7 +112,7 @@ if (WINDOWS) {
   // As before: these names, set over the inherited environment.
   Object.assign(process.env, {
     TOOLROLL_DB: join(state, "orders.db"), STANDING_ORDERS_DB: join(state, "orders.db"), XDG_CONFIG_HOME: join(state, "config"),
-    TOOLROLL_NO_UPDATE_CHECK: "1", TOOLROLL_STORAGE_SWEEP: "off", HOME: home, USERPROFILE: home, TOOLROLL_SECRET_STORE: "files",
+    TOOLROLL_NO_UPDATE_CHECK: "1", TOOLROLL_STORAGE_SWEEP: "off", TOOLROLL_TAILNET: "off", HOME: home, USERPROFILE: home, TOOLROLL_SECRET_STORE: "files",
   });
   delete process.env.TOOLROLL_TEST_LANE;
   delete process.env.CODEX_HOME;
@@ -86,6 +132,8 @@ Object.assign(process.env, kept, {
   TOOLROLL_NO_UPDATE_CHECK: "1",
   // No worker pass a test runs sweeps the machine's temp folders or processes; the sweep's own tests turn it on.
   TOOLROLL_STORAGE_SWEEP: "off",
+  // No test reads this computer's own Tailscale (tailnet.ts); a test that needs a tailnet gives its own.
+  TOOLROLL_TAILNET: "off",
   // No test reads or writes the developer's own keychain: tool secrets stay in files unless a test picks a keychain of its own.
   TOOLROLL_SECRET_STORE: "files",
   ...(realClaudeLink === null ? {} : { TOOLROLL_TEST_REAL_CLAUDE: realClaudeLink }),

@@ -2,11 +2,13 @@
  * Easy-start C4: a refusal's "Set a password" link carries the refused page on (`/password/set?next=…`), built by the
  * server from the request, and /password/set goes there once the password is set. Hostile values go home.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { KInput } from "../browser/ui/index.js";
+import { LocalStepUpContext, StepUpField } from "../browser/ui/post-form.js";
 import { localOwnerRefusal } from "../local-owner.js";
 import { PASSWORD_SET_NEXT_MAX, passwordSetNext, refusalNext } from "./http.js";
-import { html, htmlString, type Html } from "../html.js";
-import { localOwnerStepUps } from "./render-people.js";
 
 describe("passwordSetNext", () => {
   test("a page of this console, as path and query", () => {
@@ -55,22 +57,20 @@ describe("refusalNext: the page a refused request was on", () => {
   });
 });
 
-/** Markup as written (a template with no holes is taken as it is). */
-const raw = (markup: string): Html => html(Object.assign([markup], { raw: [markup] }) as unknown as TemplateStringsArray);
-
-describe("localOwnerStepUps: a step-up field becomes the way to set a password", () => {
-  const swap = (markup: string) => htmlString(localOwnerStepUps(raw(markup), "/password/set?next=%2Fsettings%2Fmodels"));
-  const said = '<p class="k-note" data-local-step-up>Set a password to do this. <a class="k-link" href="/password/set?next=%2Fsettings%2Fmodels">Set a password</a></p>';
-  test("a kit field, a labelled input and a bare input, label and hint going with it", () => {
-    expect(swap('<form><div class="k-field"><label class="k-label" for="pw">Your password</label><input class="k-input" id="pw" name="password" type="password" aria-describedby="pw-err" autocomplete="current-password" required><span class="k-err" id="pw-err" role="alert"></span></div><button>Apply</button></form>'))
-      .toBe(`<form>${said}<button>Apply</button></form>`);
-    expect(swap('<label>Your password<input type="password" name="password" autocomplete="current-password" required></label>')).toBe(said);
-    expect(swap('<label>Your password <span class="meta">only to widen</span><input type="password" name="password" autocomplete="current-password"></label>')).toBe(said);
-    expect(swap('<input type="password" name="token" data-so-typed autocomplete="current-password" required>')).toBe(said);
-  });
-  test("a new password, a secret or any other field is left as it is", () => {
-    for (const markup of ['<input type="password" name="password" autocomplete="new-password">', '<input type="password" name="bot" autocomplete="off">', '<input type="text" name="title">']) {
-      expect(swap(markup)).toBe(markup);
-    }
+describe("StepUpField with localStepUp: a step-up field becomes the way to set a password", () => {
+  test("a step-up field links to /password/set?next=..., while an ordinary secret field stays a password input", () => {
+    const stepUpHtml = renderToStaticMarkup(
+      createElement(LocalStepUpContext.Provider, { value: "/password/set?next=%2Fsettings%2Fmodels" },
+        createElement(StepUpField, { proof: "models-apply", value: "", onChange: () => {}, id: "pw", label: "Your password" })),
+    );
+    expect(stepUpHtml).toContain('data-local-step-up');
+    expect(stepUpHtml).toContain('href="/password/set?next=%2Fsettings%2Fmodels"');
+    expect(stepUpHtml).not.toContain('type="password"');
+    const secretHtml = renderToStaticMarkup(
+      createElement(LocalStepUpContext.Provider, { value: "/password/set?next=%2Fsettings%2Fmodels" },
+        createElement(KInput, { id: "sec", name: "secret", type: "password", value: "", onChange: () => {} })),
+    );
+    expect(secretHtml).toContain('type="password"');
+    expect(secretHtml).not.toContain('data-local-step-up');
   });
 });

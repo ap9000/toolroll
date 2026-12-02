@@ -35,7 +35,7 @@ const written: Text = limited;
 const saved: Text = () => z.string();
 
 /** A skill name: lowercase words joined by hyphens. */
-export const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 const fileShape = (text: Text) => ({
   /** Relative to the skill folder; no hidden parts, `.` or `..`. */
@@ -55,20 +55,20 @@ const packageShape = (text: Text) => ({
   files: z.array(z.strictObject(fileShape(text))).min(1).max(SKILL_COUNTS.files),
 });
 
-export const skillFileSchema = z.strictObject(fileShape(written));
+const skillFileSchema = z.strictObject(fileShape(written));
 /** A package as it is imported. */
 export const skillPackageSchema = z.strictObject(packageShape(written));
 /** A package as it is read back. */
 export const savedSkillPackageSchema = z.strictObject(packageShape(saved));
 /** A package with its version (the digest of its bytes). */
-export const savedSkillSchema = z.strictObject({ ...packageShape(saved), sha: z.string() });
+const savedSkillSchema = z.strictObject({ ...packageShape(saved), sha: z.string() });
 
 export type SkillFile = z.infer<typeof skillFileSchema>;
 export type SkillPackage = z.infer<typeof skillPackageSchema>;
 export type SavedSkill = z.infer<typeof savedSkillSchema>;
 
 /** One skill's chosen version, and whether it is on. */
-export const skillChoiceSchema = z.strictObject({ sha: z.string(), enabled: z.boolean() });
+const skillChoiceSchema = z.strictObject({ sha: z.string(), enabled: z.boolean() });
 /** A project's selection: each skill name and its chosen version. */
 export const skillSelectionSchema = z.record(z.string(), skillChoiceSchema);
 
@@ -85,12 +85,12 @@ const snapshotFacts = {
   test: z.boolean(),
 };
 
-export const SKILLS_SNAPSHOT_VERSION = 1;
+const SKILLS_SNAPSHOT_VERSION = 1;
 
 /** The versions a run is pinned to, as frozen: the packages by digest. */
 export const savedSkillsSnapshotSchema = versioned(SKILLS_SNAPSHOT_VERSION, { ...snapshotFacts, packageShas: z.array(z.string()) });
 /** The same snapshot with each package read, as a run and its reviewer get it. */
-export const skillsSnapshotSchema = versioned(SKILLS_SNAPSHOT_VERSION, { ...snapshotFacts, packages: z.array(savedSkillSchema) });
+const skillsSnapshotSchema = versioned(SKILLS_SNAPSHOT_VERSION, { ...snapshotFacts, packages: z.array(savedSkillSchema) });
 
 export type SavedSkillsSnapshot = z.infer<typeof savedSkillsSnapshotSchema>;
 export type SkillsSnapshot = z.infer<typeof skillsSnapshotSchema>;

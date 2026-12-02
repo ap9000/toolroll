@@ -33,7 +33,7 @@ import { liveReleaseOf, releaseCheckScope } from "./scope.js";
 import { checkAttemptOf, type CheckAttempt, type Store, type VerifyCommand } from "./store.js";
 
 /** The sanity pass every targeted check runs beside its plan: a few fast tests of the core rules, when the tree has them. */
-export const SANITY_UNITS: readonly string[] = Object.freeze(["src/scope.test.ts", "src/contract.test.ts", "src/check-report.test.ts", "src/update-safe-migrations.test.ts"]);
+const SANITY_UNITS: readonly string[] = Object.freeze(["src/scope.test.ts", "src/contract.test.ts", "src/check-report.test.ts", "src/update-safe-migrations.test.ts"]);
 
 /** A run's sealed check evidence, read back and verified (check-report.ts). */
 export type SealedRun = {
@@ -178,7 +178,7 @@ function baseOf(store: Store, root: string, authority: number, before: number): 
 }
 
 /** The earlier targeted runs of this generation after A, with their sealed report digests and what failed in them. */
-export function obligationSnapshot(store: Store, root: string, authority: number, base: number, before: number): ObligationSnapshot {
+function obligationSnapshot(store: Store, root: string, authority: number, base: number, before: number): ObligationSnapshot {
   const rows = store.handle.prepare("SELECT run FROM release_check_attempt WHERE authority = ? AND mode = 'targeted' AND run > ? AND run < ? ORDER BY run").all(authority, base, before);
   return { version: 1, authority, base, earlier: rows.map(row => {
     const sealed = sealedRun(store, root, Number(row["run"]));
@@ -189,7 +189,7 @@ export function obligationSnapshot(store: Store, root: string, authority: number
 }
 
 /** The plan a targeted run runs: R(A), the snapshot's failures, every test changed since A, and the sanity pass. */
-export function planFrom(base: number, obligations: Obligations, snapshot: ObligationSnapshot, changed: readonly string[], units: readonly string[], journeysRan: readonly CheckPart[]): TargetedPlan {
+function planFrom(base: number, obligations: Obligations, snapshot: ObligationSnapshot, changed: readonly string[], units: readonly string[], journeysRan: readonly CheckPart[]): TargetedPlan {
   const files = new Set(obligations.units);
   const parts = new Set(obligations.parts);
   const groups = new Map(obligations.groups.map(one => [`${one.script}:${one.kind}`, { ...one, groups: new Set(one.groups) }]));
@@ -364,7 +364,7 @@ export function coverageOf(input: { a: { report: CheckReport; inventory: SealedI
 }
 
 /** A full run's own check: a required identity of the generation that is gone or newly skipped. */
-export function fullRunRemovedIdentity(report: CheckReport | null, watch: readonly string[], skippedAtBase: readonly string[]): boolean {
+function fullRunRemovedIdentity(report: CheckReport | null, watch: readonly string[], skippedAtBase: readonly string[]): boolean {
   if (report === null || watch.length === 0) return false;
   const reported = new Map<string, string>();
   for (const one of report.units?.identities ?? []) reported.set(unitIdentity(one.file, one.name), one.state);
@@ -498,7 +498,7 @@ export function owedIdentities(store: Store, root: string, authority: number, be
  * `before`. Never shrinks — a later pass doesn't forgive a later removal: removing, renaming or newly skipping any of
  * them, in any later run of the generation, asks a person again. Separate from what is still owed (owedIdentities).
  */
-export function protectedIdentities(store: Store, root: string, authority: number, before: number): string[] {
+function protectedIdentities(store: Store, root: string, authority: number, before: number): string[] {
   const kept = new Set<string>();
   for (const row of store.handle.prepare("SELECT run FROM release_check_attempt WHERE authority = ? AND run < ? ORDER BY run").all(authority, before)) {
     const report = sealedRun(store, root, Number(row["run"]))?.report ?? null;
@@ -512,7 +512,7 @@ export function protectedIdentities(store: Store, root: string, authority: numbe
  * file or group the run did report, a unit file gone from its inventory, a group or upgrade version missing from a lane
  * that finished. A lane that didn't run or finish is no pass, so it is judged by the next run that does.
  */
-export function removedProtected(report: CheckReport | null, inventory: SealedInventory | null, kept: readonly string[]): boolean {
+function removedProtected(report: CheckReport | null, inventory: SealedInventory | null, kept: readonly string[]): boolean {
   if (report === null || kept.length === 0) return false;
   const states = new Map<string, string>();
   for (const one of report.units?.identities ?? []) states.set(unitIdentity(one.file, one.name), one.state);

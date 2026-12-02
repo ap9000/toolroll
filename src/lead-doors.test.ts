@@ -14,14 +14,8 @@ import { acquire } from "./claim.js";
 import { chatTaskStamp } from "./chat-task-actions.js";
 import * as taskControls from "./task-control.js";
 import { routeDigestOf } from "./phase-routing.js";
-import { leadProposalCardParts } from "./server/render-chat.js";
-import { htmlString } from "./html.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { leadProposalCardData } from "./server/chat-projection.js";
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-09-02T12:00:00.000Z");
 const REPO = "/repo/doors";
@@ -202,8 +196,11 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
   test('changed team provider terms refuse every confirmation surface without changing the proposal or action', () => {
     const { proposal, conversation } = teamProposal();
     const config = store.getChatConfig()!;
+    const { priceInMicrousd, priceOutMicrousd } = config;
+    if (priceInMicrousd === null || priceOutMicrousd === null) throw Error('priced');
+    const terms = { ...config, priceInMicrousd, priceOutMicrousd };
     expect(proposalActGate(store, who, conversation.threadId, clock())).toEqual({ ok: true });
-    store.setChatConfig({ ...config, dailyTurns: config.dailyTurns + 1 }, 'alex', clock());
+    store.setChatConfig({ ...terms, dailyTurns: config.dailyTurns + 1 }, 'alex', clock());
     expect(proposalActGate(store, who, conversation.threadId, clock())).toEqual({ ok: false, reason: 'session-ended', said: PROPOSAL_CHAT_REASON });
     const before = store.getLeadProposal(proposal);
     for (const via of ['web', 'cli', 'telegram', 'slack', 'discord', 'teams'] as const) {
@@ -211,7 +208,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
       expect(store.getLeadProposal(proposal)).toEqual(before);
       expect(store.handle.prepare('SELECT 1 FROM hold').get()).toBeUndefined();
     }
-    store.setChatConfig(config, 'alex', clock());
+    store.setChatConfig(terms, 'alex', clock());
     expect(confirmLeadProposal(store, who, proposal, clock(), { authority: "full", via: 'cli' })).toMatchObject({ ok: true });
     expect(store.getLeadProposal(proposal)?.state).toBe('confirmed');
   });
@@ -399,10 +396,10 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(closed).toMatchObject({ supersededReason: reason, choice: null });
     expect(decisionOver(store, [REPO], id, clock())).toMatchObject({ state: "closed", closedBecause: reason });
     expect(answerContextLines(store, { decision: id }).join("\n")).toContain("Closed without an answer");
-    const rendered = leadProposalCardParts(store.getLeadProposal(card)!, false, closed);
-    expect(rendered.card).toMatchObject({ label: "Question closed", primary: null, dismissable: false, said: null });
-    expect(htmlString(rendered.html)).not.toContain("/confirm");
-    expect(rendered.card.body).toContain(reason === "scope-changed" ? "The scope changed" : "The task was cancelled");
+    const rendered = leadProposalCardData(store.getLeadProposal(card)!, false, closed);
+    expect(rendered).toMatchObject({ label: "Question closed", primary: null, dismissable: false, said: null });
+    expect(JSON.stringify(rendered)).not.toContain("/confirm");
+    expect(JSON.stringify(rendered.body)).toContain(reason === "scope-changed" ? "The scope changed" : "The task was cancelled");
     expect(confirmLeadProposal(store, who, card, clock(), { authority: "full", via: "web" })).toMatchObject({ ok: false, reason: "stale", said: expect.stringContaining("Closed without an answer") });
     expect(store.getDecision(id)).toEqual(closed);
   });
@@ -446,7 +443,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(choices["planner"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5", current: false }]);
     expect(choices["repair"]).toEqual([{ provider: "claude", model: "sonnet", current: true }]);
     // The planner's strong agent is the planner's — never offered to build.
-    expect(choices["builder"].some(one => one.model === "gpt-5")).toBe(false);
+    expect(choices["builder"]!.some(one => one.model === "gpt-5")).toBe(false);
     // An unlisted agent is refused, naming the choices; so is a no-op.
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "builder", agent: { provider: "claude", model: "opus" } })).toMatchObject({ ok: false, message: expect.stringContaining("one of the builder choices") });
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "builder", agent: { provider: "codex", model: "gpt-5-codex" } })).toMatchObject({ ok: false });

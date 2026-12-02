@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BrowserWorkspace } from "../browser-workspace.js";
-import { CrewRows, GuardedHtml, useWorkspace } from "./app.js";
+import { CrewRows, useWorkspace } from "./app.js";
 import { SearchMenu } from "./search.js";
 import {
   awaitReceipt, carryDraft, DRAFT_TTL, editDraft, emptyDraft, isWorkspace, readWorkspace, receiveDraft,
@@ -18,7 +18,7 @@ const fixture = (): BrowserWorkspace => ({
   version: 1, path: "/chat?task=task-a&result=9", title: "Lead", user: "alex", csrf: "csrf", sensitive: true,
   refreshUrl: "/chat?task=task-a&result=9", receipt: null, projects: [], crew: [], crewTruncated: false,
   conversation: { sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: a, maxChars: 2000, taskId: "task-a", resultRunId: 9 },
-  focus: null, result: null, catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: null,
+  focus: null, result: null, catchUp: null, controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }],
 });
 const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "content-type": "application/json" } });
@@ -37,7 +37,7 @@ const workspaceChanged = (at: string) => act(async () => Events.latest!.emit("ch
 test("Crew reasons disclose plain text separately from navigation, without repeating the lead", async () => {
   const workspace = fixture();
   const detail = 'Checks failed on payout rounding. Maya is on it. <script>not markup</script>';
-  const item = { id: 'payouts', title: 'Fix payout rounding', state: 'failed' as const, label: 'Failed', tone: 'problem' as const,
+  const item = { id: 'payouts', title: 'Fix payout rounding', state: 'working' as const, label: 'Failed', tone: 'problem' as const,
     updatedAt: '2026-10-05T10:00:00Z', project: '/projects/payments', href: '/chat?task=payouts',
     resultHref: '/chat?task=payouts&result=9', action: null, detail, lead: 'Maya is on it.' };
   const host = document.createElement('div'); document.body.append(host); root = createRoot(host);
@@ -225,7 +225,7 @@ test("the workspace room's changes read again; an unchanged read neither replace
 test("a page without a docked chat reads when its workspace room speaks, never on a timer, and not while hidden", async () => {
   vi.useFakeTimers();
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
-  const page = (seconds: number): BrowserWorkspace => ({ ...fixture(), path: "/tasks", refreshUrl: "/tasks", conversation: null, pageHtml: "<h1>Tasks</h1>", refreshSeconds: seconds });
+  const page = (seconds: number): BrowserWorkspace => ({ ...fixture(), path: "/tasks", refreshUrl: "/tasks", conversation: null, refreshSeconds: seconds });
   const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(async () => tagged(page(10))).mockImplementation(async () => unchanged());
   vi.stubGlobal("fetch", fetcher);
   await workspaceProbe(page(30));
@@ -354,56 +354,6 @@ test("a stream the browser gave up on reads once, so a lost sign-in says so", as
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(probe.current().stale).toBe(true);
   expect(probe.current().notice).toContain("Sign in again");
-});
-
-async function renderHtml(html: string, immutable = false) {
-  if (!root) { const node = document.createElement("div"); document.body.append(node); root = createRoot(node); }
-  await act(async () => root!.render(createElement(GuardedHtml, { html, immutable })));
-}
-
-test("same result run retains its exact native form, feedback and listeners on refresh", async () => {
-  await renderHtml('<form id="comment-form"><input name="request" value="old"><textarea name="note"></textarea></form>', true);
-  const original = document.getElementById("comment-form");
-  const note = document.querySelector("textarea")!; note.value = "Keep the error recovery visible";
-  await renderHtml('<form id="comment-form"><input name="request" value="new"><textarea name="note"></textarea></form>', true);
-  expect(document.getElementById("comment-form")).toBe(original);
-  expect(document.querySelector("textarea")?.value).toBe("Keep the error recovery visible");
-  expect(document.querySelector<HTMLInputElement>('[name="request"]')?.value).toBe("old");
-});
-
-test("native initialization is delivered to window after all guarded fragments are inserted", async () => {
-  const observations: boolean[] = [];
-  const initialized = () => observations.push(document.querySelector("#native-result") !== null && document.querySelector("#native-plan") !== null);
-  window.addEventListener("standing-orders:workspace-rendered", initialized);
-  const node = document.createElement("div"); document.body.append(node); root = createRoot(node);
-  await act(async () => root!.render(createElement("div", {},
-    createElement(GuardedHtml, { html: '<section id="native-plan">Plan</section>' }),
-    createElement(GuardedHtml, { html: '<section id="native-result">Result</section>', immutable: true }),
-  )));
-  window.removeEventListener("standing-orders:workspace-rendered", initialized);
-  expect(observations).toEqual([true]);
-});
-
-// The console's ceremony and the revamp kit's approval form (server/kit.ts approveForm) are both guarded.
-test.each(["approve-form", "k-approve"])("a changed approval preserves entered credentials but blocks stale consent (form.%s)", async formClass => {
-  const form = (digest: string) => `<section data-approval="${digest}"><form class="${formClass}"><input type="password" name="token"><button type="submit">Approve and start</button></form></section>`;
-  await renderHtml(form("first"));
-  const password = document.querySelector("input")!; password.value = "entered-password"; password.focus();
-  await renderHtml(form("changed"));
-  expect(document.querySelector("input")).toBe(password);
-  expect(password.value).toBe("entered-password");
-  expect(document.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
-  expect(document.body.textContent).toContain("The plan changed.");
-});
-
-test("focused native drafts are preserved and deferred non-form updates apply after focus leaves", async () => {
-  await renderHtml('<label>Decision note<input name="note" value="old"></label>');
-  const field = document.querySelector("input")!; field.focus();
-  await renderHtml('<p>Decision recorded</p>');
-  expect(document.querySelector("input")).toBe(field);
-  await act(async () => field.blur());
-  expect(document.querySelector("input")).toBeNull();
-  expect(document.body.textContent).toContain("Decision recorded");
 });
 
 test("command shortcut opens outside editors and stays absent on sensitive pages", async () => {

@@ -1,19 +1,26 @@
 /** Shared saved replies, explicit confirmations and progress for private chat transports. */
-import { answerChatQuestionPrompt, applyChatQuestionTap, questionParts } from "./subagent-question.js";
+import { randomBytes } from "node:crypto";
+import { answerChatQuestionPrompt, applyChatQuestionTap, applyTelegramQuestionTap, questionParts } from "./subagent-question.js";
 import { applyChatAskTap, chatAskText } from "./chat-ask.js";
 import {
+  armedQuestion,
   channelRepos,
   resolveChannelLead,
   proposalPreview,
+  phoneProposalPreview,
+  phoneProposalLink,
   proposalOutcomeText,
   confirmedLink,
   confirmedCardText,
+  couldNotAnswerText,
+  handoffCardText,
   replyContextFor,
   mirrorToTaskChat,
   focusContextFor,
   taskInCeiling,
   tooLongText,
 } from "./chat-channel.js";
+import { CHAT_ACTIONS, sharedActionAllowsChallenge, sharedActionPayload } from "./chat-actions.js";
 import { LEAD_MESSAGE_MAX_CHARS, leadFailureText, runLeadTurn, type LeadChannelProblem } from "./lead.js";
 import { shapeReplyParts } from "./reply-shape.js";
 import { checkedChunks, taskSubject } from "./outbound-privacy.js";
@@ -21,6 +28,7 @@ import { warmTurn, type WarmHooks } from "./chat-warmth.js";
 import { openChatLive, planWithLive, settleLive, type ChatLiveTransport, type ChatLiveTurn } from "./chat-live.js";
 import {
   confirmLeadProposal,
+  confirmTypedStart,
   dismissLeadProposal,
 } from "./lead-doors.js";
 import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
@@ -36,10 +44,24 @@ import {
 } from "./chat-delivery-state.js";
 import { readChatActionBody, readChatMessageBody, readChatPairBody, readChatPart } from "./contracts/chat-content.js";
 import { readProposalActionRow } from "./contracts/chat-callback-rows.js";
+import { telegramButton } from "./contracts/telegram-callback.js";
 import { cardContent, cardPart } from "./chat-card-part.js";
 import { flowDoneCard } from "./flow-result-card.js";
 import { cardsFirst, isCardProposal } from "./chat-card.js";
-import { answerChatFlowPrompt, answerChoiceMessage, applyChatFlowTap, flowDecisionParts, flowSendParts } from "./chat-flow.js";
+import {
+  answerChatFlowPrompt,
+  answerChoiceMessage,
+  applyChatFlowTap,
+  applyFlowChoiceTap,
+  applyFlowConfirm,
+  applyFlowTap,
+  flowConfirmOf,
+  flowDecisionParts,
+  flowSendParts,
+  flowSentContent,
+  type FlowKeyboard,
+  type FlowTapEffect,
+} from "./chat-flow.js";
 import { connectChannel, FLOW_WORDS, takeChannelMessage, watchedChannel } from "./chat-inbox.js";
 import { triggerConfigOf } from "./flow-triggers.js";
 import { telegramProgressCard } from "./telegram-progress.js";
@@ -48,12 +70,16 @@ import { BATCH_MS, chatText, chatTitle } from "./chat-voice.js";
 import { LEAD_SAY_KIND, enqueueLeadLapses, leadSayEarlier, leadSayText, leadSubjectOf } from "./lead-voice.js";
 import { leadChannelOf } from "./lead-context.js";
 import { promiseChannelOf } from "./lead-commitments.js";
+import { chatOutcome, isAdmittedWait, isLeadWait, type ChatDoneOutcome, type ChatWaitOutcome } from "./chat-message-states.js";
 import { phoneText, PHONE_HELP, phoneCommand, phoneStatus, phoneTaskView, phoneTaskChoices, phoneTaskListText, resolvePhoneTask, phoneFocusText, PHONE_NO_MATCH, PHONE_BACK_TO_LEAD } from "./telegram-status.js";
+import { keyboardWith, linkNote, phoneLinkButton, type CallbackKeyboard, type InlineButton } from "./telegram-api.js";
 import { applyRoomInbound, conversationRow, roomCardApprover, roomCommand, roomGrantAllowed, roomMessagesAfter, roomMessageText, teamDomain } from "./chat-rooms.js";
-import { isTelegramProgressNotification, proposalTaskOf, type Notification, type Store } from "./store.js";
+import { CONFIRM_TTL_MS, isTelegramProgressNotification, proposalTaskOf, type LeadProposal, type Notification, type Store, type TelegramConversation } from "./store.js";
+import { TeamLeads } from "./team-leads.js";
+import { typedStartOf } from "./typed-start.js";
 import { isShotsKind, resultShotsFor } from "./result-shots.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
-import { answersPrompt, applyDecideFeedback, applyDecideTap, decideFallbackLink, decideOffer, decideTargetOf, hasLiveDecideTokens, linksFor, mergedText,
+import { answersPrompt, applyDecideFeedback, applyDecideTap, decideFallbackLink, decideOffer, decideTargetOf, dropDecideTokens, hasLiveDecideTokens, linksFor, mergedText,
   mintDecideButtons, offerFingerprint, openPromptFor, recordChatMerge, type ChatMerge, type DecideButton, type DecideOffer, type DecideSeat, type DecideTarget } from "./chat-decide.js";
 import { mergePullRequest } from "./pull-request-flow.js";
 import { attentionSubjectOf, neverHeld, watchedPing } from "./agent-board.js";
@@ -84,6 +110,35 @@ export const chatObject = (v: unknown): Record<string, unknown> =>
     ? (v as Record<string, unknown>)
     : {};
 const object = chatObject;
+export type ChatActionEffect =
+  | { kind: "ack"; text?: string }
+  | { kind: "edit"; text: string; keyboard?: InlineButton[][]; entities?: unknown[]; listed?: boolean }
+  | { kind: "flow-edit"; text: string; keyboard?: FlowKeyboard; place?: string[] }
+  | { kind: "flow-prompt"; text: string; placeholder: string; prompt: { chatId: string; binding: number; card: number; entry: number; mode: "edit" | "send-back" } }
+  | { kind: "question-prompt"; text: string; placeholder: string; question: number }
+  | { kind: "decide-prompt"; id: number; text: string }
+  | { kind: "say"; text: string }
+  | { kind: "signal"; run: () => void };
+
+type TelegramConversationHooks = {
+  only?: "turns" | "replies";
+  claim: () => TelegramConversation | null;
+  renew: (id: number) => boolean;
+  claimed: (id: number) => boolean;
+  bindSession: (id: number, session: number) => boolean;
+  bindTurn: (id: number, session: number, turn: number) => boolean;
+  finish: (id: number, result: Parameters<Store["finishTelegramConversation"]>[2]) => boolean;
+  notify: (row: TelegramConversation, text: string, keyboard?: CallbackKeyboard) => Promise<void>;
+  deliver: (row: TelegramConversation, binding: ChatBinding, outcomeWord: ChatDoneOutcome) => Promise<boolean>;
+  planReplyParts: (row: TelegramConversation, binding: ChatBinding, session: number, turn: number, reply: string, proposals: readonly LeadProposal[], repos: readonly string[]) => boolean;
+  planTypedStartReply: (row: TelegramConversation, turn: { session: number; turn: number }, said: string, now: Date) => boolean;
+  editStartCard: (row: TelegramConversation, binding: ChatBinding, cardMessage: string, taskId: string, repos: readonly string[]) => Promise<void>;
+  requeueDraft: (row: TelegramConversation, binding: ChatBinding) => Promise<void>;
+  replyImageFor: (row: TelegramConversation, binding: ChatBinding) => { run: number; artifact: number; sha256: string } | undefined;
+  liveTurn: (row: TelegramConversation, binding: ChatBinding, sessionId: number, threadId: number, repos: readonly string[]) => ChatLiveTurn;
+  report: { answered: number; refused: number; problems: string[] };
+};
+
 export type ChatDeliveryOptions = {
   store: Store;
   state: ChatState;
@@ -107,6 +162,40 @@ export type ChatDeliveryOptions = {
   live?: (event: ChatEvent, binding: ChatBinding) => ChatLiveTransport | null;
   /** Merges a pull request approved in chat (tests script it); otherwise the project's own merge. */
   merge?: (input: { runId: number; by: string }) => Promise<{ ok: true } | { ok: false; message: string }>;
+  /** Telegram 2-tap Approve -> Yes/Cancel flow approval. */
+  confirmFlowApprove?: boolean;
+  /** Telegram typed "yes" Start-card confirmation. */
+  handleTypedStart?: boolean;
+  /** Telegram builder decision cards & note drafts. */
+  decisionCards?: boolean;
+  /** Telegram away-mode digest cadence (`chat_digest`). */
+  digest?: boolean;
+  /** Telegram `/tasks` inline `pick:<ref>` buttons. */
+  taskPickerButtons?: boolean;
+  /** Telegram `notification_delivery` + `chat_message_ref` receipt sync. */
+  syncNotificationDelivery?: boolean;
+  /** Telegram terms file upload before showing Approve/Cancel on `applyChatDecideTap`. */
+  uploadTermsFile?: (binding: ChatBinding, file: { name: string; text: string }) => Promise<boolean>;
+  /** Custom rendered-part length measurer for `shapeReplyParts` (e.g. `renderReply(s, "telegram").length`). */
+  measurePart?: (text: string) => number;
+  /** Allow `chat_action` tokens minted without a `chat_part` row (`part IS NULL`), plus Telegram card phrasing. */
+  allowUnpartedActions?: boolean;
+  /** Whether `runChatAction` and `planRoomMessages` require an active `chat_runtime` lease (defaults to true). */
+  requireLease?: boolean;
+  /** When an unparted decide card is tapped, emit an edit instead of a new ack message. */
+  editUnpartedDecide?: boolean;
+  /** Defer advancing `chat_room.cursor` until all parts of a room message are delivered. */
+  deferRoomCursor?: boolean;
+  /** Event kind used by `planRoomMessages` (defaults to `"message"`; `"notice"` for Telegram). */
+  roomEventKind?: "message" | "notice";
+  /** Shown message text override for unparted callback taps (e.g. `callback_query.message.text`). */
+  shownText?: string;
+  /** Immediate effect sink for synchronous callback taps (Telegram `answerCallbackQuery` / `editMessageText`). */
+  onActionEffect?: (effect: ChatActionEffect) => void;
+  /** Telegram action outcome counters. */
+  onActionOutcome?: (outcome: { confirmed: boolean; ignored: boolean }) => void;
+  /** Telegram conversation lifecycle hooks for `processChatEvent`. */
+  telegramConversation?: TelegramConversationHooks;
 };
 const nowOf = (options: ChatDeliveryOptions) => options.clock?.() ?? new Date();
 const CHAT_PART_SIZE = 2800;
@@ -191,26 +280,67 @@ function mintDecide(options: ChatDeliveryOptions, binding: ChatBinding, target: 
 }
 
 /** A merge approved in chat, waiting on GitHub, and the card that says how it went. */
-type PendingMerge = { merge: ChatMerge; part: number; shown: string; content: ChatContent };
+type PendingMerge = { merge: ChatMerge; part: number | null; shown: string; content: ChatContent | null };
+type DecidedEdit = NonNullable<NonNullable<ReturnType<typeof applyDecideTap>>["edit"]>;
+type PendingFileUpload = { file: { name: string; text: string }; edit: DecidedEdit; unsent: DecidedEdit; binding: ChatBinding; part: number | null; content: ChatContent | null };
 
 /** Said when a card that still waits for a tap can no longer be shown again in the chat. */
 const CARD_GONE = "This card can't be updated here now. Open Toolroll to finish this.";
+
+function decideInlineKeyboard(origin: string | null, rows: readonly DecideButton[][]): InlineButton[][] {
+  return rows.map(row => row.flatMap((one): InlineButton[] => "token" in one ? [telegramButton(one.label, one.token)]
+    : phoneLinkButton(origin, one.link) ?? [])).filter(row => row.length > 0);
+}
 
 /**
  * A decide button (chat-decide.ts), inside the tap's transaction: the same door, words and two taps as on Telegram.
  * The card it rode is repainted in place; Request changes asks for the next message; a merge goes out after.
  */
-function applyChatDecideTap(options: ChatDeliveryOptions, event: ChatEvent, binding: ChatBinding, token: string, repos: readonly string[], now: Date): PendingMerge | null {
+function applyChatDecideTap(
+  options: ChatDeliveryOptions, event: ChatEvent, binding: ChatBinding, token: string, repos: readonly string[] | null, now: Date,
+): { merge: PendingMerge | null; fileUpload: PendingFileUpload | null } {
   const { store, state } = options;
+  if (repos === null && options.onActionEffect) {
+    options.onActionEffect({ kind: "ack", text: "Your projects couldn't be read just now. Try again." });
+    return { merge: null, fileUpload: null };
+  }
+  const activeRepos = repos ?? [];
   // The card the button rode: this person's part on that message.
   const row = state.prepare(`SELECT p.id, p.payload FROM chat_part p JOIN chat_event e ON e.provider = p.provider AND e.id = p.event
     WHERE p.provider = :provider AND e.binding = ? AND p.message = ? ORDER BY p.id DESC LIMIT 1`).get(binding.id, event.ts);
   const read = row === undefined ? null : readChatPart(String(row["payload"]));
   const card = read?.ok === true ? read.value : null;
-  const tapped = applyDecideTap(store, decideSeat(state, binding, event.channel), { token, message: event.ts, shown: card?.text ?? "", repos, root: options.evidenceRoot, now });
+  const shown = options.shownText ?? card?.text ?? "";
+  const tapped = applyDecideTap(store, decideSeat(state, binding, event.channel), { token, message: event.ts, shown, repos: activeRepos, ...(options.evidenceRoot ? { root: options.evidenceRoot } : {}), now });
   if (tapped === null) {
-    state.plan(event.id, [{ text: "That button doesn't do anything now." }], now);
-    return null;
+    if (options.onActionEffect) {
+      options.onActionOutcome?.({ confirmed: false, ignored: true });
+      options.onActionEffect({ kind: "ack", text: "That button doesn't do anything now." });
+    } else {
+      state.plan(event.id, [{ text: "That button doesn't do anything now." }], now);
+    }
+    return { merge: null, fileUpload: null };
+  }
+  if (options.onActionEffect) {
+    if (tapped.ignored === true) options.onActionOutcome?.({ confirmed: false, ignored: true });
+    options.onActionEffect({ kind: "ack", text: tapped.ack.slice(0, 190) });
+    if (tapped.file !== undefined && tapped.edit !== undefined && tapped.unsent !== undefined && options.uploadTermsFile !== undefined) {
+      return { merge: null, fileUpload: { file: tapped.file, edit: tapped.edit, unsent: tapped.unsent, binding, part: row === undefined ? null : Number(row["id"]), content: card } };
+    }
+    if (tapped.file !== undefined) {
+      if (tapped.edit !== undefined) dropDecideTokens(store, tapped.edit.tokens, now);
+      options.onActionEffect({ kind: "edit", text: `${shown}\n\nThis release can't be approved here. Open it in Toolroll.`.trim().slice(0, 4000), keyboard: [] });
+    } else if (tapped.edit !== undefined && tapped.edit.text.length > (options.maxProposal ?? 10_000) && tapped.edit.tokens.length > 0) {
+      dropDecideTokens(store, tapped.edit.tokens, now);
+      options.onActionEffect({ kind: "edit", text: `${tapped.edit.text.slice(0, 3_000)}…\n\nThis doesn't fit in one ${options.label} message, so you approve it in Toolroll. Nothing was done.`, keyboard: [] });
+    } else if (tapped.edit !== undefined) {
+      options.onActionEffect({ kind: "edit", text: tapped.edit.text.slice(0, 4000), keyboard: decideInlineKeyboard(options.origin(), tapped.edit.rows) });
+    }
+    if (tapped.prompt !== undefined) options.onActionEffect({ kind: "decide-prompt", id: tapped.prompt.id, text: tapped.prompt.text });
+    return {
+      merge: tapped.merge === undefined ? null : { merge: tapped.merge, part: null, shown: tapped.edit?.text ?? shown, content: null },
+      fileUpload: null,
+    };
   }
   const replies: ChatContent[] = [];
   let repainted: ChatContent | null = null;
@@ -220,11 +350,17 @@ function applyChatDecideTap(options: ChatDeliveryOptions, event: ChatEvent, bind
     // A card that was dropped isn't brought back: what happened goes as a new message. A step that waits for a second
     // tap can't be shown on it, so the person is sent to the task.
     if (!state.repaint(Number(row["id"]), repainted)) replies.push({ text: tapped.edit.tokens.length === 0 ? tapped.ack : CARD_GONE });
+  } else if (tapped.edit !== undefined && options.editUnpartedDecide) {
+    repainted = { text: tapped.edit.text, edit: event.ts, ...(tapped.edit.rows.length === 0 ? {} : { decide: { rows: decideRows(tapped.edit.rows) } }) };
+    replies.push(repainted);
   } else replies.push({ text: tapped.ack });
   if (tapped.prompt !== undefined) replies.push({ text: tapped.prompt.text, prompt: tapped.prompt.id });
   state.plan(event.id, replies, now);
-  return tapped.merge === undefined || row === undefined || repainted === null ? null
-    : { merge: tapped.merge, part: Number(row["id"]), shown: tapped.edit?.text ?? card?.text ?? "", content: repainted };
+  return {
+    merge: tapped.merge === undefined || (row === undefined && !options.editUnpartedDecide) || repainted === null ? null
+      : { merge: tapped.merge, part: row === undefined ? null : Number(row["id"]), shown: tapped.edit?.text ?? shown, content: repainted },
+    fileUpload: null,
+  };
 }
 
 /** GitHub is a network call: after the tap's transaction, then the card says how it went, and the ledger too. */
@@ -239,15 +375,28 @@ async function mergeFromChat(options: ChatDeliveryOptions, pending: PendingMerge
     merged = { ok: false, message: "GitHub couldn't be reached just now. Try again from the task." };
   }
   recordChatMerge(options.store, merge, merged, nowOf(options));
+  const text = mergedText(pending.shown, merged);
+  const rows = merged.ok ? [] : linksFor({ kind: "merge", taskId: merge.taskId, run: merge.runId });
+  if (pending.part === null || pending.content === null) {
+    options.onActionEffect?.({ kind: "edit", text: text.slice(0, 4000), keyboard: decideInlineKeyboard(options.origin(), rows) });
+    return;
+  }
   const { decide: _decide, ...kept } = pending.content;
   // A merge that didn't land keeps a way to the task.
-  options.state.repaint(pending.part, { ...kept, text: mergedText(pending.shown, merged),
-    ...(merged.ok ? {} : { decide: { rows: decideRows(linksFor({ kind: "merge", taskId: merge.taskId, run: merge.runId })) } }) });
+  options.state.repaint(pending.part, { ...kept, text, ...(merged.ok ? {} : { decide: { rows: decideRows(rows) } }) });
+}
+
+async function uploadTermsFromChat(options: ChatDeliveryOptions, pending: PendingFileUpload): Promise<void> {
+  const sent = options.uploadTermsFile !== undefined ? await options.uploadTermsFile(pending.binding, pending.file).catch(() => false) : false;
+  const shown = sent ? pending.edit : pending.unsent;
+  dropDecideTokens(options.store, (sent ? pending.unsent : pending.edit).tokens, nowOf(options));
+  options.onActionEffect?.({ kind: "edit", text: shown.text.slice(0, 4000), keyboard: decideInlineKeyboard(options.origin(), shown.rows) });
 }
 
 export async function processChatEvent(
   options: ChatDeliveryOptions,
 ): Promise<boolean> {
+  if (options.telegramConversation !== undefined) return processTelegramChatEvent(options);
   const { store, identity } = options,
     state = options.state,
     now = nowOf(options);
@@ -707,6 +856,172 @@ export async function processChatEvent(
   }
 }
 
+async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<boolean> {
+  const tg = options.telegramConversation!;
+  const { store, state, identity } = options;
+  const row = tg.claim();
+  if (row === null) return false;
+  const now = () => nowOf(options);
+  const finish = (result: Parameters<Store["finishTelegramConversation"]>[2]): boolean => tg.finish(row.id, result);
+  const binding = state.bindingById(row.binding);
+  if (binding === null || binding.installation !== identity.installation || binding.generation !== row.approverGeneration || store.accountOf(binding.approver)?.role !== "approver") {
+    finish({ state: "failed", outcome: "unpaired" });
+    tg.report.refused++;
+    return true;
+  }
+  const ageMs = now().getTime() - Date.parse(row.createdAt);
+  const requeue = async (outcome: ChatWaitOutcome): Promise<void> => {
+    const limit = isAdmittedWait(outcome) ? Number.POSITIVE_INFINITY : isLeadWait(outcome) ? 2 * 3_600_000 : 10 * 60_000;
+    if (ageMs > limit) {
+      await tg.notify(row, couldNotAnswerText(outcome === "registry-unavailable" ? "your projects couldn't be read" : "the assistant stayed busy with another message"));
+      finish({ state: "failed", outcome: chatOutcome.gaveUp(outcome) });
+      tg.report.refused++;
+      return;
+    }
+    if (outcome === "backlog" && row.outcome !== "backlog") await tg.notify(row, "Queued behind your earlier messages. It goes to the lead once they're answered.");
+    if (isLeadWait(outcome)) await tg.requeueDraft(row, binding);
+    finish({ state: "queued", outcome, nextAttemptAt: new Date(now().getTime() + 5_000).toISOString() });
+  };
+  const sendOrHandOff = async (outcomeWord: ChatDoneOutcome): Promise<void> => {
+    if (tg.only !== "turns") { await tg.deliver(row, binding, outcomeWord); return; }
+    finish({ state: "queued", outcome: outcomeWord === "answered" ? "answered:sending" : "delivering", nextAttemptAt: now().toISOString() });
+  };
+  const recover = async (session: number, turnId: number, repos: readonly string[]): Promise<void> => {
+    store.sweepStaleLeadTurns(now());
+    const turn = store.getLeadTurn(turnId);
+    if (turn === null) { finish({ state: "failed", outcome: "replayed:missing" }); tg.report.refused++; return; }
+    tg.bindTurn(row.id, session, turnId);
+    if (turn.state === "queued" || turn.state === "running") { await requeue("replayed:running"); return; }
+    if (turn.state !== "answered") {
+      await tg.notify(row, leadFailureText(turn.failureReason, store.leadTurnCostUnconfirmed(turn.id), turn.failureDetail ?? null));
+      finish({ state: "failed", outcome: chatOutcome.replayedFailed(turn.failureReason) });
+      tg.report.refused++;
+      return;
+    }
+    const reply = store.listLeadMessages(turn.thread, 200).find(one => one.turn === turn.id && one.role === "assistant")?.text ?? "(the reply text is no longer in the thread)";
+    const proposals = store.listLeadProposals(turn.thread, ["pending"]).filter(one => one.turn === turn.id);
+    if (!tg.planReplyParts(row, binding, session, turnId, reply, proposals, repos) && state.replyParts(row.id).length === 0) return;
+    await sendOrHandOff("replayed");
+  };
+  if (state.replyParts(row.id).length > 0) { await tg.deliver(row, binding, row.outcome === "answered:sending" ? "answered" : "replayed"); return true; }
+  if (row.session !== null) {
+    const admitted = store.leadRequestReceipt(row.session, row.request);
+    if (admitted !== null) {
+      store.sweepStaleLeadTurns(now());
+      const turn = store.getLeadTurn(admitted.turn);
+      if (turn !== null && (turn.state === "queued" || turn.state === "running")) {
+        tg.bindTurn(row.id, row.session, admitted.turn);
+        await requeue("replayed:running");
+        return true;
+      }
+    }
+  }
+  let registry: readonly string[];
+  try { registry = await options.readProjects(); } catch {
+    tg.report.problems.push("telegram chat could not read the current project records");
+    const admitted = row.session !== null && store.leadRequestReceipt(row.session, row.request) !== null;
+    await requeue(admitted ? "registry-unavailable:admitted" : "registry-unavailable");
+    return true;
+  }
+  const repos = channelRepos(store, binding.approver, registry);
+  const typed = options.handleTypedStart && state.provider === "telegram" ? typedStartOf(store, "telegram", `m${row.id}`) : null;
+  if (typed !== null) {
+    const verified = verifyApproverStanding(store, binding.approver, binding.generation, repos);
+    const unanchored: { said: string | null } = { said: null };
+    let aborted = false;
+    class TypedStartAbort extends Error {}
+    try {
+      store.transact(() => {
+        const at = now();
+        const answered = confirmTypedStart(store, verified.ok ? verified.who : null, { provider: "telegram", event: typed.event }, at, { binding: binding.id, ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }) });
+        const card = store.getLeadProposal(typed.proposal);
+        const turn = card === null ? null : store.getLeadTurn(card.turn);
+        if (turn === null) { if (answered.ok) throw new TypedStartAbort(); unanchored.said = answered.said; return; }
+        if (answered.ok) state.consumeProposalActions(typed.proposal, at);
+        if (!tg.planTypedStartReply(row, { session: turn.session, turn: turn.id }, answered.said, at)) throw new TypedStartAbort();
+      });
+    } catch (err) {
+      if (err instanceof TypedStartAbort) aborted = true;
+      else throw err;
+    }
+    if (aborted) return true;
+    if (unanchored.said !== null) {
+      await tg.notify(row, unanchored.said);
+      finish({ state: "failed", outcome: "typed-start:not-counted" });
+      tg.report.refused++;
+      return true;
+    }
+    const settled = typedStartOf(store, "telegram", typed.event);
+    if (settled?.outcome === "started" && settled.taskId !== null && tg.renew(row.id)) {
+      await tg.editStartCard(row, binding, typed.cardMessage, settled.taskId, repos);
+    }
+    await sendOrHandOff("typed-start");
+    return true;
+  }
+  if (row.session !== null) {
+    const receipt = store.leadRequestReceipt(row.session, row.request);
+    if (receipt !== null) { await recover(row.session, receipt.turn, repos); return true; }
+  }
+  if (isLeadWait(row.outcome) && ageMs > 2 * 3_600_000) { await requeue(row.outcome); return true; }
+  const resolved = resolveChannelLead(store, { approver: binding.approver, approverGeneration: binding.generation }, repos, now());
+  if (!resolved.ok && resolved.reason === "busy") { await requeue("busy"); return true; }
+  if (!resolved.ok) {
+    if (resolved.said !== null) await tg.notify(row, resolved.said);
+    finish({ state: "failed", outcome: chatOutcome.refused(resolved.reason) });
+    tg.report.refused++;
+    return true;
+  }
+  const { who, session, thread, config } = resolved;
+  const revalidate = async (): Promise<{ ok: true } | { ok: false; reason: LeadChannelProblem }> => {
+    let read: readonly string[];
+    try { read = await options.readProjects(); } catch { return { ok: false, reason: "projects-unreadable" }; }
+    const liveBinding = state.bindingById(binding.id);
+    if (liveBinding === null || liveBinding.installation !== identity.installation || liveBinding.generation !== binding.generation) return { ok: false, reason: "unpaired" };
+    if (store.accountOf(liveBinding.approver)?.role !== "approver") return { ok: false, reason: "not-approver" };
+    const latest = channelRepos(store, liveBinding.approver, read);
+    return ceilingDigestOf(latest) === who.ceilingDigest ? { ok: true } : { ok: false, reason: "projects-changed" };
+  };
+  if (!tg.bindSession(row.id, session.id)) return true;
+  const heartbeat = setInterval(() => { tg.renew(row.id); }, 30_000);
+  heartbeat.unref?.();
+  const live = tg.liveTurn(row, binding, session.id, thread.id, who.repos);
+  const replyImage = tg.replyImageFor(row, binding);
+  let outcome: Awaited<ReturnType<typeof runLeadTurn>>;
+  try {
+    outcome = await runLeadTurn({
+      store, who, session, thread, config, key: null, message: row.text, requestId: row.request,
+      ...(row.context === null ? {} : { context: row.context }),
+      ...(replyImage === undefined ? {} : { replyImage }),
+      ...(options.subscriptionRunner === undefined ? {} : { subscriptionRunner: options.subscriptionRunner }),
+      clock: now, evidenceRoot: options.evidenceRoot, revalidate, mediaDelivery: "documents", channel: "telegram", onProgress: live.push,
+    });
+  } finally {
+    clearInterval(heartbeat);
+    await live.close();
+  }
+  const receipt = store.leadRequestReceipt(session.id, row.request);
+  if (receipt !== null) tg.bindTurn(row.id, session.id, receipt.turn);
+  if (!outcome.ok && "refused" in outcome) {
+    if (outcome.refused === "concurrent" || outcome.refused === "backlog") { await requeue(outcome.refused === "backlog" ? "backlog" : "busy"); return true; }
+    await tg.notify(row, phoneText(outcome.message, 1_000));
+    finish({ state: "failed", outcome: chatOutcome.refused(outcome.refused) });
+    tg.report.refused++;
+    return true;
+  }
+  if (!outcome.ok) {
+    await tg.notify(row, phoneText(outcome.message, 1_000));
+    finish({ state: "failed", outcome: chatOutcome.failed(outcome.failed) });
+    tg.report.refused++;
+    return true;
+  }
+  if (outcome.replayed) { await recover(session.id, outcome.turn, who.repos); return true; }
+  if (row.taskId !== null) mirrorToTaskChat(store, who, row.taskId, options.label, row.text, outcome.reply, now());
+  const proposals = store.listLeadProposals(thread.id, ["pending"]).filter(one => one.turn === outcome.turn);
+  if (!tg.planReplyParts(row, binding, session.id, outcome.turn, outcome.reply, proposals, who.repos) && state.replyParts(row.id).length === 0) return true;
+  await sendOrHandOff("answered");
+  return true;
+}
+
 /**
  * A message in a channel (never a DM) that connects the channel to a flow,
  * or that the channel's flow takes as a card. False: not for an inbox.
@@ -743,21 +1058,41 @@ async function channelInboxEvent(options: ChatDeliveryOptions, event: ChatEvent)
   return true;
 }
 
-/** Bound to the paired member, exact channel/message, pending proposal and current ceiling. */
-export function applyChatAction(
+function emitFlowEffects(options: ChatDeliveryOptions, effects: readonly FlowTapEffect[], messageId: string): void {
+  for (const effect of effects) {
+    if (effect.kind === "ack") options.onActionEffect?.({ kind: "ack", text: effect.text });
+    else if (effect.kind === "edit") {
+      if (effect.place !== undefined && effect.place.length > 0) options.state.placeFlowActions(effect.place, messageId);
+      options.onActionEffect?.({ kind: "flow-edit", text: effect.text, ...(effect.keyboard === undefined ? {} : { keyboard: effect.keyboard }), ...(effect.place === undefined ? {} : { place: effect.place }) });
+    } else options.onActionEffect?.({ kind: "flow-prompt", text: effect.text, placeholder: effect.placeholder, prompt: effect.prompt });
+  }
+}
+
+function mintProposalButtons(state: ChatState, binding: ChatBinding, chatId: string, proposalId: number, phases: readonly ("confirm" | "dismiss" | "yes" | "cancel")[], messageId: string | undefined, now: Date): string[] {
+  const minted: string[] = [];
+  for (const phase of phases) {
+    const token = randomBytes(16).toString("hex");
+    state.createProposalAction({ token, binding: binding.id, proposal: proposalId, phase, chatId, ttlMs: phase === "yes" || phase === "cancel" ? CONFIRM_TTL_MS : 24 * 3_600_000, ...(messageId === undefined ? {} : { messageId }) }, now);
+    minted.push(token);
+  }
+  return minted;
+}
+
+export function runChatAction(
   options: ChatDeliveryOptions,
   event: ChatEvent,
   binding: ChatBinding,
-  repos: readonly string[],
-): PendingMerge | null {
+  repos: readonly string[] | null,
+): { merge: PendingMerge | null; fileUpload: PendingFileUpload | null; signals: Array<() => void> } {
   const state = options.state,
     { store } = options,
     now = nowOf(options),
     signals: Array<() => void> = [];
   let merging: PendingMerge | null = null;
+  let fileUpload: PendingFileUpload | null = null;
   store.transact(() => {
     if (
-      !state.owns(options.identity.installation, options.owner, now) ||
+      (options.requireLease !== false && !state.owns(options.identity.installation, options.owner, now)) ||
       !options.current() ||
       !state.live(binding) ||
       event.member !== binding.member ||
@@ -768,58 +1103,274 @@ export function applyChatAction(
     const body = readChatActionBody(event.payload);
     if (!body.ok || "problem" in body.value) {
       const problem = body.ok ? ("problem" in body.value ? body.value.problem : "") : body.issues.map(issue => issue.line).join("; ");
-      state.plan(event.id, [{ text: `That button couldn't be read (${problem}). Nothing was done.` }], now);
+      const msg = `That button couldn't be read (${problem}). Nothing was done.`;
+      if (options.onActionEffect) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: msg.slice(0, 190) });
+      } else {
+        state.plan(event.id, [{ text: msg }], now);
+      }
       return;
     }
     const token = body.value.token;
     // A result's, plan's, failure's or pull request's own button (chat-decide.ts).
     if (token.startsWith("d:")) {
-      merging = applyChatDecideTap(options, event, binding, token, repos, now);
+      const decided = applyChatDecideTap(options, event, binding, token, repos, now);
+      merging = decided.merge;
+      fileUpload = decided.fileUpload;
       return;
     }
+    if (options.confirmFlowApprove && options.onActionEffect) {
+      const seat = { id: binding.id, approver: binding.approver, chatId: binding.channel };
+      const confirm = flowConfirmOf(store, token);
+      if (confirm !== null) {
+        if (confirm.binding !== binding.id || confirm.chatId !== event.channel || confirm.messageId !== event.ts) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          options.onActionEffect({ kind: "ack", text: "That button isn't for this chat. Nothing was done." });
+          return;
+        }
+        emitFlowEffects(options, applyFlowConfirm(store, seat, confirm, { text: options.shownText ?? "" }, repos, now), event.ts);
+        return;
+      }
+      const flowAction = state.flowAction(token);
+      if (flowAction !== null) {
+        if (flowAction.binding !== binding.id || flowAction.chatId !== event.channel || (flowAction.messageId !== null && flowAction.messageId !== event.ts)) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          return;
+        }
+        emitFlowEffects(options, applyFlowTap(store, seat, flowAction, { chatId: binding.channel, messageId: event.ts, text: options.shownText ?? "" }, repos, now), event.ts);
+        return;
+      }
+      const choiceAction = state.flowChoice(token);
+      if (choiceAction !== null) {
+        if (choiceAction.binding !== binding.id || choiceAction.chatId !== event.channel || (choiceAction.messageId !== null && choiceAction.messageId !== event.ts)) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          return;
+        }
+        const listed = (flowSentContent(store, choiceAction.card, choiceAction.entry)?.items?.length ?? 0) > 0;
+        for (const effect of applyFlowChoiceTap(store, seat, choiceAction, { text: options.shownText ?? "" }, repos, now)) {
+          if (effect.kind === "ack") options.onActionEffect({ kind: "ack", text: effect.text });
+          else if (effect.kind === "edit") options.onActionEffect({ kind: "edit", text: effect.text, listed });
+        }
+        return;
+      }
+    }
     // A flow decision's button (v88) is answered by the flow's own door.
-    if (applyChatFlowTap({ store, state, label: options.label }, event, binding, token, repos, now)) return;
+    if (applyChatFlowTap({ store, state, label: options.label }, event, binding, token, repos ?? [], now)) return;
+    if (options.allowUnpartedActions && options.onActionEffect) {
+      const questionAction = state.questionAction(token);
+      if (questionAction !== null) {
+        if (questionAction.binding !== binding.id || questionAction.chatId !== event.channel || (questionAction.messageId !== null && questionAction.messageId !== event.ts)) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          return;
+        }
+        const seat = { id: binding.id, approver: binding.approver, chatId: binding.channel };
+        for (const effect of applyTelegramQuestionTap(store, seat, questionAction, { text: options.shownText ?? "" }, now)) {
+          if (effect.kind === "ack") options.onActionEffect({ kind: "ack", text: effect.text });
+          else if (effect.kind === "edit") options.onActionEffect({ kind: "edit", text: effect.text });
+          else options.onActionEffect({ kind: "question-prompt", text: effect.text, placeholder: effect.placeholder, question: effect.question });
+        }
+        return;
+      }
+    }
     // A subagent's question's button (v93) is answered by the question's own door.
     if (applyChatQuestionTap({ store, state, label: options.label }, event, binding, token, now)) return;
     // The lead's question to its owner: the tapped option becomes their next message.
     if (applyChatAskTap({ store, state }, event, binding, token, now)) return;
-    const saved = state
-      .prepare(
-        "SELECT a.token,a.part,a.proposal,a.phase,a.expires,a.consumed,p.message,e.binding,e.channel,e.thread FROM chat_action a JOIN chat_part p ON p.provider=a.provider AND p.id=a.part JOIN chat_event e ON e.provider=p.provider AND e.id=p.event WHERE a.provider=:provider AND a.token=?",
-      )
-      .get(token);
+    const saved = options.allowUnpartedActions
+      ? state.prepare(
+          `SELECT a.token,COALESCE(a.part,0) AS part,a.part AS real_part,a.proposal,a.phase,a.expires,a.consumed,
+             COALESCE(p.message,a.message) AS message,COALESCE(e.binding,a.binding) AS binding,COALESCE(e.channel,a.chat) AS channel,COALESCE(e.thread,'') AS thread
+           FROM chat_action a LEFT JOIN chat_part p ON p.provider=a.provider AND p.id=a.part LEFT JOIN chat_event e ON e.provider=p.provider AND e.id=p.event
+           WHERE a.provider=:provider AND a.token=? AND a.proposal IS NOT NULL`,
+        ).get(token)
+      : state.prepare(
+          "SELECT a.token,a.part,a.proposal,a.phase,a.expires,a.consumed,p.message,e.binding,e.channel,e.thread FROM chat_action a JOIN chat_part p ON p.provider=a.provider AND p.id=a.part JOIN chat_event e ON e.provider=p.provider AND e.id=p.event WHERE a.provider=:provider AND a.token=?",
+        ).get(token);
+    const rawSaved = saved === undefined ? undefined : (() => { const { real_part: _real, ...rest } = saved as Record<string, unknown>; return rest; })();
+    const realPart = saved === undefined ? null : options.allowUnpartedActions
+      ? ((saved as Record<string, unknown>)["real_part"] == null ? null : Number((saved as Record<string, unknown>)["real_part"]))
+      : Number((saved as Record<string, unknown>)["part"]);
     // The saved button, read by its schema: one that can't be read is a spent button, never a guess.
-    const read = saved === undefined ? null : readProposalActionRow({ ...saved });
+    const read = rawSaved === undefined ? null : readProposalActionRow(rawSaved);
     const action = read?.ok === true ? read.value : null;
+    const selected = options.allowUnpartedActions ? state.room(options.identity.installation, event.channel) : null;
+    const groupCard = options.allowUnpartedActions === true && event.channel !== binding.channel && selected?.kind === "group";
     const invalid =
       !action ||
-      action.binding !== binding.id ||
       action.channel !== event.channel ||
-      action.message !== event.ts ||
+      (options.allowUnpartedActions ? (action.message !== null && action.message !== event.ts) : action.message !== event.ts) ||
+      (action.binding !== binding.id && (!groupCard || action.phase === "yes" || action.phase === "cancel")) ||
       (options.state.provider === "slack" && action.thread !== event.thread) ||
-      action.consumed !== null ||
-      action.expires <= now.toISOString();
+      (!options.allowUnpartedActions && (action.consumed !== null || action.expires <= now.toISOString()));
     if (invalid) {
-      state.plan(
-        event.id,
-        [
-          {
-            text: "That button expired or was already used. Ask for the current state before trying again.",
-          },
-        ],
-        now,
-      );
+      if (options.onActionEffect) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: "that button is stale — send /status to see what still waits" });
+      } else {
+        state.plan(event.id, [{ text: "That button expired or was already used. Ask for the current state before trying again." }], now);
+      }
       return;
     }
     const proposal = store.getLeadProposal(action.proposal);
-    const verified = verifyApproverStanding(
-      store,
-      binding.approver,
-      binding.generation,
-      repos,
-    );
-    if (!proposal || !verified.ok) {
-      state.finish(event.id, true);
+    let actionRepos: readonly string[] | null = repos;
+    const shared = options.allowUnpartedActions && proposal !== null
+      ? store.handle.prepare("SELECT id FROM team_conversation WHERE thread = ?").get(proposal.thread)
+      : undefined;
+    if (proposal !== null && (groupCard || shared !== undefined)) {
+      let allowed = false;
+      if (repos !== null && selected !== null && shared !== undefined && String(shared["id"]) === selected.conversation) {
+        try {
+          const domain = new TeamLeads(store, () => repos);
+          const member = domain.access({ name: binding.approver, generation: binding.generation }, selected.conversation, "contributor");
+          actionRepos = member.conversation.projects;
+          const grant = state.bindingById(selected.binding);
+          if (grant !== null && state.live(grant) && grant.installation === options.identity.installation && grant.approver === selected.boundBy) {
+            const audience = domain.access({ name: grant.approver, generation: grant.generation }, selected.conversation, groupCard ? "manager" : "viewer");
+            allowed = groupCard ? audience.conversation.visibility === "team" : grant.id === binding.id;
+          }
+        } catch { /* */ }
+      }
+      if (!allowed) {
+        if (options.onActionEffect) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          options.onActionEffect({ kind: "ack", text: "that button is no longer available in this conversation" });
+        } else state.finish(event.id, true);
+        return;
+      }
+    }
+    if (!proposal) {
+      if (options.onActionEffect) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        state.consumeProposalAction(token, now);
+        options.onActionEffect({ kind: "ack", text: "that card no longer exists" });
+        options.onActionEffect({ kind: "edit", text: "This card no longer exists." });
+      } else {
+        state.finish(event.id, true);
+      }
+      return;
+    }
+    if (options.onActionEffect && options.allowUnpartedActions) {
+      if (proposal.state !== "pending") {
+        state.consumeProposalActions(proposal.id, now);
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: proposal.state === "confirmed" ? "already done" : proposal.state === "dismissed" ? "already dismissed" : "already acted on" });
+        options.onActionEffect({ kind: "edit", text: proposalOutcomeText(proposal) });
+        return;
+      }
+      if (action.expires <= now.toISOString()) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: "that button is stale — send /status to see what still waits" });
+        return;
+      }
+    }
+    if (actionRepos === null) {
+      if (options.onActionEffect) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: "project access could not be read — tap again in a moment" });
+      } else {
+        state.finish(event.id, true);
+      }
+      return;
+    }
+    const verified = verifyApproverStanding(store, binding.approver, binding.generation, actionRepos);
+    if (!verified.ok) {
+      if (options.onActionEffect) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: "this chat no longer answers as an approver" });
+      } else {
+        state.finish(event.id, true);
+      }
+      return;
+    }
+    if (options.onActionEffect && options.allowUnpartedActions) {
+      const preview = phoneProposalPreview(store, proposal, actionRepos);
+      const origin = options.origin();
+      const phase = action.phase;
+      if (preview.closed) {
+        state.consumeProposalActions(proposal.id, now);
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: "This question is closed." });
+        options.onActionEffect({ kind: "edit", text: preview.text, keyboard: [] });
+        return;
+      }
+      if (phase === "dismiss") {
+        if (!state.consumeProposalAction(token, now)) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          options.onActionEffect({ kind: "ack", text: "that button was already used" });
+          return;
+        }
+        const done = dismissLeadProposal(store, verified.who, proposal.id, now);
+        state.consumeProposalActions(proposal.id, now);
+        options.onActionOutcome?.({ confirmed: false, ignored: !done });
+        options.onActionEffect({ kind: "ack", text: done ? "dismissed" : "that proposal was already acted on" });
+        options.onActionEffect({ kind: "edit", text: done ? "Dismissed." : proposalOutcomeText(store.getLeadProposal(proposal.id) ?? proposal) });
+        return;
+      }
+      if (phase === "cancel") {
+        state.consumeProposalAction(token, now);
+        state.consumeProposalActions(proposal.id, now, ["yes", "cancel"]);
+        const [confirmTok, dismissTok] = mintProposalButtons(state, binding, event.channel, proposal.id, ["confirm", "dismiss"], event.ts, now);
+        const sharedAct = proposal.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+        const confirmLabel = sharedAct?.operation === "task_start" ? "Start work" : "Confirm";
+        options.onActionOutcome?.({ confirmed: false, ignored: false });
+        options.onActionEffect({ kind: "ack", text: "cancelled" });
+        options.onActionEffect({ kind: "edit", text: preview.text, keyboard: [[telegramButton(confirmLabel, confirmTok!), telegramButton("Dismiss", dismissTok!)]] });
+        return;
+      }
+      if (!preview.buttons) {
+        state.consumeProposalActions(proposal.id, now);
+        const wanted = phoneProposalLink(store, proposal, actionRepos, state.provider);
+        const link = phoneLinkButton(origin, wanted);
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: link === null ? "this step finishes on the computer" : "open the button below to finish this step" });
+        options.onActionEffect({ kind: "edit", text: handoffCardText(preview.text, linkNote(origin, wanted)), keyboard: keyboardWith(null, link) ?? [] });
+        return;
+      }
+      const irreversible = proposal.kind === "answer" && proposal.payload["reversible"] === false;
+      const sharedAction = proposal.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+      const challenged = sharedAction !== null && sharedActionAllowsChallenge(sharedAction, state.provider);
+      const arm = (): void => {
+        state.consumeProposalActions(proposal.id, now, ["yes", "cancel"]);
+        const [yesTok, cancelTok] = mintProposalButtons(state, binding, event.channel, proposal.id, ["yes", "cancel"], event.ts, now);
+        const body = preview.text.split("\n\nConfirm or Dismiss below")[0];
+        if (challenged) {
+          options.onActionEffect!({ kind: "ack", text: "confirm it" });
+          options.onActionEffect!({ kind: "edit", text: `${body}\n\n${armedQuestion(proposal)}`, keyboard: [[telegramButton(`✓ Yes, ${CHAT_ACTIONS[sharedAction!.operation].label.toLowerCase()}`, yesTok!)], [telegramButton("Cancel", cancelTok!)]] });
+        } else {
+          options.onActionEffect!({ kind: "ack", text: "irreversible — confirm it" });
+          options.onActionEffect!({ kind: "edit", text: `${body}\n\n⚠ Last step: this answer can't be undone. Confirm?`, keyboard: [[telegramButton("⚠ Yes, answer it", yesTok!)], [telegramButton("Cancel", cancelTok!)]] });
+        }
+      };
+      if (phase === "confirm" && (irreversible || challenged)) {
+        if (!state.consumeProposalAction(token, now)) {
+          options.onActionOutcome?.({ confirmed: false, ignored: true });
+          options.onActionEffect({ kind: "ack", text: "that button was already used" });
+          return;
+        }
+        options.onActionOutcome?.({ confirmed: false, ignored: false });
+        arm();
+        return;
+      }
+      if (!state.consumeProposalAction(token, now)) {
+        options.onActionOutcome?.({ confirmed: false, ignored: true });
+        options.onActionEffect({ kind: "ack", text: phase === "yes" ? "that confirmation expired — start again from Confirm" : "that button was already used" });
+        return;
+      }
+      const outcome = confirmLeadProposal(store, verified.who, proposal.id, now, {
+        authority: "full", via: state.provider, binding: binding.id, ...(options.evidenceRoot ? { evidenceRoot: options.evidenceRoot } : {}),
+        confirm: phase === "yes", deferSignal: signal => signals.push(signal),
+      });
+      if (!outcome.ok && outcome.reason === "needs-confirm") {
+        options.onActionOutcome?.({ confirmed: false, ignored: false });
+        arm();
+        return;
+      }
+      state.consumeProposalActions(proposal.id, now);
+      options.onActionOutcome?.({ confirmed: outcome.ok, ignored: false });
+      options.onActionEffect({ kind: "ack", text: outcome.ok ? "✓ done" : "not done" });
+      const wanted = confirmedLink(store, outcome, proposal, actionRepos);
+      options.onActionEffect({ kind: "edit", text: confirmedCardText(store, outcome, proposal, linkNote(origin, wanted)), keyboard: keyboardWith(null, phoneLinkButton(origin, wanted)) ?? [] });
       return;
     }
     let content: ChatContent = {
@@ -827,7 +1378,7 @@ export function applyChatAction(
       proposal: proposal.id,
       edit: event.ts,
     };
-    const preview = proposalPreview(store, proposal, repos, options.state.provider);
+    const preview = proposalPreview(store, proposal, actionRepos, options.state.provider);
     const phase = action.phase;
     if (proposal.state !== "pending")
       content = { text: proposalOutcomeText(proposal), edit: event.ts };
@@ -840,7 +1391,7 @@ export function applyChatAction(
       content = { ...content, text: "Review this action in Toolroll." };
     else if (phase === "cancel") {
       state.tokens(
-        action.part,
+        realPart ?? action.part,
         proposal.id,
         ["confirm", "dismiss"],
         now,
@@ -864,7 +1415,7 @@ export function applyChatAction(
       proposal.payload.reversible === false
     ) {
       content = { ...content, phase: "armed" };
-      state.tokens(action.part, proposal.id, ["yes", "cancel"], now);
+      state.tokens(realPart ?? action.part, proposal.id, ["yes", "cancel"], now);
     } else {
       const outcome = confirmLeadProposal(
         store,
@@ -876,27 +1427,27 @@ export function applyChatAction(
           authority: "full",
           via: options.state.provider,
           binding: binding.id,
-          evidenceRoot: options.evidenceRoot,
+          ...(options.evidenceRoot ? { evidenceRoot: options.evidenceRoot } : {}),
           confirm: phase === "yes",
           deferSignal: (signal) => signals.push(signal),
         },
       );
       if (!outcome.ok && outcome.reason === "needs-confirm") {
         content = { ...content, phase: "armed" };
-        state.tokens(action.part, proposal.id, ["yes", "cancel"], now);
+        state.tokens(realPart ?? action.part, proposal.id, ["yes", "cancel"], now);
       } else {
         content = {
           text: confirmedCardText(store, outcome, proposal, null),
           edit: event.ts,
           ...(outcome.ok && outcome.taskId ? { task: outcome.taskId } : {}),
         };
-        const link = confirmedLink(store, outcome, proposal, repos);
+        const link = confirmedLink(store, outcome, proposal, actionRepos);
         if (link) content.link = link;
       }
     }
     // Repaint the original persisted card; retain one placement and fresh tokens. A card that was dropped isn't brought
     // back: an outcome goes as a new message, and a card that still waits for a tap sends the person to Toolroll.
-    if (!state.repaint(action.part, content)) {
+    if (realPart === null || !state.repaint(realPart, content)) {
       const { edit: _edit, proposal: _proposal, phase: _phase, ...asNew } = content;
       state.plan(event.id, [content.proposal === undefined ? asNew : { text: CARD_GONE }], now);
     }
@@ -912,9 +1463,31 @@ export function applyChatAction(
         .run(now.toISOString(), token);
     state.finish(event.id);
   });
-  for (const signal of signals) signal();
-  return merging;
+  return { merge: merging, fileUpload, signals };
 }
+
+/** Run deferred signals, terms file upload, and merge follow-up after an action transaction commits. */
+export async function settleChatActionFollowUp(
+  options: ChatDeliveryOptions,
+  followUp: { merge: PendingMerge | null; fileUpload: PendingFileUpload | null; signals: readonly (() => void)[] },
+): Promise<void> {
+  for (const signal of followUp.signals) signal();
+  if (followUp.fileUpload !== null) await uploadTermsFromChat(options, followUp.fileUpload);
+  if (followUp.merge !== null) await mergeFromChat(options, followUp.merge);
+}
+
+/** Bound to the paired member, exact channel/message, pending proposal and current ceiling. */
+function applyChatAction(
+  options: ChatDeliveryOptions,
+  event: ChatEvent,
+  binding: ChatBinding,
+  repos: readonly string[],
+): PendingMerge | null {
+  const result = runChatAction(options, event, binding, repos);
+  for (const signal of result.signals) signal();
+  return result.merge;
+}
+
 
 /**
  * Carry new conversation messages to every room that follows one: the
@@ -925,17 +1498,18 @@ export function applyChatAction(
  */
 export async function planRoomMessages(options: ChatDeliveryOptions): Promise<void> {
   const state = options.state, { store, identity } = options, now = nowOf(options);
-  if (!state.owns(identity.installation, options.owner, now) || !options.current()) return;
+  const owns = () => options.requireLease === false || state.owns(identity.installation, options.owner, nowOf(options));
+  if (!owns() || !options.current()) return;
   const rooms = state.rooms(identity.installation);
   if (rooms.length === 0) return;
   const registry = await options.readProjects();
-  if (!state.owns(identity.installation, options.owner, nowOf(options)) || !options.current()) return;
+  if (!owns() || !options.current()) return;
   const domain = teamDomain(store, registry);
   const backend = state.roomBackend(identity.installation, now);
   const live = state.bindings(identity.installation).filter(one => state.live(one));
   for (const room of rooms) {
     const asRoom = { id: room.id, chatId: room.chat, kind: room.kind, conversation: room.conversation, boundBy: room.boundBy, binding: room.binding, cursor: room.cursor };
-    if (!roomGrantAllowed(store, domain, backend, asRoom)) continue;
+    if (!roomGrantAllowed(domain, backend, asRoom)) continue;
     const row = conversationRow(store, room.conversation);
     if (row === null) continue;
     for (const message of roomMessagesAfter(store, row.thread, room.cursor)) {
@@ -950,7 +1524,7 @@ export async function planRoomMessages(options: ChatDeliveryOptions): Promise<vo
       if (carrier === null) break;
       const parts: ChatContent[] = [];
       if (text !== null) {
-        if (message.role === "assistant") for (const part of checkedChunks(text, shapeReplyParts(text, options.partSize ?? CHAT_PART_SIZE, { appOrigin: options.origin() }))) parts.push({ text: part, voice: true, channel: room.chat });
+        if (message.role === "assistant") for (const part of checkedChunks(text, shapeReplyParts(text, options.partSize ?? CHAT_PART_SIZE, { appOrigin: options.origin() }, options.measurePart))) parts.push({ text: part, voice: true, channel: room.chat });
         else parts.push({ text, channel: room.chat });
       }
       if (message.role === "assistant" && message.turn !== null)
@@ -958,9 +1532,9 @@ export async function planRoomMessages(options: ChatDeliveryOptions): Promise<vo
       const id = chatHash(`${state.provider}:room:${room.id}:${message.id}`);
       const target = carrier;
       store.transact(() => {
-        if (parts.length > 0 && state.enqueue({ id, installation: identity.installation, binding: target.id, kind: "message", channel: room.chat, member: target.member, ts: "", thread: "", payload: {}, created: now.toISOString() }))
+        if (parts.length > 0 && state.enqueue({ id, installation: identity.installation, binding: target.id, kind: options.roomEventKind ?? "message", channel: room.chat, member: target.member, ts: "", thread: "", payload: {}, created: now.toISOString() }))
           state.plan(id, parts, now);
-        state.advanceRoomCursor(room.id, message.id);
+        if (!options.deferRoomCursor || parts.length === 0) state.advanceRoomCursor(room.id, message.id);
       });
     }
   }

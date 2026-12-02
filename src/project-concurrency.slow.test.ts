@@ -5,7 +5,7 @@
  * given, and answers in the CLI's output envelope.
  */
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,7 @@ import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
 import { maySlotTake, ProjectPasses, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const AGENT_SAID = JSON.stringify({ result: "Added the guard." });
@@ -93,13 +94,7 @@ describe("parallel builds from the service's builder", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
   });
   afterEach(async () => {
     await rm(base, { recursive: true, force: true });
@@ -135,7 +130,7 @@ describe("parallel builds from the service's builder", () => {
   /** The watch stops the moment every named task is done (or on its own signal): the
    * test waits for that event, and `--for` is only a safety cap a loaded machine never meets. */
   const watch = async (runnerToken: string, forMs: number, agent: Runner, done: string[] = []) => {
-    let observer: ReturnType<typeof openStore> | null = null;
+    let observer = null as ReturnType<typeof openStore> | null;
     const stop = done.length === 0 ? undefined : () => {
       observer ??= openStore(db);
       return done.every(id => observer!.getTask(id)?.state === "done");

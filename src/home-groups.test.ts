@@ -41,7 +41,8 @@ describe("homeGroupOf", () => {
 
   test("the headings and the opening line say the plain words", () => {
     expect(Object.values(HOME_GROUP_LABEL)).toEqual(["Waiting on you", "Working", "Complete"]);
-    const figures = homeFiguresOf({ all: 9, "needs-you": 2, ready: 1, running: 1, queued: 0, completed: 14, archived: 3 });
+    const totals = { all: 9, "needs-you": 2, ready: 1, running: 1, queued: 0, completed: 14, archived: 3 };
+    const figures = homeFiguresOf(totals);
     expect(figures).toEqual({ waitingOnYou: 2, running: 1, queued: 0, done: 14 });
     expect(homeFiguresLine(figures)).toBe("Waiting on you 2 · Running 1 · Queued 0 · Done 14");
   });

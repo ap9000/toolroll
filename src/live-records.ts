@@ -27,7 +27,7 @@ export type LiveActivityKind = "session" | "message" | "edit" | "command" | "rea
 export const LIVE_ACTIVITY_KINDS: readonly LiveActivityKind[] = ["session", "message", "edit", "command", "read", "search", "lookup", "plan", "delegate", "tool"];
 
 /** What a run's live file may hold: the base tier, or commands too (the project setting, read at open). */
-export type LiveDetail = "base" | "commands";
+type LiveDetail = "base" | "commands";
 
 /** One record. `at` is when the recorder saw it (ISO). */
 export type LiveRecord =
@@ -41,7 +41,7 @@ export type LiveRecord =
   | { k: "cap"; at: string };
 
 /** A record's serialized size limit: a longer one is replaced by `cut`. */
-export const LIVE_RECORD_CAP = 8 * 1024;
+const LIVE_RECORD_CAP = 8 * 1024;
 const LINE_CAP = 2 * 1024;
 const COMMAND_CAP = 300;
 const SHORT_CAP = 120;
@@ -95,7 +95,7 @@ const reduceForm = (text: string): string =>
   text.normalize("NFKC").replace(/[\u2010-\u2015\u2212\u2E3A\u2E3B\uFE58\uFE63\uFF0D]/g, "-").toUpperCase().replace(/[^A-Z0-9-]/g, "");
 
 /** An escape a line ended in the middle of, which the next line finishes: CSI, OSC, or a bare ESC. */
-export type EscapeCarry = "" | "C" | "O" | "E";
+type EscapeCarry = "" | "C" | "O" | "E";
 const CSI_ANY = /(?:\x1b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
 /** The part of a line that only finishes the escape the previous line began: never shown, never text. */
 function finishEscape(line: string, carry: EscapeCarry): { rest: string; carry: EscapeCarry } {
@@ -114,7 +114,7 @@ function finishEscape(line: string, carry: EscapeCarry): { rest: string; carry: 
 function escapeLeftOpen(line: string): EscapeCarry {
   if (/(?:\x1b\[|\u009b)[0-?]*[ -/]*$/.test(line)) return "C";
   if (/(?:\x1b\]|\u009d)[^\x07\x1b\u009c]*$/.test(line)) return "O";
-  return /\x1b$/.test(line) ? "E" : "";
+  return line.endsWith("\x1B") ? "E" : "";
 }
 
 /**
@@ -296,7 +296,7 @@ export function redactLiveLines(lines: readonly string[], state: KeyState = { in
  * from its BEGIN line to its END, or to the end), then the last 20 lines
  * within 4 KiB — truncation never comes before redaction.
  */
-export function liveOutput(raw: string, keys: KeyState = { inKey: false }): string[] {
+function liveOutput(raw: string, keys: KeyState = { inKey: false }): string[] {
   const redacted = redactLiveLines(raw.split(/\r?\n/), keys);
   while (redacted.length > 0 && redacted[redacted.length - 1]!.trim() === "") redacted.pop();
   const kept: string[] = [];
@@ -329,7 +329,7 @@ function keyedTarget(target: string | null, keys: KeyState): string | null {
  * A path as the view shows it: relative to the run's own checkout when it
  * lies inside it, judged lexically — nothing is opened or resolved on disk.
  */
-export function livePath(base: string | null, given: unknown): string | null {
+function livePath(base: string | null, given: unknown): string | null {
   if (typeof given !== "string" || given.trim() === "") return null;
   if (base === null) return SOME_FILE;
   const full = resolve(base, given);
@@ -345,7 +345,7 @@ function unwrapShell(command: string): string {
 }
 
 /** A command's first line, "…" when more followed or it was cut. */
-export function liveCommand(given: unknown): string | null {
+function liveCommand(given: unknown): string | null {
   const text = Array.isArray(given) ? given.filter(one => typeof one === "string").join(" ") : given;
   if (typeof text !== "string") return null;
   const lines = unwrapShell(text).split(/\r?\n/).filter(one => one.trim() !== "");
@@ -865,8 +865,8 @@ export function parseLiveRecords(text: string, keys: KeyState = { inKey: false }
 
 /* ---------- the text projection ---------- */
 
-export const LIVE_CAP_WORDS = "[the live view stopped at its size cap — the run record continues]";
-export const LIVE_CUT_WORDS = "[a line was too long to show]";
+const LIVE_CAP_WORDS = "[the live view stopped at its size cap — the run record continues]";
+const LIVE_CUT_WORDS = "[a line was too long to show]";
 
 const TARGET_WORDS: Readonly<Record<LiveActivityKind, string>> = {
   session: "the agent session started",
@@ -880,7 +880,7 @@ const TARGET_WORDS: Readonly<Record<LiveActivityKind, string>> = {
   delegate: "→ delegating:",
   tool: "→ using a tool",
 };
-export const LIVE_KIND_HEADLINES: Readonly<Record<LiveActivityKind, string>> = {
+const LIVE_KIND_HEADLINES: Readonly<Record<LiveActivityKind, string>> = {
   session: "the agent session started",
   message: "",
   edit: "→ editing files",
@@ -894,7 +894,7 @@ export const LIVE_KIND_HEADLINES: Readonly<Record<LiveActivityKind, string>> = {
 };
 
 /** A step's one line of words, with its target when it has one. */
-export function stepWords(step: { kind: LiveActivityKind; target?: string }): string {
+function stepWords(step: { kind: LiveActivityKind; target?: string }): string {
   if (step.target === undefined || step.kind === "plan" || step.kind === "tool") return LIVE_KIND_HEADLINES[step.kind];
   return `${TARGET_WORDS[step.kind]} ${step.kind === "delegate" ? step.target : `\`${step.target}\``}`;
 }

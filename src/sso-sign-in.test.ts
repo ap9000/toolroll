@@ -5,6 +5,7 @@
  * a step-up is the provider's recent check, not a password; passwords can be
  * kept for instance operators only; an existing account can be linked.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync, statSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,9 +13,8 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { generateKeyPairSync, sign } from "node:crypto";
 import { openStore, type Store } from "./store.js";
-import { html, htmlString } from "./html.js";
 import { addApprover } from "./scope.js";
-import { createDecisionServer, ssoStepUps } from "./serve.js";
+import { createDecisionServer } from "./serve.js";
 import { workspaceOf } from "../test/serve-kit.js";
 
 const ISSUER = "https://sso.example.com";
@@ -34,7 +34,7 @@ const provider = (async (input: string | URL | Request, init?: RequestInit) => {
   if (url === `${ISSUER}/token`) {
     const form = new URLSearchParams(String(init?.body));
     if (form.get("code") !== "the-code" || form.get("client_secret") !== "shh" || !form.get("code_verifier")) return json({ error: "invalid_grant" }, 400);
-    const now = Math.floor(new Date().getTime() / 1000); // the provider's own clock
+    const now = Math.floor(Date.now() / 1000); // the provider's own clock
     const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const data = `${part({ alg: "RS256", kid: "k1" })}.${part({ iss: ISSUER, aud: "so-app", sub: person.sub, email: person.email, groups: person.groups, nonce: lastNonce, iat: now, exp: now + 600, ...(authTimeOf(now) === undefined ? {} : { auth_time: authTimeOf(now) }) })}`;
     return json({ id_token: `${data}.${sign("sha256", Buffer.from(data), keys.privateKey).toString("base64url")}` });
@@ -49,10 +49,7 @@ beforeEach(async () => {
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir, telegramTokenFile: join(dir, "telegram-token"), ssoFetch: provider });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   person = { sub: "00u-priya", email: "priya@acme.com", groups: ["eng"] };
 });
 afterEach(async () => {
@@ -64,7 +61,7 @@ afterEach(async () => {
 
 /** The session cookie (a sign-in also clears its hand-off cookie), or the one cookie set. */
 const cookieOf = (answer: Response) => { const all = answer.headers.getSetCookie().map(one => one.split(";")[0]!); return all.find(one => one.startsWith("standing-orders_session=")) ?? all[0]!; };
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 async function passwordSignIn(name: string, secret: string) {
   return fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token: secret }), redirect: "manual" });
 }
@@ -241,15 +238,21 @@ test("the hand-off to finish is the starting browser's alone", async () => {
   expect(store.accountOf("priya")).toBeNull();
 });
 
-test("only step-up password fields become the provider's check; a secret field stays", () => {
-  const page = html`<label>Your Toolroll password<input type="password" name="password" autocomplete="current-password" required></label>\
-<input type="password" name="token" autocomplete="current-password" class="inline">\
-<label>Token from @BotFather<input type="password" name="token" autocomplete="off"></label>`;
-  const fresh = htmlString(ssoStepUps(page, { label: "Okta", fresh: true }, "/x"));
-  expect(fresh).toBe('<input type="hidden" name="password" value=""><span class="sso-step-up" data-sso-step-up="confirmed">Confirmed with Okta</span>' +
-    '<input type="hidden" name="token" value=""><span class="sso-step-up" data-sso-step-up="confirmed">Confirmed with Okta</span>' +
-    '<label>Token from @BotFather<input type="password" name="token" autocomplete="off"></label>');
-  expect(htmlString(ssoStepUps(page, { label: "Okta", fresh: false }, "/t/a?b=1"))).toContain('href="/login/sso?reauth=1&amp;return=%2Ft%2Fa%3Fb%3D1">Confirm with Okta</a>');
+test("only step-up password fields become the provider's check; typed-only and secret fields stay", async () => {
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { StepUpContext, StepUpField } = await import("./browser/ui/step-up.js");
+  const renderStepUp = (proof: string, fresh: boolean, confirmHref = "/login/sso?reauth=1&return=%2Fx") =>
+    renderToStaticMarkup(
+      createElement(
+        StepUpContext.Provider,
+        { value: { label: "Okta", fresh, confirmHref } },
+        createElement(StepUpField, { proof, value: "", onChange: () => {} }),
+      ),
+    );
+  expect(renderStepUp("tools-connect", true)).toBe('<input type="hidden" name="password" value=""/><span class="sso-step-up" data-sso-step-up="confirmed">Confirmed with Okta</span>');
+  expect(renderStepUp("tools-connect", false, "/login/sso?reauth=1&return=%2Ft%2Fa%3Fb%3D1")).toContain('href="/login/sso?reauth=1&amp;return=%2Ft%2Fa%3Fb%3D1">Confirm with Okta</a>');
+  expect(renderStepUp("project-check-access-widen", true)).toContain('type="password"');
 });
 
 test("a step-up's provider check must be one made for it: no auth_time, or one from before the request, is refused; a sign-in without one is never fresh", async () => {

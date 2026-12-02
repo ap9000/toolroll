@@ -3,6 +3,7 @@
  * clean-ups say no banned word, test names render unchanged, its one action is the ordinary task form, and a person's
  * accept works through the same writers as the CLI. Real HTTP on an ephemeral port over a throwaway store.
  */
+import { listenLocal } from "../test/test-world.js";
 import { request as httpRequest, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ import { register } from "./runner.js";
 import { createDecisionServer } from "./serve.js";
 import { initLocalMode, openStore } from "./store.js";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
+import { nativePage } from "../test/native-page.js";
 
 const NAME = "Fix footer «scope digest sealed lease»";
 const IDENTITY = `unit:src/footer.test.ts::${NAME}`;
@@ -48,7 +50,7 @@ const banned = (text: string): string[] => {
   const copy = text.split("«scope digest sealed lease»").join(" ").split("«receipt proof»").join(" ").replace(/^Surface \S+/m, "");
   return PLAIN_WORDS.flatMap(word => [...copy.matchAll(new RegExp(word.pattern.source, "gi"))].map(match => `${word.never}: …${copy.slice(Math.max(0, match.index - 40), match.index + match[0].length + 30)}…`));
 };
-const csrfOf = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = async (path: string, fields: Record<string, string>, from = `/settings/knowledge?repo=${encodeURIComponent(f.repo)}`) =>
   http(path, { method: "POST", body: new URLSearchParams({ csrf: csrfOf((await http(from)).body), ...fields }).toString() });
 const cli = async (...argv: string[]): Promise<string> => {
@@ -81,10 +83,7 @@ beforeAll(async () => {
   f = memoryFixture();
   advancedOnForEveryone(f.store); // the flaky-tests link is an advanced entry point (W4)
   server = createDecisionServer({ store: f.store, evidenceRoot: join(f.root, "evidence"), repo: f.repo, clock: () => MEMORY_NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   cookie = "";
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "alex", token: f.password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
@@ -121,7 +120,8 @@ describe("the pages", () => {
 
   test("the list's one action is the ordinary task form, with no rerun and no skip", async () => {
     const html = (await http("/projects/repo/flaky")).body;
-    const forms = [...html.matchAll(/<form[^>]*action="([^"]*)"/g)].map(match => match[1]);
+    // The page's own forms, as a browser without script reads it (the app draws its own account forms beside it).
+    const forms = [...nativePage(html).matchAll(/<form[^>]*action="([^"]*)"/g)].map(match => match[1]);
     // Beside the app's own project switcher, the only form is the task form.
     expect([...new Set(forms.filter(action => action !== undefined && !/^\/(?:search|projects\/(?:select|open))/.test(action)))]).toEqual(["/tasks/add"]);
     expect(visible(html)).toContain("Make a task to fix it");

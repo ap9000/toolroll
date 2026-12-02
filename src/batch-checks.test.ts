@@ -2,9 +2,11 @@
  * split until the result that breaks it is found; conflicts fall back to one by one; nothing is merged into a
  * real branch; off by default, per project. A real git repository and the real approved-command runner; an
  * injected clock for the window. No model, no network. */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import { buildChecksSections } from "./server/settings.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +21,6 @@ import { queueBatchCheck, runBatchChecks } from "./batch-checks.js";
 import { followUpChecksOf, fullCheckGate } from "./result-follow-ups.js";
 import { assignmentOf } from "./assignment.js";
 import { assignmentTaskStatusOf } from "./assignment-presentation.js";
-import { checkSettingsHtml } from "./check-levels-ui.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as execRun } from "./exec.js";
@@ -155,13 +156,26 @@ describe("c3: off by default, set per project", () => {
   });
 
   test("Settings → Projects → Checks: one state, and the terms restated before turning it on with the password", async () => {
-    const view = { repo: REPO, name: "storefront", csrf: "c", canChange: true, level: "full" as const, full: store.liveVerifyCommand(REPO), quick: null, suggestion: null, said: null, problem: null };
-    const off = htmlString(withFormToken("c", () => checkSettingsHtml({ ...view, batch: { on: false } })));
-    expect(off).toContain('data-batch-checks="off"');
-    expect(off).toContain("Nothing is merged into a real branch. Each result still lands on its own.");
+    const renderChecks = (canChange: boolean, batch: boolean) => renderToStaticMarkup(createElement(SettingsAreaPageView, {
+      view: {
+        kind: "settings-area",
+        group: "projects",
+        title: "Checks",
+        said: null,
+        problem: null,
+        jump: [],
+        askedSection: null,
+        sections: buildChecksSections(REPO, canChange, "full", store.liveVerifyCommand(REPO), null, null, false, batch, false, false),
+      },
+    }));
+    const off = renderChecks(true, false);
+    expect(off).toMatch(/id="batch-checks"[\s\S]*Batch checks<[^>]*> · Off/);
+    expect(off).toContain("Results that finish within 10 minutes of each other share one full check.");
     expect(off).toContain('name="act" value="batch"');
     // Someone who can't change it sees the state and no form.
-    expect(htmlString(checkSettingsHtml({ ...view, canChange: false, batch: { on: true } }))).not.toContain('value="batch"');
+    const readonly = renderChecks(false, true);
+    expect(readonly).toMatch(/id="batch-checks"[\s\S]*Batch checks<[^>]*> · On/);
+    expect(readonly).not.toContain('value="batch"');
 
     const server: Server = createDecisionServer({ store, evidenceRoot: root, repo: REPO, clock: () => T0 });
     await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
@@ -172,16 +186,16 @@ describe("c3: off by default, set per project", () => {
       const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
       const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
       const page = await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text();
-      expect(page).toContain('data-batch-checks="on"');
+      expect(page).toMatch(/id="batch-checks"[\s\S]*Batch checks<[^>]*> · On/);
       const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
       const post = (fields: Record<string, string>) => fetch(`${base}/settings/checks`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
         body: new URLSearchParams({ csrf, repo: REPO, act: "batch", ...fields }), redirect: "manual" });
       const wrong = await post({ on: "0", password: "nope" });
       expect(decodeURIComponent(wrong.headers.get("location") ?? "")).toContain("problem=Enter your Toolroll password");
       expect(projectBatchChecks(store, REPO).on).toBe(true);
-      const off = await post({ on: "0", password });
-      expect(decodeURIComponent(off.headers.get("location") ?? "")).toContain("said=Batch checks are off.");
-      expect((await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text())).toContain('data-batch-checks="off"');
+      const offHttp = await post({ on: "0", password });
+      expect(decodeURIComponent(offHttp.headers.get("location") ?? "")).toContain("said=Batch checks are off.");
+      expect((await (await fetch(`${base}/settings/checks?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text())).toMatch(/id="batch-checks"[\s\S]*Batch checks<[^>]*> · Off/);
       await post({ on: "1", password });
       expect(projectBatchChecks(store, REPO)).toMatchObject({ on: true, setBy: "sam" });
       expect(projectBatchChecks(store, OTHER).on).toBe(false);

@@ -4,7 +4,9 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserHome, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
-import { REPLACED_THREAD_DIVIDER, WorkspaceApp } from "./app.js";
+import { WorkspaceApp } from "./app.js";
+import { lazyPartsReady } from "./lazy-views.js";
+import { REPLACED_THREAD_DIVIDER } from "./lead-chat.js";
 
 const home: BrowserHome = {
   agents: [{ runId: 3, taskId: "t-1", title: "Fix the login button", phase: "Building", agent: "Claude", since: "2026-10-05T10:00:00.000Z", href: "/t/t-1" }],
@@ -18,14 +20,16 @@ const home: BrowserHome = {
 } as unknown as BrowserHome;
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
-  ({ id, role, text, html: `<p>${text}</p>`, cardsHtml: "", activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
+  ({ id, role, text, blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text }]] }], cards: [], activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
 
 const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   version: 1, path: "/chat", title: "chat", user: "alex", csrf: "csrf", sensitive: false,
   refreshUrl: "/chat", receipt: null, projects: [], crewTruncated: false,
   crew: [{ id: "t-1", title: "Fix the login button", state: "running", label: "Building", tone: "working", href: "/t/t-1", resultHref: null, project: null, action: null, updatedAt: "2026-10-05T10:00:00.000Z", detail: null }],
   conversation: { sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null },
-  focus: null, result: null, catchUpHtml: "<p data-brief>brief</p>", controlsHtml: "", notices: [], pageHtml: null,
+  focus: null, result: null,
+  catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [], latchedTurns: [] },
+  controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }],
   home,
   ...over,
@@ -33,6 +37,8 @@ const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
 
 let root: Root | null = null;
 const mount = async (initial: BrowserWorkspace) => {
+  // As the app's start does: the page's split parts (here the lead chat's chunk) first, then the render.
+  await lazyPartsReady(initial);
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(WorkspaceApp, { initial })));
 };
@@ -63,7 +69,7 @@ test("the Chat page is the conversation alone: Home lives at /, nothing sits bes
 });
 
 test("a replaced thread stays readable above the divider; its cards have no buttons and only the new thread continues", async () => {
-  const card = { id: 4, kind: "task", label: "File a task", state: "expired" as const, body: "<p>Fix login</p>", said: null, links: [], primary: null, dismissable: false, note: null };
+  const card = { id: 4, kind: "task", label: "File a task", state: "expired" as const, body: [{ kind: "p" as const, parts: ["Fix login"] }], said: null, links: [], primary: null, dismissable: false, note: null };
   await mount(workspace({ conversation: {
     sessionId: 7, user: "alex", version: "v1", messages: [message(9, "operator", "What can you reach now?")], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null,
     previous: { messages: [message(1, "operator", "Remember the payments route"), message(2, "assistant", "Through payments.", { cards: [card] })] },

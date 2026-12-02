@@ -14,7 +14,7 @@ import { sweepIfMoved } from "./sweep-gate.js";
 export const ASSIGNMENT_STATUS_ACTION = "assignment status observed";
 /** A reader's first sight of a task that is not news: the state later events are compared to, never delivered. */
 export const ASSIGNMENT_STATUS_BASELINE = "assignment status baseline";
-export const ASSIGNMENT_STATUS_SOURCE = "work" as const;
+const ASSIGNMENT_STATUS_SOURCE = "work" as const;
 /** The states that wake a lead: a result to check, a question, completion, or cancellation. */
 export const LEAD_WAKE_STATES: readonly AssignmentSnapshot["state"][] = ["ready-to-check", "needs-decision", "complete", "cancelled"];
 /** The built-in lead's events, one stream per follow grant. */
@@ -24,7 +24,7 @@ const text = publicChatText;
 
 /** No saved artifact contents, credential bytes, or polling timestamps. Exact
  * IDs and digests identify the full read; display text is deliberately bounded. */
-export function assignmentStatusBrief(assignment: AssignmentSnapshot) {
+function assignmentStatusBrief(assignment: AssignmentSnapshot) {
   const receipt = assignment.receipt;
   const action = assignment.primaryAction;
   return {

@@ -7,13 +7,13 @@ import { scrubIntegrationText } from "./integrations.js";
 import type { Store } from "./store.js";
 import { assignmentStatusFacts, taskStatusOf, type TaskStatus } from "./task-status.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
-import { buildProgressOf } from "./workspace-ui.js";
+import { buildProgressOf } from "./workspace-projection.js";
 
 /** Redact before shortening: a cut-off credential must never slip through a scanner.
  * Structured arguments, commands and credential assignments aren't card copy. */
 function cardReason(text: string | null, fallback: string, secrets: readonly string[]): string {
   if (text === null) return fallback;
-  const raw = /[{}\[\]`]|\b[\w.-]+\s*=|(?:^|\s)--[\w-]+|\b(?:arguments|tool_input|command|cmd|password|passwd|token|secret|api[_ -]?key|authorization)\s*:|\bcurl\s/i.test(text);
+  const raw = /[{}[\]`]|\b[\w.-]+\s*=|(?:^|\s)--[\w-]+|\b(?:arguments|tool_input|command|cmd|password|passwd|token|secret|api[_ -]?key|authorization)\s*:|\bcurl\s/i.test(text);
   if (raw || secrets.some(secret => secret !== "" && text.includes(secret)) || scanForSecrets(text).length > 0) return fallback;
   const clean = scrubIntegrationText(text, secrets).replace(/[\p{Cf}]/gu, "").replace(/[.\s]+$/, "");
   if (clean === "" || clean.includes("[hidden]")) return fallback;

@@ -1,6 +1,7 @@
 import CoreGraphics
 import CryptoKit
 import Foundation
+import ToolrollShared
 
 public enum CanvasTool: String, CaseIterable, Identifiable, Sendable {
     case select = "Select"
@@ -50,12 +51,6 @@ public enum CanvasViewportPreset: String, CaseIterable, Identifiable, Sendable {
         case .mobile: return 498
         }
     }
-}
-
-public enum CanvasPinKind: String, Codable, Sendable, Equatable {
-    case comment
-    case change
-    case options
 }
 
 public struct YouiViewport: Codable, Sendable, Equatable {
@@ -218,8 +213,8 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
         self.id = id
         self.artboardRoute = artboardRoute
         self.artboardPath = artboardPath
-        self.xFrac = min(0.98, max(0.02, xFrac))
-        self.yFrac = min(0.98, max(0.02, yFrac))
+        self.xFrac = CanvasCoordinate.clamp(xFrac)
+        self.yFrac = CanvasCoordinate.clamp(yFrac)
         self.kind = kind
         self.body = body
         self.author = author
@@ -239,21 +234,17 @@ public struct CanvasPin: Codable, Sendable, Equatable, Identifiable {
     }
 
     public static func isPlainRequestId(_ id: String) -> Bool {
-        guard (1...64).contains(id.count), let first = id.unicodeScalars.first, CharacterSet.alphanumerics.contains(first) else { return false }
-        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
-        return id.unicodeScalars.allSatisfy { allowed.contains($0) }
+        CanvasPinId.isPlainRequestId(id)
     }
 
     public static func newRequestId() -> String {
-        let hex = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(10)
-        return "r-\(hex)"
+        CanvasPinId.newRequestId()
     }
 
-    public static let unnamedAuthor = "you"
+    public static var unnamedAuthor: String { CanvasPinId.unnamedAuthor }
 
     public static func authorName(account: String?) -> String {
-        let trimmed = account?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? unnamedAuthor : trimmed
+        CanvasPinId.authorName(account: account)
     }
 
     public var proposalId: String { "p-" + id.dropFirst(2) }
@@ -1035,86 +1026,4 @@ public enum YouiCanvasStorage {
         return nil
     }
 
-}
-
-public struct VisualDiffResult: Sendable {
-    public let changedPercent: Double
-    public let changedPixels: Int
-    public let totalPixels: Int
-    public let heatmapImage: CGImage?
-
-    public init(changedPercent: Double, changedPixels: Int, totalPixels: Int, heatmapImage: CGImage?) {
-        self.changedPercent = changedPercent
-        self.changedPixels = changedPixels
-        self.totalPixels = totalPixels
-        self.heatmapImage = heatmapImage
-    }
-
-    public var isIdentical: Bool { changedPixels == 0 }
-}
-
-public enum CanvasVisualDiff {
-    public static func compare(
-        before: CGImage,
-        after: CGImage,
-        maxWidth: Int = 720,
-        tolerance: Int = 14
-    ) -> VisualDiffResult {
-        let srcW = max(1, after.width)
-        let srcH = max(1, after.height)
-        let w = min(maxWidth, srcW)
-        let h = max(1, Int((Double(srcH) * Double(w) / Double(srcW)).rounded()))
-        let bytesPerRow = w * 4
-        let byteCount = bytesPerRow * h
-
-        guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
-            return VisualDiffResult(changedPercent: 0, changedPixels: 0, totalPixels: w * h, heatmapImage: nil)
-        }
-        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
-
-        var beforeBuf = [UInt8](repeating: 0, count: byteCount)
-        var afterBuf = [UInt8](repeating: 0, count: byteCount)
-        var heatBuf = [UInt8](repeating: 0, count: byteCount)
-
-        let drawRect = CGRect(x: 0, y: 0, width: w, height: h)
-        beforeBuf.withUnsafeMutableBytes { ptr in
-            if let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) {
-                ctx.interpolationQuality = .medium
-                ctx.draw(before, in: drawRect)
-            }
-        }
-        afterBuf.withUnsafeMutableBytes { ptr in
-            if let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) {
-                ctx.interpolationQuality = .medium
-                ctx.draw(after, in: drawRect)
-            }
-        }
-
-        var changed = 0
-        let total = w * h
-        for i in 0..<total {
-            let o = i * 4
-            let dr = abs(Int(beforeBuf[o]) - Int(afterBuf[o]))
-            let dg = abs(Int(beforeBuf[o + 1]) - Int(afterBuf[o + 1]))
-            let db = abs(Int(beforeBuf[o + 2]) - Int(afterBuf[o + 2]))
-            let da = abs(Int(beforeBuf[o + 3]) - Int(afterBuf[o + 3]))
-            if max(max(dr, dg), max(db, da)) > tolerance {
-                changed += 1
-                heatBuf[o] = 168
-                heatBuf[o + 1] = 36
-                heatBuf[o + 2] = 68
-                heatBuf[o + 3] = 180
-            }
-        }
-
-        let heatmap: CGImage? = heatBuf.withUnsafeMutableBytes { ptr in
-            guard let ctx = CGContext(data: ptr.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bytesPerRow, space: colorSpace, bitmapInfo: bitmapInfo) else {
-                return nil
-            }
-            return ctx.makeImage()
-        }
-
-        let pct = total > 0 ? (Double(changed) / Double(total)) * 100.0 : 0.0
-        return VisualDiffResult(changedPercent: pct, changedPixels: changed, totalPixels: total, heatmapImage: heatmap)
-    }
 }

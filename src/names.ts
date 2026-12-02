@@ -9,6 +9,7 @@
  * format id are not names in this sense and stay byte-identical.
  */
 
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -128,4 +129,9 @@ export function taskBranches(id: string): string[] {
 export async function existingOrFirst(candidates: readonly string[], exists: (branch: string) => Promise<boolean>): Promise<string> {
   for (const candidate of candidates) if (await exists(candidate)) return candidate;
   return candidates[0]!;
+}
+
+/** The slot in a person's Claude sign-in address (`tool-secret-store.ts` `signInAddress`). */
+export function signInSlot(person: string): string {
+  return createHash("sha256").update(`toolroll:flexible-sign-in:${person}`, "utf8").digest("hex").slice(0, 16);
 }

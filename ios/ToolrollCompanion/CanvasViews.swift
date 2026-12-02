@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Where the Canvas sheet navigates: a project's screens, or a task a pin became.
 enum CanvasRoute: Hashable {
@@ -141,7 +142,7 @@ struct CanvasHomeView: View {
                                     .font(.body.weight(.medium))
                                     .foregroundStyle(ToolrollTheme.ink)
                                     .lineLimit(1)
-                                Text(project.hasCanvas ? "Has captures" : "Nothing captured on the Mac yet")
+                                Text(project.hasCanvas ? "Has captures" : (store.appState.canWriteCanvas ? "Tap to capture screens" : "Nothing captured on the Mac yet"))
                                     .font(.footnote)
                                     .foregroundStyle(ToolrollTheme.muted)
                             }
@@ -176,16 +177,70 @@ struct CanvasProjectView: View {
     @State private var viewing: CanvasViewing?
     @State private var refreshed = 0
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.toolrollAppearance) private var appearance
+
+    private var canCapture: Bool {
+        store.appState.canWriteCanvas && (!store.appState.isOffline || store.appState.usesDemoData)
+    }
+
+    private var capture: CanvasCaptureStatus? {
+        store.captureStatus(project.id)
+    }
+
+    private var isCapturing: Bool {
+        capture?.state == .running
+    }
 
     var body: some View {
         let listing = store.listing(project.id)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
+                if let capture {
+                    if capture.state == .running {
+                        captureRunningBanner(capture)
+                    } else if capture.state == .failed, let message = capture.error ?? store.captureError(project.id) {
+                        CanvasInlineError(message: message) {
+                            Task { await store.startCapture(project: project.id) }
+                        }
+                    }
+                }
                 if let value = listing.value {
                     if let failure = listing.failure { CanvasInlineError(message: failure) { Task { await store.loadProject(project.id) } } }
                     if value.sections.allSatisfy({ $0.capturedCount == 0 }) {
-                        CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
-                                     message: "Open the Canvas on your Mac to capture this project's screens. They show here after that.")
+                        if canCapture {
+                            VStack(spacing: 14) {
+                                Image(systemName: "camera.viewfinder")
+                                    .font(.title2)
+                                    .foregroundStyle(appearance.signalText)
+                                    .accessibilityHidden(true)
+                                Text(isCapturing ? "Capturing on your Mac…" : "No captures yet")
+                                    .font(.headline)
+                                    .foregroundStyle(ToolrollTheme.ink)
+                                Text(isCapturing
+                                    ? (capture?.progress ?? "Building and photographing screens on your Mac. They appear here automatically.")
+                                    : "Capture this project's screens right on your Mac so you can inspect and pin changes from here.")
+                                    .font(.subheadline)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .multilineTextAlignment(.center)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                if !isCapturing {
+                                    Button {
+                                        Task { await store.startCapture(project: project.id) }
+                                    } label: {
+                                        Label("Capture screens", systemImage: "camera.viewfinder")
+                                    }
+                                    .buttonStyle(InkButtonStyle(compact: true))
+                                    .frame(maxWidth: 240)
+                                    .padding(.top, 2)
+                                }
+                            }
+                            .padding(24)
+                            .frame(maxWidth: .infinity)
+                            .card()
+                        } else {
+                            CanvasNotice(symbol: "camera.viewfinder", title: "No captures yet",
+                                         message: "Open the Canvas on your Mac to capture this project's screens. They show here after that.")
+                        }
                     }
                     ForEach(value.sections) { section in
                         sectionView(section)
@@ -210,13 +265,34 @@ struct CanvasProjectView: View {
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .navigationTitle(project.name)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            if canCapture {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await store.startCapture(project: project.id) }
+                    } label: {
+                        if isCapturing {
+                            ProgressView()
+                        } else {
+                            Label("Capture", systemImage: "camera.viewfinder")
+                        }
+                    }
+                    .disabled(isCapturing)
+                    .tint(appearance.signalText)
+                    .accessibilityLabel(isCapturing ? "Capturing screens on your Mac" : "Capture or refresh screens on your Mac")
+                }
+            }
+        }
         .refreshable {
             await store.loadProject(project.id, quiet: true)
+            await store.loadCaptureStatus(project.id)
             if store.listing(project.id).phase == .loaded { refreshed += 1 }
         }
         .sensoryFeedback(.success, trigger: refreshed)
         .task {
-            await store.loadProject(project.id, quiet: store.listing(project.id).value != nil)
+            let hasCached = store.listing(project.id).value != nil
+            await store.loadProject(project.id, quiet: hasCached)
+            await store.loadCaptureStatus(project.id)
             #if DEBUG
             openDebugScreen()
             #endif
@@ -229,6 +305,26 @@ struct CanvasProjectView: View {
         }
     }
 
+    private func captureRunningBanner(_ status: CanvasCaptureStatus) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+                .tint(appearance.signalText)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Capturing on your Mac")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                Text(status.progress ?? "Preparing screens…")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .card(radius: 12)
+    }
+
     private func sectionView(_ section: CanvasSection) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -238,6 +334,18 @@ struct CanvasProjectView: View {
                     .accessibilityAddTraits(.isHeader)
                 if section.stale == true { CanvasStaleBadge() }
                 Spacer(minLength: 0)
+                if canCapture {
+                    Button {
+                        let target = section.kind == .web ? "web" : "app"
+                        let surface = section.kind == .app ? section.id : nil
+                        Task { await store.startCapture(project: project.id, target: target, surface: surface) }
+                    } label: {
+                        Text(section.capturedCount == 0 ? "Capture" : "Recapture")
+                            .font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(PillButtonStyle(filled: section.stale == true || section.capturedCount == 0))
+                    .disabled(isCapturing)
+                }
             }
             if let meta = meta(section) {
                 Text(meta)
@@ -245,7 +353,9 @@ struct CanvasProjectView: View {
                     .foregroundStyle(ToolrollTheme.muted)
             }
             if section.stale == true {
-                Text("The code changed since these were captured. Recapture on your Mac to update them.")
+                Text(canCapture
+                    ? "The code changed since these were captured. Tap Recapture to update them from your Mac."
+                    : "The code changed since these were captured. Recapture on your Mac to update them.")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)

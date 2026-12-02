@@ -14,10 +14,6 @@ NIGHTORDERS-*.json
 # design-sync machine state (staged scripts, build output, caches)
 .ds-sync/
 ds-bundle/
-.design-sync/.cache/
-.design-sync/learnings/
-.design-sync/node_modules
-design/styles/operations-ledger.css
 
 # Local browser artifacts and review/certification snapshots
 output/
@@ -40,12 +36,14 @@ output/
 # A test run's fake outer home (test/temp-root.ts), removed with the run
 /.test-outer/
 
-# Native macOS & iOS app SwiftPM / Xcode build artifacts
+# Native macOS, iOS & shared SwiftPM / Xcode build artifacts
 mac/.build/
 mac/build/
 ios/**/.build/
 ios/build/
 ios/DerivedData/
+swift/**/.build/
+swift/**/build/
 *.xcuserstate
 
 # Wrangler's local state (wrangler dev / deploy)

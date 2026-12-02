@@ -6,8 +6,6 @@
 
 export type HomeGroup = "you" | "working" | "done";
 
-/** The groups in the order every surface shows them. */
-export const HOME_GROUPS: readonly HomeGroup[] = ["you", "working", "done"];
 
 /** Each group's heading. */
 export const HOME_GROUP_LABEL: Readonly<Record<HomeGroup, string>> = { you: "Waiting on you", working: "Working", done: "Complete" };

@@ -13,7 +13,8 @@ import { projectName } from "../project.js";
 import type { Store } from "../store.js";
 import { workIndexPage, type WorkIndexItem, type WorkIndexPage } from "../work-index.js";
 import type { WorkSummaryAccess } from "../work-summary.js";
-import { oneLineOf, relativeAge } from "./chrome.js";
+import { oneLineOf } from "../plain-words.js";
+import { relativeAge } from "./chrome-helpers.js";
 import { taskHref } from "./http.js";
 import { taskLinkOf } from "../task-link.js";
 import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "./home-asks.js";
@@ -22,12 +23,12 @@ import { NO_HOME_ASKS, releaseSheetHref, type HomeAskRow, type HomeAsks } from "
 export const HOME_NEEDS_SHOWN = 30;
 const HOME_RUNNING_SHOWN = 8;
 /** How many rows finished today Home lists; its figure counts them all. */
-export const HOME_DONE_SHOWN = 8;
+const HOME_DONE_SHOWN = 8;
 /** About one line of the lead's last message. */
 const LEAD_LINE_LIMIT = 160;
 
 /** Each group's heading, in the order Home shows them. */
-export const HOME_ASK_LABEL: Readonly<Record<BrowserHomeAsk, string>> = {
+const HOME_ASK_LABEL: Readonly<Record<BrowserHomeAsk, string>> = {
   release: "Approve a release", approve: "Approve a plan", answer: "Answer a question", flow: "Flow decisions", wrong: "Something went wrong",
   review: "Review results", setup: "Finish setting up", other: "Needs you",
 };
@@ -51,15 +52,15 @@ export type HomeFacts = {
   asks?: HomeAsks;
   /** Why this task's plan can't take a yes right now (render-tasks.ts consentDoorOf), or null when it can. */
   closedDoor: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
-  /** The lead's last message in this person's main thread, already read through the chat's own access check
-   * (pages.ts leadLastMessage); null when there is none or this person may not read that thread. */
+  /** The lead's last message in this person's main thread, already read through the chat's own access check; null
+   * when there is none or this person may not read that thread. */
   leadMessage?: { text: string; at: string } | null;
 };
 
 /** "19 tasks need you", "3 tasks and 2 other things need you", "2 things need you": the heading, said once. Tasks
  * are the same total as the rail's count; `others` are the rows that aren't tasks (a held publication, a flow card, a
  * setup step). */
-export function homeSentence(needs: number, any: boolean, others = 0): string {
+function homeSentence(needs: number, any: boolean, others = 0): string {
   const tasks = needs === 1 ? "1 task" : `${needs} tasks`;
   if (others === 0) return !any ? "No tasks yet" : needs === 0 ? "Nothing needs you" : `${tasks} ${needs === 1 ? "needs" : "need"} you`;
   if (needs === 0) return others === 1 ? "1 thing needs you" : `${others} things need you`;
@@ -91,7 +92,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
     const href = releaseSheetHref(item.activeTaskId);
     return { id: item.rootId, title: item.title, href, state, ask: "release", group: "decide", reason: null,
       project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-      age: relativeAge(item.updatedAt, now), line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
+      age: relativeAge(item.listedAt, now), at: item.listedAt, line: release(item.activeTaskId), action: { label: "Review the release", href }, question: null };
   }
   const action = item.primaryAction;
   const href = action?.code === "open-result" && action.target.runId != null
@@ -116,7 +117,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   return {
     id: item.rootId, title: item.title, href: taskHref(item.rootId), state, ask, ...(state === "needs" && item.ask !== null ? { group: item.ask } : {}), reason,
     project: multi || item.repo === null ? (item.repo === null ? "Unplaced" : projectName(item.repo)) : null,
-    age: relativeAge(item.updatedAt, now), line: door === null ? line : door.title,
+    age: relativeAge(item.listedAt, now), at: item.listedAt, line: door === null ? line : door.title,
     action: door !== null ? { label: door.road === "agents" ? "Change the agents" : "Edit the plan", href: `${taskHref(action!.target.taskId)}#${door.road === "agents" ? "agents" : "scope"}` }
       : href === null || action === null ? null : { label: action.label, href }, question,
   };
@@ -125,7 +126,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
 /** A row that isn't a task's own (a held publication, a flow card, a setup step): its one link opens its own page. */
 function askRowOf(one: HomeAskRow, ask: BrowserHomeAsk, multi: boolean, now: Date): BrowserHomeRow {
   return { id: one.id, title: one.title, href: one.href, state: "needs", ask, group: WORK_GROUP_OF_ASK[ask], reason: null,
-    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), line: one.line, action: one.action, question: null };
+    project: multi && one.repo !== null ? projectName(one.repo) : null, age: one.at === null ? "" : relativeAge(one.at, now), ...(one.at === null ? {} : { at: one.at }), line: one.line, action: one.action, question: null };
 }
 
 /** Home's view for one person and scope, from four reads of the work index: what waits on you (with exact per-ask
@@ -217,7 +218,7 @@ export function homeView(facts: HomeFacts): BrowserHomeView {
 export const WORK_GROUP_OF_ASK: Readonly<Record<BrowserHomeAsk, WorkNeedsGroup>> = {
   release: "decide", approve: "decide", answer: "decide", flow: "decide", review: "review", wrong: "unblock", setup: "unblock", other: "unblock",
 };
-export const WORK_GROUP_LABEL: Readonly<Record<WorkNeedsGroup, string>> = { decide: "Decide", review: "Review", unblock: "Unblock" };
+const WORK_GROUP_LABEL: Readonly<Record<WorkNeedsGroup, string>> = { decide: "Decide", review: "Review", unblock: "Unblock" };
 const WORK_GROUP_ORDER: readonly WorkNeedsGroup[] = ["decide", "review", "unblock"];
 
 /**

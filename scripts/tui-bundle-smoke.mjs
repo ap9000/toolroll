@@ -7,8 +7,8 @@
  *
  *   - bare `toolroll` from that install, in a real pseudo-terminal (scripts/tui-e2e.mjs --expect bundled), must open the
  *     terminal workbench by the binary the package ships, with no --tui-binary, seen running by its real path;
- *   - with that binary deleted from the install (scripts/tui-e2e.mjs --expect classic), it must open the classic Ink
- *     screen with the launcher's one-line notice.
+ *   - with that binary deleted from the install (scripts/tui-e2e.mjs --expect classic), it must print the
+ *     launcher's one-line unavailable notice and fall back to opening the browser.
  *
  *   node scripts/tui-bundle-smoke.mjs --out <empty folder> [--tarball <file.tgz>] [--keep]
  *
@@ -76,7 +76,7 @@ try {
   }
   const listed = run("tar", ["-tzvf", tarball]);
   const entry = listed.stdout.split("\n").find(line => line.endsWith(` package/dist/tui/${key}/toolroll-tui`)) ?? "";
-  check(`the tarball holds dist/tui/${key}/toolroll-tui, executable`, /^-rwxr-xr-x/.test(entry), entry.trim() || "missing");
+  check(`the tarball holds dist/tui/${key}/toolroll-tui, executable`, entry.startsWith("-rwxr-xr-x"), entry.trim() || "missing");
 
   const installed = run("npm", ["install", "--global", "--ignore-scripts", "--no-audit", "--no-fund", tarball]);
   check("npm i -g <tarball> into the throwaway prefix", installed.code === 0, installed.code === 0 ? prefix : tail(installed.stderr || installed.stdout));
@@ -85,7 +85,7 @@ try {
   const shipped = join(pkg, "dist", "tui", key, "toolroll-tui");
   check("the install carries the binary", existsSync(shipped) && (statSync(shipped).mode & 0o777) === 0o755, `${shipped} mode ${existsSync(shipped) ? (statSync(shipped).mode & 0o777).toString(8) : "missing"}`);
 
-  // Bare `toolroll` from the install: the bundled workbench (no --tui-binary), then the classic screen without it.
+  // Bare `toolroll` from the install: the bundled workbench (no --tui-binary), then the unavailable notice without it.
   const journey = (expect) => {
     const folder = join(out, expect);
     const ran = run(process.execPath, [join(repo, "scripts", "tui-e2e.mjs"), "--out", folder, "--no-model", "--toolroll", bin, "--expect", expect], { cwd: repo, timeout: 600_000 });
@@ -96,7 +96,7 @@ try {
   check("bare toolroll opens the bundled workbench", bundled.ok, bundled.detail);
   rmSync(shipped);
   const classic = journey("classic");
-  check("without it, the classic screen with the notice", classic.ok, classic.detail);
+  check("without it, the unavailable notice and browser fallback", classic.ok, classic.detail);
 } catch (error) {
   code = 1;
   if (!results.some(one => !one.ok)) console.log(`FAIL  unexpected error — ${error?.stack ?? error}`);

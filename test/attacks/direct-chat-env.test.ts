@@ -11,8 +11,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakePid } from "../fake-pid.js";
-import { buildSanitizedChildEnv, DIRECT_CHAT_PROVIDERS, DirectChatHost, type DirectChatProvider } from "../../src/direct-chat.js";
-import type { CustodyIO, ProcessWitness, ProcRow } from "../../src/flexible-custody.js";
+import { buildSanitizedChildEnv, DIRECT_CHAT_PROVIDERS, DirectChatHost, type DirectChatProvider } from "../../src/agent-thread/direct-host.js";
+import type { CustodyIO, ProcessWitness, ProcRow } from "../../src/agent-thread/custody.js";
 import { openStore } from "../../src/store.js";
 
 /** Secrets a server is commonly started with: provider keys, tokens, Toolroll's own settings, a database address. */

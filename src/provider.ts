@@ -62,8 +62,8 @@ export type Invocation = {
   phase: Phase;
   brief: string;
   model: string | null;
-  /** Claude's turn bound. Codex has no equivalent — see `clampTimeout`. */
-  maxTurns: number;
+  /** Claude's turn bound, when a sealed profile or a person set one; absent, no `--max-turns`. Codex has no equivalent — see `clampTimeout`. */
+  maxTurns?: number | undefined;
   permissionMode: string;
   skipPermissions: boolean;
   /** Resume this session (repair). Meaningless across providers. */
@@ -404,8 +404,7 @@ const claudeArgv = (invocation: Invocation): string[] => [
   "--output-format",
   "stream-json",
   "--verbose",
-  "--max-turns",
-  String(invocation.maxTurns),
+  ...(invocation.maxTurns === undefined ? [] : ["--max-turns", String(invocation.maxTurns)]),
   ...(invocation.phase === "review"
     ? ["--permission-mode", invocation.permissionMode === "bypassPermissions" ? "plan" : invocation.permissionMode]
     : invocation.skipPermissions
@@ -672,7 +671,7 @@ const codexSandboxArgv = (mode: "read-only" | "workspace-write", resuming: boole
  * (provider-home.ts), so no skills or AGENTS.md of theirs load either. The project's named tools follow
  * as `-c mcp_servers.*` (project-tools.ts).
  */
-export const CODEX_BUILD_ISOLATION_ARGV: readonly string[] = [
+const CODEX_BUILD_ISOLATION_ARGV: readonly string[] = [
   "--ignore-user-config",
   "--ignore-rules",
   "-c", "apps._default.enabled=false",
@@ -989,7 +988,7 @@ function capUtf8(text: string, bytes: number): string {
  * and line separators collapse to spaces (the fence's character class),
  * and a line that trips the secret scanner is REPLACED, never quoted.
  */
-export function safeDiagnostic(text: string): string | null {
+function safeDiagnostic(text: string): string | null {
   const normalized = text.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029]+/g, " ").trim();
   if (normalized === "") return null;
   if (scanForSecrets(normalized).length > 0) return "the harness's error text was withheld — it matched a secret pattern";

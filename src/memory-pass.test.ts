@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
-import { claudeProjectDir, defaultAnalyzer, listProposals, memorySurface, parseVerdict, runMemoryPass, synthesizeProposals } from "./memory-pass.js";
+import { claudeProjectDir, defaultAnalyzer, defaultTidyAnalyzer, listProposals, memorySurface, parseVerdict, runMemoryPass, synthesizeProposals } from "./memory-pass.js";
 import { performSubscriptionLeadRequest } from "./subscription-chat.js";
 import { MEMORY_VERDICT_MODEL_SCHEMA, readSavedVerdict } from "./contracts/memory-pass.js";
 import { savedRows } from "../test/context-fixture.js";
@@ -46,17 +46,36 @@ describe("the memory pass's verdict", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  test("Claude is given the verdict schema as --json-schema, and its structured output is read with the same schema", async () => {
+  test("Claude is given the verdict schema as --json-schema, routed to Haiku with low effort and 5m cache TTL, and its structured output is read with the same schema", async () => {
     store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "sam", T0);
     let given: unknown = null;
-    const analyzer = defaultAnalyzer(store, { runner: async (_file, args) => {
+    let seenArgs: readonly string[] = [];
+    let seenEnv: Record<string, string> | undefined;
+    const analyzer = defaultAnalyzer(store, { runner: async (_file, args, options) => {
       given = JSON.parse(args[args.indexOf("--json-schema") + 1]!);
+      seenArgs = args;
+      seenEnv = options?.env;
       return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: ANSWER, usage: { input_tokens: 10, output_tokens: 5 } }), stderr: "", timedOut: false, notFound: false };
     } });
     const surface = memorySurface(store, repo, "sam");
     const answer = await analyzer({ trace: TRACE, surface, openGaps: [], kind: "claude" });
     expect(given).toEqual(MEMORY_VERDICT_MODEL_SCHEMA);
+    expect(seenArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-4-5", "--effort", "low"]));
+    expect(seenEnv).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
     expect(answer.ok && parseVerdict(answer.text, TRACE, surface)).toEqual({ ok: true, verdict: ANSWER });
+
+    // Contradiction check (defaultTidyAnalyzer) also routes to Haiku with low effort and 5m cache TTL.
+    let tidyArgs: readonly string[] = [];
+    let tidyEnv: Record<string, string> | undefined;
+    const tidy = defaultTidyAnalyzer(store, { runner: async (_file, args, options) => {
+      tidyArgs = args;
+      tidyEnv = options?.env;
+      return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { pairs: [] }, usage: { input_tokens: 10, output_tokens: 5 } }), stderr: "", timedOut: false, notFound: false };
+    } });
+    const tidyRes = await tidy({ system: "Find contradictions.", data: "[]" });
+    expect(tidyRes).toEqual({ ok: true, text: JSON.stringify({ pairs: [] }) });
+    expect(tidyArgs).toEqual(expect.arrayContaining(["--model", "claude-haiku-4-5", "--effort", "low"]));
+    expect(tidyEnv).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
   });
 
   test("Codex is given the verdict schema as its output schema", async () => {

@@ -75,7 +75,7 @@ export function advanceTail(root: string, runId: number, previous: Tail, command
 }
 
 /** The stage word for a pane: the machine's own phase, or what precedes it. */
-export function stageWord(run: { phase: string | null; model: string | null; providerStartedAt: string | null }): string {
+function stageWord(run: { phase: string | null; model: string | null; providerStartedAt: string | null }): string {
   if (run.phase !== null) return run.phase.replace(/-/g, " ");
   return run.providerStartedAt === null ? "preparing workspace" : "the agent is working";
 }
@@ -136,7 +136,7 @@ function header(pane: PeekPane, index: number, now: Date, width: number, focused
  * lines as its share of the rows allows; the focused pane takes the whole
  * screen. Pure — the loop paints what this returns.
  */
-export function composeFrame(panes: PeekPane[], size: { columns: number; rows: number }, focus: number | null, now: Date): string {
+function composeFrame(panes: PeekPane[], size: { columns: number; rows: number }, focus: number | null, now: Date): string {
   const columns = Math.max(20, size.columns);
   const rows = Math.max(4, size.rows);
   const footer = `${ESC}[2m${fit(panes.length === 0 ? "no agent is working right now — q leaves" : `${panes.length} live · 1-${Math.min(9, panes.length)} focus · a all · q leaves`, columns)}${ESC}[0m`;

@@ -11,14 +11,14 @@
 import { readVerificationView } from "./contracts/verification-view.js";
 import { followUpChecksOf, requestFollowUpChecks, type RunLevel } from "./result-follow-ups.js";
 import { readingFleet } from "./fleet-schema.js";
-import { cleanFindingText, familyRootOf, NOT_ON_TASK, runOnTask } from "./findings.js";
+import { familyRootOf, NOT_ON_TASK, runOnTask } from "./findings.js";
 import { runCheckLevel } from "./check-levels.js";
 import { failedVerificationEvidence, verificationEvidence } from "./verification-evidence.js";
 import type { Run, Store } from "./store.js";
 
 
-export type EvidenceReading = "failing" | "fixed" | "still-failing" | "check-changed" | "out-of-date";
-export type EvidenceSide = { run: number; head: string; status: "passed" | "failed"; via: "build" | "follow-up"; screenshots: number[] };
+type EvidenceReading = "failing" | "fixed" | "still-failing" | "check-changed" | "out-of-date";
+type EvidenceSide = { run: number; head: string; status: "passed" | "failed"; via: "build" | "follow-up"; screenshots: number[] };
 export type EvidencePair = {
   id: number; familyRoot: string; before: EvidenceSide; receiptDigest: string; commandDigest: string | null; savedBy: string; savedAt: string;
   after: EvidenceSide | null; latestHead: string | null; latestRun: number | null; reading: EvidenceReading;
@@ -133,4 +133,4 @@ export function evidenceWords(pair: EvidencePair): string {
   }
 }
 
-export { askFailingFirst, dropFailingFirst, FAILING_FIRST_FILE, failingFirstOf, failingFirstReportSchema, failingFirstWords, saveFailingFirstReport, type FailingFirst } from "./failing-first.js";
+export { askFailingFirst, dropFailingFirst, FAILING_FIRST_FILE, failingFirstOf, failingFirstWords, saveFailingFirstReport } from "./failing-first.js";

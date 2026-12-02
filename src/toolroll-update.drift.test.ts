@@ -6,6 +6,7 @@
  * still refuses. The drift is said in the update preview, `toolroll status` and the console. launchctl, ps and node are
  * scripted and every file lives in a temporary HOME: nothing reaches this Mac's launchd.
  */
+import { listenLocal } from "../test/test-world.js";
 import { expect, test } from "vitest";
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -19,11 +20,12 @@ import { createDecisionServer } from "./serve.js";
 import { openStore } from "./store.js";
 import { mixedRuntimeWords } from "./release.js";
 import { commandRuntime, consoleDriftWords, machineSystem, pointUnitAt, serviceDrift, unitRuntimes, type MachineSeams } from "./toolroll-update.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { UpdatesPageView } from "./browser/views/settings-pages-view.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { PACKAGE_VERSION } from "./version.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
 import { fixture, provenance, scriptedLaunchctl, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
 
 const LABEL = "com.standing-orders.browser";
@@ -188,7 +190,7 @@ test("the console, which runs as the service, says when the toolroll command on 
     const words = consoleDriftWords(service, command);
     expect(words).toBe("Your Toolroll service runs 0.9.116, but `toolroll` is 0.9.127. Run `toolroll update --yes` to bring them together.");
     expect(consoleDriftWords({ version: "0.9.127", dist: f.oldDist }, command)).toBeNull();
-    const page = htmlString(withFormToken("x", () => updatesHtml({ current: "0.9.116", latest: { version: "0.9.116" }, method: { kind: "managed", updateCommand: "toolroll update" }, journal: null, running: false, whatsNew: null, rollbackTo: null, csrf: "x", drift: words }, {})));
+    const page = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.9.116", latest: { version: "0.9.116" }, method: "managed", journal: null, running: false, whatsNew: null, rollbackTo: null, drift: { installed: "0.9.116", running: "0.9.127", ...(words === null ? {} : { message: words }) }, active: false, updateCommand: "toolroll update --yes", check: { on: false, byEnv: false, canManage: false }, workers: [] }, said: null, problem: null })));
     expect(page).toContain("data-runtime-drift");
     expect(page).toContain(`<code class="k-mono">toolroll update --yes</code>`);
   } finally { f.close(); }
@@ -205,10 +207,7 @@ test("Settings → Updates says the service and the command on PATH run differen
   const server = createDecisionServer({ store, evidenceRoot: join(f.root, "evidence"), configDir, updates: {
     latest: async () => ({ version: "0.9.127" }), method: { kind: "managed", updateCommand: "toolroll update" }, current: "0.9.116", dist: stale, launch: async () => {}, command: () => command,
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;

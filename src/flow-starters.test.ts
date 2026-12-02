@@ -15,6 +15,7 @@ import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { flowFromSteps, validateFlowDefinition, withinHours } from "./flows.js";
 import { addFlowTriggerTo, runFlowTriggers, type TriggerIo } from "./flow-triggers.js";
 import { starterForWork, starterOf, startersFor, switchOnStarter, STARTER_FLOWS } from "./flow-starters.js";
+import { nativePage } from "../test/native-page.js";
 
 const T0 = new Date("2026-09-30T09:00:00.000Z");
 
@@ -60,7 +61,7 @@ describe("starter flows", () => {
     expect(switchOnStarter(store, starterOf("overnight")!, plain, "alex", T0, dir)).toMatchObject({ ok: true });
     // Only the plane review opens pull requests, and none merges.
     for (const starter of STARTER_FLOWS) expect(starter.steps.some(step => step.kind === "pull-request")).toBe(starter.id === "plane-review");
-    for (const starter of STARTER_FLOWS) expect([...starter.steps, ...starter.ownSteps ?? []].some(step => step.merge !== undefined)).toBe(false);
+    for (const starter of STARTER_FLOWS) expect([...starter.steps, ...starter.ownSteps ?? []].some(step => "merge" in step && step.merge !== undefined)).toBe(false);
   });
 
   test("c2: the Morning plane review switches on as a daily plane review, then research, a build, a pull request, and a holding zone for every failure", () => {
@@ -130,7 +131,7 @@ describe("starter flows", () => {
     try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const page = await (await fetch(`${base}/settings/flows?repo=${encodeURIComponent(repo)}&starter=overnight`, { headers: { cookie } })).text();
+      const page = nativePage(await (await fetch(`${base}/settings/flows?repo=${encodeURIComponent(repo)}&starter=overnight`, { headers: { cookie } })).text());
       expect(page.match(/data-starter="[a-z-]+"/g)).toEqual(['data-starter="overnight"', 'data-starter="ci-fix"', 'data-starter="issue-task"', 'data-starter="plane-review"']);
       expect(page).toContain('data-starter="overnight" data-suggested="true"');
       expect(page).toContain("Never merges or pushes to your branch. You decide what ships.");

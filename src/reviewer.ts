@@ -233,7 +233,7 @@ export function parseReview(
   return { ok: true, comments, criteria, ...(payload["learning"] === undefined ? {} : { learning: payload["learning"] }), ...(payload["learningAssessment"] === undefined ? {} : { learningAssessment: payload["learningAssessment"] }) };
 }
 
-export type { BuildFinding, FindingSeverity } from "./contracts/review-findings.js";
+export type { BuildFinding } from "./contracts/review-findings.js";
 
 /**
  * The automatic build review's reply, read through its contract (src/contracts/review-findings.ts), with all findings

@@ -33,7 +33,7 @@ const SENTENCE_END = /[.!?](?=\s+["'“(]?([\p{Lu}\p{N}]))/gu;
 /** An abbreviation's full stop ("e.g.", "E.g.", "etc."), in any case; "No." only before a number ("No. 5"). */
 const ABBREVIATION = /\b(?:e\.g|i\.e|etc|vs|cf|approx|incl|mr|mrs|ms|dr|st)$/i;
 /** A reason's first sentence, or its first line. */
-export function firstSentenceOf(text: string): string {
+function firstSentenceOf(text: string): string {
   const line = text.split("\n")[0]!.trim();
   for (const end of line.matchAll(SENTENCE_END)) {
     const before = line.slice(0, end.index);

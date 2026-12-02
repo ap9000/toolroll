@@ -77,3 +77,69 @@ public enum InboxMerge {
         return current
     }
 }
+
+/// What one Work read was asked under: the view, the app's generation (a new Mac, demo or not) and, for a view that
+/// lists what waits on the person, its order. A reply, a page or a failure alike, changes the screen only while the
+/// ticket it was asked under is still the current one: a slow read from before an order change or a new Mac never
+/// lands on the list that replaced it.
+public struct InboxTicket: Equatable, Sendable {
+    public let view: WorkView
+    public let epoch: Int
+    public let demo: Bool
+    public let order: NeedsOrder
+
+    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder) {
+        self.view = view
+        self.epoch = epoch
+        self.demo = demo
+        self.order = Self.ordered(view) ? order : .newest
+    }
+
+    /// The views the Mac sorts by the person's order (they list what waits on the person); the rest stay newest first.
+    public static func ordered(_ view: WorkView) -> Bool { view == .needsYou || view == .all }
+}
+
+/// Newest first / Oldest first for what waits on the person, by when each began waiting (the wire's `at`). Kept per
+/// device; Newest first until the person picks the other.
+public enum NeedsOrder: String, CaseIterable, Identifiable, Sendable {
+    case newest
+    case oldest
+
+    public var id: String { rawValue }
+    public var title: String { self == .newest ? "Newest first" : "Oldest first" }
+}
+
+/// One row of Needs you: a waiting task, or an ask that is no task (a held release, a flow card, a setup step).
+public enum NeedsEntry: Identifiable, Equatable, Sendable {
+    case task(WorkRow)
+    case ask(NeedRow)
+
+    public var id: String {
+        switch self {
+        case .task(let row): return "task:\(row.id)"
+        case .ask(let need): return "ask:\(need.id)"
+        }
+    }
+
+    /// When it began waiting (ISO 8601 from the Mac), or nil when the Mac didn't say.
+    public var raisedAt: String? {
+        switch self {
+        case .task(let row): return row.need?.at
+        case .ask(let need): return need.at
+        }
+    }
+
+    /// Every waiting task and ask in one list, in `order`. Nothing is dropped; a row with no time keeps its place
+    /// after the timed ones.
+    public static func sorted(tasks: [WorkRow], asks: [NeedRow], order: NeedsOrder) -> [NeedsEntry] {
+        let all = tasks.map(NeedsEntry.task) + asks.map(NeedsEntry.ask)
+        return all.enumerated().sorted { a, b in
+            switch (a.element.raisedAt.flatMap { $0.isEmpty ? nil : $0 }, b.element.raisedAt.flatMap { $0.isEmpty ? nil : $0 }) {
+            case let (x?, y?) where x != y: return order == .newest ? x > y : x < y
+            case (.some, .none): return true
+            case (.none, .some): return false
+            default: return a.offset < b.offset
+            }
+        }.map(\.element)
+    }
+}

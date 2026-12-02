@@ -246,3 +246,41 @@ test("a tapped first task never replaces what the person already typed", () => {
   expect(withSuggestion("Also keep the old API working", "Fix a lint warning")).toBe("Also keep the old API working\nFix a lint warning");
   expect(withSuggestion("Fix a lint warning", "Fix a lint warning")).toBe("Fix a lint warning");
 });
+
+test("shows live detected-agents readiness pills, highlights default agent, leads to Pick a repository and start, and omits Demo Mode clutter", async () => {
+  await mount({
+    steps: [
+      { key: "agent", title: "Agent signed in", done: true, action: null },
+      { key: "project", title: "Project added", done: false, action: { kind: "link", label: "Add a project", href: "/projects" } },
+      { key: "task", title: "Your first task", done: false, action: { kind: "link", label: "New task", href: "/tasks/new" } },
+    ],
+    suggestions: [],
+    sandbox: "npx toolroll demo",
+    detectedAgents: {
+      recommendedDefault: "claude",
+      summary: "2 agents ready (Claude Code, Gemini CLI) — pick a repo to start.",
+      agents: [
+        { id: "claude", name: "Claude Code", status: "ready", recommended: true, how: "Claude account", command: null },
+        { id: "codex", name: "Codex", status: "needs-sign-in", recommended: false, how: null, command: "codex login" },
+        { id: "gemini", name: "Gemini CLI", status: "ready", recommended: false, how: "Google account", command: null },
+        { id: "grok", name: "Grok Build", status: "not-installed", recommended: false, how: null, command: "npm install -g @xai-official/grok" },
+      ],
+    },
+  });
+
+  expect(document.querySelector("[data-readiness-summary]")?.textContent).toBe("2 agents ready (Claude Code, Gemini CLI) — pick a repo to start.");
+  const pills = [...document.querySelectorAll("[data-agent-pill]")];
+  expect(pills.map(el => [el.getAttribute("data-agent-pill"), el.getAttribute("data-status"), el.getAttribute("data-default")])).toEqual([
+    ["claude", "ready", "true"],
+    ["codex", "needs-sign-in", "false"],
+    ["gemini", "ready", "false"],
+    ["grok", "not-installed", "false"],
+  ]);
+  expect(document.querySelector('[data-agent-pill="claude"] [data-default-badge]')?.textContent).toBe("Default");
+  const cta = document.querySelector<HTMLAnchorElement>("[data-pick-repo-cta]")!;
+  expect(cta.textContent).toBe("Pick a repository and start");
+  expect(cta.getAttribute("href")).toBe("/projects");
+  // Zero Demo Mode / sandbox clutter.
+  expect(document.body.textContent).not.toContain("Or try the sandbox");
+  expect(document.body.textContent).not.toContain("npx toolroll demo");
+});

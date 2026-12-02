@@ -23,7 +23,7 @@ export type InboundMail = { uid: number; messageId: string | null; inReplyTo: st
 /** Where a folder stands: its UIDVALIDITY and the last UID seen. */
 export type MailCursor = { validity: string; uid: number };
 /** `at` is where the next read starts; `more` says mail is still waiting past it. */
-export type MailRead = { ok: true; at: MailCursor; mails: InboundMail[]; renumbered: boolean; more: boolean } | { ok: false; said: string; permanent: boolean };
+type MailRead = { ok: true; at: MailCursor; mails: InboundMail[]; renumbered: boolean; more: boolean } | { ok: false; said: string; permanent: boolean };
 export type MailReader = (access: MailboxAccess, folder: string, after: MailCursor | null, limit: number) => Promise<MailRead>;
 
 const BODY_CHARS = 4000;

@@ -13,7 +13,7 @@ import { START_BUILDER_HREF } from "./needs-you.js";
 import { CHECKS_OUT_OF_DATE } from "./task-status.js";
 import { firstRunAgentLines, firstTaskOf, withNext, type DetectedAgent } from "./agent-detect.js";
 
-export const SIGN_IN_COMMAND = "claude auth login";
+const SIGN_IN_COMMAND = "claude auth login";
 export const SANDBOX_COMMAND = "npx toolroll demo";
 /** How a person starts on a real project (the demo hands off to this). */
 export const START_COMMAND = "npx toolroll";
@@ -34,7 +34,7 @@ export function signInCommandFor(states: { claude: SignInState; codex: SignInSta
   return `npm install -g @anthropic-ai/claude-code${platform === "win32" ? ";" : " &&"} ${SIGN_IN_COMMAND}`;
 }
 
-export type FirstRunAction = { kind: "link"; label: string; href: string } | { kind: "command"; command: string };
+type FirstRunAction = { kind: "link"; label: string; href: string } | { kind: "command"; command: string };
 /** `checking`: the answer is not in yet, so the step is shown neither done nor to do. */
 export type FirstRunStep = { key: "agent" | "project" | "builder" | "task"; title: string; done: boolean; action: FirstRunAction | null; checking?: true };
 /** agentSignedIn is null until this machine's first sign-in check has answered. */
@@ -112,7 +112,7 @@ export function parseTodoLines(stdout: string, limit = 3): TodoComment[] {
 }
 
 /** The TODO search: no colour and no column whatever the person's git config says, NUL after each file name. */
-export const TODO_GREP_ARGS: readonly string[] = ["-c", "grep.column=false", "grep", "--no-color", "-z", "-n", "-I", "-w", "--max-count=1", "-E", "TODO|FIXME"];
+const TODO_GREP_ARGS: readonly string[] = ["-c", "grep.column=false", "grep", "--no-color", "-z", "-n", "-I", "-w", "--max-count=1", "-E", "TODO|FIXME"];
 
 /** Read the project's own sources for suggestions: its open issues through the `gh` login, then its TODO comments. Failures fall through quietly. */
 export async function findFirstTasks(repo: string, runner: Runner = run): Promise<FirstTaskSuggestion[]> {
@@ -144,8 +144,8 @@ export function firstResultWords(since: string, at: string): string | null {
 
 /** A task's five steps, as a person reads them: the one label set the task page's rows, chat's first-task journey and
  * the progress line all read. */
-export const JOURNEY_STEPS = [["plan", "Plan"], ["approve", "Approval"], ["build", "Build"], ["checks", "Checks"], ["ready", "Ready"]] as const;
-export type JourneyKey = (typeof JOURNEY_STEPS)[number][0];
+const JOURNEY_STEPS = [["plan", "Plan"], ["approve", "Approval"], ["build", "Build"], ["checks", "Checks"], ["ready", "Ready"]] as const;
+type JourneyKey = (typeof JOURNEY_STEPS)[number][0];
 /** `stuck`: the step it stopped at (Failed, Stopped, or waiting on something other than the approval). */
 /** `skipped`: a stage the task went past without it happening (its checks didn't run or couldn't be read). `needsYou`:
  * the current or stuck step waits on a person, so it is the one step drawn in the needs-you ink. */
@@ -250,15 +250,15 @@ export function taskRoad(read: Parameters<typeof firstTaskJourney>[0], approved:
 
 /** The agents setup offers: the two whose sign-in check, readiness and chat are supported end to end. */
 export type WelcomeAgentId = "claude" | "codex";
-export const WELCOME_AGENTS: readonly { id: WelcomeAgentId; name: string; signIn: string; install: string }[] = [
+const WELCOME_AGENTS: readonly { id: WelcomeAgentId; name: string; signIn: string; install: string }[] = [
   { id: "claude", name: "Claude Code", signIn: SIGN_IN_COMMAND, install: "npm install -g @anthropic-ai/claude-code" },
   { id: "codex", name: "Codex", signIn: "codex login", install: "npm install -g @openai/codex" },
 ];
 /** The sample project's folder name under the project folder. */
 export const SAMPLE_PROJECT_NAME = "toolroll-sample";
 
-export type WelcomeAgentState = "signed-in" | "signed-out" | "not-installed" | "checking";
-export type WelcomeAgent = {
+type WelcomeAgentState = "signed-in" | "signed-out" | "not-installed" | "checking";
+type WelcomeAgent = {
   id: WelcomeAgentId; name: string; state: WelcomeAgentState;
   /** The exact command that signs it in on this computer (installing it first when it isn't there); null once signed in or while checking. */
   command: string | null;
@@ -269,9 +269,9 @@ export type WelcomeAgent = {
    * one isn't. A screen says it is optional (or leaves its sign-in out) so it doesn't read as a second step. */
   optional: boolean;
 };
-export type WelcomeStarter = { label: string; draft: string; href: string };
+type WelcomeStarter = { label: string; draft: string; href: string };
 /** Another agent found on this computer (agent-detect.ts): Gemini CLI, OpenRouter or an ACP agent, installed. */
-export type WelcomeOtherAgent = Pick<DetectedAgent, "id" | "name" | "state" | "signIn" | "next" | "ready">;
+type WelcomeOtherAgent = Pick<DetectedAgent, "id" | "name" | "state" | "signIn" | "next" | "ready">;
 export type WelcomeModel = {
   agent: { done: boolean; checking: boolean; agents: WelcomeAgent[]; inUse: WelcomeAgentId | null;
     /** Tasks are built with another agent than the one in use (Settings → Models decides): say so, with where to change it. */

@@ -6,30 +6,27 @@
 import { expect } from "vitest";
 import type { Store } from "../src/store.js";
 import { approve, propose } from "../src/scope.js";
+import { parseWorkspaceText } from "../src/browser/workspace-client.js";
+import { nativePage } from "./native-page.js";
 
 export { presented } from "./route-fixture.js";
 
 export const T0 = new Date("2026-08-11T22:00:00.000Z");
 
-export async function stylesOf(html: string, base: string): Promise<string> {
-  const path = /<link rel="stylesheet" href="([^"]+)"/.exec(html)?.[1];
-  if (!path) throw new Error("missing workspace stylesheet");
-  const response = await fetch(new URL(path, base));
-  expect(response.status).toBe(200);
-  return response.text();
-}
 
 /** The JSON snapshot is inert transport, not a second rendered copy. Keep
  * visible-copy assertions on the fallback and inspect snapshot admission
  * separately; never strip it from whole-response secret/XSS assertions. */
 export function renderedHtmlOf(html: string): string {
-  return html.replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, '');
+  // The fallback: the native page a browser without script reads (the server's drawing of the workspace is left out).
+  return nativePage(html).replace(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>[\s\S]*?<\/script>/, '');
 }
 
 export function workspaceOf(html: string): import('../src/browser-workspace.js').BrowserWorkspace {
   const json = /<script type="application\/json" id="standing-orders-workspace-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)?.[1];
   expect(json, 'authenticated browser workspace snapshot').toBeDefined();
-  return JSON.parse(json!);
+  // As the page reads it: its form token restored from the answer's masks (csrf-mask.ts).
+  return parseWorkspaceText(json!) as import('../src/browser-workspace.js').BrowserWorkspace;
 }
 
 /** The revision form's own binding (repair 2026-09-14): the exact note
@@ -50,7 +47,7 @@ export function plannerKeptTerms(store: Store, taskId: string): void {
 }
 
 export function revisionFormOf(html: string): { batch: string; source: string } {
-  const form = /<form method="post" action="\/r\/[0-9]+\/revise"[\s\S]*?<\/form>/.exec(html)?.[0] ?? /<form method="post" action="\/r\/[0-9]+\/comment"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+  const form = /<form[^>]*action="\/r\/[0-9]+\/revise"[\s\S]*?<\/form>/.exec(html)?.[0] ?? /<form[^>]*action="\/r\/[0-9]+\/comment"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
   return {
     batch: /name="batch" value="([^"]*)"/.exec(form)?.[1] ?? "",
     source: /name="source" value="([^"]*)"/.exec(form)?.[1] ?? "",

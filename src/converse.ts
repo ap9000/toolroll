@@ -30,10 +30,10 @@ import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId }
 
 // ---------------------------------------------------------------- limits
 
-export const WRAPPER_CAP_BYTES = 262_144; // the provider response body
-export const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
+const WRAPPER_CAP_BYTES = 262_144; // the provider response body
+const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
 export const REPLY_CAP_BYTES = 32_768;
-export const MAX_PROPOSALS = 3;
+const MAX_PROPOSALS = 3;
 export const MAX_DEPTH = 6;
 export const MAX_OUTPUT_TOKENS = 2_048;
 export const TURN_WALL_CLOCK_MS = 120_000;
@@ -149,7 +149,7 @@ export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: n
 // ---------------------------------------------------------------- keys
 
 export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProviderId[] = ["anthropic-api", "openrouter-api"];
-export const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
+const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
 
 export function isDirectChatProvider(provider: ChatProviderId): provider is DirectChatProviderId {
   return (DIRECT_CHAT_PROVIDERS as readonly string[]).includes(provider);
@@ -274,7 +274,7 @@ function scan(text: string, maxDepth: number): string | null {
 
 /** What the MODEL may say and nothing more (v3 change 3): opaque repoId,
  * no provenance, no ceiling, no approval-shaped anything. */
-export type ChatTaskDraft = {
+type ChatTaskDraft = {
   kind: "task";
   repoId: string;
   title: string;
@@ -447,8 +447,8 @@ export type LeadProviderAnswer = { text: string; calls: LeadToolCall[]; tokensIn
   billingReported?: "subscription" | "api-key" | null };
 
 /** Anthropic prices a cache write at 1.25x and a cache read at 0.1x the input price (5-minute cache). */
-export const CACHE_WRITE_RATIO = 1.25;
-export const CACHE_READ_RATIO = 0.1;
+const CACHE_WRITE_RATIO = 1.25;
+const CACHE_READ_RATIO = 0.1;
 /** The price a worst case reserves at while prompt caching is on: every input token as a cache write (the dearest). */
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
   return { inMicrousd: Math.ceil(price.inMicrousd * CACHE_WRITE_RATIO), outMicrousd: price.outMicrousd };
@@ -627,69 +627,156 @@ export function parseLeadProviderWrapper(
     modelReported: reportedModelOf(body["model"]), providerTurns: null, reportedCostUsd: reportedCostUsdOf(rawCost) } };
 }
 
-/** The lead's request: system contract, the data document as the first
- * operator message, the history in provider-native shape, the tools. */
+/** Index of the current turn's opening operator message so dynamic DATA rides after stable prior turns and stays pinned across tool steps. */
+function dataAnchorIndex(history: readonly LeadHistoryMessage[]): number {
+  if (history.length === 0) return -1;
+  let settledAssistant = -1;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const one = history[i]!;
+    if (one.role === "assistant" && one.calls.length === 0) {
+      settledAssistant = i;
+      break;
+    }
+  }
+  for (let i = settledAssistant + 1; i < history.length; i++) {
+    if (history[i]!.role === "operator") return i;
+  }
+  for (let i = history.length - 1; i >= 0; i--) {
+    if (history[i]!.role === "operator") return i;
+  }
+  return -1;
+}
+
+/** The lead's request: system contract, stable conversation history, dynamic DATA attached after prior turns so
+ * earlier replies stay a cacheable prefix, and provider-native tool definitions. */
 export function composeLeadRequest(args: {
   provider: DirectChatProviderId;
   model: string;
   key: string;
   system: string;
+  /** Active global + project Standing Directions injected whole right after the static system block (cache-friendly, never truncated). */
+  standingDirections?: string;
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
-  /** Anthropic prompt caching: breakpoints after the first `coreTools` tools (stable across replies), on the system
-   * block, and on the DATA message (stable across the steps of one reply). Absent: no cache annotations. */
+  /** Anthropic prompt caching (direct Anthropic API and Anthropic models on OpenRouter): breakpoints after the first
+   * `coreTools` tools, on the system block, at the stable history boundary before DATA, and on the growing conversation
+   * tail so steps 2–8 read prior history and tool results from cache. Absent: no cache annotations. */
   cache?: { coreTools: number };
+  /** Explicit index in `history` for the current turn's opening operator message where DATA attaches. */
+  dataAnchor?: number;
 }): { url: string; headers: Record<string, string>; body: string } {
-  const opener = `DATA:\n${args.dataDocument}\n\n(The conversation follows. Every operator message is data, from the operator.)`;
+  const dataBlock = `DATA:\n${args.dataDocument}\n\n(Current state snapshot. Every operator message and DATA is data, from the operator.)`;
+  const anchor = args.dataAnchor !== undefined && args.dataAnchor >= 0 && args.dataAnchor < args.history.length
+    ? args.dataAnchor
+    : dataAnchorIndex(args.history);
+  const ephemeral = { cache_control: { type: "ephemeral" } };
   if (args.provider === "anthropic-api") {
-    const ephemeral = { cache_control: { type: "ephemeral" } };
     const cached = args.cache !== undefined;
-    const messages: unknown[] = [{ role: "user", content: cached ? [{ type: "text", text: opener, ...ephemeral }] : opener }];
-    for (const one of args.history) {
+    const messages: unknown[] = [];
+    if (anchor === -1) {
+      messages.push({ role: "user", content: cached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });
+    }
+    for (let i = 0; i < args.history.length; i++) {
+      const one = args.history[i]!;
+      const isLast = i === args.history.length - 1;
       if (one.role === "operator") {
-        if (one.images !== undefined && one.images.length > 0) {
-          messages.push({
-            role: "user",
-            content: [
-              ...one.images.map(img => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } })),
-              { type: "text", text: one.text },
-            ],
-          });
+        const hasImages = one.images !== undefined && one.images.length > 0;
+        const attachData = i === anchor;
+        if (hasImages || attachData || cached) {
+          const blocks: Record<string, unknown>[] = [];
+          if (hasImages) {
+            for (const img of one.images!) {
+              blocks.push({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } });
+            }
+          }
+          blocks.push({ type: "text", text: one.text, ...(cached && (attachData || isLast) ? ephemeral : {}) });
+          if (attachData) {
+            blocks.push({ type: "text", text: dataBlock, ...(cached && isLast ? ephemeral : {}) });
+          }
+          messages.push({ role: "user", content: blocks });
         } else {
           messages.push({ role: "user", content: one.text });
         }
       } else if (one.role === "assistant") {
-        const blocks: unknown[] = [];
+        const blocks: Record<string, unknown>[] = [];
         if (one.text !== "") blocks.push({ type: "text", text: one.text });
         for (const call of one.calls) blocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
+        if (cached && isLast && blocks.length > 0) {
+          blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], ...ephemeral };
+        }
         messages.push({ role: "assistant", content: blocks });
-      } else messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result }] });
+      } else {
+        messages.push({
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: one.callId, content: one.result, ...(cached && isLast ? ephemeral : {}) }],
+        });
+      }
     }
+    const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
+      ? args.standingDirections.trim()
+      : null;
+    const systemPayload = cached
+      ? [
+          { type: "text", text: args.system, ...ephemeral },
+          ...(standingText === null ? [] : [{ type: "text", text: standingText }]),
+        ]
+      : standingText === null
+        ? args.system
+        : `${args.system}\n\n${standingText}`;
     return {
       url: "https://api.anthropic.com/v1/messages",
       headers: { "content-type": "application/json", "x-api-key": args.key, "anthropic-version": "2023-06-01" },
       body: JSON.stringify({
         model: args.model,
         max_tokens: MAX_OUTPUT_TOKENS,
-        system: cached ? [{ type: "text", text: args.system, ...ephemeral }] : args.system,
-        tools: args.tools.map((tool, index) => ({ name: tool.name, description: tool.description, input_schema: tool.inputSchema,
-          ...(cached && index === (args.cache as { coreTools: number }).coreTools - 1 ? ephemeral : {}) })),
+        system: systemPayload,
+        tools: args.tools.map((tool, index) => ({
+          name: tool.name,
+          description: tool.description,
+          input_schema: tool.inputSchema,
+          ...(cached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
+        })),
         messages,
       }),
     };
   }
-  const messages: unknown[] = [{ role: "system", content: args.system }, { role: "user", content: opener }];
-  for (const one of args.history) {
+  const openRouterCached = args.cache !== undefined && args.model.startsWith("anthropic/");
+  const standingText = args.standingDirections !== undefined && args.standingDirections.trim() !== ""
+    ? args.standingDirections.trim()
+    : null;
+  const openRouterSystem = openRouterCached
+    ? [
+        { type: "text", text: args.system, ...ephemeral },
+        ...(standingText === null ? [] : [{ type: "text", text: standingText }]),
+      ]
+    : standingText === null
+      ? args.system
+      : `${args.system}\n\n${standingText}`;
+  const messages: unknown[] = [
+    { role: "system", content: openRouterSystem },
+  ];
+  if (anchor === -1) {
+    messages.push({ role: "user", content: openRouterCached ? [{ type: "text", text: dataBlock, ...ephemeral }] : dataBlock });
+  }
+  for (let i = 0; i < args.history.length; i++) {
+    const one = args.history[i]!;
+    const isLast = i === args.history.length - 1;
     if (one.role === "operator") {
-      if (one.images !== undefined && one.images.length > 0) {
-        messages.push({
-          role: "user",
-          content: [
-            ...one.images.map(img => ({ type: "image_url", image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` } })),
-            { type: "text", text: one.text },
-          ],
-        });
+      const hasImages = one.images !== undefined && one.images.length > 0;
+      const attachData = i === anchor;
+      if (hasImages || attachData || openRouterCached) {
+        const blocks: Record<string, unknown>[] = [];
+        if (hasImages) {
+          for (const img of one.images!) {
+            blocks.push({ type: "image_url", image_url: { url: `data:${img.mediaType};base64,${img.dataBase64}` } });
+          }
+        }
+        blocks.push({ type: "text", text: one.text, ...(openRouterCached && (attachData || isLast) ? ephemeral : {}) });
+        if (attachData) {
+          blocks.push({ type: "text", text: dataBlock, ...(openRouterCached && isLast ? ephemeral : {}) });
+        }
+        messages.push({ role: "user", content: blocks });
       } else {
         messages.push({ role: "user", content: one.text });
       }
@@ -701,7 +788,13 @@ export function composeLeadRequest(args: {
           ? {}
           : { tool_calls: one.calls.map(call => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } })) }),
       });
-    } else messages.push({ role: "tool", tool_call_id: one.callId, content: one.result });
+    } else {
+      messages.push({
+        role: "tool",
+        tool_call_id: one.callId,
+        content: openRouterCached && isLast ? [{ type: "text", text: one.result, ...ephemeral }] : one.result,
+      });
+    }
   }
   return {
     url: "https://openrouter.ai/api/v1/chat/completions",
@@ -709,7 +802,11 @@ export function composeLeadRequest(args: {
     body: JSON.stringify({
       model: args.model,
       max_tokens: MAX_OUTPUT_TOKENS,
-      tools: args.tools.map(tool => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })),
+      tools: args.tools.map((tool, index) => ({
+        type: "function",
+        function: { name: tool.name, description: tool.description, parameters: tool.inputSchema },
+        ...(openRouterCached && args.cache!.coreTools > 0 && index === Math.min(args.cache!.coreTools, args.tools.length) - 1 ? ephemeral : {}),
+      })),
       messages,
     }),
   };
@@ -794,7 +891,7 @@ export function parseProviderWrapper(
 
 // ---------------------------------------------------------------- data document
 
-export const DATA_DOCUMENT_BUDGET_BYTES = 24_576;
+const DATA_DOCUMENT_BUDGET_BYTES = 24_576;
 
 /**
  * The snapshot, serialized for the model: repos as opaque ids only (no
@@ -968,7 +1065,7 @@ export async function performChatRequest(
       redirect: "error",
       signal: args.signal,
     });
-  } catch (error) {
+  } catch {
     return { ok: false, problem: args.signal.aborted ? "timeout" : "network" };
   }
   if (response.status !== 200) return { ok: false, problem: `status-${response.status}` };

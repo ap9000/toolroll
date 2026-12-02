@@ -25,7 +25,7 @@ function admitted() {
   expect(store.fireMergeIntent(intent, claim.generation, { repo: REPO, headSha: HEAD, liveGrantTermsHash: mergeTermsHash(store.publicationGrantFor(REPO)!), graceMs: 0 }, NOW)).toEqual({ ok: true });
 }
 function facts(over: Record<string, unknown> = {}) { return { state: "MERGED", number: 7, url: "https://github.com/o/r/pull/7", baseRefName: "main", headRefOid: HEAD, mergeCommit: { oid: "c".repeat(40) }, statusCheckRollup: [], ...over }; }
-function execFor(payload: unknown, during?: (args: string[]) => void): { exec: PublishExec; calls: string[][] } {
+function execFor(payload: unknown, during?: (args: readonly string[]) => void): { exec: PublishExec; calls: string[][] } {
   const calls: string[][] = [];
   return { calls, exec: async (file, args) => { calls.push([file, ...args]); during?.(args); if (args[0] === "api") return args.includes("--paginate") ? { ...OK, stdout: "[[]]" } : { ...OK, code: 1, stdout: "HTTP/2 404" }; return { ...OK, stdout: JSON.stringify(payload) }; } };
 }

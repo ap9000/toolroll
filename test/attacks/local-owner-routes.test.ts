@@ -58,7 +58,7 @@ describe("the console's rows, as a local owner", () => {
     const page = await world.send("/tasks/new", "GET", { cookie });
     expect(page.status).toBe(200);
     const box = page.body.match(/<textarea[^>]*name="title"[^>]*>/)?.[0] ?? "";
-    expect(box).toMatch(/maxlength="200"/);
+    expect(box).toMatch(/maxlength="200"/i);
   });
 
   test("a direct POST longer than a title (the belt) is filed with a whole-word title and an ellipsis", async () => {

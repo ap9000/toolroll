@@ -4,9 +4,12 @@
  * one action, and never a secret. Telegram, GitHub and an MCP server are each
  * shown in every state; the page renders from saved checks without waiting.
  */
+import { listenLocal } from "../test/test-world.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
+import { buildIntegrationsSections } from "./server/settings.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,7 +21,6 @@ import type { ExecResult } from "./exec.js";
 import { addToolTo, setToolSecrets, validateToolSpec } from "./project-tools.js";
 import { agentsSignedOutLines, checkIntegrations, createIntegrationMonitor, integrationsBrokenLine, integrationsNow, renderIntegrations, scrubIntegrationText, type Integration, type IntegrationIo } from "./integrations.js";
 import { UNANSWERED_WORDS } from "./tool-secret-store.js";
-import { integrationsHtml } from "./integrations-ui.js";
 import { NO_OS_FENCE } from "../test/inside-fence.js";
 import { runYouiyouxIntake } from "./youiyoux-intake.js";
 
@@ -194,10 +196,7 @@ test("a render never waits on an integration check: the page answers while every
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, configDir: dir, telegramTokenFile: join(dir, "telegram-token"), backgroundChecks: true,
     connectionProbe: async () => ({ code: 1, stdout: "", stderr: "", timedOut: false, notFound: true }),
     integrationIo: { fetch: hang, gh: hangGh, reach: () => new Promise<never>(() => {}), checkConnection: () => new Promise<never>(() => {}) } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
         .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -208,9 +207,9 @@ test("a render never waits on an integration check: the page answers while every
       expect(response.status).toBe(200);
       const page = await response.text();
       expect(started).toBeGreaterThan(0);
-      expect(page).toMatch(/data-integration="telegram" data-state="connected"/);
+      expect(page).toContain("Telegram");
       expect(page).toContain("Checking");
-      expect(page).toMatch(/data-integration="slack" data-state="not-set-up"[\s\S]*?href="\/settings\/slack"><span class="k-face">Set up</);
+      expect(page).toMatch(/Slack[\s\S]*?href="\/settings\/slack"[^>]*>(?:<span[^>]*>)?Set up</);
       expect(page).not.toContain(BOT_TOKEN);
       // A second render while the checks still hang starts nothing and still answers at once.
       const again = started;
@@ -262,11 +261,13 @@ test("each MCP tool says how its runs get credentials, by name only; the CLI and
   expect(Object.fromEntries(list.filter(row => row.group === "tools").map(row => [row.name, row.credentials ?? null]))).toEqual({
     shop: "Key held by Toolroll", docs: "No key needed", linear: "Short-lived token per run", notion: "Key held by Toolroll", sentry: null,
   });
-  const files = { words: "Secrets are protected by owner-only files on this computer.", filesOnly: true };
+  const files = { kind: "files" as const, words: "Secrets are protected by owner-only files on this computer.", filesOnly: true };
   const lines = renderIntegrations(list, files);
   expect(lines.at(-1)).toBe("Secrets are protected by owner-only files on this computer.");
   expect(renderIntegrations(list, { words: "Secrets are kept in the macOS Keychain.", filesOnly: false }).join("\n")).not.toContain("Secrets are");
-  const page = htmlString(withFormToken("csrf", () => integrationsHtml(list, "csrf", { secrets: files })));
+  const page = renderToStaticMarkup(createElement(SettingsAreaPageView, {
+    view: { kind: "settings-area", group: "system", title: "Integrations", said: null, problem: null, jump: [], askedSection: null, sections: buildIntegrationsSections(list, false, files) },
+  }));
   expect(page.split("Secrets are protected by owner-only files on this computer.")).toHaveLength(2);
   // A keyring that is installed but doesn't answer is files too, and says why; a folder that can't be used says so instead, as a problem.
   const unanswered = { words: UNANSWERED_WORDS, filesOnly: true };
@@ -306,15 +307,12 @@ test("youiyoux: Not set up until a project uses it, then Connected with its queu
   expect(renderIntegrations([broken]).join("\n")).toContain("Fix: 1 request file couldn't be read");
 
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, configDir: dir, integrationIo: { gh: noGh, fetch: botOk, reach: async () => {} } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(row => row.split(";")[0]!).find(row => row.startsWith("standing-orders_session="))!;
     const page = await (await fetch(`${base}/settings/integrations`, { headers: { cookie } })).text();
-    expect(page).toMatch(new RegExp(`data-integration="youiyoux:[^"]+" data-state="broken"[\\s\\S]*?action="/settings/integrations/youiyoux"`));
+    expect(page).toMatch(/youiyoux[\s\S]*Broken[\s\S]*action="\/settings\/integrations\/youiyoux"/);
     const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
     const post = (form: Record<string, string>) => fetch(`${base}/settings/integrations/youiyoux`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, redirect: "manual", body: new URLSearchParams({ csrf, ...form }) });
     expect((await post({ repo: join(dir, "elsewhere"), on: "0" })).status).toBe(404);

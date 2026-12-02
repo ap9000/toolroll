@@ -1,0 +1,22 @@
+{
+  // The tests, type-checked like the code they test. Never emits. Node 22's library (the engines floor), the DOM and
+  // JSX for the browser tests, and the scripts' own JavaScript read for the types the tests import from them. The
+  // attack suite stays byte-for-byte as written: tsconfig.attacks.json checks it, and check:clean holds its count.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "allowJs": true,
+    "checkJs": false,
+    "jsx": "react-jsx",
+    "lib": ["es2024", "dom", "dom.iterable"],
+    "types": ["node", "react", "react-dom"],
+    // The tests' unused locals are counted by check:clean (scripts/clean-baseline.json) until they reach zero.
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
+  },
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "src/browser/ui/assets.d.ts", "test/**/*.ts", "vitest.config.ts"],
+  "exclude": ["node_modules", "dist", "test/attacks"]
+}

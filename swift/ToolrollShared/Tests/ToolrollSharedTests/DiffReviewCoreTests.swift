@@ -1,0 +1,52 @@
+import Foundation
+import Testing
+@testable import ToolrollShared
+
+@Test("DiffReviewEngine parses unified git diff and formats inline comment batch")
+func diffReviewEngineUnifiedParse() {
+    let patch = """
+    diff --git a/src/auth.ts b/src/auth.ts
+    --- a/src/auth.ts
+    +++ b/src/auth.ts
+    @@ -10,3 +10,4 @@ export function refresh() {
+     const now = Date.now();
+    -return oldToken();
+    +if (!token) return null;
+    +return renew(token, now);
+    """
+    let files = DiffReviewEngine.parseUnifiedDiff(patch)
+    #expect(files.count == 1)
+    #expect(files[0].path == "src/auth.ts")
+    #expect(files[0].added == 2)
+    #expect(files[0].removed == 1)
+    let snippet = DiffReviewEngine.extractSnippet(from: files[0].hunks[0].lines, startLine: 11, endLine: 12)
+    #expect(snippet?.contains("renew") == true)
+    let comment = InlineDiffComment(path: "src/auth.ts", line: 12, endLine: 11, snippet: snippet, text: "Check expiry")
+    #expect(comment.lineRangeLabel == "11-12")
+    let prompt = DiffReviewEngine.formatBatchPrompt(comments: [comment])
+    #expect(prompt.contains("src/auth.ts:11-12"))
+}
+
+@Test("DiffReviewLayout folds unchanged runs, SyntaxHighlighter tracks block comments, and DiffWords pairs edits")
+func diffLayoutSyntaxWordsAndCompanionText() {
+    var ts = SyntaxHighlighter(language: .of(path: "web/app.tsx"))
+    _ = ts.tokens("const x = 1 /* open")
+    #expect(ts.inBlockComment)
+    _ = ts.tokens("close */ return 'ok'")
+    #expect(!ts.inBlockComment)
+
+    let highlights = DiffWords.highlights([
+        DiffLine(kind: .deletion, text: "  return price * 1;", oldLine: 2, newLine: nil),
+        DiffLine(kind: .addition, text: "  return price * taxRate;", oldLine: nil, newLine: 2),
+    ])
+    #expect(highlights[0] != nil && highlights[1] != nil)
+
+    let context = (0..<12).map { DiffLine(kind: .context, text: "ctx \($0)", oldLine: 10 + $0, newLine: 10 + $0) }
+    let body = ResultDiffFileBody(file: 0, path: "a.ts", hunks: [DiffHunk(header: "@@ -10,12 +10,12 @@", lines: context)], lineCount: 30)
+    let rows = DiffReviewLayout.rows(body: body, complete: true)
+    #expect(rows.contains { if case .fold = $0 { return true } else { return false } })
+
+    let md = CompanionText.inlineMarkdown("Run `npm test` and [click](https://evil.example)")
+    #expect(md.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
+    #expect(String(md.characters) == "Run npm test and click")
+}

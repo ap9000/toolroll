@@ -4,9 +4,9 @@
  * cancel or retry one child is that task's own page.
  */
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
-import { html, postForm } from "../html.js";
+import { html } from "../html.js";
 import { cancelSweepRest, sweepLine, sweepOpen, sweepOpenDigest, sweepTable, type SweepRow } from "../lead-sweep.js";
-import { refuse, screen } from "./chrome.js";
+import { refuse } from "./refuse.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { redirect } from "./http.js";
@@ -27,21 +27,39 @@ export function createSweepHandlers(runtime: ServerRuntime) {
     const table = sweepTable(store, id, clock(), readable(), evidenceRoot);
     if (table === null) return refuse(response, who, 404, "There's no sweep at this address you can see.", "/chat");
     const said = url.searchParams.get("said");
-    const rows = table.rows.map(row => html`<tr data-sweep-row="${row.ordinal}">
-      <td>${row.ordinal + 1}</td>
-      <td><a href="/t/${encodeURIComponent(row.task)}">${row.label}</a></td>
-      <td><span class="chip">${STATE_WORDS[row.state]}</span></td>
-      <td>${row.verdict === null ? html`<span class="meta">—</span>` : html`<strong>${row.verdict.verdict}</strong> <span class="meta">${row.verdict.why}</span>`}</td>
-      <td>${row.result === null ? "" : html`<a href="/t/${encodeURIComponent(row.result.taskId)}">Result →</a>`}</td>
-    </tr>`);
     // The form names exactly what it would act on (each item's active task, state and attempt): a change is refused.
     const open = sweepOpen(store, table, clock());
     const running = open.filter(one => one.run !== null).length;
-    const cancel = who.role !== "approver" || open.length === 0 ? "" : html`<details class="card"><summary>Cancel the rest (${open.length})</summary>${postForm(`/sweeps/${id}/cancel-rest`, html`<p>Cancels ${open.length - running} unfinished item${open.length - running === 1 ? "" : "s"}${running === 0 ? "" : ` and stops ${running} running build${running === 1 ? "" : "s"}`}: ${open.map(one => one.label).join(", ")}. Finished results stay.</p><label class="arm"><input type="checkbox" name="confirm" value="yes" required> Cancel the rest</label><button class="danger">Cancel the rest</button>`, { hidden: { snapshot: sweepOpenDigest(open) } })}</details>`;
-    const body = html`<h1>${table.title}</h1>${said === null ? "" : html`<p role="status">${said}</p>`}
-      <p class="meta">${sweepLine(table)} · at most ${table.maxParallel} at once · each item is its own task in its own worktree</p>
-      <table class="sweep-table"><thead><tr><th>#</th><th>Item</th><th>State</th><th>Verdict</th><th></th></tr></thead><tbody>${rows}</tbody></table>${cancel}`;
-    return sendScreen(response, 200, screen(table.title, body, { chrome: chromeFor(table.repo, "work"), refreshSeconds: liveRefreshSeconds() }));
+    return sendScreen(response, 200, {
+      title: table.title,
+      body: html``,
+      chrome: chromeFor(table.repo, "work"),
+      refreshSeconds: liveRefreshSeconds(),
+      workspace: {
+        view: {
+          kind: "sweep",
+          id,
+          title: table.title,
+          line: sweepLine(table),
+          maxParallel: table.maxParallel,
+          said,
+          rows: table.rows.map(row => ({
+            ordinal: row.ordinal,
+            task: row.task,
+            label: row.label,
+            stateLabel: STATE_WORDS[row.state],
+            verdict: row.verdict === null ? null : { verdict: row.verdict.verdict, why: row.verdict.why },
+            resultTaskId: row.result?.taskId ?? null,
+          })),
+          cancel: who.role !== "approver" || open.length === 0 ? null : {
+            openCount: open.length,
+            runningCount: running,
+            labels: open.map(one => one.label),
+            snapshot: sweepOpenDigest(open),
+          },
+        },
+      },
+    });
   }
 
   async function cancelRest(ctx: HandlerContext): Promise<void> {

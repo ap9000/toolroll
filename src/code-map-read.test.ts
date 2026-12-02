@@ -61,7 +61,7 @@ describe("one answer", () => {
     publish(3);
     store.handle.prepare("UPDATE project SET code_map = 0").run();
     expect(answerMap(store, { repo: REPO, view: "overview" })).toEqual({ v: 1, ok: false, state: "off", message: "the code map is off for this project" });
-    expect(codeMapStatus(store, REPO, NOW).state).toBe("off");
+    expect(codeMapStatus(store, REPO).state).toBe("off");
   });
   test("a version of another project is never read", () => {
     const first = publish(3);
@@ -81,12 +81,12 @@ describe("identity on every read", () => {
     publish(3);
     store.handle.prepare("UPDATE project SET remote_url = ?").run("https://other.example/x.git");
     expect(answerMap(store, { repo: REPO, view: "overview" })).toEqual({ v: 1, ok: false, state: "remote-changed", message: "the project's remote changed" });
-    expect(codeMapStatus(store, REPO, NOW).state).toBe("remote-changed");
+    expect(codeMapStatus(store, REPO).state).toBe("remote-changed");
   });
   test("after a recorded change the pointer is gone and the page says so", () => {
     publish(3);
     store.transact(() => { store.upsertProject(REPO, "shop", NOW, { remoteUrl: "https://other.example/x.git" }); store.recordProjectRemote("alex", REPO, URL, "https://other.example/x.git", NOW); });
-    expect(codeMapStatus(store, REPO, NOW).state).toBe("remote-changed");
+    expect(codeMapStatus(store, REPO).state).toBe("remote-changed");
     expect(answerMap(store, { repo: REPO, view: "overview" })).toMatchObject({ ok: false, state: "none" });
   });
 });
@@ -96,13 +96,13 @@ describe("status", () => {
     ["no remote", (s: Store) => s.handle.prepare("UPDATE project SET remote_url = NULL").run(), "not-available"],
     ["a URL Toolroll won't read", (s: Store) => s.handle.prepare("UPDATE project SET remote_url = 'file:///x'").run(), "not-available"],
     ["nothing yet", () => undefined, "making"],
-  ])("%s", (_name, arrange, state) => { arrange(store); expect(codeMapStatus(store, REPO, NOW).state).toBe(state); });
+  ])("%s", (_name, arrange, state) => { arrange(store); expect(codeMapStatus(store, REPO).state).toBe(state); });
   test("a failure keeps the last map and names the next try", () => {
     publish(3);
     const lease = takeLease(store, REPO, "w", NOW)!;
     recordFailure(store, lease, "couldn't read main: its host name couldn't be resolved", "failed", NOW);
     releaseLease(store, lease);
-    const status = codeMapStatus(store, REPO, NOW, iso => iso.slice(11, 16));
+    const status = codeMapStatus(store, REPO, iso => iso.slice(11, 16));
     expect(status).toMatchObject({ state: "couldnt-check", words: "Couldn't check main: its host name couldn't be resolved. Next try at 12:30." });
     expect(status.version).not.toBeNull();
   });

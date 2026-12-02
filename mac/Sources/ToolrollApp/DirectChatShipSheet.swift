@@ -8,9 +8,9 @@ public struct DirectChatShipSheet: View {
     @State private var selectedMode: String = "ship"
     @State private var titleDraft: String = ""
     @State private var goalDraft: String = ""
-    @State private var passwordDraft: String = ""
     @State private var didSeedDrafts: Bool = false
     @State private var showDetails: Bool = false
+    @State private var stepUpPrompt: String? = nil
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -28,7 +28,10 @@ public struct DirectChatShipSheet: View {
     }
 
     private var primaryButtonLabel: String {
-        selectedMode == "ship" ? "Ship" : "Save Branch"
+        if selectedMode == "ship" {
+            return preview?.githubRepo != nil ? "Open & Merge PR" : "Merge changes"
+        }
+        return "Save branch"
     }
 
     public var body: some View {
@@ -51,9 +54,6 @@ public struct DirectChatShipSheet: View {
                         titleField
                         changedFilesSection(preview)
                         statusSummary(preview)
-                        if selectedMode == "ship" && store.passwordSet == true {
-                            passwordField
-                        }
                         detailsDisclosure(preview)
                     }
 
@@ -67,10 +67,9 @@ public struct DirectChatShipSheet: View {
             HairlineDivider()
             footer
         }
-        .frame(width: 510, height: showDetails ? 560 : 420)
+        .frame(width: 510, height: showDetails ? 540 : 400)
         .background(ToolrollPalette.ground)
         .animation(.easeInOut(duration: 0.16), value: showDetails)
-        .onDisappear { passwordDraft = "" }
         .onChange(of: store.chatShipPreview) { _, newPreview in
             guard let newPreview else { return }
             if !didSeedDrafts {
@@ -82,15 +81,36 @@ public struct DirectChatShipSheet: View {
                 selectedMode = newPreview.mode
             }
         }
+        .sheet(isPresented: Binding(
+            get: { stepUpPrompt != nil },
+            set: { if !$0 { stepUpPrompt = nil } }
+        )) {
+            StepUpConfirmationSheet(
+                store: store,
+                title: "Confirm \(primaryButtonLabel.lowercased())",
+                message: stepUpPrompt ?? "Confirm to merge these changes.",
+                confirmLabel: primaryButtonLabel,
+                onTouchID: store.isTouchIDEnabled ? {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: "Confirm merging changes") else {
+                        return "Cancelled."
+                    }
+                    return await executeShip(password: pw)
+                } : nil,
+                onSubmitPassword: { pw in
+                    await executeShip(password: pw)
+                }
+            )
+            .dismissSheetOnOutsideClick()
+        }
     }
 
     private var header: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.up.right.square.fill")
-                .font(.system(size: 15))
-                .foregroundStyle(ToolrollPalette.ink)
+            Circle()
+                .fill(ToolrollPalette.signal)
+                .frame(width: 7, height: 7)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Ship Changes")
+                Text("Merge Changes")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Text("Commit changes from this chat and open a PR or save a local branch.")
@@ -164,7 +184,7 @@ public struct DirectChatShipSheet: View {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.triangle.pull")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.live)
+                        .foregroundStyle(ToolrollPalette.signal)
                     Text("Opens PR into \(repo) (\(base))")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)
@@ -195,21 +215,6 @@ public struct DirectChatShipSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-    }
-
-    private var passwordField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Confirm with password")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.muted)
-            SecureField("Account password", text: $passwordDraft)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12.5))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-        }
     }
 
     private func detailsDisclosure(_ preview: DirectChatShipPreview) -> some View {
@@ -279,7 +284,7 @@ public struct DirectChatShipSheet: View {
                     }
 
                     HStack(spacing: 8) {
-                        Text("Base \(preview.baseSha.prefix(8)) · Ref \(preview.termsDigest.prefix(10))")
+                        Text("Base \(preview.baseSha.prefix(8))")
                             .font(.system(size: 10.5, design: .monospaced))
                             .foregroundStyle(ToolrollPalette.muted)
                         Spacer()
@@ -341,7 +346,7 @@ public struct DirectChatShipSheet: View {
             .disabled(store.isExecutingChatShip)
 
             Button {
-                submitShip()
+                submitShipTap()
             } label: {
                 HStack(spacing: 6) {
                     if store.isExecutingChatShip {
@@ -362,26 +367,45 @@ public struct DirectChatShipSheet: View {
         .background(ToolrollPalette.raised)
     }
 
-    private func submitShip() {
-        let password = passwordDraft
-        passwordDraft = ""
-        Task {
-            if needsRepreview {
-                await store.reloadChatShipPreview(
-                    mode: selectedMode,
-                    title: titleDraft,
-                    goal: goalDraft
-                )
+    private func submitShipTap() {
+        if selectedMode == "ship" && store.requireApprovalConfirmation {
+            if store.isTouchIDEnabled {
+                Task {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: "Confirm merging changes") else { return }
+                    _ = await executeShip(password: pw)
+                }
+            } else {
+                stepUpPrompt = "Enter your password to merge these changes."
             }
-            let ok = await store.executeChatShip(
-                mode: selectedMode,
-                title: titleDraft,
-                goal: goalDraft,
-                password: password
-            )
-            if ok {
-                dismiss()
+            return
+        }
+
+        Task {
+            if let err = await executeShip(password: ""),
+               WorkbenchStore.isStepUpRefusalMessage(err) {
+                stepUpPrompt = err
             }
         }
+    }
+
+    private func executeShip(password: String) async -> String? {
+        if needsRepreview {
+            await store.reloadChatShipPreview(
+                mode: selectedMode,
+                title: titleDraft,
+                goal: goalDraft
+            )
+        }
+        let ok = await store.executeChatShip(
+            mode: selectedMode,
+            title: titleDraft,
+            goal: goalDraft,
+            password: password
+        )
+        if ok {
+            dismiss()
+            return nil
+        }
+        return store.chatShipError
     }
 }

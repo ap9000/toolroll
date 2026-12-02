@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import SwiftUI
+import UIKit
 import ToolrollCompanionCore
 
 /// The app's two tabs.
@@ -17,6 +19,9 @@ enum RootTab: Hashable {
 ///   time) is retried automatically with that same key, for at most 24 hours; after that it reads "Couldn't confirm —
 ///   check the conversation". A refusal is final for that key; Retry is a new tap with a new key.
 /// - Drafts, sends and the last conversation read are kept per pairing and wiped when the pairing goes.
+/// - Attachments are prepared on the phone (photos re-encoded and stripped, PDFs' first pages rendered) and uploaded in
+///   the background as soon as they're added, two at a time; Send waits until each is on the Mac. An upload keeps one
+///   idempotency key for every retry, so a dropped connection resumes where the Mac got to.
 @MainActor
 @Observable
 final class LeadChatModel {
@@ -48,6 +53,8 @@ final class LeadChatModel {
     private(set) var book = CompanionChatBook(machineId: "", deviceId: "")
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
+    /// Cards currently being confirmed or dismissed on the Mac.
+    private(set) var actingCards: Set<Int> = []
 
     // Haptic triggers.
     private(set) var sentCount = 0
@@ -67,8 +74,49 @@ final class LeadChatModel {
     /// Invalidated whenever the shown thread changes or the Mac refuses access: anything started before is discarded.
     @ObservationIgnored private var readGate = ChatReadGate()
 
+    /// The conversation's images and files, read from the Mac (and this phone's own sends, known at once).
+    let attachmentLoader = ChatAttachmentLoader()
+    /// Files waiting in the composer, by thread.
+    private(set) var composerFiles: [String: [ComposerAttachment]] = [:]
+    @ObservationIgnored private var uploadTasks: [UUID: Task<Void, Never>] = [:]
+    /// Per Mac (book scope): the upload ids each composer file began, and cancellations that Mac hasn't confirmed yet.
+    /// An upload is only ever cancelled on the Mac it was begun on.
+    @ObservationIgnored private var cancellers: [String: ChatUploadCanceller] = [:]
+    /// Which book is current, and since when: every send, upload and drop takes a ticket and checks it after each await.
+    @ObservationIgnored private var fence = CompanionSessionFence()
+    @ObservationIgnored private let uploadGate = ChatUploadGate(limit: ChatAttachmentLimits.concurrentUploads)
+
+    private func canceller(_ scope: String?) -> ChatUploadCanceller? {
+        guard let scope else { return nil }
+        if let existing = cancellers[scope] { return existing }
+        let made = ChatUploadCanceller()
+        cancellers[scope] = made
+        return made
+    }
+
+    /// A ticket for the book on screen now (a drop, a send, an upload).
+    func ticket() -> CompanionSessionFence.Ticket? { fence.ticket() }
+
+    /// Whether `ticket` is for the book on screen now, in the same generation.
+    func admits(_ ticket: CompanionSessionFence.Ticket?) -> Bool { fence.admits(ticket) }
+
+    /// Who a picker, the camera or a Quick Look read was opened for: this book (Mac) and this thread.
+    struct AttachOwner: Equatable {
+        let ticket: CompanionSessionFence.Ticket?
+        let thread: ChatThread
+    }
+
+    func attachOwner() -> AttachOwner { AttachOwner(ticket: fence.ticket(), thread: thread) }
+
+    /// Still the same book, generation and thread as when `owner` was taken.
+    func owns(_ owner: AttachOwner?) -> Bool {
+        guard let owner else { return false }
+        return fence.admits(owner.ticket) && thread == owner.thread
+    }
+
     func attach(_ app: CompanionAppState) {
         self.app = app
+        attachmentLoader.attach(app)
         #if DEBUG
         // DEBUG only, for screenshots: `--lead-tab` opens the Lead tab; `--lead-task <id>` a task's thread;
         // `--lead-draft <text>` fills the composer; `--lead-send <text>` sends it once the conversation has loaded.
@@ -78,17 +126,75 @@ final class LeadChatModel {
         // A draft is typed whether or not the Mac answers (an offline draft is the point of it).
         if let i = args.firstIndex(of: "--lead-draft"), i + 1 < args.count { draft = args[i + 1]; flushSave() }
         if let i = args.firstIndex(of: "--lead-send"), i + 1 < args.count { debugSend = args[i + 1] }
+        // `--lead-card-act <card id>`: tap that card's primary act once the conversation has loaded (an approval card opens
+        // its sheet; `--lead-card-confirm` then taps the sheet's button). `--lead-scroll-message <id>`: scroll it to the top.
+        if let i = args.firstIndex(of: "--lead-card-act"), i + 1 < args.count { debugCardAct = Int(args[i + 1]) }
+        debugCardConfirm = args.contains("--lead-card-confirm")
+        if let i = args.firstIndex(of: "--lead-scroll-message"), i + 1 < args.count { debugScrollPending = "m\(args[i + 1])" }
         debugShowThreads = args.contains("--lead-threads")
+        // `--lead-attach <path>` (repeatable): a file from this Mac's disk, through the same preparation and upload.
+        var index = 0
+        while let found = args[index...].firstIndex(of: "--lead-attach"), found + 1 < args.count {
+            debugAttach.append(args[found + 1])
+            index = found + 2
+        }
+        debugOpenImage = args.contains("--lead-open-image")
+        debugOpenFile = args.contains("--lead-open-file")
         #endif
     }
 
     #if DEBUG
     @ObservationIgnored private var debugSend: String?
+    @ObservationIgnored private var debugAttach: [String] = []
     /// DEBUG only: open the thread switcher once (`--lead-threads`).
     @ObservationIgnored var debugShowThreads = false
+    /// DEBUG only: open the conversation's first image full screen (`--lead-open-image`) or first file (`--lead-open-file`).
+    @ObservationIgnored var debugOpenImage = false
+    @ObservationIgnored var debugOpenFile = false
+
+    @ObservationIgnored private var debugCardAct: Int?
+    @ObservationIgnored private var debugCardConfirm = false
+    @ObservationIgnored private var debugScrollPending: String?
+    /// DEBUG only: the row the screen scrolls to the top (`--lead-scroll-message`).
+    private(set) var debugScrollTarget: String?
 
     private func applyDebugActions() {
-        if let text = debugSend, canSendNow { debugSend = nil; draft = text; send() }
+        if let target = debugScrollPending, chat != nil {
+            debugScrollPending = nil
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2.5))
+                self?.debugScrollTarget = target
+            }
+        }
+        if let id = debugCardAct, let card = chat?.messages.flatMap(\.cards).first(where: { $0.id == id }), canActOnCards {
+            debugCardAct = nil
+            if card.approval != nil {
+                approve(card)
+                if debugCardConfirm {
+                    Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(1.5))
+                        self?.confirmPendingApproval()
+                    }
+                }
+            } else {
+                confirmCard(id)
+            }
+        }
+        if !debugAttach.isEmpty, canSendNow {
+            let paths = debugAttach
+            debugAttach = []
+            let urls = paths.map { URL(fileURLWithPath: $0) }
+            let images = urls.filter { ["jpg", "jpeg", "png", "heic"].contains($0.pathExtension.lowercased()) }
+            addPhotos(images.compactMap { url in (try? Data(contentsOf: url)).map { ($0, url.lastPathComponent) } })
+            addFiles(urls.filter { !images.contains($0) })
+        }
+        if let text = debugSend, canSendNow, debugAttach.isEmpty, attachmentsReady { debugSend = nil; draft = text; send() }
+        else if debugSend != nil, !attachments.isEmpty {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(500))
+                self?.applyDebugActions()
+            }
+        }
     }
     #endif
 
@@ -112,6 +218,475 @@ final class LeadChatModel {
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread != .lead } }
+
+    // MARK: Attachments
+
+    /// The files in the composer for the shown thread.
+    var attachments: [ComposerAttachment] { composerFiles[thread.key] ?? [] }
+
+    /// Whether the Mac takes attachments (its hello lists chat.attach.v1; the demo always does).
+    var canAttach: Bool {
+        guard let app else { return false }
+        if app.isDemoMode { return true }
+        return app.macFeatures?.contains(ChatLimits.attachFeature) == true
+    }
+
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and is currently reachable.
+    var canActOnCards: Bool {
+        app?.supportsChatCards == true && app?.canRunActions == true
+    }
+
+    func confirmCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        let card = chat?.messages.flatMap(\.cards).first { $0.id == cardId }
+        actingCards.insert(cardId)
+        cardOutcomes[cardId] = nil
+        notice = nil
+        cardTapTick += 1
+        // The card's Mac and book, taken at the tap: the confirm, any unlock it needs and its resend go to that Mac only,
+        // under that Mac's key; its outcome shows only while that book is still on screen.
+        let owner = cardOwner(app)
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner, ridesWindow: card?.needsUnlock == true)
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.sentCount += 1
+                self.finish(cardId, label: card?.label, outcome: .done(res?.said ?? "Done."))
+                await self.refresh()
+                if let taskId = res?.task, !taskId.isEmpty, app.isCurrent(owner.session) || app.isDemoMode {
+                    await app.loadInbox(.needsYou, quiet: true)
+                    await app.loadInbox(.all, quiet: true)
+                }
+            } catch is CancellationError {
+                guard let self, self.fence.admits(owner.book) else { return }
+                await self.refresh()
+            } catch {
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
+                await self.refresh()
+            }
+        }
+    }
+
+    /// Who a card act belongs to: this book (Mac) and the Mac's session, and that Mac's keys.
+    struct CardOwner {
+        let book: CompanionSessionFence.Ticket?
+        let scope: String?
+        let session: MacSessions.Ticket?
+        let keys: ActionKeyLedger<WorkAction>
+    }
+
+    private func cardOwner(_ app: CompanionAppState) -> CardOwner {
+        CardOwner(book: fence.ticket(), scope: bookIdentity, session: app.sessionTicket(), keys: app.workKeys)
+    }
+
+    /// A confirm under this card's own key (one per act: an unclear answer is tried again with it, and the Mac replays
+    /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
+    /// the same tap, under the same key, goes once more.
+    private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool) async throws -> ChatCardConfirmResult {
+        let action = WorkAction.cardConfirm(card: cardId), keys = owner.keys, scope = owner.scope
+        let key = keys.key(for: action)
+        let send: (String) async throws -> ChatCardConfirmResult = { key in
+            try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+        }
+        // A card that rides the approvals window (a steer Resume) waits for any lock owed to its Mac to be confirmed; if
+        // it can't be, it doesn't ride the window: one live passkey first, for that Mac only.
+        if ridesWindow, !app.isDemoMode {
+            guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
+            if !(await app.windowSafe(session)) {
+                guard app.currentSession(owner.session) === session else { throw CompanionMacRoutingError.notActive }
+                try await app.unlockApprovalsNow(ticket: owner.session, session: session)
+            }
+        }
+        do {
+            return try await ActionRetry.run(action, keys: keys, work: send)
+        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired {
+            keys.restore(action, key: key)
+            do {
+                if app.isDemoMode {
+                    try await app.unlockApprovalsNow()
+                } else {
+                    // The unlock is for the card's own Mac, and only while it's still on screen.
+                    guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
+                    try await app.unlockApprovalsNow(ticket: owner.session, session: session)
+                }
+            } catch {
+                keys.settle(action, error: CancellationError())
+                throw error
+            }
+            return try await ActionRetry.run(action, keys: keys, work: send)
+        }
+    }
+
+    func dismissCard(_ cardId: Int) {
+        guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
+        let card = chat?.messages.flatMap(\.cards).first { $0.id == cardId }
+        actingCards.insert(cardId)
+        cardOutcomes[cardId] = nil
+        notice = nil
+        cardTapTick += 1
+        let owner = cardOwner(app), scope = owner.scope
+        Task { [weak self] in
+            defer { self?.actingCards.remove(cardId) }
+            do {
+                _ = try await ActionRetry.run(WorkAction.cardDismiss(card: cardId), keys: owner.keys) { key in
+                    try await app.chatFetch(scope: scope) { try await $0.dismissChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
+                }
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.sentCount += 1
+                AccessibilityNotification.Announcement("\(card?.label ?? "Card"): dismissed").post()
+                await self.refresh()
+            } catch {
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
+                await self.refresh()
+            }
+        }
+    }
+
+    // MARK: Approval cards (the passkey act bound to the card's own terms)
+
+    /// The approval waiting for the person's tap on its sheet: the Mac's bound terms, checked against the card.
+    private(set) var pendingApproval: PendingCardApproval?
+
+    struct PendingCardApproval: Identifiable, Equatable {
+        let card: PhoneChatCard
+        var prepared: PreparedCardApproval?
+        var problem: String?
+        var working = false
+        var id: Int { card.id }
+    }
+
+    /// Step one: ask the Mac for exactly this card's terms (and whether the window covers it), then show them.
+    func approve(_ card: PhoneChatCard) {
+        guard let app, let act = card.approval, card.state == "pending", app.canRunActions, pendingApproval == nil else { return }
+        cardTapTick += 1
+        pendingApproval = PendingCardApproval(card: card, prepared: nil, problem: nil, working: true)
+        let book = fence.ticket()
+        Task { [weak self] in
+            do {
+                let prepared = try await app.prepareCardApproval(card: card.id, act: act)
+                // Another book (Mac) on screen now: this card's terms aren't shown there.
+                guard let self, self.fence.admits(book), self.pendingApproval?.card.id == card.id else { return }
+                self.pendingApproval?.prepared = prepared
+                self.pendingApproval?.working = false
+            } catch {
+                guard let self, self.fence.admits(book), self.pendingApproval?.card.id == card.id else { return }
+                self.pendingApproval?.problem = ApprovalCopy.failure(error, verb: act.intent.verb)?.message ?? Self.cardWords(error)
+                self.pendingApproval?.working = false
+            }
+        }
+    }
+
+    /// Step two: the person's tap on the sheet. The card settles on the Mac once its exact proof exists.
+    func confirmPendingApproval() {
+        guard let app, let pending = pendingApproval, let prepared = pending.prepared, !pending.working else { return }
+        pendingApproval?.working = true
+        pendingApproval?.problem = nil
+        // The card's Mac and book: the settle goes to that Mac only, under its key; the outcome shows only on that book.
+        let owner = cardOwner(app), scope = owner.scope
+        Task { [weak self] in
+            guard let outcome = await app.confirmCardApproval(prepared) else {
+                if let self, self.fence.admits(owner.book) { self.pendingApproval?.working = false }
+                return
+            }
+            switch outcome {
+            case .done(let result):
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.pendingApproval = nil
+                self.finish(pending.card.id, label: pending.card.label, outcome: .done(ApprovalCopy.confirmation(result)))
+                // Settling is bookkeeping the Mac proves itself; if it doesn't arrive, the next read still shows it done.
+                _ = try? await ActionRetry.run(WorkAction.cardSettle(card: pending.card.id), keys: owner.keys) { key in
+                    try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: pending.card.id, idempotencyKey: key)) }
+                }
+                guard self.fence.admits(owner.book) else { return }
+                await self.refresh()
+            case .failed(let failure):
+                guard let self, self.fence.admits(owner.book) else { return }
+                self.pendingApproval?.working = false
+                self.pendingApproval?.problem = failure.message
+                self.cardRefusedTick += 1
+            }
+        }
+    }
+
+    /// Whether an approval tapped now will show the passkey sheet: true unless this iPhone's approvals are unlocked (the
+    /// Mac decides in the end, and the sheet says so before anything is sent).
+    var approvalAsksPasskey: Bool {
+        guard let app else { return true }
+        if app.isDemoMode { return true }
+        return app.approvalsUnlockedUntil(now: Date()) == nil
+    }
+
+    func cancelPendingApproval() {
+        guard pendingApproval?.working != true || pendingApproval?.prepared == nil else { return }
+        pendingApproval = nil
+    }
+
+    // MARK: Card outcomes, haptics and VoiceOver
+
+    enum CardOutcome: Equatable {
+        case done(String)
+        case refused(String)
+    }
+
+    /// What happened to a card tapped on this phone (the Mac's words), until the Mac's copy says where it went.
+    private(set) var cardOutcomes: [Int: CardOutcome] = [:]
+    private(set) var cardTapTick = 0
+    private(set) var cardDoneTick = 0
+    private(set) var cardRefusedTick = 0
+
+    private func finish(_ cardId: Int, label: String?, outcome: CardOutcome) {
+        cardOutcomes[cardId] = outcome
+        switch outcome {
+        case .done(let words):
+            cardDoneTick += 1
+            AccessibilityNotification.Announcement("\(label ?? "Card"): \(words)").post()
+        case .refused(let words):
+            cardRefusedTick += 1
+            errorCount += 1
+            AccessibilityNotification.Announcement("\(label ?? "Card") didn't go through. \(words)").post()
+        }
+    }
+
+    private static func cardWords(_ error: Error) -> String {
+        if let local = error as? ApprovalLocalRefusal { return local.message }
+        if let rpc = error as? CompanionRPCError, !rpc.message.isEmpty { return rpc.message }
+        return loadFailureMessage(error)
+    }
+
+    /// Every file in the composer is on the Mac (none preparing, uploading or failed).
+    var attachmentsReady: Bool { attachments.allSatisfy { $0.uploaded != nil } }
+
+    /// How many more photos and files the composer takes.
+    var photosLeft: Int { max(0, ChatLimits.maxImages - attachments.filter(\.isImage).count) }
+    var filesLeft: Int { max(0, ChatLimits.maxFiles - attachments.filter { !$0.isImage }.count) }
+
+    /// Photos (from the library, the camera or the clipboard): prepared off the main thread, then uploaded.
+    func addPhotos(_ photos: [(data: Data, name: String)]) {
+        let room = photosLeft
+        for photo in photos.prefix(room) {
+            let item = ComposerAttachment(id: UUID(), kind: "image", filename: ChatImagePrepName.of(photo.name), mime: "image/jpeg", prepared: nil, state: .preparing,
+                                          uploadKey: UUID().uuidString.lowercased(), pageKeys: [])
+            appendComposer(item)
+            let data = photo.data, name = photo.name
+            Task { [weak self] in
+                let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
+                    do { return .success(try ChatImagePrep.prepare(data, filename: name)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                }.value
+                self?.prepared(item.id, prepared)
+            }
+        }
+        if photos.count > room { notice = "A message takes up to \(ChatLimits.maxImages) photos." }
+    }
+
+    /// Images pasted from the clipboard.
+    func addPastedImages(_ images: [UIImage]) {
+        addPhotos(images.compactMap { image in image.pngData().map { ($0, "pasted.png") } })
+    }
+
+    /// Files from Files (PDFs, text, Markdown, JSON, logs): read off the main actor with a bound (a huge file is refused by
+    /// its size before anything is loaded), then prepared and uploaded.
+    func addFiles(_ urls: [URL]) {
+        let room = filesLeft
+        for url in urls.prefix(room) {
+            let name = url.lastPathComponent
+            let item = ComposerAttachment(id: UUID(), kind: "file", filename: name, mime: (name as NSString).pathExtension.lowercased() == "pdf" ? "application/pdf" : "text/plain",
+                                          prepared: nil, state: .preparing, uploadKey: UUID().uuidString.lowercased(),
+                                          pageKeys: (0..<ChatFilePrep.pdfPages).map { _ in UUID().uuidString.lowercased() })
+            appendComposer(item)
+            Task { [weak self] in
+                let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
+                    let scoped = url.startAccessingSecurityScopedResource()
+                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try ChatFileReader.read(url, limit: ChatAttachmentLimits.pdfBytes)
+                        return .success(try ChatFilePrep.prepare(data, filename: name))
+                    } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                }.value
+                self?.prepared(item.id, prepared)
+            }
+        }
+        if urls.count > room { notice = "A message takes up to \(ChatLimits.maxFiles) files." }
+    }
+
+    /// Files dropped on the conversation (iPad), already read with the same bound as Files: prepared and uploaded the
+    /// same way. Returns how many were taken (the composer's room decides; the rest are refused, said once).
+    @discardableResult
+    func addFileData(_ files: [(data: Data, name: String)]) -> Int {
+        let room = filesLeft
+        for file in files.prefix(room) {
+            let name = file.name
+            let item = ComposerAttachment(id: UUID(), kind: "file", filename: name, mime: (name as NSString).pathExtension.lowercased() == "pdf" ? "application/pdf" : "text/plain",
+                                          prepared: nil, state: .preparing, uploadKey: UUID().uuidString.lowercased(),
+                                          pageKeys: (0..<ChatFilePrep.pdfPages).map { _ in UUID().uuidString.lowercased() })
+            appendComposer(item)
+            let data = file.data
+            Task { [weak self] in
+                let prepared = await Task.detached(priority: .userInitiated) { () -> Result<PreparedAttachment, ChatPrepError> in
+                    do { return .success(try ChatFilePrep.prepare(data, filename: name)) } catch let error as ChatPrepError { return .failure(error) } catch { return .failure(.unreadable) }
+                }.value
+                self?.prepared(item.id, prepared)
+            }
+        }
+        if files.count > room { notice = "A message takes up to \(ChatLimits.maxFiles) files." }
+        return min(room, files.count)
+    }
+
+    /// Takes a file out of the composer (and off the Mac, when it was already uploaded and not sent).
+    func removeAttachment(_ id: UUID) {
+        uploadTasks.removeValue(forKey: id)?.cancel()
+        guard let key = composerFiles.first(where: { $0.value.contains { $0.id == id } })?.key else { return }
+        composerFiles[key]?.removeAll { $0.id == id }
+        // Every upload it began (the file's and its pages', finished, under way or interrupted) is cancelled on the Mac by
+        // its upload id; one the Mac doesn't confirm is kept and tried again when the Mac is back.
+        let scope = bookIdentity, owner = canceller(scope)
+        Task { [weak self] in
+            await owner?.remove(id)
+            self?.cancelUnconfirmed(scope)
+        }
+    }
+
+    /// The Mac named an upload for a composer file. It's recorded with the Mac it was begun on (`scope`), never the one on
+    /// screen now. A file removed meanwhile, or whose book was left, has it cancelled (on that Mac, when it can be).
+    private func noteBegun(_ uploadId: String, for item: UUID, scope: String?) async {
+        guard let owner = canceller(scope) else { return }
+        await owner.began(uploadId, for: item)
+        if scope != bookIdentity || find(item) == nil {
+            await owner.remove(item)
+            cancelUnconfirmed(scope)
+        }
+    }
+
+    /// Cancels, on the Mac, every upload of a removed file it hasn't confirmed yet, through the one worker (it also takes
+    /// ids removed while it runs). A refusal that means it's gone there counts as done; anything else stays to try again
+    /// when the Mac is back, and says so once.
+    private func cancelUnconfirmed(_ scope: String?) {
+        guard let app, app.canRunActions, let canceller = canceller(scope) else { return }
+        Task { [weak self] in
+            let failed = await canceller.drain { uploadId in
+                do {
+                    try await app.chatFetch(scope: scope) { try await $0.chatUploadCancel(uploadId: uploadId) }
+                    return true
+                } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound {
+                    return true
+                } catch {
+                    return false
+                }
+            }
+            if !failed.isEmpty, self?.bookIdentity == scope { self?.notice = "A removed file couldn't be removed from your Mac yet. It will be when your Mac is reachable." }
+        }
+    }
+
+    func retryAttachment(_ id: UUID) {
+        guard case .failed(_, true) = find(id)?.state else { return }
+        update(id) { $0.state = .waiting }
+        startUpload(id)
+    }
+
+    private func appendComposer(_ item: ComposerAttachment) {
+        ensureBook()
+        composerFiles[thread.key, default: []].append(item)
+        if notice != nil { notice = nil }
+    }
+
+    private func find(_ id: UUID) -> ComposerAttachment? {
+        composerFiles.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
+    private func update(_ id: UUID, _ change: (inout ComposerAttachment) -> Void) {
+        for (key, list) in composerFiles {
+            if let index = list.firstIndex(where: { $0.id == id }) { change(&composerFiles[key]![index]); return }
+        }
+    }
+
+    private func prepared(_ id: UUID, _ result: Result<PreparedAttachment, ChatPrepError>) {
+        switch result {
+        case .success(let prepared):
+            update(id) { $0.prepared = prepared; $0.state = .waiting }
+            startUpload(id)
+        case .failure(let error):
+            update(id) { $0.state = .failed(error.message, retry: false) }
+            errorCount += 1
+        }
+    }
+
+    /// Starts (or resumes) an upload when the Mac can be reached; otherwise it waits for the connection.
+    private func startUpload(_ id: UUID) {
+        guard uploadTasks[id] == nil, let item = find(id), item.prepared != nil, item.uploaded == nil else { return }
+        guard app?.canRunActions == true else { update(id) { $0.state = .waiting }; return }
+        uploadTasks[id] = Task { [weak self] in
+            await self?.upload(id)
+            self?.uploadTasks[id] = nil
+        }
+    }
+
+    /// Uploads waiting for the Mac start now (the connection came back), and removed files' cancellations go out.
+    private func resumeUploads() {
+        cancelUnconfirmed(bookIdentity)
+        for item in composerFiles.values.flatMap({ $0 }) where item.state == .waiting { startUpload(item.id) }
+    }
+
+    private func upload(_ id: UUID) async {
+        guard let app, let item = find(id), let prepared = item.prepared else { return }
+        await uploadGate.acquire()
+        defer { Task { await uploadGate.release() } }
+        guard !Task.isCancelled, find(id) != nil else { return }
+        update(id) { $0.state = .uploading(0) }
+        // Every part of this file goes to the Mac whose book it was added to, or nowhere.
+        let scope = bookIdentity, ticket = fence.ticket()
+        let uploader = ChatUploader(
+            begin: { promise in try await app.chatFetch(scope: scope) { try await $0.chatUploadBegin(promise) } },
+            part: { uploadId, offset, data in try await app.chatFetch(scope: scope) { try await $0.chatUploadPart(uploadId: uploadId, offset: offset, data: data) } },
+            finish: { uploadId in try await app.chatFetch(scope: scope) { try await $0.chatUploadFinish(uploadId: uploadId) } })
+        let total = Double(prepared.data.count + prepared.pages.reduce(0) { $0 + $1.count })
+        var done = 0.0
+        let report: @Sendable (Double, Double, Double) -> Void = { [weak self] base, size, fraction in
+            Task { @MainActor in self?.progress(id, (base + size * fraction) / max(1, total)) }
+        }
+        do {
+            let size = Double(prepared.data.count)
+            let begun: @Sendable (String) -> Void = { [weak self] uploadId in Task { @MainActor in await self?.noteBegun(uploadId, for: id, scope: scope) } }
+            let main = try await uploader.upload(prepared.data, promise: ChatUploadPromise(idempotencyKey: item.uploadKey, kind: prepared.kind, mime: prepared.mime,
+                filename: prepared.filename, sha256: prepared.sha256, bytes: prepared.data.count), begun: begun, progress: { report(0, size, $0) })
+            done += size
+            var pages: [String] = []
+            for (index, page) in prepared.pages.enumerated() where index < item.pageKeys.count {
+                let base = done, pageSize = Double(page.count)
+                let uploadedPage = try await uploader.upload(page, promise: ChatUploadPromise(idempotencyKey: item.pageKeys[index], kind: "page", mime: "image/jpeg",
+                    filename: "\((prepared.filename as NSString).deletingPathExtension)-page-\(index + 1).jpg", sha256: ChatAttachmentHash.sha256(page), bytes: page.count,
+                    source: prepared.sha256, page: index + 1), begun: begun, progress: { report(base, pageSize, $0) })
+                done += pageSize
+                pages.append(uploadedPage.id)
+            }
+            // Another book on screen now: nothing of this upload touches it (the file's uploads are cancelled on its Mac).
+            guard fence.admits(ticket) else { return }
+            attachmentLoader.remember(main.id, data: prepared.data)
+            await Task.yield()
+            let uploadIds = await canceller(scope)?.uploads(of: id) ?? []
+            guard fence.admits(ticket) else { return }
+            update(id) { $0.state = .uploaded(ChatOutboxAttachment(id: main.id, kind: main.kind, mime: main.mime, bytes: main.bytes, sha256: main.sha256,
+                                                                   filename: main.filename, pages: pages, uploadIds: uploadIds)) }
+            #if DEBUG
+            applyDebugActions()
+            #endif
+        } catch ChatUploadError.refused(_, let message) {
+            guard fence.admits(ticket) else { return }
+            update(id) { $0.state = .failed(message, retry: false) }
+            errorCount += 1
+        } catch is CancellationError {
+            return
+        } catch {
+            guard fence.admits(ticket) else { return }
+            update(id) { $0.state = .failed(app.canRunActions ? "It didn't finish uploading." : "Your Mac can't be reached.", retry: true) }
+        }
+    }
+
+    private func progress(_ id: UUID, _ fraction: Double) {
+        guard case .uploading = find(id)?.state else { return }
+        update(id) { $0.state = .uploading(min(1, fraction)) }
+    }
 
     /// Whether a tap on Send goes out now (the Mac is connected and takes messages in this thread).
     var canSendNow: Bool {
@@ -187,19 +762,44 @@ final class LeadChatModel {
         if app.canRunActions {
             if visible { restart() }
             scheduleRetries()
+            resumeUploads()
+            attachmentLoader.macReachable()
         } else if chat != nil {
             stale = true
         }
     }
 
+    /// Another Mac came on screen: the book switches to that Mac's (nothing of the previous one stays on screen, and its
+    /// uploads and sends stop: each was addressed to its own Mac).
+    func macChanged() {
+        flushSave()
+        ensureBook()
+        if visible { restart() }
+        scheduleRetries()
+    }
+
+    /// A Mac was removed from this iPhone: when the book on screen is its book, it's discarded now (so nothing can flush it
+    /// back after its file was deleted); its upload ledger goes either way.
+    func retire(scope: String) {
+        if bookIdentity == scope { forget() }
+        cancellers[scope] = nil
+    }
+
     /// The pairing went (removed, refused, damaged): drafts, sends and cached conversations are wiped.
     func forget() {
         stopWatch()
+        for task in uploadTasks.values { task.cancel() }
+        uploadTasks = [:]
+        composerFiles = [:]
+        // This Mac is gone: its upload ledger goes with it (its Mac drops unsent uploads of a removed iPhone).
+        if let scope = bookIdentity { cancellers[scope] = nil }
+        fence.retire()
+        attachmentLoader.forget()
         retryTask?.cancel()
         retryTask = nil
         saveTask?.cancel()
         saveTask = nil
-        store.deleteAll()
+        // The forgotten Mac's own book file is deleted by AppState (dropData); other Macs' books stay.
         readGate.invalidate()
         bookIdentity = nil
         book = CompanionChatBook(machineId: "", deviceId: "")
@@ -214,6 +814,8 @@ final class LeadChatModel {
         stream = ChatStreamState(threadKey: "lead")
         tab = .work
         inFlight = []
+        cardOutcomes = [:]
+        pendingApproval = nil
     }
 
     // MARK: Reading and watching
@@ -248,7 +850,7 @@ final class LeadChatModel {
         if chat == nil, phase != .loaded { phase = .loading }
         let target = thread
         do {
-            let read = try await app.chatFetch { try await $0.chatRead(thread: target) }
+            let read = try await app.chatFetch(scope: bookIdentity) { try await $0.chatRead(thread: target) }
             guard readGate.admits(gen) else { return }
             apply(read)
         } catch {
@@ -354,7 +956,7 @@ final class LeadChatModel {
             }
             let target = thread
             do {
-                let records = try await app.chatFetch { try await $0.watchChat(thread: target) }
+                let records = try await app.chatFetch(scope: bookIdentity) { try await $0.watchChat(thread: target) }
                 stream.newStream()
                 for try await record in records {
                     guard !Task.isCancelled, readGate.admits(gen) else { return }
@@ -406,11 +1008,17 @@ final class LeadChatModel {
     /// The tap on Send: one new key, the bubble at once, then delivery.
     func send() {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow else { return }
+        let files = attachments
+        guard !text.isEmpty || !files.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow, attachmentsReady else { return }
         ensureBook()
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date())
+        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date(),
+                                    attachments: files.compactMap(\.uploaded))
         book.outbox.append(entry)
         book.setDraft("", for: thread.key)
+        let sentIds = files.map(\.id)
+        let owner = canceller(bookIdentity)
+        Task { for one in sentIds { await owner?.sent(one) } }
+        composerFiles[thread.key] = []
         notice = nil
         sentCount += 1
         flushSave()
@@ -422,7 +1030,7 @@ final class LeadChatModel {
     func retry(_ key: String) {
         guard let index = book.outbox.firstIndex(where: { $0.key == key }), canSendNow else { return }
         let old = book.outbox.remove(at: index)
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date())
+        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         book.outbox.append(entry)
         sentCount += 1
         flushSave()
@@ -434,6 +1042,16 @@ final class LeadChatModel {
         guard let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let old = book.outbox.remove(at: index)
         draft = old.text
+        // Its files go back in the composer as they are on the Mac (uploaded, not sent).
+        for file in old.attachments {
+            let preview = attachmentLoader.cached(file.id, variant: .full).map { PreparedAttachment(kind: file.kind, mime: file.mime, filename: file.filename, data: $0) }
+            let restored = ComposerAttachment(id: UUID(), kind: file.kind, filename: file.filename, mime: file.mime, prepared: preview, state: .uploaded(file),
+                                              uploadKey: "", pageKeys: [])
+            appendComposer(restored)
+            let ids = file.uploadIds, item = restored.id
+            let owner = canceller(bookIdentity)
+            Task { for uploadId in ids { await owner?.began(uploadId, for: item) } }
+        }
         flushSave()
     }
 
@@ -450,11 +1068,18 @@ final class LeadChatModel {
         defer { inFlight.remove(key) }
         book.outbox[index].attempts += 1
         let target = ChatThread(key: entry.threadKey) ?? thread
+        // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
+        // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
+        // switch) and its retry, with the same key, gets the same message back when that Mac is on screen again.
+        let scope = bookIdentity, ticket = fence.ticket()
         do {
-            let result = try await app.chatFetch { try await $0.chatSend(thread: target, text: entry.text, idempotencyKey: entry.key) }
+            let ids = entry.attachmentIds
+            let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
+            guard fence.admits(ticket) else { return }
             update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
             if visible { await refresh() }
         } catch {
+            guard fence.admits(ticket) else { return }
             // An authorization refusal on a send is a refusal of its thread (or of every thread, for a viewer): the same
             // cleanup as a read's, keyed by the thread this send was made in, never by whatever is on screen now.
             if let rpc = error as? CompanionRPCError, let refusal = ChatAccessRefusal.of(code: rpc.code) {
@@ -528,10 +1153,23 @@ final class LeadChatModel {
         let identity: String? = app.isDemoMode ? "demo" : app.pairedRecord.map { "\($0.machineId)\u{0}\($0.deviceId)" }
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
+        let left = bookIdentity
         bookIdentity = identity
+        // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
+        if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {
-            // Another pairing (or the demo) took over: nothing of the old one stays on screen.
+            // Another pairing (or the demo) took over: nothing of the old one stays on screen (its cards' outcomes and a
+            // card approval waiting on its sheet included).
             readGate.invalidate()
+            cardOutcomes = [:]
+            pendingApproval = nil
+            for task in uploadTasks.values { task.cancel() }
+            uploadTasks = [:]
+            // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.
+            let dropped = composerFiles.values.flatMap { $0 }.map(\.id)
+            if let owner = canceller(left) { Task { for item in dropped { await owner.remove(item) } } }
+            composerFiles = [:]
+            attachmentLoader.forget()
             chat = nil
             live = nil
             phase = .idle
@@ -564,5 +1202,31 @@ final class LeadChatModel {
         saveTask = nil
         guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty else { return }
         try? store.save(book)
+    }
+}
+
+/// At most `limit` uploads at a time; the rest wait their turn in order.
+actor ChatUploadGate {
+    private let limit: Int
+    private var running = 0
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(limit: Int) { self.limit = limit }
+
+    func acquire() async {
+        if running < limit { running += 1; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func release() {
+        if waiting.isEmpty { running = max(0, running - 1) } else { waiting.removeFirst().resume() }
+    }
+}
+
+enum ChatImagePrepName {
+    /// The name a photo is sent under (always a JPEG).
+    static func of(_ name: String) -> String {
+        let base = (name as NSString).deletingPathExtension
+        return (base.isEmpty ? "photo" : base) + ".jpg"
     }
 }

@@ -18,21 +18,20 @@
  * real mail server (the email inbox check is skipped without it); python3
  * for the Python script. Spends a few subscription turns and real builds.
  */
-import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { createHash, generateKeyPairSync, randomBytes, sign as signWith } from "node:crypto";
-import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, mailSink, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence } from "./e2e-kit.mjs";
+import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence, watchHydration, untilHydrated, gotoSettled } from "./e2e-kit.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
 /** The saved login `up` writes: in the reserved secrets folder, else (an older install) beside the database. */
 const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-login.txt")) ? join(state, ".toolroll-secrets", "up-login.txt") : join(state, "up-login.txt");
 
-const skipBuild = flag("--skip-build");
 
 /** The groups, in the order they're listed, with how many journeys each has, how many of those are real-model, and how
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
@@ -965,7 +964,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
   if (!id) throw new Error(`filing didn't open the task: ${page.url()}`);
   await plannerDrafted(id, "the planner's plan", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0);
-  await page.goto(`${base}/t/${id}`);
+  await gotoSettled(page, `${base}/t/${id}`);
   await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
   // A page asking for a password carries no shortcuts (the sensitivity contract): a presses nothing here, and the
   // password is typed at the Approve control. Keys work on every page without one.
@@ -973,7 +972,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   if (first.length > 0) throw new Error(`a posted on a password page: ${first.join(", ")}`);
   await approveOnPage(id);
   await builtAndChecked(id);
-  await page.goto(`${base}/t/${encodeURIComponent(id)}?tab=result`);
+  await gotoSettled(page, `${base}/t/${encodeURIComponent(id)}?tab=result`);
   await page.locator("[data-result-panel]").first().waitFor({ timeout: 20_000 });
   for (const looks of await page.locator("[data-check-item] button[data-looks-right]").all()) await looks.click();
   // a: presses the one completion (Mark complete in the status box, or the decision's Accept), one request.
@@ -1067,7 +1066,10 @@ await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with
   await confirm.waitFor({ timeout: 15_000 });
   await confirm.locator('input[name="token"]').fill(w.passwords.alex);
   await Promise.all([page.waitForNavigation(), confirm.locator("button").first().click()]);
-  const resumed = rows(`SELECT resumed_by, resumed_via FROM run_stop WHERE run = ${running.id}`)[0];
+  // The resume is a fact in the database: wait for it (bounded) rather than read it the instant the page returns.
+  const resumedRow = () => rows(`SELECT resumed_by, resumed_via FROM run_stop WHERE run = ${running.id}`)[0];
+  await until("the resume to be recorded", async () => resumedRow()?.resumed_by === "alex", { timeoutMs: 15_000, everyMs: 250 }).catch(() => undefined);
+  const resumed = resumedRow();
   if (resumed?.resumed_by !== "alex") throw new Error(`the resume: ${JSON.stringify(resumed)}`);
   // The stopped build is already finished; the answer is the resumed one, which may not have started yet.
   const built = await builtAndChecked(id, 600_000, running.id);
@@ -1271,8 +1273,10 @@ await journey("console", SCRIPTED, "Network: a project's page says what its buil
   // Saving, with the refusal it answered (or null when it saved, once the page it answered with has loaded).
   const save = async password => {
     const loaded = page.waitForEvent("load", { timeout: 30_000 });
+    // Handled now: a save that fails another way rejects here, never later as an unhandled rejection that ends the run.
+    loaded.catch(() => undefined);
     const refusal = await kitSave(page, form, { password }).then(() => null, error => { if (!/was refused/.test(error.message)) throw error; return error.message; });
-    if (refusal === null) await loaded; else loaded.catch(() => undefined);
+    if (refusal === null) await loaded;
     return refusal;
   };
   // A wrong password changes nothing.
@@ -1299,8 +1303,15 @@ await journey("console", SCRIPTED, "Network: a project's page says what its buil
 
 await journey("console", SCRIPTED, "Knowledge: instructions saved for a project are kept for future tasks", [], async () => {
   await page.goto(`${base}/settings/knowledge?repo=${encodeURIComponent(repo)}`);
-  await page.evaluate(() => { for (const one of document.querySelectorAll("details")) one.open = true; });
-  await page.fill('textarea[name="instructions"]', "Use plain ES modules. Every function gets a test.");
+  // Opened the way a person opens it: forcing every <details> open from the DOM races the page's own render on a slow
+  // runner (it draws them closed again), leaving the field hidden.
+  const editor = page.locator('textarea[name="instructions"]');
+  await page.locator("summary", { hasText: /^(Add|Edit) instructions$/ }).first().click();
+  await editor.waitFor({ state: "visible", timeout: 15_000 }).catch(async () => {
+    await page.locator("summary", { hasText: /^(Add|Edit) instructions$/ }).first().click();
+    await editor.waitFor({ state: "visible", timeout: 15_000 });
+  });
+  await editor.fill("Use plain ES modules. Every function gets a test.");
   await Promise.all([page.waitForNavigation(), page.click('button:has-text("Save instructions")')]);
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
@@ -1356,7 +1367,7 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
   await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/models/check"] button')]);
   // The page that loads draws its answer a moment after the load: wait for the line, don't read it once.
   const line = () => page.locator('p[role="status"]').first().innerText().catch(() => "");
-  const said = await until("checking to say Checked", async () => { const text = await line(); return /^Checked\./.test(text) ? text : false; }, { timeoutMs: 15_000, everyMs: 200, seen: line });
+  const said = await until("checking to say Checked", async () => { const text = await line(); return text.startsWith('Checked.') ? text : false; }, { timeoutMs: 15_000, everyMs: 200, seen: line });
   return { said };
 });
 
@@ -1508,6 +1519,18 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   await until("the Changes section, named in the address", async () => section() === "changes" && await page.locator('[data-result-view="changes"]').isVisible() && await same(page), { timeoutMs: 10_000, everyMs: 200, seen: () => page.url() });
   // A line of the change, pinned: the feedback form opens on it, and a note typed there is kept as a draft.
   await page.locator('button[data-diff-mode="annotate"]').first().click();
+  // A changed file after the first is listed until opened, then read from its run (render-results.ts reviewDiffHtml
+  // `lazy`, browser/lazy-diff.ts): its lines arrive in place and a pin there names that file, as in the first.
+  const later = page.locator('[data-result-view="changes"] details.diff-file[data-diff-lazy]').first();
+  await waitFor(later, "a later changed file, listed until it is opened", { timeoutMs: 10_000, seen: () => says(page) });
+  const laterPath = (await later.locator(".diff-file-name").innerText()).trim();
+  if ((await later.locator("button.pick-line").count()) !== 0) throw new Error(`${laterPath} came with its lines before it was opened`);
+  await later.locator("summary").click();
+  const laterPin = later.locator("button.pick-line:visible").first();
+  await waitFor(laterPin, `${laterPath}'s lines, read when it was opened`, { timeoutMs: 10_000, seen: () => says(page) });
+  await laterPin.click();
+  await until(`the pin in ${laterPath} to name it`, async () => await page.locator('#comment-form [name="path"]').inputValue() === laterPath
+    && /^[1-9][0-9]*$/.test(await page.locator('#comment-form [name="line"]').inputValue()), { timeoutMs: 10_000, everyMs: 200, seen: async () => page.locator('#comment-form [name="path"]').inputValue() });
   await page.locator("button.pick-line:visible").first().click();
   const note = page.locator('#comment-form textarea[name="note"]');
   await waitFor(note, "the feedback form, opened by the pin", { timeoutMs: 10_000, seen: () => says(page) });
@@ -1792,7 +1815,7 @@ await journey("mail", SCRIPTED, "Follow-ups: a card emails someone and waits; th
     // Each waiting card says until when, in the viewer's own time.
     await page.reload(); await page.waitForSelector("[data-zone]");
     const until42 = await page.locator("[data-card-deadline]").first().innerText();
-    if (!/^No reply by /.test(until42)) throw new Error(`the card says: ${until42}`);
+    if (!until42.startsWith('No reply by ')) throw new Error(`the card says: ${until42}`);
     await shot("follow-ups-waiting");
     const asked = await until("Priya's email", async () => (await mail.inbox("priya@example.com")).find(one => one.subject === "Question about order 42"), { timeoutMs: 60_000, everyMs: 2000 });
     const asked43 = await until("Sam's email", async () => (await mail.inbox("sam@example.com")).find(one => one.subject === "Question about order 43"), { timeoutMs: 60_000, everyMs: 2000 });
@@ -2422,7 +2445,7 @@ await journey("rosa", SCRIPTED, "A subagent's routine: added on its page for wee
   if (!desk) throw new Error("Rosa has no desk");
   await Promise.all([page.waitForNavigation(), routine.locator('button:has-text("Run now")').click()]);
   const answer = await until("Rosa's answer to reach her manager", async () => rows("SELECT subject, body FROM notification WHERE kind = 'teammate-reply' AND recipient = 'alex' AND subject LIKE 'Rosa · %'")[0] ?? null, { timeoutMs: 300_000, everyMs: 3000 });
-  if (!/^Rosa · Support: Look up order 2201/.test(answer.subject) || !/2201|lamp|refund/i.test(answer.body)) throw new Error(`the answer: ${answer.subject} — ${answer.body}`);
+  if (!answer.subject.startsWith('Rosa · Support: Look up order 2201') || !/2201|lamp|refund/i.test(answer.body)) throw new Error(`the answer: ${answer.subject} — ${answer.body}`);
   const card = (await flowView(desk)).cards[0];
   if (card?.stage !== "done") throw new Error(`the routine's card is in ${card?.stage}`);
   await page.goto(`${base}/settings/lead/subagents/${mate}#desk`); await page.waitForLoadState("load");
@@ -2602,7 +2625,10 @@ await journey("pages", SCRIPTED, "Sign-in with an identity provider: turned on i
     if (rows("SELECT role FROM approver WHERE name = 'priya'")[0]?.role !== "approver") throw new Error("priya didn't get an operator account from the eng-leads group");
     // A step-up is that sign-in: no password field. The sign-in itself never counts as checked now (B2); one explicit
     // re-check with the provider does, for the next step-up, and adding a tool goes through.
+    // The popover is the page's own script: wait until the page has hydrated (it says so) before pressing Save.
+    await priya.addInitScript(() => { addEventListener("standing-orders:workspace-rendered", () => { globalThis.__soRendered = true; }); });
     await priya.goto(`${base}/settings/tools?repo=${encodeURIComponent(repo)}`);
+    await priya.waitForFunction(() => globalThis.__soRendered === true, null, { timeout: 30_000 });
     // Add on the common tools: the confirmation popover offers the provider's check, never a password field.
     const catalog = priya.locator("#tools-add-catalog");
     await catalog.locator('select[name="catalog"]').selectOption("chrome-devtools");
@@ -2921,13 +2947,16 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
     return { run: running.id };
   } finally {
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
+    // oxlint-disable-next-line no-unsafe-finally -- what the journey found is its verdict, after the task is archived
     if (problems.length > 0) throw new Error(problems.join("; "));
   }
 });
 
 await journey("pages", SCRIPTED, "Signing out ends the session: pages ask to sign in again", [], async () => {
   const sam = await signIn("sam");
+  await watchHydration(sam);
   await sam.goto(`${base}/chat`);
+  await untilHydrated(sam);
   // The rail's account menu → Sign out.
   await sam.locator('.so-rail .so-acct button[aria-label="Account"]').click();
   await Promise.all([sam.waitForNavigation(), sam.locator(".k-pop-menu .k-menu button", { hasText: "Sign out" }).click()]);
@@ -2951,9 +2980,10 @@ const fresh = {};
 /** Every fresh install started, so each one is stopped whichever journeys pass, fail or time out. */
 const installs = [];
 async function freshInstall(name, { claude, crewModels = false, laptop = false }) {
-  // A laptop install's console socket lives under its home folder: a short root keeps it under the socket path limit
-  // (macOS's own temp folder is too deep), so `toolroll open` finds the console as it would on a real laptop.
-  const root = realpathSync(laptop ? makeTempRoot("tr-es-", { keep: flag("--keep"), parent: "/tmp" }) : makeTempRoot(`toolroll-onboarding-${name}-`, { keep: flag("--keep") }));
+  // An install's console socket lives under its home folder: a short root keeps it under the socket path limit (macOS's
+  // own temp folder is too deep), so `toolroll open` finds the console as it would on a real laptop, and `up` has
+  // nothing to say about the folder's depth.
+  const root = realpathSync(makeTempRoot(laptop ? "tr-es-" : `tr-ob-${name}-`, { keep: flag("--keep"), parent: "/tmp" }));
   const home = join(root, "home"), shop = join(root, "shop"), bin = join(root, "bin"), opened = join(root, "opened.html"), log = join(root, "terminal.log");
   for (const one of [home, shop, bin]) mkdirSync(one);
   // A stranger's computer (isolated-env.mjs): its home, temp and bin here, an allowlisted PATH (this bin, then approved
@@ -3108,13 +3138,22 @@ await journey("onboarding", SCRIPTED, "A fresh install with Claude Code signed i
   const install = fresh.claude = await freshInstall("claude", { claude: true, crewModels: true });
   // 1. Three lines: where it is, that it opens signed in, and what to do if it doesn't. No password, no link.
   await until("the three-line greeting", async () => /Opening it in your browser now/.test(install.terminal()), { timeoutMs: 30_000, seen: install.terminal });
-  const said = install.terminal().split("\n").filter(one => one.trim() !== "");
+  // On Linux without a delegated cgroup the first start also says, once, that agents run without process containment
+  // (containment.ts containmentNotice, #383): that sentence is the install's own news, not part of the greeting.
+  const said = install.terminal().split("\n").filter(one => one.trim() !== "" && !one.startsWith("Agents run without Linux process containment on this machine"));
   const [account, password] = readFileSync(savedLoginOf(install.state), "utf8").trim().split(" ");
   // Four lines (#276): the password line is an exact, quoted command to read the saved file, never the password.
   const greeting = said.slice(said.findIndex(one => one.startsWith("Toolroll is on ")), said.findIndex(one => one.startsWith("Toolroll is on ")) + 4);
   if (greeting.length !== 4 || greeting[0] !== `Toolroll is on ${install.base}/` || greeting[1] !== "Opening it in your browser now, already signed in." || greeting[2] !== `If it doesn't open, go to that address and sign in as ${account}.`
     || !greeting[3].startsWith("Your password: run `cat -- '/") || !greeting[3].endsWith("/up-login.txt'`")) throw new Error(`the greeting: ${said.join(" | ")}`);
-  if (said.length > 5) throw new Error(`more than the greeting was printed: ${said.join(" | ")}`);
+  // After the greeting, a first start says which coding agents it found (first-run-detect.ts formatFirstRunAgentsTable,
+  // b1c44d6a): an "Agents:" line and one indented line for each agent it checked. Claude Code is signed in here.
+  const agentsAt = said.findIndex(one => one.startsWith("Agents: "));
+  const rows = agentsAt === -1 ? [] : said.slice(agentsAt + 1);
+  const end = rows.findIndex(one => !one.startsWith("  "));
+  const table = agentsAt === -1 ? [] : [said[agentsAt], ...rows.slice(0, end < 0 ? rows.length : end)];
+  if (agentsAt !== -1 && !table.some(one => /✓ Claude Code \(ready/.test(one))) throw new Error(`the agents it found: ${table.join(" | ")}`);
+  if (said.length - table.length > 5) throw new Error(`more than the greeting was printed: ${said.join(" | ")}`);
   if (install.terminal().includes(password) || install.terminal().includes("/login/once/")) throw new Error("the terminal shows the password or the sign-in link");
   await terminalShot(said.join("\n"), "1-terminal");
   // 2. The browser opens signed in, on Chat.
@@ -3345,11 +3384,13 @@ await journey("onboarding", SCRIPTED, "With no agent signed in, Chat shows the e
     await waitFor(on.locator("[data-first-run-recheck]"), "the note that it checks again on its own");
     await bothSizes(on, "5-no-agent");
     // The person runs the command in a terminal; nobody touches the page. It asks again on its own and the lead turns on.
+    // It updates itself either way: a reload (its recheck), or the workspace drawing the new page in place (a live change).
     let loads = 0;
     on.on("load", () => { loads += 1; });
+    await on.evaluate(() => { window.__redraws = 0; window.addEventListener("standing-orders:workspace-rendered", () => { window.__redraws += 1; }); });
     install.signIn();
     await waitFor(on.locator("[data-lead-line]"), "the lead to turn on by itself", { timeoutMs: 60_000, seen: async () => (await on.locator("main").innerText()).slice(0, 400) });
-    if (loads === 0) throw new Error("the page did not update itself");
+    if (loads === 0 && (await on.evaluate(() => window.__redraws ?? 0)) === 0) throw new Error("the page did not update itself");
     if (await on.locator("[data-workspace-composer] textarea").count() !== 1) throw new Error("no composer once the lead is on");
     await bothSizes(on, "6-no-agent-then-on");
   } finally { await context.close(); w.openPages.splice(w.openPages.indexOf(on), 1); }
@@ -3670,7 +3711,7 @@ await journey("easy-start", SCRIPTED, "A revision with long words, then a build 
   const status = (await on.locator("[data-task-status]").first().innerText()).replace(/\s+/g, " ");
   // The worker tries a failed build again after a pause: the status says when, once, in words (never a raw stamp).
   if (!/fail|stopped|couldn.t|didn.t|tries again/i.test(status)) throw new Error(`the failed task's status says: ${status.slice(0, 300)}`);
-  if (/tries again/.test(status) && !/^Waiting/.test(status)) throw new Error(`a retry's heading doesn't say so: ${status.slice(0, 300)}`);
+  if (/tries again/.test(status) && !status.startsWith('Waiting')) throw new Error(`a retry's heading doesn't say so: ${status.slice(0, 300)}`);
   if (/Waiting\s+Waiting/.test(status) || /\d{4}-\d\d-\d\dT\d\d:/.test(status)) throw new Error(`the failed task's status repeats itself or shows a raw time: ${status.slice(0, 300)}`);
   // Its long title is filed whole: every word the person typed.
   const titled = laptopRows(`SELECT title FROM task WHERE id = '${failing}'`)[0]?.title ?? "";

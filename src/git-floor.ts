@@ -8,7 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 
-export const GIT_FLOOR = { major: 2, minor: 41 } as const;
+const GIT_FLOOR = { major: 2, minor: 41 } as const;
 export const GIT_FLOOR_WORDS = `${GIT_FLOOR.major}.${GIT_FLOOR.minor}`;
 
 /** The version `git --version` names ("git version 2.50.1 (Apple Git-155)" → 2.50.1), or null when it names none. */

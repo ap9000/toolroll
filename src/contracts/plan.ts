@@ -7,7 +7,7 @@
 
 import { z } from "zod";
 import { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "../scope.js";
-import { limited, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
+import { limited, pickKnown, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
 import { isRecord } from "../is-record.js";
 
 /** How many paths a plan may say it touches. */
@@ -21,7 +21,7 @@ export const acceptanceCriterionSchema = z.strictObject({
   evidence: z.array(z.enum(EVIDENCE_KINDS as readonly EvidenceKind[] as [EvidenceKind, ...EvidenceKind[]])).min(1).max(EVIDENCE_KINDS.length),
 });
 
-export const PLAN_VERSION = 1;
+const PLAN_VERSION = 1;
 
 export const planSchema = versioned(PLAN_VERSION, {
   goal: limited("goal", "goal").min(1),
@@ -40,20 +40,14 @@ export const PLAN_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchem
 const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment"] as const;
 const CRITERION_FIELDS = ["id", "statement", "how", "evidence"] as const;
 
-function pick(body: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const field of fields) {
-    if (Object.prototype.hasOwnProperty.call(body, field) && body[field] !== undefined) out[field] = body[field];
-  }
-  return out;
-}
+const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);
 
 /**
  * A plan written before plans carried `version` (every plan through 0.9.33), as version 1. The old parser read only
  * the fields it knew and ignored any others, read a null goal, plan or acceptance as missing and null touches as
  * none; this keeps exactly that, so every plan that parsed then parses now. Values themselves are never rewritten.
  */
-export function upgradeUnversionedPlan(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeUnversionedPlan(body: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = { version: PLAN_VERSION, ...pick(body, PLAN_FIELDS) };
   for (const field of ["goal", "plan", "touches", "acceptance"] as const) {
     if (out[field] === null) delete out[field];
@@ -64,7 +58,7 @@ export function upgradeUnversionedPlan(body: Record<string, unknown>): Record<st
   return out;
 }
 
-export const PLAN_UPGRADES = { 0: upgradeUnversionedPlan } as const;
+const PLAN_UPGRADES = { 0: upgradeUnversionedPlan } as const;
 
 /** The payload as version 1, upgraded when it was saved unversioned; null for anything that is not an object. */
 export function planPayloadBody(input: unknown): Record<string, unknown> | null {

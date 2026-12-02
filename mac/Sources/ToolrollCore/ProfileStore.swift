@@ -131,6 +131,19 @@ public struct ProfileStore: Sendable {
         try save(profile: target, makeActive: true)
     }
 
+    public static func disconnectedLocalProfile() -> ConnectionProfile {
+        ConnectionProfile(
+            name: "local",
+            origin: "http://127.0.0.1:4180",
+            account: "local",
+            token: "",
+            workspaceId: nil,
+            recoveryGeneration: nil,
+            label: "Local Toolroll",
+            isDemo: false
+        )
+    }
+
     public static func demoProfile() -> ConnectionProfile {
         ConnectionProfile(
             name: "demo",

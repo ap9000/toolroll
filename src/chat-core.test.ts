@@ -19,7 +19,7 @@ import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { ChatCore } from "./chat-core.js";
 import { chatApproveMode } from "./chat-decide.js";
 import { ALL_PROJECTS, setChatApproval } from "./chat-approval.js";
-import { CHAT_APPROVE_ALL, modeDigestOf, modeTermsFromJson, modeTermsJson, modeWords, presetTerms, type ModeTerms } from "./modes.js";
+import { modeDigestOf, modeTermsJson, modeWords, presetTerms, type ModeTerms } from "./modes.js";
 import { CHAT_PROVIDERS, type ChatProvider } from "./contracts/chat-tables.js";
 import { CHAT_HARNESSES, type ChatCard, type ChatHarness, type ChatWorld } from "../test/chat-providers.js";
 

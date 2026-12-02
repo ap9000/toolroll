@@ -1,0 +1,173 @@
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import type { DatabaseSync } from "node:sqlite";
+import { createRequire } from "node:module";
+import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
+import { removeUpdateGate } from "./update-gate.js";
+
+/** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
+ * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
+function sqlite(): typeof import("node:sqlite") {
+  return createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+}
+
+const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const fileHash = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+/** Durable receipts are private and independent of the runtime being replaced. */
+export function durableJson(file: string, value: unknown): void {
+  const temp = `${file}.${randomUUID()}.tmp`;
+  const fd = openSync(temp, "wx", 0o600);
+  try { writeFileSync(fd, JSON.stringify(value, null, 2)); fsyncSync(fd); }
+  finally { closeSync(fd); }
+  renameSync(temp, file);
+  if (process.platform !== "win32") {
+    const directory = openSync(dirname(file), "r");
+    try { fsyncSync(directory); } finally { closeSync(directory); }
+  }
+}
+
+function privateFile(file: string): void {
+  const stat = lstatSync(file);
+  if (!stat.isFile() || stat.isSymbolicLink() || (process.platform !== "win32" && ((stat.mode & 0o077) !== 0 || stat.uid !== process.getuid?.()))) throw Error("The update record must be an owner-only regular file.");
+}
+
+/** Which settled schema versions a caller works on: an update that never migrates only takes this build's own. */
+export type SchemaAccepted = (version: number | null) => boolean;
+const currentSchemaOnly: SchemaAccepted = version => version === SCHEMA_VERSION;
+function connect(file: string, readOnly = false, accepts: SchemaAccepted = currentSchemaOnly): DatabaseSync {
+  if (!existsSync(file) || lstatSync(file).isSymbolicLink()) throw Error("The task database is missing or linked. It was not recreated.");
+  const db = new (sqlite().DatabaseSync)(file, { readOnly }); db.exec("PRAGMA busy_timeout=1000");
+  const schema = readSchemaVersion(db);
+  if (!schema.ok || !accepts(schema.version)) {
+    db.close();
+    if (schema.ok && schema.version !== null && Math.abs(schema.version) < MIN_COMPAT_SCHEMA_VERSION) throw Error(`This database is schema v${Math.abs(schema.version)}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131): update through v0.9.131 first, then open it with this build. The installed app is unchanged.`);
+    throw Error("This update needs the current database schema. Use the separate verified migration procedure; the installed app is unchanged.");
+  }
+  return db;
+}
+
+/** A finished run whose end Toolroll cannot show yet: in plain words, with the one command that clears it when a
+ * person can. */
+export type LingeringRun = { run: number; on: string; action: string | null };
+/** How long an update waits on a finished run it cannot show has ended before it stops waiting and says why. */
+export const LINGERING_LIMIT_MS = 120_000;
+
+export function lingeringRun(db: DatabaseSync): LingeringRun | null {
+  const store = new Store(db);
+  for (const row of db.prepare("SELECT DISTINCT run FROM run_process WHERE exited_at IS NULL").all()) {
+    const problem = store.stopQuiescenceProblem(Number(row.run));
+    if (problem) return plainLingering(Number(row.run), problem);
+  }
+  return null;
+}
+export function lingeringWork(db: DatabaseSync): string | null {
+  const lingering = lingeringRun(db);
+  return lingering && lingeringWords(lingering);
+}
+export const lingeringWords = (l: LingeringRun) => l.action ? `${l.on}. To have Toolroll check again, run: ${l.action}` : `${l.on}.`;
+/** What an update says when it stops waiting on `l`: what is in the way, the command, and that new work resumed. */
+export const stoppedWaitingWords = (l: LingeringRun) => `Stopped waiting after 2 minutes. ${l.on}. ${clearWords(l)} New work resumed; nothing was changed.`;
+/** The next step once an update has stopped on `l`. */
+export const clearWords = (l: LingeringRun) => l.action ? `To have Toolroll check again, run ${l.action}, then update again.` : "Update again once it has stopped.";
+
+/** An update that is waiting or stopped, what on, and the one action that clears it: for `toolroll status` and the
+ * console. */
+export type UpdateWaiting = { app: boolean; version: string; stopped: boolean; run: number | null; on: string; action: string | null; words: string; short: string };
+export function updateWaitingWords(o: { app: boolean; version: string; stopped: boolean; lingering: LingeringRun | null }): UpdateWaiting {
+  const { app, version, stopped, lingering: l } = o;
+  const update = `${app ? "App update" : "Update"} to ${version}`;
+  if (!l) {
+    const on = "running work to finish";
+    const words = `${update} is waiting for ${on}. New work is paused.`;
+    return { app, version, stopped: false, run: null, on, action: null, words, short: words };
+  }
+  const next = l.action ? ` To have Toolroll check again, run ${l.action}${stopped ? ", then update again" : ""}.` : stopped ? " Update again once it has stopped." : "";
+  return { app, version, stopped, run: l.run, on: l.on, action: l.action,
+    words: `${update} ${stopped ? "stopped waiting" : "is waiting"}: ${l.on}.${next}`,
+    short: `${update} ${stopped ? `stopped: run #${l.run} is in the way` : `is waiting on run #${l.run}`}.${next}` };
+}
+
+/** The same settling reconcile the background worker runs: a finished run's leftover record of a process that never
+ * started settles once the run's process groups are proven gone. A record nothing can prove either way stays. */
+export function settleLeftoverRecords(db: DatabaseSync, now: Date): number {
+  return new Store(db).settleUnspawnedWitnesses(now);
+}
+
+/** Store.stopQuiescenceProblem's reasons, said for a person: no internal terms. Nobody vouches that a run stopped:
+ * Toolroll proves it itself (stop-proof.ts), and `toolroll run settle` only has it look again now. */
+export function plainLingering(fallbackRun: number, problem: string): LingeringRun {
+  const run = Number(/run #(\d+)/.exec(problem)?.[1] ?? fallbackRun);
+  const settle = `toolroll run settle ${run}`;
+  const pid = /process (\d+)/.exec(problem)?.[1];
+  if (/incomplete spawn witness|before its process witness was recorded/.test(problem)) return { run, on: `Run #${run} finished, and Toolroll is making sure none of its processes is still running`, action: settle };
+  if (/belongs to another host|another host|another computer/.test(problem)) return { run, on: `Run #${run} finished on another computer, and Toolroll can only confirm its processes ended there`, action: `${settle} (on that computer)` };
+  if (/can't be proven stopped: .* is using its folder/.test(problem)) return { run, on: `Run #${run} finished, but something Toolroll didn't start is using its folder`, action: settle };
+  if (/can't be checked on this computer/.test(problem)) return { run, on: `Run #${run} finished, but Toolroll can't check this computer's processes`, action: settle };
+  if (/incomplete native containment custody|cannot be proven empty/.test(problem)) return { run, on: `Run #${run} finished, but Toolroll can't confirm its sandbox is empty`, action: null };
+  if (/still has members/.test(problem)) return { run, on: `Run #${run} finished, but processes are still running in its sandbox`, action: null };
+  if (/workspace is still held/.test(problem)) return { run, on: `Run #${run} finished, but process ${pid ?? "?"} is still using its folder`, action: null };
+  if (/workspace occupancy/.test(problem)) return { run, on: `Run #${run} finished, but Toolroll can't check whether its folder is still in use`, action: null };
+  if (/may still be running|owned subprocess/.test(problem)) return { run, on: `Run #${run} finished, but ${pid ? `its process ${pid}` : "one of its processes"} is still running`, action: null };
+  if (/still open/.test(problem)) return { run, on: `Run #${run} is still running`, action: null };
+  return { run, on: `Run #${run} hasn't finished shutting down`, action: null };
+}
+
+export function sqliteLock(file: string, busyTimeoutMs = 0): DatabaseSync | null {
+  if (existsSync(file)) privateFile(file);
+  const db = new (sqlite().DatabaseSync)(file); chmodSync(file, 0o600);
+  try { db.exec(`PRAGMA busy_timeout=${busyTimeoutMs}; BEGIN EXCLUSIVE`); return db; }
+  catch (error) { db.close(); if (String(error).includes("locked") || [5, 6].includes((error as { errcode?: number }).errcode ?? 0)) return null; throw error; }
+}
+
+/** Whether another process holds the lock in `file`, without making the file or changing it: a status read (a page
+ * shows it, docs/plans/get-side-effects.md). A file that isn't there yet is held by nobody. */
+export function lockHeld(file: string): boolean {
+  let st: ReturnType<typeof lstatSync>;
+  try { st = lstatSync(file); } catch { return false; }
+  // Not a plain file of ours (a link, or one someone else made): treated as held, so nothing goes ahead on it.
+  if (!st.isFile() || (typeof process.getuid === "function" && st.uid !== process.getuid())) return true;
+  let db: DatabaseSync;
+  // Read-only: it never makes the file. The holder's exclusive lock stops even a read.
+  try { db = new (sqlite().DatabaseSync)(file, { readOnly: true }); } catch { return true; }
+  try { db.exec("PRAGMA busy_timeout=0"); db.prepare("SELECT COUNT(*) FROM sqlite_master").get(); return false; }
+  catch (error) { return String(error).includes("locked") || String(error).includes("busy") || [5, 6].includes((error as { errcode?: number }).errcode ?? 0); }
+  finally { db.close(); }
+}
+
+function snapshot(db: DatabaseSync): string {
+  const result: Record<string, unknown> = {};
+  for (const table of ["task", "task_scope", "approver", "run", "artifact", "lead_message", "project"]) {
+    const rows = db.prepare(`SELECT * FROM "${table}" ORDER BY rowid`).all();
+    result[table] = rows;
+  }
+  return digest(result);
+}
+
+/** A private, verified copy of the task database, made under a write
+ * reservation so no writer slips in between the snapshot and the copy. The
+ * copy drops the update's own admission pause. `inside` runs before the
+ * reservation is released, `after` once it is; returns the copy's hash. */
+export async function verifiedDatabaseBackup(databaseFile: string, backupPath: string, gateId: string, inside: () => Promise<void> = async () => {}, after: () => void = () => {}, accepts: SchemaAccepted = currentSchemaOnly): Promise<string> {
+  const db = connect(databaseFile, false, accepts);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    // The write reservation prevents a concurrent writer; a separate read
+    // connection is required because SQLite cannot back up a write transaction.
+    const source = connect(databaseFile, true, accepts);
+    let before: string;
+    try { before = snapshot(source); await sqlite().backup(source, backupPath); } finally { source.close(); }
+    chmodSync(backupPath, 0o600);
+    const copied = connect(backupPath, false, accepts);
+    try {
+      if (copied.prepare("PRAGMA integrity_check").get()?.integrity_check !== "ok" || copied.prepare("PRAGMA foreign_key_check").all().length !== 0 || snapshot(copied) !== before) throw Error("Backup verification failed. The installed app is unchanged.");
+      removeUpdateGate(copied, gateId);
+    } finally { copied.close(); }
+    await inside();
+    db.exec("COMMIT");
+    after();
+    const fd = openSync(backupPath, "r"); try { fsyncSync(fd); } finally { closeSync(fd); }
+    return fileHash(backupPath);
+  } finally { db.close(); }
+}

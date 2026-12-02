@@ -1,5 +1,560 @@
 {
- "about": "Recorded from the pre-Zod flowFromSteps (0.9.34): step lists and the exact definition each made.",
+ "about": "Recorded from the pre-Zod flowFromSteps (0.9.34): step lists and the exact definition each made. \"previous\": \"edited\" names the one saved drawing both edits start from, recorded once under \"edited\".",
+ "edited": {
+  "version": 1,
+  "start": "inbox",
+  "stages": [
+   {
+    "id": "inbox",
+    "title": "Inbox",
+    "kind": "inbox",
+    "zone": {
+     "x": 0,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "slate"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "limit": {
+     "minutes": 2880,
+     "to": "triage"
+    },
+    "next": "triage",
+    "onFail": null
+   },
+   {
+    "id": "triage",
+    "title": "Triage",
+    "kind": "check",
+    "zone": {
+     "x": 360,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": "triage",
+    "runIn": "folder",
+    "routes": [
+     {
+      "answer": "bug",
+      "to": "sort"
+     },
+     {
+      "answer": "other",
+      "to": "done"
+     }
+    ],
+    "secrets": [
+     "CRM_KEY"
+    ],
+    "sort": null,
+    "next": "sort",
+    "onFail": "inbox"
+   },
+   {
+    "id": "sort",
+    "title": "Sort",
+    "kind": "sort",
+    "zone": {
+     "x": 720,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "violet"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": {
+     "question": "How urgent is it?",
+     "answers": [
+      {
+       "answer": "Urgent",
+       "means": "Customers are blocked",
+       "to": "build"
+      },
+      {
+       "answer": "Later",
+       "means": "Later",
+       "to": "inbox"
+      }
+     ],
+     "sureAt": 0.85,
+     "notes": [
+      {
+       "id": "does-it-mention-money",
+       "kind": "yes-no",
+       "question": "Does it mention money?",
+       "levels": null
+      },
+      {
+       "id": "how-big",
+       "kind": "score",
+       "question": "How big?",
+       "levels": [
+        "small",
+        "big"
+       ]
+      }
+     ]
+    },
+    "next": null,
+    "onFail": "inbox"
+   },
+   {
+    "id": "build",
+    "title": "Build",
+    "kind": "task",
+    "zone": {
+     "x": 1080,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": "Fix {{card.title}}. Notes: {{stage.sort}}",
+    "planning": "required",
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": "review",
+    "onFail": null
+   },
+   {
+    "id": "review",
+    "title": "Review",
+    "kind": "approval",
+    "zone": {
+     "x": 1440,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "amber"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": "priya",
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "limit": {
+     "minutes": 1440,
+     "to": null
+    },
+    "next": "pr",
+    "onFail": "build"
+   },
+   {
+    "id": "pr",
+    "title": "Open PR",
+    "kind": "pull-request",
+    "zone": {
+     "x": 1800,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "merge": "squash",
+    "next": "ping",
+    "onFail": "build"
+   },
+   {
+    "id": "ping",
+    "title": "Tell them",
+    "kind": "email",
+    "zone": {
+     "x": 2160,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "green"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "email": {
+     "to": "priya@shop.example",
+     "subject": "Fixed: {{card.title}}",
+     "body": "It's done."
+    },
+    "next": "hold",
+    "onFail": null
+   },
+   {
+    "id": "hold",
+    "title": "Wait for reply",
+    "kind": "wait",
+    "zone": {
+     "x": 2520,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "slate"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "wait": {
+     "for": "reply",
+     "minutes": 4320
+    },
+    "next": "call",
+    "onFail": "done"
+   },
+   {
+    "id": "call",
+    "title": "Call CRM",
+    "kind": "request",
+    "zone": {
+     "x": 2880,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "request": {
+     "method": "POST",
+     "url": "https://crm.example.com/api/notes",
+     "headers": {
+      "Authorization": "Bearer {{secret.CRM_KEY}}"
+     },
+     "body": "{\"note\": \"{{card.title}}\"}"
+    },
+    "next": "use",
+    "onFail": null
+   },
+   {
+    "id": "use",
+    "title": "Post it",
+    "kind": "tool",
+    "zone": {
+     "x": 3240,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "tool": {
+     "server": "slack",
+     "name": "post_message",
+     "args": "{\"text\":\"{{stage.draft-reply}}\"}"
+    },
+    "next": "draft-reply",
+    "onFail": null
+   },
+   {
+    "id": "draft-reply",
+    "title": "Draft reply",
+    "kind": "draft",
+    "zone": {
+     "x": 3600,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "violet"
+    },
+    "instructions": "Write a short, friendly reply to the person who sent this card, in plain words.",
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": "owner-says",
+    "onFail": null
+   },
+   {
+    "id": "owner-says",
+    "title": "Owner says",
+    "kind": "approval",
+    "zone": {
+     "x": 3960,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "amber"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "toOwner": true,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "teammate": "maya",
+    "next": "pick",
+    "onFail": "build"
+   },
+   {
+    "id": "pick",
+    "title": "Pick",
+    "kind": "choose",
+    "zone": {
+     "x": 4320,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "amber"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "options": [
+     {
+      "label": "Ship",
+      "to": "send"
+     },
+     {
+      "label": "Drop",
+      "to": "end"
+     }
+    ],
+    "limit": {
+     "minutes": 2880,
+     "to": "done"
+    },
+    "next": null,
+    "onFail": "build"
+   },
+   {
+    "id": "send",
+    "title": "Send",
+    "kind": "send",
+    "zone": {
+     "x": 4680,
+     "y": 0,
+     "w": 260,
+     "h": 220,
+     "color": "green"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": "overnight",
+    "onFail": null
+   },
+   {
+    "id": "overnight",
+    "title": "Overnight",
+    "kind": "wait",
+    "zone": {
+     "x": 5040,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "slate"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "wait": {
+     "for": "hours",
+     "minutes": 0,
+     "from": "22:00",
+     "to": "06:00"
+    },
+    "next": "note-it",
+    "onFail": null
+   },
+   {
+    "id": "note-it",
+    "title": "Note it",
+    "kind": "notify",
+    "zone": {
+     "x": 5400,
+     "y": 0,
+     "w": 260,
+     "h": 220,
+     "color": "green"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": "Update on {{card.title}}",
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": "mate",
+    "onFail": null
+   },
+   {
+    "id": "mate",
+    "title": "Mate",
+    "kind": "teammate",
+    "zone": {
+     "x": 5760,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "violet"
+    },
+    "instructions": "Read the card and decide what happens next.",
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "teammate": "theo",
+    "routes": [
+     {
+      "answer": "Done",
+      "to": "done"
+     }
+    ],
+    "reply": true,
+    "next": "comment",
+    "onFail": null
+   },
+   {
+    "id": "comment",
+    "title": "Comment",
+    "kind": "update",
+    "zone": {
+     "x": 6120,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "green"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": "Done: {{card.title}}",
+    "close": false,
+    "script": null,
+    "sort": null,
+    "next": "research",
+    "onFail": null
+   },
+   {
+    "id": "research",
+    "title": "Research",
+    "kind": "report",
+    "zone": {
+     "x": 6480,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "violet"
+    },
+    "instructions": "Investigate this and write a short, clear report with a summary first: {{card.title}}\n\n{{card.description}}\n\nFeedback to address (if any): {{note}}",
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": "elsewhere",
+    "onFail": null
+   },
+   {
+    "id": "elsewhere",
+    "title": "Elsewhere",
+    "kind": "task",
+    "zone": {
+     "x": 6840,
+     "y": 0,
+     "w": 260,
+     "h": 300,
+     "color": "blue"
+    },
+    "instructions": "{{card.title}}\n\n{{card.description}}\n\nNotes from Research:\n{{stage.research}}\n\nChanges asked for (if any): {{note}}",
+    "planning": "auto",
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "repo": "/tmp/other-project",
+    "next": "done",
+    "onFail": null
+   },
+   {
+    "id": "done",
+    "title": "Done",
+    "kind": "done",
+    "zone": {
+     "x": 720,
+     "y": 380,
+     "w": 260,
+     "h": 220,
+     "color": "green"
+    },
+    "instructions": null,
+    "planning": null,
+    "approver": null,
+    "message": null,
+    "close": null,
+    "script": null,
+    "sort": null,
+    "next": null,
+    "onFail": null
+   }
+  ]
+ },
  "valid": [
   {
    "name": "starter ci-fix",
@@ -702,561 +1257,7 @@
      "kind": "done"
     }
    ],
-   "previous": {
-    "version": 1,
-    "start": "inbox",
-    "stages": [
-     {
-      "id": "inbox",
-      "title": "Inbox",
-      "kind": "inbox",
-      "zone": {
-       "x": 0,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "limit": {
-       "minutes": 2880,
-       "to": "triage"
-      },
-      "next": "triage",
-      "onFail": null
-     },
-     {
-      "id": "triage",
-      "title": "Triage",
-      "kind": "check",
-      "zone": {
-       "x": 360,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": "triage",
-      "runIn": "folder",
-      "routes": [
-       {
-        "answer": "bug",
-        "to": "sort"
-       },
-       {
-        "answer": "other",
-        "to": "done"
-       }
-      ],
-      "secrets": [
-       "CRM_KEY"
-      ],
-      "sort": null,
-      "next": "sort",
-      "onFail": "inbox"
-     },
-     {
-      "id": "sort",
-      "title": "Sort",
-      "kind": "sort",
-      "zone": {
-       "x": 720,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": {
-       "question": "How urgent is it?",
-       "answers": [
-        {
-         "answer": "Urgent",
-         "means": "Customers are blocked",
-         "to": "build"
-        },
-        {
-         "answer": "Later",
-         "means": "Later",
-         "to": "inbox"
-        }
-       ],
-       "sureAt": 0.85,
-       "notes": [
-        {
-         "id": "does-it-mention-money",
-         "kind": "yes-no",
-         "question": "Does it mention money?",
-         "levels": null
-        },
-        {
-         "id": "how-big",
-         "kind": "score",
-         "question": "How big?",
-         "levels": [
-          "small",
-          "big"
-         ]
-        }
-       ]
-      },
-      "next": null,
-      "onFail": "inbox"
-     },
-     {
-      "id": "build",
-      "title": "Build",
-      "kind": "task",
-      "zone": {
-       "x": 1080,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": "Fix {{card.title}}. Notes: {{stage.sort}}",
-      "planning": "required",
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "review",
-      "onFail": null
-     },
-     {
-      "id": "review",
-      "title": "Review",
-      "kind": "approval",
-      "zone": {
-       "x": 1440,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": "priya",
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "limit": {
-       "minutes": 1440,
-       "to": null
-      },
-      "next": "pr",
-      "onFail": "build"
-     },
-     {
-      "id": "pr",
-      "title": "Open PR",
-      "kind": "pull-request",
-      "zone": {
-       "x": 1800,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "merge": "squash",
-      "next": "ping",
-      "onFail": "build"
-     },
-     {
-      "id": "ping",
-      "title": "Tell them",
-      "kind": "email",
-      "zone": {
-       "x": 2160,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "email": {
-       "to": "priya@shop.example",
-       "subject": "Fixed: {{card.title}}",
-       "body": "It's done."
-      },
-      "next": "hold",
-      "onFail": null
-     },
-     {
-      "id": "hold",
-      "title": "Wait for reply",
-      "kind": "wait",
-      "zone": {
-       "x": 2520,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "wait": {
-       "for": "reply",
-       "minutes": 4320
-      },
-      "next": "call",
-      "onFail": "done"
-     },
-     {
-      "id": "call",
-      "title": "Call CRM",
-      "kind": "request",
-      "zone": {
-       "x": 2880,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "request": {
-       "method": "POST",
-       "url": "https://crm.example.com/api/notes",
-       "headers": {
-        "Authorization": "Bearer {{secret.CRM_KEY}}"
-       },
-       "body": "{\"note\": \"{{card.title}}\"}"
-      },
-      "next": "use",
-      "onFail": null
-     },
-     {
-      "id": "use",
-      "title": "Post it",
-      "kind": "tool",
-      "zone": {
-       "x": 3240,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "tool": {
-       "server": "slack",
-       "name": "post_message",
-       "args": "{\"text\":\"{{stage.draft-reply}}\"}"
-      },
-      "next": "draft-reply",
-      "onFail": null
-     },
-     {
-      "id": "draft-reply",
-      "title": "Draft reply",
-      "kind": "draft",
-      "zone": {
-       "x": 3600,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Write a short, friendly reply to the person who sent this card, in plain words.",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "owner-says",
-      "onFail": null
-     },
-     {
-      "id": "owner-says",
-      "title": "Owner says",
-      "kind": "approval",
-      "zone": {
-       "x": 3960,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "toOwner": true,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "teammate": "maya",
-      "next": "pick",
-      "onFail": "build"
-     },
-     {
-      "id": "pick",
-      "title": "Pick",
-      "kind": "choose",
-      "zone": {
-       "x": 4320,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "options": [
-       {
-        "label": "Ship",
-        "to": "send"
-       },
-       {
-        "label": "Drop",
-        "to": "end"
-       }
-      ],
-      "limit": {
-       "minutes": 2880,
-       "to": "done"
-      },
-      "next": null,
-      "onFail": "build"
-     },
-     {
-      "id": "send",
-      "title": "Send",
-      "kind": "send",
-      "zone": {
-       "x": 4680,
-       "y": 0,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "overnight",
-      "onFail": null
-     },
-     {
-      "id": "overnight",
-      "title": "Overnight",
-      "kind": "wait",
-      "zone": {
-       "x": 5040,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "wait": {
-       "for": "hours",
-       "minutes": 0,
-       "from": "22:00",
-       "to": "06:00"
-      },
-      "next": "note-it",
-      "onFail": null
-     },
-     {
-      "id": "note-it",
-      "title": "Note it",
-      "kind": "notify",
-      "zone": {
-       "x": 5400,
-       "y": 0,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": "Update on {{card.title}}",
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "mate",
-      "onFail": null
-     },
-     {
-      "id": "mate",
-      "title": "Mate",
-      "kind": "teammate",
-      "zone": {
-       "x": 5760,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Read the card and decide what happens next.",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "teammate": "theo",
-      "routes": [
-       {
-        "answer": "Done",
-        "to": "done"
-       }
-      ],
-      "reply": true,
-      "next": "comment",
-      "onFail": null
-     },
-     {
-      "id": "comment",
-      "title": "Comment",
-      "kind": "update",
-      "zone": {
-       "x": 6120,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": "Done: {{card.title}}",
-      "close": false,
-      "script": null,
-      "sort": null,
-      "next": "research",
-      "onFail": null
-     },
-     {
-      "id": "research",
-      "title": "Research",
-      "kind": "report",
-      "zone": {
-       "x": 6480,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Investigate this and write a short, clear report with a summary first: {{card.title}}\n\n{{card.description}}\n\nFeedback to address (if any): {{note}}",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "elsewhere",
-      "onFail": null
-     },
-     {
-      "id": "elsewhere",
-      "title": "Elsewhere",
-      "kind": "task",
-      "zone": {
-       "x": 6840,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": "{{card.title}}\n\n{{card.description}}\n\nNotes from Research:\n{{stage.research}}\n\nChanges asked for (if any): {{note}}",
-      "planning": "auto",
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "repo": "/tmp/other-project",
-      "next": "done",
-      "onFail": null
-     },
-     {
-      "id": "done",
-      "title": "Done",
-      "kind": "done",
-      "zone": {
-       "x": 720,
-       "y": 380,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": null,
-      "onFail": null
-     }
-    ]
-   },
+   "previous": "edited",
    "canonical": "{\"version\":1,\"start\":\"inbox\",\"stages\":[{\"id\":\"inbox\",\"title\":\"Inbox\",\"kind\":\"inbox\",\"zone\":{\"x\":0,\"y\":0,\"w\":260,\"h\":300,\"color\":\"slate\"},\"instructions\":null,\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":\"sort\",\"onFail\":null},{\"id\":\"sort\",\"title\":\"Sort\",\"kind\":\"sort\",\"zone\":{\"x\":720,\"y\":0,\"w\":260,\"h\":300,\"color\":\"violet\"},\"instructions\":null,\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":{\"question\":\"How urgent is it?\",\"answers\":[{\"answer\":\"Urgent\",\"means\":\"Customers are blocked\",\"to\":\"build\"},{\"answer\":\"Later\",\"means\":\"Later\",\"to\":\"inbox\"}],\"sureAt\":0.7,\"notes\":[{\"id\":\"does-it-mention-money\",\"kind\":\"yes-no\",\"question\":\"Does it mention money?\",\"levels\":null},{\"id\":\"how-big\",\"kind\":\"score\",\"question\":\"How big?\",\"levels\":[\"small\",\"big\"]}]},\"next\":null,\"onFail\":\"inbox\"},{\"id\":\"build\",\"title\":\"Build\",\"kind\":\"task\",\"zone\":{\"x\":1080,\"y\":0,\"w\":260,\"h\":300,\"color\":\"blue\"},\"instructions\":\"New words\",\"planning\":\"required\",\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":\"review\",\"onFail\":null},{\"id\":\"review\",\"title\":\"Review\",\"kind\":\"approval\",\"zone\":{\"x\":1440,\"y\":0,\"w\":260,\"h\":300,\"color\":\"amber\"},\"instructions\":null,\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":\"new-end\",\"onFail\":\"build\"},{\"id\":\"new-end\",\"title\":\"New end\",\"kind\":\"done\",\"zone\":{\"x\":1740,\"y\":0,\"w\":260,\"h\":220,\"color\":\"green\"},\"instructions\":null,\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":null,\"onFail\":null}]}",
    "digest": "b9e67eeb225f3044bab6955dab0c09f1"
   },
@@ -1271,561 +1272,7 @@
      "id": "review"
     }
    ],
-   "previous": {
-    "version": 1,
-    "start": "inbox",
-    "stages": [
-     {
-      "id": "inbox",
-      "title": "Inbox",
-      "kind": "inbox",
-      "zone": {
-       "x": 0,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "limit": {
-       "minutes": 2880,
-       "to": "triage"
-      },
-      "next": "triage",
-      "onFail": null
-     },
-     {
-      "id": "triage",
-      "title": "Triage",
-      "kind": "check",
-      "zone": {
-       "x": 360,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": "triage",
-      "runIn": "folder",
-      "routes": [
-       {
-        "answer": "bug",
-        "to": "sort"
-       },
-       {
-        "answer": "other",
-        "to": "done"
-       }
-      ],
-      "secrets": [
-       "CRM_KEY"
-      ],
-      "sort": null,
-      "next": "sort",
-      "onFail": "inbox"
-     },
-     {
-      "id": "sort",
-      "title": "Sort",
-      "kind": "sort",
-      "zone": {
-       "x": 720,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": {
-       "question": "How urgent is it?",
-       "answers": [
-        {
-         "answer": "Urgent",
-         "means": "Customers are blocked",
-         "to": "build"
-        },
-        {
-         "answer": "Later",
-         "means": "Later",
-         "to": "inbox"
-        }
-       ],
-       "sureAt": 0.85,
-       "notes": [
-        {
-         "id": "does-it-mention-money",
-         "kind": "yes-no",
-         "question": "Does it mention money?",
-         "levels": null
-        },
-        {
-         "id": "how-big",
-         "kind": "score",
-         "question": "How big?",
-         "levels": [
-          "small",
-          "big"
-         ]
-        }
-       ]
-      },
-      "next": null,
-      "onFail": "inbox"
-     },
-     {
-      "id": "build",
-      "title": "Build",
-      "kind": "task",
-      "zone": {
-       "x": 1080,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": "Fix {{card.title}}. Notes: {{stage.sort}}",
-      "planning": "required",
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "review",
-      "onFail": null
-     },
-     {
-      "id": "review",
-      "title": "Review",
-      "kind": "approval",
-      "zone": {
-       "x": 1440,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": "priya",
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "limit": {
-       "minutes": 1440,
-       "to": null
-      },
-      "next": "pr",
-      "onFail": "build"
-     },
-     {
-      "id": "pr",
-      "title": "Open PR",
-      "kind": "pull-request",
-      "zone": {
-       "x": 1800,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "merge": "squash",
-      "next": "ping",
-      "onFail": "build"
-     },
-     {
-      "id": "ping",
-      "title": "Tell them",
-      "kind": "email",
-      "zone": {
-       "x": 2160,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "email": {
-       "to": "priya@shop.example",
-       "subject": "Fixed: {{card.title}}",
-       "body": "It's done."
-      },
-      "next": "hold",
-      "onFail": null
-     },
-     {
-      "id": "hold",
-      "title": "Wait for reply",
-      "kind": "wait",
-      "zone": {
-       "x": 2520,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "wait": {
-       "for": "reply",
-       "minutes": 4320
-      },
-      "next": "call",
-      "onFail": "done"
-     },
-     {
-      "id": "call",
-      "title": "Call CRM",
-      "kind": "request",
-      "zone": {
-       "x": 2880,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "request": {
-       "method": "POST",
-       "url": "https://crm.example.com/api/notes",
-       "headers": {
-        "Authorization": "Bearer {{secret.CRM_KEY}}"
-       },
-       "body": "{\"note\": \"{{card.title}}\"}"
-      },
-      "next": "use",
-      "onFail": null
-     },
-     {
-      "id": "use",
-      "title": "Post it",
-      "kind": "tool",
-      "zone": {
-       "x": 3240,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "tool": {
-       "server": "slack",
-       "name": "post_message",
-       "args": "{\"text\":\"{{stage.draft-reply}}\"}"
-      },
-      "next": "draft-reply",
-      "onFail": null
-     },
-     {
-      "id": "draft-reply",
-      "title": "Draft reply",
-      "kind": "draft",
-      "zone": {
-       "x": 3600,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Write a short, friendly reply to the person who sent this card, in plain words.",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "owner-says",
-      "onFail": null
-     },
-     {
-      "id": "owner-says",
-      "title": "Owner says",
-      "kind": "approval",
-      "zone": {
-       "x": 3960,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "toOwner": true,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "teammate": "maya",
-      "next": "pick",
-      "onFail": "build"
-     },
-     {
-      "id": "pick",
-      "title": "Pick",
-      "kind": "choose",
-      "zone": {
-       "x": 4320,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "amber"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "options": [
-       {
-        "label": "Ship",
-        "to": "send"
-       },
-       {
-        "label": "Drop",
-        "to": "end"
-       }
-      ],
-      "limit": {
-       "minutes": 2880,
-       "to": "done"
-      },
-      "next": null,
-      "onFail": "build"
-     },
-     {
-      "id": "send",
-      "title": "Send",
-      "kind": "send",
-      "zone": {
-       "x": 4680,
-       "y": 0,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "overnight",
-      "onFail": null
-     },
-     {
-      "id": "overnight",
-      "title": "Overnight",
-      "kind": "wait",
-      "zone": {
-       "x": 5040,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "slate"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "wait": {
-       "for": "hours",
-       "minutes": 0,
-       "from": "22:00",
-       "to": "06:00"
-      },
-      "next": "note-it",
-      "onFail": null
-     },
-     {
-      "id": "note-it",
-      "title": "Note it",
-      "kind": "notify",
-      "zone": {
-       "x": 5400,
-       "y": 0,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": "Update on {{card.title}}",
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "mate",
-      "onFail": null
-     },
-     {
-      "id": "mate",
-      "title": "Mate",
-      "kind": "teammate",
-      "zone": {
-       "x": 5760,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Read the card and decide what happens next.",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "teammate": "theo",
-      "routes": [
-       {
-        "answer": "Done",
-        "to": "done"
-       }
-      ],
-      "reply": true,
-      "next": "comment",
-      "onFail": null
-     },
-     {
-      "id": "comment",
-      "title": "Comment",
-      "kind": "update",
-      "zone": {
-       "x": 6120,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": "Done: {{card.title}}",
-      "close": false,
-      "script": null,
-      "sort": null,
-      "next": "research",
-      "onFail": null
-     },
-     {
-      "id": "research",
-      "title": "Research",
-      "kind": "report",
-      "zone": {
-       "x": 6480,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "violet"
-      },
-      "instructions": "Investigate this and write a short, clear report with a summary first: {{card.title}}\n\n{{card.description}}\n\nFeedback to address (if any): {{note}}",
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": "elsewhere",
-      "onFail": null
-     },
-     {
-      "id": "elsewhere",
-      "title": "Elsewhere",
-      "kind": "task",
-      "zone": {
-       "x": 6840,
-       "y": 0,
-       "w": 260,
-       "h": 300,
-       "color": "blue"
-      },
-      "instructions": "{{card.title}}\n\n{{card.description}}\n\nNotes from Research:\n{{stage.research}}\n\nChanges asked for (if any): {{note}}",
-      "planning": "auto",
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "repo": "/tmp/other-project",
-      "next": "done",
-      "onFail": null
-     },
-     {
-      "id": "done",
-      "title": "Done",
-      "kind": "done",
-      "zone": {
-       "x": 720,
-       "y": 380,
-       "w": 260,
-       "h": 220,
-       "color": "green"
-      },
-      "instructions": null,
-      "planning": null,
-      "approver": null,
-      "message": null,
-      "close": null,
-      "script": null,
-      "sort": null,
-      "next": null,
-      "onFail": null
-     }
-    ]
-   },
+   "previous": "edited",
    "canonical": "{\"version\":1,\"start\":\"build\",\"stages\":[{\"id\":\"build\",\"title\":\"Build\",\"kind\":\"report\",\"zone\":{\"x\":0,\"y\":680,\"w\":260,\"h\":300,\"color\":\"violet\"},\"instructions\":\"Investigate this and write a short, clear report with a summary first: {{card.title}}\\n\\n{{card.description}}\\n\\nFeedback to address (if any): {{note}}\",\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":\"review\",\"onFail\":null},{\"id\":\"review\",\"title\":\"Review\",\"kind\":\"approval\",\"zone\":{\"x\":1440,\"y\":0,\"w\":260,\"h\":300,\"color\":\"amber\"},\"instructions\":null,\"planning\":null,\"approver\":\"priya\",\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"limit\":{\"minutes\":1440,\"to\":null},\"next\":\"done\",\"onFail\":\"build\"},{\"id\":\"done\",\"title\":\"Done\",\"kind\":\"done\",\"zone\":{\"x\":720,\"y\":380,\"w\":260,\"h\":220,\"color\":\"green\"},\"instructions\":null,\"planning\":null,\"approver\":null,\"message\":null,\"close\":null,\"script\":null,\"sort\":null,\"next\":null,\"onFail\":null}]}",
    "digest": "a754249fce99f24a4c4030c30d9b3ef1"
   }

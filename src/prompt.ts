@@ -20,11 +20,11 @@ export function interactive(): boolean {
 const AGENT_VARIABLES = ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "GEMINI_CLI", "CURSOR_AGENT", "OPENCODE", "GOOSE_TERMINAL", "AIDER_CHAT",
   "CODEX_SANDBOX", "CODEX_SANDBOX_NETWORK_DISABLED", "CODEX_THREAD_ID", "CODEX_CI", "CODEX_MANAGED_BY_NPM", "CODEX_MANAGED_BY_BUN"];
 /** Agents known by the program running this command, for those that set no variable of their own. */
-const AGENT_PROGRAMS = new Set(["claude", "codex", "gemini", "agy", "cursor-agent", "opencode", "aider", "copilot", "amp", "goose", "crush", "qwen"]);
+const AGENT_PROGRAMS = new Set(["claude", "codex", "gemini", "agy", "cursor-agent", "opencode", "aider", "copilot", "amp", "amp-acp", "goose", "crush", "qwen", "grok", "kiro-cli", "droid"]);
 
 /** The program names of this process's ancestors, nearest first: each one's command and, for a script run by node
  * or python, the script's name. Empty where `ps` cannot say. */
-export function ancestorPrograms(): string[] {
+function ancestorPrograms(): string[] {
   if (process.platform === "win32") return [];
   const names: string[] = [];
   let pid = process.ppid;
@@ -71,8 +71,7 @@ export function ask(question: string): Promise<string> {
  * so a pasted secret compares equal to a typed one (setup review: the
  * hidden prompt refused every pasted password on iTerm and Terminal.app).
  */
-export function sanitizeHiddenInput(text: string): string {
-  // eslint-disable-next-line no-control-regex
+function sanitizeHiddenInput(text: string): string {
   return text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001bO[@-~]/g, "").replace(/\u001b/g, "");
 }
 

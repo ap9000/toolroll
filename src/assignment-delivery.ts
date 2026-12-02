@@ -14,7 +14,7 @@ type SavedDeliveryEvent = {
   kind: "assignment-status"; digest: string; assignment: AssignmentStatusEvent["assignment"];
 };
 export type AssignmentDeliveryEvent = SavedDeliveryEvent | { id: number; unavailable: true };
-export type AssignmentDeliveryBatch = {
+type AssignmentDeliveryBatch = {
   version: 1; id: string | null; consumer: string; after: number; nextCursor: number;
   hasMore: boolean; events: AssignmentDeliveryEvent[];
 };

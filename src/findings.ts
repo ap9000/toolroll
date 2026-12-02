@@ -22,9 +22,9 @@ import type { Store } from "./store.js";
 /** A first send and one more: then a person decides. */
 export const FINDING_ROUND_LIMIT = 2;
 export const FINDING_TEXT_LIMIT = 1_000;
-export const FINDING_ACTION_LIMIT = 300;
+const FINDING_ACTION_LIMIT = 300;
 export const FINDING_EXCERPT_LIMIT = 2_000;
-export const ANSWER_TEXT_LIMIT = 1_000;
+const ANSWER_TEXT_LIMIT = 1_000;
 export const ANSWER_FILE_BYTES = 8 * 1024;
 /** A review pointing this close to an answered finding, in the same file, is raising it again. */
 const SAME_PLACE_LINES = 10;
@@ -35,8 +35,8 @@ export const CHECK_ACTION = "Find the cause of this failed check. Fix it and say
 /** `lead`: words the lead (a model) drafted, sent only once a person confirmed them; `sent_by` is that person. They are
  * never recorded as the person's own words. */
 export type FindingSource = "build-review" | "person" | "lead" | "check-failure";
-export type FindingState = "open" | "accepted" | "rejected" | "with-person" | "closed";
-export type FindingAnswer = {
+type FindingState = "open" | "accepted" | "rejected" | "with-person" | "closed";
+type FindingAnswer = {
   round: number; run: number; answer: "accepted" | "rejected"; detail: string; file: string | null; line: number | null;
   revision: string | null; state: "saved" | "counted" | "refused"; problem: string | null; at: string;
 };
@@ -313,7 +313,7 @@ function fileAt(worktree: string, head: string, path: string): boolean {
  * Accepted needs a commit past the revision the finding was sent about. Rejected needs a file that exists at the run's
  * commit. A refused answer leaves the finding open, and the next attempt gets it again.
  */
-export function settleFindingAnswers(store: Store, runId: number, worktree: string, now: Date): number {
+export function settleFindingAnswers(store: Store, runId: number, worktree: string, _now: Date): number {
   return readingFleet(() => {
     const run = store.getRun(runId);
     if (run === null) return 0;

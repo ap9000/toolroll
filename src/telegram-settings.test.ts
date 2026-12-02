@@ -117,7 +117,7 @@ test("a reply unsent for two minutes shows on the person's own Telegram page and
     expect(await (await fetch(`${base}/settings/telegram`, { headers: { cookie: await signIn("sam", samPassword) } })).text()).not.toContain("data-unsent-replies");
     const cookie = await signIn("alex", password);
     const page = await (await fetch(`${base}/settings/telegram`, { headers: { cookie } })).text();
-    expect(page).toContain("A reply hasn't reached your phone");
+    expect(page).toMatch(/A reply hasn(?:'|&#x27;|&#39;)t reached your phone/);
     expect(page).toContain("fetch failed; delivery may be uncertain");
     const csrf = /name="csrf" value="([^"]+)"/.exec(page)![1]!;
     const retried = await fetch(`${base}/settings/telegram/retry`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf }), redirect: "manual" });

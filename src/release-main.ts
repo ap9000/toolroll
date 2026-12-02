@@ -127,7 +127,7 @@ export function changelogHas(text: string, version: string): boolean {
  * the build and test harness a candidate's code runs CI through (Codex review of the plan, finding 1). Shown on the
  * release card with `--full` offered; it never forces anything (the owner's decision, 2026-11-25). */
 export const HARNESS_PATTERNS: readonly RegExp[] = [
-  /^\.github\/workflows\//, /^scripts\/(?:ci-|release-proof|release-check|gate-|guard-|browser-build|suite-lifecycle|upgrade-rule)/, /^vitest\.config\.ts$/,
+  /^\.github\/workflows\//, /^scripts\/(?:ci-|release-verify|release-check|gate-|guard-|browser-build|suite-lifecycle|upgrade-rule)/, /^vitest\.config\.ts$/,
   /^test\/(?:setup|setup-state|ensure-build)\b/, /^package(?:-lock)?\.json$/, /^tsconfig[^/]*\.json$/, /^scripts\/gate-files\.json$/,
 ];
 

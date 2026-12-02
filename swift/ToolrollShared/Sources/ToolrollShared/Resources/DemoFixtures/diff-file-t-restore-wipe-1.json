@@ -1,0 +1,18 @@
+{
+  "version": 1, "task": "t-restore-wipe", "run": 33,
+  "file": {
+    "file": 1, "path": "src/companion/store.test.ts", "oldPath": "src/companion/store.test.ts", "meta": [],
+    "hunks": [
+      {"header": "@@ -120,3 +120,7 @@ describe(\"restore\", () => {", "lines": [
+        {"kind": "context", "text": "describe(\"restore\", () => {", "oldLine": 120, "newLine": 120},
+        {"kind": "addition", "text": "  it(\"asks every phone to pair again\", () => {", "oldLine": null, "newLine": 121},
+        {"kind": "addition", "text": "    onWorkspaceRestored(store);", "oldLine": null, "newLine": 122},
+        {"kind": "addition", "text": "    expect(listPairedDevices(store.handle).every(d => d.revokedAt !== null)).toBe(true);", "oldLine": null, "newLine": 123},
+        {"kind": "addition", "text": "  });", "oldLine": null, "newLine": 124},
+        {"kind": "context", "text": "});", "oldLine": 121, "newLine": 125}
+      ]}
+    ],
+    "lineCount": null
+  },
+  "linesTruncated": false
+}

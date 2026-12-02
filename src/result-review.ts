@@ -19,7 +19,7 @@
  * selected tab, and the reading position in this tab's sessionStorage,
  * keyed by the server-named account, the task, and the run. */
 
-import { resultStatusOf, type ResultFacts, type PublicationFacts, type DisplayStatus } from "./workspace-ui.js";
+import { resultStatusOf, type ResultFacts, type PublicationFacts, type DisplayStatus } from "./workspace-projection.js";
 
 /** Optional context for feedback. The sealed diff remains the revision authority. */
 export type FeedbackImage = { run: number; artifact: number; sha256: string };
@@ -127,7 +127,7 @@ export type ResultEvidenceInput = {
  * `shortened` — the record was cut at its storage cap, so its download is
  * the stored part only, never the full bytes; `missing` — a record the
  * result owes was never stored. */
-export type EvidenceProblemKind = "damaged" | "shortened" | "missing";
+type EvidenceProblemKind = "damaged" | "shortened" | "missing";
 export type EvidenceProblem = { kind: EvidenceProblemKind; words: string };
 
 /** Every evidence problem, classified, in a stable order. Empty means
@@ -205,7 +205,7 @@ export function resultFactsAttributeMap(facts: SharedResultFacts): Record<string
 }
 
 /** The shared fact names, in the order `resultFactsAttributeMap` lists them. */
-export const RESULT_FACT_KEYS = ["run", "head", "base", "head-source", "checks", "caveats", "evidence", "publication"] as const;
+const RESULT_FACT_KEYS = ["run", "head", "base", "head-source", "checks", "caveats", "evidence", "publication"] as const;
 
 /** Parse the shared facts back — the test-side and proof-side reader.
  * Only the shared keys are read; a panel's own presentation attributes
@@ -273,7 +273,7 @@ export function isRevisionFeedback(comment: { reviewerRun: number | null; severi
   return comment.reviewerRun === null || comment.severity === "problem";
 }
 
-export const REVISION_BATCH_CAP = 500;
+const REVISION_BATCH_CAP = 500;
 
 /** Parse a posted batch back into distinct positive ids, or null when the
  * field is absent or malformed (an out-of-date form, a hand-built POST). */
@@ -318,7 +318,36 @@ export function revisionSourceOf(scopeDigest: string | null): string {
  *   account/task and the URL's own result and tab, and restored on load
  *   when the URL carries no hash, so Back to chat and refresh return the
  *   reader to where they were. */
-export const RESULT_REVIEW_SCRIPT = String.raw`
+/**
+ * The page script's version of browser/lazy-diff.ts (one test table holds both): a result's other changed files are read
+ * when opened, from the run's own `diff-file` fragment, and a link to a line in one not read yet opens and reads it.
+ */
+export const LAZY_DIFF_SCRIPT = String.raw`
+(function(){
+  if(window.__soLazyDiff)return;window.__soLazyDiff=true;
+  var FRAGMENT=/^\/r\/[0-9]{1,15}\?fragment=diff-file&path=[^#]*$/;
+  function load(file){
+    var href=file.getAttribute('data-diff-lazy')||'',body=file.querySelector('[data-diff-body]');
+    if(!FRAGMENT.test(href)||!body||file.hasAttribute('data-diff-loaded')||file.hasAttribute('data-diff-loading'))return Promise.resolve();
+    file.setAttribute('data-diff-loading','');
+    return fetch(href,{credentials:'same-origin',cache:'no-store',redirect:'manual'})
+      .then(function(r){return r.ok&&r.type!=='opaqueredirect'?r.text():Promise.reject(new Error(String(r.status)));})
+      .then(function(text){body.innerHTML=text;file.setAttribute('data-diff-loaded','');},
+        function(){body.innerHTML='';var p=document.createElement('p');p.className='meta diff-lazy';p.textContent="This file's changes didn't load. Close it and open it again to retry.";body.appendChild(p);})
+      .then(function(){file.removeAttribute('data-diff-loading');});
+  }
+  document.addEventListener('toggle',function(ev){var f=ev.target;if(f&&f.tagName==='DETAILS'&&f.open&&f.hasAttribute('data-diff-lazy'))load(f);},true);
+  function follow(){
+    var target;try{target=decodeURIComponent(location.hash.replace(/^#/,''));}catch(e){return;}
+    var m=/^(diff-file-[0-9a-f]{16})(?:-L[0-9]+)?$/.exec(target);if(!m)return;
+    var file=document.getElementById(m[1]);if(!file||file.tagName!=='DETAILS'||!file.hasAttribute('data-diff-lazy')||file.hasAttribute('data-diff-loaded'))return;
+    file.open=true;load(file).then(function(){var el=document.getElementById(target);if(el)el.scrollIntoView({block:'start'});});
+  }
+  window.addEventListener('hashchange',follow);follow();
+})();
+`;
+// The result's other changed files are read when opened, wherever this script runs (LAZY_DIFF_SCRIPT).
+export const RESULT_REVIEW_SCRIPT = LAZY_DIFF_SCRIPT + String.raw`
 (function(){
   var panel=document.querySelector('[data-result-panel]');
   var user=panel?panel.getAttribute('data-result-user')||'':'';

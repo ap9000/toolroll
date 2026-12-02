@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { z } from "zod";
 import { learningSha } from "../project-learning.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { parseContract, toModelSchema } from "./contract.js";
@@ -7,7 +8,7 @@ import { knowledgeSchema, knowledgeSelectionSchema, readKnowledge, readKnowledge
 import { savedRows } from "../../test/context-fixture.js";
 
 const verdict = (read: { ok: true } | { ok: false; issues: { line: string }[] }): SampleVerdict => (read.ok ? { ok: true } : { ok: false, lines: read.issues.map(issue => issue.line) });
-const written = (schema: typeof knowledgeSchema | typeof knowledgeSelectionSchema) => (input: unknown) => verdict(parseContract(schema, input));
+const written = <T,>(schema: z.ZodType<T>) => (input: unknown) => verdict(parseContract(schema, input));
 
 const saved = [...savedRows.knowledge.current, ...savedRows.knowledge.changes];
 const reference = { id: "5ccdcc142a14c20a7b7a", title: "Mobile design", content: "Use short labels.", path: "mobile.md", sourceSha: "7ad3ec536f299ad6595d054aeeef579ea33a5348", sourceRevision: "0123456789abcdef0123456789abcdef01234567" };

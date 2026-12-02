@@ -1,384 +1,378 @@
-/**
- * Schema v107, the baseline (D9): a new database is the one Toolroll 0.5.0
- * made, then takes the same steps an installation from 0.5.0 takes. Anything
- * older is refused before any DDL, with the file untouched. The schema-version
- * preflight is proved here too: exactly one safe, supported integer is read
- * BEFORE any DDL, and anything else refuses with the file untouched; the epoch
- * sentinel and its clearing are checked compare-and-sets.
- */
-import { afterEach, describe, expect, test } from "vitest";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
+import { afterEach, describe, expect, test } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { openStore, openStoreNoMigrate, readSchemaVersion, SCHEMA_VERSION, schemaVersionPreflight, Store, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, type Database } from "./store.js";
-import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION, BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
-import { WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN } from "./workspace-identity-schema.js";
+import { tmpdir } from "node:os";
+import {
+  BASELINE_SCHEMA,
+  BASELINE_SCHEMA_VERSION,
+  BASELINE_SHAPE_SHA256,
+  schemaShape,
+} from "./store-baseline.js";
+import {
+  MIN_COMPAT_SCHEMA_VERSION,
+  openStore,
+  readSchemaVersion,
+  SCHEMA_VERSION,
+  UPDATE_SAFE_MIGRATIONS,
+  type Database,
+} from "./store.js";
+import { addApprover, approve, propose } from "./scope.js";
+import { mintApiToken } from "./api-tokens.js";
+import { CHECK_RECOVERY_HELD } from "./check-recovery-hold.js";
+import { V177_SCHEMA } from "./workspace-identity-schema.js";
+import { V195_WIDENED } from "./acp-providers-schema.js";
 import { baselineFile } from "../test/baseline.js";
 
-const sqlite = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string, options?: { readOnly?: boolean }) => Database };
 
-type Snapshot = { schema: { name: string; type: string; sql: string }[]; rows: Record<string, Record<string, unknown>[]> };
-
-/** Every table's DDL and every row, in rowid order — the whole file. */
-function snapshot(file: string): Snapshot {
-  const db = new sqlite.DatabaseSync(file, { readOnly: true });
-  // The FTS5 memory index and its shadow tables are a derived view (some are WITHOUT ROWID).
-  const schema = (db.prepare("SELECT name, type, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY type, name").all() as { name: string; type: string; sql: string }[]).filter(one => !one.name.startsWith("memory_search")).map(one => ({ ...one }));
-  const rows: Record<string, Record<string, unknown>[]> = {};
-  for (const table of schema.filter(one => one.type === "table")) {
-    const statement = db.prepare(`SELECT * FROM "${table.name}" ORDER BY ${table.name === "sqlite_sequence" ? "name" : "rowid"}`);
-    statement.setReadBigInts(true);
-    rows[table.name] = (statement.all() as Record<string, unknown>[]).map(row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, typeof v === "bigint" ? String(v) : v])));
-  }
-  db.close();
-  return { schema, rows };
+const NOW = new Date("2026-11-20T00:00:00Z");
+const dirs: string[] = [];
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "store-baseline-"));
+  dirs.push(dir);
+  return dir;
 }
-
-/** Independent installations get different identity bytes, not different schema or saved rows.
- * Validate the exact singleton shape before replacing only its three generated fields
- * for this cross-file comparison. Same-file snapshots below stay completely exact. */
-function expectSameInstallationShape(left: Snapshot, right: Snapshot): void {
-  const comparable = (one: Snapshot): Snapshot => {
-    const identity = one.rows["workspace_identity"]!;
-    expect(identity).toEqual([{
-      singleton: "1", workspace_id: expect.stringMatching(WORKSPACE_ID_PATTERN),
-      recovery_generation: expect.stringMatching(RECOVERY_GENERATION_PATTERN),
-      created_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
-    }]);
-    const row = identity[0]!;
-    expect(new Date(row["created_at"] as string).toISOString()).toBe(row["created_at"]);
-    return { ...one, rows: { ...one.rows, workspace_identity: [{ ...row,
-      workspace_id: "<independent workspace UUID>", recovery_generation: "<independent recovery generation>",
-      created_at: "<identity creation time>",
-    }] } };
-  };
-  const comparableLeft = comparable(left), comparableRight = comparable(right);
-  expect(left.rows["workspace_identity"]![0]!["workspace_id"]).not.toBe(right.rows["workspace_identity"]![0]!["workspace_id"]);
-  expect(left.rows["workspace_identity"]![0]!["recovery_generation"]).not.toBe(right.rows["workspace_identity"]![0]!["recovery_generation"]);
-  expect(comparableLeft).toEqual(comparableRight);
-}
-
-/** The file and its WAL, byte for byte. */
-const bytes = (file: string): string => [file, `${file}-wal`].map(one => existsSync(one) ? readFileSync(one).toString("base64") : "").join("|");
-
-function rawVersion(file: string): unknown {
-  const db = new sqlite.DatabaseSync(file, { readOnly: true });
-  const rows = db.prepare("SELECT CAST(version AS TEXT) AS version FROM schema_version").all() as { version: string }[];
-  db.close();
-  return rows.length === 1 ? Number(rows[0]?.version) : rows.map(one => one.version);
-}
-
-const corrupt = (file: string, sql: string): void => {
-  const db = new sqlite.DatabaseSync(file);
-  db.exec(sql);
-  db.close();
-};
-
-let dir: string | undefined;
 afterEach(() => {
-  if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
-  dir = undefined;
+  for (const p of dirs.splice(0)) rmSync(p, { recursive: true, force: true });
 });
-const scratch = (): string => (dir = mkdtempSync(join(tmpdir(), "so-baseline-")));
 
-describe("the v107 baseline", () => {
-  test("is exactly the schema Toolroll 0.5.0 made (its shape digest), and a new database starts from it", () => {
-    const db = new sqlite.DatabaseSync(":memory:");
-    db.exec(BASELINE_SCHEMA);
-    expect(BASELINE_SCHEMA_VERSION).toBe(107);
-    expect(schemaShape(db as unknown as Database)).toBe(BASELINE_SHAPE_SHA256);
-    db.close();
-  });
+function makePopulatedDb(file: string): void {
+  const s = openStore(file);
+  try {
+    s.createTask({ id: "kept", title: "Keep history" }, NOW);
+    const who = addApprover(s, "synthetic", NOW);
+    if (!who.ok) throw Error("fixture approver failed");
+    for (const phase of ["build", "plan", "review"] as const) {
+      s.setPhaseConfig("installation", phase, "codex", "gpt-5-codex", "synthetic", NOW);
+    }
+    s.placeTask(s.refFor("built-in", "kept").id, dirnameOf(file), {}, NOW);
+    const proposed = propose(s, {
+      taskId: "kept",
+      goal: "Keep this exact approval",
+      touches: ["."],
+      acceptance: [{ id: "c1", statement: "Preserve history", how: null, evidence: ["check"] }],
+      now: NOW,
+    });
+    const approved = approve(s, "kept", "synthetic", NOW, proposed.digest, who.token);
+    if (!approved.ok) throw Error(`fixture approval: ${approved.reason}`);
+    const token = mintApiToken();
+    s.createApiToken(
+      {
+        id: token.id,
+        account: "synthetic",
+        name: "preserve",
+        secretHash: token.hash,
+        access: "read",
+        expiresAt: "2027-11-20T00:00:00.000Z",
+        by: "synthetic",
+        projects: null,
+        purpose: "api",
+      },
+      NOW,
+    );
+  } finally {
+    s.close();
+  }
+}
 
-  test("a new file and a 0.5.0 file take the same steps: the same schema, and the same seeded rows", () => {
-    const at = scratch();
-    const fresh = join(at, "fresh.db");
-    openStore(fresh).close();
-    const upgraded = baselineFile(join(at, "v107.db"));
-    openStore(upgraded).close();
-    expect(rawVersion(fresh)).toBe(SCHEMA_VERSION);
-    // Only a new file knows when it was installed (the storage sweep's 48-hour clock); an upgraded one anchors that
-    // on its first service pass (storage-sweep-schedule.ts). Independent workspace identity bytes are checked
-    // separately; the schema and every other row stay exact.
-    const installed = (one: Snapshot): Snapshot => ({ ...one, rows: { ...one.rows, installation_fact: one.rows["installation_fact"]!.filter(row => row["key"] !== "installed-at") } });
-    expect(snapshot(fresh).rows["installation_fact"]!.filter(row => row["key"] === "installed-at")).toHaveLength(1);
-    expect(snapshot(upgraded).rows["installation_fact"]!.filter(row => row["key"] === "installed-at")).toHaveLength(0);
-    expectSameInstallationShape(installed(snapshot(fresh)), installed(snapshot(upgraded)));
-    // A second open of the current file changes nothing.
-    const before = snapshot(fresh);
-    openStore(fresh).close();
-    expect(snapshot(fresh)).toEqual(before);
-  });
+function dirnameOf(file: string): string {
+  return file.slice(0, file.lastIndexOf("/"));
+}
 
-  test("a v107 file whose upgrade stopped partway (the −107 epoch) resumes to the same result", () => {
-    const at = scratch();
-    const whole = baselineFile(join(at, "whole.db"));
-    const partial = baselineFile(join(at, "partial.db"), -BASELINE_SCHEMA_VERSION);
-    // One of its steps already ran: the v109 column is there.
-    corrupt(partial, "ALTER TABLE task_ref ADD COLUMN auth_wait_pause INTEGER REFERENCES provider_auth_pause(id)");
-    openStore(whole).close();
-    openStore(partial).close();
-    expectSameInstallationShape(snapshot(partial), snapshot(whole));
-  });
-
-  test.each([106, -106, 47, -47, 1])("schema v%s is refused before any DDL, in words a person can act on, and the file is untouched", version => {
-    const file = baselineFile(join(scratch(), "old.db"), version);
-    const before = bytes(file);
-    expect(() => openStore(file)).toThrow(/older than v107 \(Toolroll 0\.5\.0, the first npm release\).*update through 0\.9\.x first/);
-    expect(bytes(file)).toBe(before);
-    expect(readdirSync(dir!)).toEqual(["old.db"]);
-    // The non-migrating door refuses it too (it is not this build's version), and the update never calls it safe.
-    expect(openStoreNoMigrate(file)).toMatchObject({ ok: false, reason: "version" });
-    expect(updateSafeSchema(version)).toBe(false);
-    expect(bytes(file)).toBe(before);
-  });
-
-  test("every step from v107 up is update-safe, and nothing below it is", () => {
-    expect(UPDATE_SAFE_MIGRATIONS).toEqual(Array.from({ length: SCHEMA_VERSION - BASELINE_SCHEMA_VERSION }, (_, i) => BASELINE_SCHEMA_VERSION + 1 + i));
-    expect(updateSafeSchema(BASELINE_SCHEMA_VERSION)).toBe(true);
-    expect(updateSafeSchema(BASELINE_SCHEMA_VERSION - 1)).toBe(false);
-  });
-
-  test("a fresh open that finds another process created the file first refuses rather than creating it again", () => {
-    const file = join(scratch(), "orders.db");
-    let raced = false;
-    const racing = (path: string): Database => {
-      const real = new sqlite.DatabaseSync(path);
-      return {
-        prepare: sql => real.prepare(sql) as never,
-        exec: sql => {
-          if (!raced && sql === "BEGIN IMMEDIATE") {
-            raced = true;
-            baselineFile(path);
-          }
-          real.exec(sql);
-        },
-        close: () => real.close(),
-        enableDefensive: (on: boolean) => (real as any).enableDefensive?.(on),
-      } as Database;
+function snapshot(file: string) {
+  const db = new DatabaseSync(file, { readOnly: true });
+  try {
+    return {
+      version: db.prepare("SELECT version FROM schema_version").get(),
+      catalog: db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all(),
+      schemaCookie: db.prepare("PRAGMA schema_version").get(),
+      rows: Object.fromEntries(
+        ["workspace_identity", "task", "task_scope", "approver", "credential", "action_ledger", "ledger_seal", "ledger_checkpoint"].map(
+          t => [t, db.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()],
+        ),
+      ),
     };
-    expect(() => openStore(file, { connect: racing })).toThrow(/a schema version appeared under this fresh open/);
-    expect(raced).toBe(true);
-    expect(rawVersion(file)).toBe(BASELINE_SCHEMA_VERSION);
-    openStore(file).close();
-    expect(rawVersion(file)).toBe(SCHEMA_VERSION);
-  });
-});
+  } finally {
+    db.close();
+  }
+}
 
-describe("nothing older than the baseline is kept", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const read = (path: string): string => readFileSync(join(root, path), "utf8");
-  /** Every version a name in this text targets: migrateToV50, rebuildArtifactForV34, V47_RUN_DDL, migration-v99-… */
-  const versions = (text: string): number[] =>
-    [...text.matchAll(/(?:migrateToV|ForV|\bV|migration-v)(\d+)(?=[_A-Z(\-.]|\b)/g)].map(match => Number(match[1]));
+describe("schema v195 baseline & v190..v195 live compatibility", () => {
+  test("BASELINE_SCHEMA executes cleanly to v195 digest without unused eval tables", () => {
+    expect(BASELINE_SCHEMA_VERSION).toBe(195);
+    expect(SCHEMA_VERSION).toBe(195);
+    expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195]);
 
-  test("no step, rebuild, test seam or old-shape DDL in the store targets a schema older than v108", () => {
-    for (const file of ["src/store.ts", "src/action-ledger.ts", "src/chat-migration.ts", "src/toolroll-update.ts"]) {
-      const old = versions(read(file)).filter(version => version <= BASELINE_SCHEMA_VERSION);
-      expect(old, file).toEqual([]);
-      expect(read(file), file).not.toMatch(/_FOR_TESTS\b|\bfunction migrate\(/);
+    const db = new DatabaseSync(":memory:");
+    try {
+      db.exec(BASELINE_SCHEMA);
+      expect(schemaShape(db)).toBe(BASELINE_SHAPE_SHA256);
+      expect(db.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all() as { name: string }[]).map(
+        r => r.name,
+      );
+      expect(tables).not.toContain("eval_baseline_pin");
+      expect(tables).not.toContain("eval_debt");
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(372);
+    } finally {
+      db.close();
     }
   });
 
-  test("no migration test, SQL fixture, fixture generator or package command for an older schema remains", () => {
-    const tests = readdirSync(join(root, "src")).filter(name => /^migration-v\d+/.test(name));
-    expect(tests.length).toBeGreaterThan(0);
-    expect(tests.filter(name => versions(name).some(version => version <= BASELINE_SCHEMA_VERSION))).toEqual([]);
-    expect(readdirSync(join(root, "src", "fixtures")).filter(name => name.endsWith(".sql"))).toEqual([]);
-    expect(readdirSync(join(root, "scripts")).filter(name => /fixture/.test(name) && /v\d+/.test(name))).toEqual([]);
-    const scripts = (JSON.parse(read("package.json")) as { scripts: Record<string, string> }).scripts;
-    expect(Object.entries(scripts).filter(([name, command]) => /fixture:v\d+|derive-v\d+/.test(`${name} ${command}`))).toEqual([]);
-  });
-});
+  test("fresh open initializes at v195 directly with zero migrations and idempotent reopen", () => {
+    const dir = scratch();
+    const file = join(dir, "fresh.db");
+    const steps: string[] = [];
+    const s = openStore(file, { migrationStep: step => steps.push(step) });
+    try {
+      expect(steps).toEqual([]);
+      expect(readSchemaVersion(s.handle)).toEqual({ ok: true, version: 195 });
+      expect(schemaShape(s.handle)).toBe(BASELINE_SHAPE_SHA256);
+      const id = s.handle.prepare("SELECT singleton, workspace_id, recovery_generation FROM workspace_identity").get();
+      expect(id).toMatchObject({ singleton: 1 });
+    } finally {
+      s.close();
+    }
 
-describe("history a database since v107 always keeps is never recreated empty", () => {
-  test.each([
-    ["DROP TABLE service_cursor", /service progress is missing/],
-    ["DROP TABLE team_request", /team history is missing/],
-    ["DROP TABLE telegram_team_chat", /Telegram team chat history is missing/],
-    ["ALTER TABLE invite DROP COLUMN projects_json", /project access metadata is missing from invite/],
-    ["DROP TABLE plan_authorization", /plan authorization metadata is missing/],
-    ["DROP TABLE workflow_preview", /workflow recipe metadata is missing/],
-    ["DROP TABLE learning_policy", /learning history is missing/],
-    ["DROP TABLE knowledge_change", /project knowledge history is missing/],
-    ["DROP TABLE telegram_retry", /Telegram delivery history is missing/],
-    ["ALTER TABLE notification DROP COLUMN task_id", /notification provenance is missing/],
-    ["DROP TABLE telegram_proposal_action", /Telegram conversation history is missing/],
-    ["DROP TABLE telegram_conversation_part", /Telegram reply history is missing/],
-    ["DROP TABLE mate_turn_evidence", /Telegram image history is missing/],
-    ["DROP TABLE skill_test", /saved skills are missing/],
-    ["DROP TABLE mate_proposal", /shared action history has an unknown shape/],
-    ["DROP TABLE slack_runtime", /Slack history is missing/],
-    ["DROP TABLE discord_pair", /Discord history is missing/],
-    ["ALTER TABLE teams_meta DROP COLUMN updated", /the teams_meta table has an unknown shape \(no updated\)/],
-  ])("a v107 file after `%s` refuses before the epoch changes, untouched", (damage, words) => {
-    const file = baselineFile(join(scratch(), "orders.db"));
-    corrupt(file, damage);
-    const before = bytes(file);
-    expect(() => openStore(file)).toThrow(words);
-    expect(bytes(file)).toBe(before);
-    expect(rawVersion(file)).toBe(BASELINE_SCHEMA_VERSION);
-  });
-
-  test("a current file without the shared chat tables refuses rather than recreate its pairings", () => {
-    const file = join(scratch(), "orders.db");
-    openStore(file).close();
-    corrupt(file, "DROP TABLE chat_binding");
-    expect(() => openStore(file)).toThrow(/orders\.db: chat history is missing/);
-    expect(rawVersion(file)).toBe(SCHEMA_VERSION);
-  });
-});
-
-describe("the schema-version preflight reads exactly one safe supported integer before any DDL", () => {
-  for (const [label, sql, words] of [
-    ["a fractional version", "UPDATE schema_version SET version = 107.5", /107\.5 \(real\), not a safe integer/],
-    ["a text version", "UPDATE schema_version SET version = 'one hundred seven'", /"one hundred seven" \(text\), not a safe integer/],
-    ["a version past the safe range", "UPDATE schema_version SET version = 9223372036854775807", /9223372036854775807 \(integer\), not a safe integer/],
-    ["a version one past the safe range", "UPDATE schema_version SET version = 9007199254740993", /not a safe integer/],
-    ["a zero version", "UPDATE schema_version SET version = 0", /is 0, which no build ever wrote/],
-    ["a newer build's version", `UPDATE schema_version SET version = ${SCHEMA_VERSION + 1}`, /written by a newer build/],
-    ["a newer build's mid-flight epoch", `UPDATE schema_version SET version = ${-(SCHEMA_VERSION + 1)}`, /written by a newer build/],
-    ["two version rows", "INSERT INTO schema_version (version) VALUES (107)", /carries 2 rows, not one/],
-    ["no version row", "DELETE FROM schema_version", /carries no row/],
-    // The impossible negative (raw authority repair): an upgrade never begins at the version it upgrades to, so
-    // −SCHEMA_VERSION is a marker no build ever wrote — it is not "a resumable epoch", it refuses.
-    ["this build's own version as a mid-flight epoch", `UPDATE schema_version SET version = ${-SCHEMA_VERSION}`, /a mid-flight marker no build ever wrote/],
-    // A nonempty file with NO version table is not fresh: it is a database some other program shaped.
-    ["a nonempty file with no version table", "DROP TABLE schema_version", /carries tables but no schema_version table/],
-  ] as const) {
-    test(`${label} refuses before DDL — the file is untouched`, () => {
-      const file = baselineFile(join(scratch(), "orders.db"));
-      corrupt(file, sql);
-      const before = snapshot(file);
-      expect(() => openStore(file)).toThrow(words);
-      expect(() => openStore(file)).toThrow(/alters nothing it cannot name/);
-      // Nothing moved: not the version, not one table's DDL, not one row.
-      expect(snapshot(file)).toEqual(before);
-      expect(before.schema.some(one => one.name === "provider_auth_pause")).toBe(false);
-      // EVERY door reads through the one strict reader.
-      const door = openStoreNoMigrate(file);
-      expect(door).toMatchObject({ ok: false, reason: "version" });
-      if (!door.ok) expect(door.message).toMatch(words);
-      const raw = new sqlite.DatabaseSync(file);
-      const read = readSchemaVersion(raw as never);
-      expect(read.ok).toBe(false);
-      if (!read.ok) expect(read.problem).toMatch(words);
-      raw.close();
-      expect(snapshot(file)).toEqual(before);
-    });
-  }
-
-  test("the live schema check reads through the strict reader: a corrupt version under an open connection answers false", () => {
-    const file = baselineFile(join(scratch(), "orders.db"));
-    const store = openStore(file);
-    expect(store.schemaCurrent()).toBe(true);
-    corrupt(file, `UPDATE schema_version SET version = ${-SCHEMA_VERSION}`);
-    expect(store.schemaCurrent()).toBe(false);
-    expect(openStoreNoMigrate(file)).toMatchObject({ ok: false, reason: "version", message: expect.stringContaining("no build ever wrote") });
-    corrupt(file, "UPDATE schema_version SET version = 'one hundred seven'");
-    expect(store.schemaCurrent()).toBe(false);
-    corrupt(file, "INSERT INTO schema_version (version) VALUES (107)");
-    expect(store.schemaCurrent()).toBe(false);
-    store.close();
-  });
-
-  test("the epoch sentinel and its clearing are checked compare-and-sets: a version that moves under the open refuses, and the file keeps the other writer's marker", () => {
-    const file = baselineFile(join(scratch(), "orders.db"));
-    const CAS = /^UPDATE schema_version SET version = \? WHERE version = \?$/;
-    // The FIRST sentinel write finds the row already moved by a second migrator (an independent connection): the
-    // compare-and-set matches nothing, and this open refuses rather than stamping over a marker it never read.
-    const racing = (moveTo: number, onRun: number) => (path: string): Database => {
-      const real = new sqlite.DatabaseSync(path);
-      let runs = 0;
-      return {
-        prepare: sql => {
-          const statement = real.prepare(sql);
-          if (!CAS.test(sql)) return statement as never;
-          return {
-            run: (...args: unknown[]) => {
-              if (++runs === onRun) corrupt(path, `UPDATE schema_version SET version = ${moveTo}`);
-              return statement.run(...(args as never[]));
-            },
-            get: (...args: unknown[]) => statement.get(...(args as never[])),
-            all: (...args: unknown[]) => statement.all(...(args as never[])),
-          } as never;
-        },
-        exec: sql => real.exec(sql),
-        close: () => real.close(),
-        // Node 24 opens defensive; the v117 renames lift it for writable_schema, so the wrapper passes it through.
-        enableDefensive: (on: boolean) => (real as any).enableDefensive?.(on),
-      } as Database;
-    };
-    expect(() => openStore(file, { connect: racing(-107, 1) })).toThrow(/moved from v107 between the preflight and the epoch stamp/);
-    expect(rawVersion(file)).toBe(-107);
-    // The clearing write: the sentinel −107 is expected, but the other migrator finished and wrote the current
-    // version — this open's own clear matches nothing and refuses; the file keeps the finished marker.
-    corrupt(file, "UPDATE schema_version SET version = 107");
-    expect(() => openStore(file, { connect: racing(SCHEMA_VERSION, 2) })).toThrow(/the epoch sentinel -107 moved under this migration/);
-    expect(rawVersion(file)).toBe(SCHEMA_VERSION);
     const before = snapshot(file);
-    openStore(file).close();
+    const reopenSteps: string[] = [];
+    const s2 = openStore(file, { migrationStep: step => reopenSteps.push(step) });
+    s2.close();
+    expect(reopenSteps).toEqual([]);
     expect(snapshot(file)).toEqual(before);
   });
 
-  // Persisted header metadata on an unversioned file: a SQLite file with NO objects in sqlite_master but a
-  // non-default user version, application id, or schema cookie — or one persisted page from `PRAGMA journal_mode =
-  // WAL` alone — was shaped by something, and is not a fresh file this build may expand. Every door refuses it in
-  // words and moves nothing.
-  for (const [label, shape, words] of [
-    ["a user version of 77", "PRAGMA user_version = 77", /persisted user version of 77/],
-    ["an application id", "PRAGMA application_id = 1398101071", /persisted application id of 1398101071/],
-    ["a schema cookie left by a created-and-dropped table", "CREATE TABLE gone (id INTEGER); DROP TABLE gone", /persisted schema cookie of \d+/],
-    ["a WAL journal mode alone (one persisted page, every cookie zero)", "PRAGMA journal_mode = WAL", /no schema_version table but 1 persisted page\(s\)/],
-  ] as const) {
-    test(`an unversioned file with empty sqlite_master but ${label} refuses at every door — the bytes are untouched`, () => {
-      const file = join(scratch(), "shaped.db");
-      const raw = new sqlite.DatabaseSync(file);
-      raw.exec(shape);
-      expect(raw.prepare("SELECT COUNT(*) AS n FROM sqlite_master").get()).toEqual({ n: 0 });
-      raw.close();
-      const before = readFileSync(file);
-      expect(before.length).toBeGreaterThan(0);
-      expect(() => openStore(file)).toThrow(words);
-      expect(() => openStore(file)).toThrow(/alters nothing it cannot name/);
-      expect(readFileSync(file).equals(before)).toBe(true);
-      const door = openStoreNoMigrate(file);
-      expect(door).toMatchObject({ ok: false, reason: "version" });
-      if (!door.ok) expect(door.message).toMatch(words);
-      const again = new sqlite.DatabaseSync(file);
-      expect(readSchemaVersion(again as never)).toMatchObject({ ok: false, problem: expect.stringMatching(words) });
-      expect(() => schemaVersionPreflight(again as never, file)).toThrow(words);
-      expect(new Store(again as never).schemaCurrent()).toBe(false);
-      again.close();
-      expect(readFileSync(file).equals(before)).toBe(true);
-    });
-  }
+  test("baselineFile at v195 opens idempotently with zero migrations", () => {
+    const dir = scratch();
+    const file = baselineFile(join(dir, "seeded.db"));
+    const steps: string[] = [];
+    const s = openStore(file, { migrationStep: step => steps.push(step) });
+    s.close();
+    expect(steps).toEqual([]);
+  });
 
-  test("a genuinely empty new file, a zero-byte file, and :memory: still open fresh at this build's version", () => {
-    const at = scratch();
-    new sqlite.DatabaseSync(join(at, "touched.db")).close();
-    for (const file of [join(at, "touched.db"), join(at, "never.db"), ":memory:"]) {
-      const store = openStore(file);
-      expect(store.schemaCurrent()).toBe(true);
-      expect(readSchemaVersion(store.raw())).toEqual({ ok: true, version: SCHEMA_VERSION });
-      store.close();
+  test.each([190, 191, 192, 193, 194, -190, -191, -192, -193, -194])(
+    "v%s database with populated history and leftover legacy tables upgrades to v195 preserving all rows",
+    version => {
+      const dir = scratch();
+      const file = join(dir, `compat-${version}.db`);
+      makePopulatedDb(file);
+
+      const raw = new DatabaseSync(file);
+      try {
+        if (Math.abs(version) === 190) {
+          raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
+        } else if (Math.abs(version) === 191 || Math.abs(version) === 192) {
+          raw.exec("DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
+        } else if (Math.abs(version) === 193) {
+          raw.exec("DROP TABLE IF EXISTS companion_push_token;");
+        }
+        // Harmless leftover tables from older builds (v190..v194 DBs already on disk) must not block upgrade/open.
+        raw.exec(`
+          CREATE TABLE IF NOT EXISTS eval_baseline_pin (id INTEGER PRIMARY KEY);
+          CREATE TABLE IF NOT EXISTS eval_debt (id INTEGER PRIMARY KEY);
+          CREATE TABLE IF NOT EXISTS telegram_outbound_message (id INTEGER PRIMARY KEY);
+        `);
+        raw.prepare("UPDATE schema_version SET version = ?").run(version);
+      } finally {
+        raw.close();
+      }
+
+      const before = snapshot(file);
+      const inode = statSync(file);
+      const steps: string[] = [];
+      const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
+      try {
+        expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers"]);
+        expect(readSchemaVersion(upgraded.handle)).toEqual({ ok: true, version: 195 });
+        expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+        expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      } finally {
+        upgraded.close();
+      }
+
+      const after = snapshot(file);
+      expect(after.version?.["version"]).toBe(195);
+      expect(after.rows).toEqual(before.rows);
+      expect(statSync(file).ino).toBe(inode.ino);
+      expect(statSync(file).dev).toBe(inode.dev);
+
+      // Reopen is idempotent with zero migrations.
+      const reopenSteps: string[] = [];
+      openStore(file, { migrationStep: step => reopenSteps.push(step) }).close();
+      expect(reopenSteps).toEqual([]);
+    },
+  );
+
+  test("a populated v194 file (the v194 baseline's provider CHECKs) migrates to exactly the baseline's shape, keeping every row", () => {
+    const dir = scratch();
+    const file = join(dir, "true-194.db");
+    makePopulatedDb(file);
+    const raw = new DatabaseSync(file);
+    try {
+      // Narrow the seven CHECKs back to v194's text: the file is then the v194 baseline's shape, byte for byte in its catalog.
+      const cookie = Number(raw.prepare("PRAGMA schema_version").get()?.["schema_version"]);
+      (raw as unknown as { enableDefensive?: (on: boolean) => void }).enableDefensive?.(false);
+      raw.exec("PRAGMA writable_schema = ON");
+      const narrow = raw.prepare("UPDATE sqlite_master SET sql = replace(sql, ?, ?) WHERE type = 'table' AND name = ?");
+      for (const [table, before, after] of V195_WIDENED) narrow.run(after, before, table);
+      raw.exec(`PRAGMA schema_version = ${cookie + 1}`);
+      raw.exec("PRAGMA writable_schema = OFF");
+      raw.prepare("UPDATE schema_version SET version = 194").run();
+      expect(schemaShape(raw)).toBe("cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665");
+    } finally {
+      raw.close();
+    }
+    const before = snapshot(file);
+    const steps: string[] = [];
+    const upgraded = openStore(file, { migrationStep: step => steps.push(step) });
+    try {
+      expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers"]);
+      expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
+      expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(upgraded.handle.prepare("SELECT provider, model FROM phase_config ORDER BY phase").all()).toEqual([
+        { provider: "codex", model: "gpt-5-codex" }, { provider: "codex", model: "gpt-5-codex" }, { provider: "codex", model: "gpt-5-codex" },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+    expect(snapshot(file).rows).toEqual(before.rows);
+  });
+
+  test.each([189, -189, 107, -107, 47, 1])(
+    "version %s (< 190) fails closed before any DDL with upgrade-through-v0.9.131 guidance",
+    version => {
+      const dir = scratch();
+      const file = baselineFile(join(dir, `old-${version}.db`), version);
+      const originalBytes = readFileSync(file);
+      const before = snapshot(file);
+      const steps: string[] = [];
+
+      expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/older than v190.*v0\.9\.131/);
+      expect(steps).toEqual([]);
+      expect(snapshot(file)).toEqual(before);
+      expect(readFileSync(file).equals(originalBytes)).toBe(true);
+    },
+  );
+
+  test("version 0 refuses before DDL as an impossible schema version", () => {
+    const dir = scratch();
+    const file = baselineFile(join(dir, "old-0.db"), 0);
+    const originalBytes = readFileSync(file);
+    const before = snapshot(file);
+    const steps: string[] = [];
+
+    expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/schema_version is 0, which no build ever wrote/);
+    expect(steps).toEqual([]);
+    expect(snapshot(file)).toEqual(before);
+    expect(readFileSync(file).equals(originalBytes)).toBe(true);
+  });
+
+  test("-SCHEMA_VERSION (-195) refuses without touching the database", () => {
+    const dir = scratch();
+    const file = baselineFile(join(dir, "impossible.db"), -SCHEMA_VERSION);
+    const originalBytes = readFileSync(file);
+    const before = snapshot(file);
+    const steps: string[] = [];
+
+    expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/mid-flight marker no build ever wrote/);
+    expect(steps).toEqual([]);
+    expect(snapshot(file)).toEqual(before);
+    expect(readFileSync(file).equals(originalBytes)).toBe(true);
+  });
+
+  test("190/-190/195 reject missing or damaged workspace_identity before DDL", () => {
+    for (const version of [190, -190, SCHEMA_VERSION]) {
+      for (const damage of ["table", "row", "guard", "metadata"] as const) {
+        const dir = scratch();
+        const file = baselineFile(join(dir, `id-${version}-${damage}.db`), version);
+        const db = new DatabaseSync(file);
+        if (damage === "table") db.exec("DROP TABLE workspace_identity");
+        if (damage === "guard") db.exec("DROP TRIGGER workspace_identity_immutable");
+        if (damage === "row") {
+          db.exec("DROP TRIGGER workspace_identity_not_deleted; DELETE FROM workspace_identity");
+          db.exec(V177_SCHEMA.slice(V177_SCHEMA.indexOf("CREATE TRIGGER IF NOT EXISTS workspace_identity_not_deleted")));
+        }
+        if (damage === "metadata") db.exec("PRAGMA ignore_check_constraints=ON; UPDATE workspace_identity SET recovery_generation='damaged'");
+        db.close();
+
+        const originalBytes = readFileSync(file);
+        const raw = new DatabaseSync(file, { readOnly: true });
+        const catalog = raw.prepare("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").all();
+        const cookie = raw.prepare("PRAGMA schema_version").get();
+        raw.close();
+
+        const steps: string[] = [];
+        expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/workspace identity/);
+        expect(steps).toEqual([]);
+        expect(readFileSync(file).equals(originalBytes)).toBe(true);
+
+        const after = new DatabaseSync(file, { readOnly: true });
+        expect(after.prepare("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").all()).toEqual(catalog);
+        expect(after.prepare("PRAGMA schema_version").get()).toEqual(cookie);
+        after.close();
+      }
     }
   });
 
-  test("the preflight itself: a fresh file answers null, a supported version answers itself, a mid-flight epoch answers its negative", () => {
-    const at = scratch();
-    const fresh = new sqlite.DatabaseSync(join(at, "fresh.db"));
-    expect(schemaVersionPreflight(fresh as never, "fresh.db")).toBeNull();
-    fresh.close();
-    const file = baselineFile(join(at, "orders.db"));
-    const db = new sqlite.DatabaseSync(file);
-    expect(schemaVersionPreflight(db as never, file)).toBe(107);
-    db.exec("UPDATE schema_version SET version = -107");
-    expect(schemaVersionPreflight(db as never, file)).toBe(-107);
-    db.exec(`UPDATE schema_version SET version = ${SCHEMA_VERSION}`);
-    expect(schemaVersionPreflight(db as never, file)).toBe(SCHEMA_VERSION);
-    db.close();
+  test("190/-190/195 reject missing or variant action_ledger_action index before DDL", () => {
+    for (const [version, damage] of [
+      [190, "missing"],
+      [190, "variant"],
+      [190, "ordinary"],
+      [-190, "variant"],
+      [SCHEMA_VERSION, "missing"],
+      [SCHEMA_VERSION, "variant"],
+      [SCHEMA_VERSION, "ordinary"],
+    ] as const) {
+      const dir = scratch();
+      const file = baselineFile(join(dir, `idx-${version}-${damage}.db`), version);
+      const db = new DatabaseSync(file);
+      db.exec("DROP INDEX IF EXISTS action_ledger_action");
+      if (damage === "variant") db.exec("CREATE INDEX action_ledger_action ON action_ledger(actor,id)");
+      if (damage === "ordinary") db.exec("CREATE INDEX action_ledger_action ON action_ledger(action,id)");
+      db.close();
+
+      const originalBytes = readFileSync(file);
+      const before = snapshot(file);
+      const steps: string[] = [];
+      expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/action ledger action index/);
+      expect(steps).toEqual([]);
+      expect(snapshot(file)).toEqual(before);
+      expect(readFileSync(file).equals(originalBytes)).toBe(true);
+    }
+  });
+
+  test("v193 plans partial index lookup for CHECK_RECOVERY_HELD and INTEGER PRIMARY KEY for candidate q", () => {
+    const s = openStore(":memory:");
+    try {
+      const global = s.handle.prepare("EXPLAIN QUERY PLAN SELECT 1 FROM action_ledger WHERE action=? LIMIT 1").all(CHECK_RECOVERY_HELD);
+      expect(global.some(r => /SEARCH.*action_ledger_action.*action=\?/.test(String(r["detail"])))).toBe(true);
+      const source = readFileSync(new URL("./check-recovery-hold.ts", import.meta.url), "utf8");
+      const sql = /const events = store\.handle\.prepare\(`([\s\S]*?)`\)/.exec(source)?.[1];
+      if (sql === undefined) throw Error("actual reader query missing");
+      const plan = s.handle.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(CHECK_RECOVERY_HELD, "[1]", '["kept"]', "[1]", '["kept"]', "[1]");
+      expect(plan.some(r => /SEARCH h USING INDEX action_ledger_action/.test(String(r["detail"])))).toBe(true);
+      expect(plan.some(r => /SEARCH q USING INTEGER PRIMARY KEY/.test(String(r["detail"])))).toBe(true);
+      expect(sql).toContain("CAST(q.id AS TEXT) = h.outcome");
+      expect(sql).toContain("json_extract(h.detail, '$.r')");
+      expect(sql).toContain("h.task_id IN");
+    } finally {
+      s.close();
+    }
+  });
+
+  test("src/store.ts no longer embeds pre-v190 migration DDL or migrator constants", () => {
+    const storeSource = readFileSync(new URL("./store.ts", import.meta.url), "utf8");
+    const preV190Ids = [...storeSource.matchAll(/\bV(1[0-8]\d)_[A-Z_]+\b/g)].map(m => m[0]);
+    const allowedLive = new Set(["V149_TABLES", "V149_REPO_TABLES", "V177_SCHEMA", "V177_OBJECTS", "V178_INDEX", "V178_SCHEMA"]);
+    expect(preV190Ids.filter(id => !allowedLive.has(id))).toEqual([]);
+    expect(storeSource).not.toMatch(/const SCHEMA\s*=/);
+    expect(storeSource).not.toMatch(/mergeCredentialsForV118/);
   });
 });

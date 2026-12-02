@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 enum WorkFilter: String, CaseIterable, Identifiable {
     case needsYou
@@ -42,6 +43,8 @@ struct WorkInboxView: View {
     @State private var filter: WorkFilter = .needsYou
     @State private var showSettings = false
     @State private var showCanvas = false
+    @State private var showBrowser = false
+    @State private var showNewTask = false
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
     @State private var canvasDebugProject: CanvasProject?
     @State private var canvasDebugScreen: String?
@@ -50,8 +53,17 @@ struct WorkInboxView: View {
     @State private var refreshed = 0
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
+    @State private var showAllMacs = false
+    @State private var watchTarget: LiveWatchTarget?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    struct LiveWatchTarget: Identifiable {
+        let taskId: String
+        let run: Int
+        let title: String
+        var id: String { "\(taskId)#\(run)" }
+    }
 
     private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
 
@@ -61,6 +73,9 @@ struct WorkInboxView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     topHeader
                         .padding(.bottom, 6)
+                    if let notice = appState.notice, appState.isPaired {
+                        MacNoticeCard(text: notice) { appState.notice = nil }
+                    }
                     if case .unreachable(let hint) = appState.connection {
                         if appState.localNetworkDenied {
                             LocalNetworkCard()
@@ -87,6 +102,7 @@ struct WorkInboxView: View {
                 guard !appState.isTerminal else { return }
                 await appState.loadInbox(filter.view)
                 if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                await appState.loadLiveFleet(quiet: true)
                 if page.phase == .loaded { refreshed += 1 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
@@ -100,28 +116,44 @@ struct WorkInboxView: View {
                     DiffFileView(appState: appState, route: diff)
                 }
             }
+            .systemInboxRoutes(filter: $filter, path: $path)
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
                 await appState.loadInbox(filter.view)
                 if filter != .running {
                     await appState.loadInbox(.running, quiet: true)
                 }
+                await appState.loadLiveFleet(quiet: true)
                 await prefetchRowDetails()
             }
             .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
                 while !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(15))
+                    try? await Task.sleep(for: .seconds(filter == .running ? 5 : 15))
                     guard !Task.isCancelled else { return }
                     if appState.canAutoRefresh {
                         await appState.loadInbox(filter.view, quiet: true)
                         if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                        await appState.loadLiveFleet(quiet: true)
                     }
                 }
             }
+            #if DEBUG
+            // DEBUG only, for screenshots: `--screen settings` opens Settings once.
+            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; showSettings = true } }
+            #endif
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
+            .sheet(isPresented: $showNewTask) {
+                NewTaskView(appState: appState) { made in
+                    path = [.task(made.task)]
+                    Task { await appState.loadInbox(filter.view, quiet: true) }
+                }
+            }
             .sheet(isPresented: $showCanvas) {
                 CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
+            }
+            .sheet(isPresented: $showBrowser) {
+                BrowserHomeView(appState: appState)
             }
             .sheet(isPresented: $showScanner) {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
@@ -129,26 +161,51 @@ struct WorkInboxView: View {
                     appState.startPairing(payload: payload)
                 }
             }
+            .sheet(isPresented: $showAllMacs) {
+                NavigationStack {
+                    AllMacsView(appState: appState) { showAllMacs = false }
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllMacs = false } }
+                        }
+                }
+            }
+            .sheet(item: $watchTarget) { target in
+                LiveWatchView(
+                    appState: appState,
+                    taskId: target.taskId,
+                    run: target.run,
+                    title: target.title,
+                    steer: appState.steps(target.taskId).value?.steer
+                )
+            }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
-            .confirmationDialog("Remove from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
             } message: {
-                Text("This iPhone forgets the pairing and its keys. Your Mac already removed it.")
+                Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
             }
             .alert(
                 appState.pairingErrorTitle,
                 isPresented: Binding(
                     // Only while a new scan from this screen is the context (not over an unrelated inbox later).
-                    get: { appState.pairingError != nil && appState.isPaired && (showScanner || appState.isTerminal || pairedFromHere) },
-                    set: { if !$0 { appState.pairingError = nil } }
+                    get: {
+                        appState.pairingError != nil && appState.isPaired
+                            && (showScanner || appState.isTerminal || pairedFromHere || appState.pairingFromPairedApp)
+                    },
+                    set: { if !$0 { appState.pairingError = nil; appState.pairingFromPairedApp = false } }
                 )
             ) {
-                Button("OK", role: .cancel) { appState.pairingError = nil }
+                Button("OK", role: .cancel) { appState.pairingError = nil; appState.pairingFromPairedApp = false }
             } message: {
                 Text(appState.pairingError ?? "")
             }
             .onChange(of: showScanner) { _, shown in if shown { pairedFromHere = true } }
         }
+        .environment(\.openRoute, { route in
+            // A send-back's revision takes the diff's place: Back goes to the task, not to drafts already sent.
+            if case .diff = path.last { path.removeLast() }
+            path.append(route)
+        })
         .discardingLinks()
         .onAppear(perform: applyDebugScreen)
     }
@@ -172,26 +229,55 @@ struct WorkInboxView: View {
     private var topHeader: some View {
         HStack(spacing: 12) {
             BrandMark(size: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Toolroll")
-                    .font(.system(size: 20, weight: .semibold))
-                    .tracking(-0.3)
-                    .foregroundStyle(ToolrollTheme.ink)
-                HStack(spacing: 6) {
-                    if appState.isReconnecting {
-                        ProgressView().controlSize(.mini).accessibilityHidden(true)
-                    } else {
-                        Circle().fill(statusDot).frame(width: 7, height: 7).accessibilityHidden(true)
+            // With several Macs, the status line is the switcher (switch, All Macs, pair another).
+            MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { showScanner = true }) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Toolroll")
+                        .font(.system(size: 20, weight: .semibold))
+                        .tracking(-0.3)
+                        .foregroundStyle(ToolrollTheme.ink)
+                    HStack(spacing: 6) {
+                        if appState.isReconnecting {
+                            ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        } else {
+                            Circle().fill(statusDot).frame(width: 7, height: 7).accessibilityHidden(true)
+                        }
+                        Text(statusText)
+                            .font(.footnote)
+                            .foregroundStyle(statusTextColor)
+                            .lineLimit(1)
+                        if appState.hasSeveralMacs {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .accessibilityHidden(true)
+                        }
                     }
-                    Text(statusText)
-                        .font(.footnote)
-                        .foregroundStyle(statusTextColor)
-                        .lineLimit(1)
+                    .accessibilityElement(children: .combine)
                 }
-                .accessibilityElement(children: .combine)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             Spacer(minLength: 8)
+            if canStartWork {
+                Button {
+                    showNewTask = true
+                } label: {
+                    Image(systemName: "square.and.pencil")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("New task")
+            }
             if !appState.isTerminal {
+                Button {
+                    showBrowser = true
+                } label: {
+                    Image(systemName: "globe")
+                }
+                .buttonStyle(RoundIconButtonStyle())
+                .accessibilityLabel("Browser")
+                .accessibilityHint("Open or take over shared browser sessions on your Mac")
+
                 Button {
                     showCanvas = true
                 } label: {
@@ -209,6 +295,12 @@ struct WorkInboxView: View {
             .buttonStyle(RoundIconButtonStyle())
             .accessibilityLabel("Settings")
         }
+    }
+
+    /// New task shows once the Mac says it takes filings from the phone (work.v1), and in the demo (which says it can't).
+    private var canStartWork: Bool {
+        guard !appState.isTerminal, !appState.isOffline else { return false }
+        return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
     private var macName: String { appState.isDemoMode ? "Demo workspace" : appState.workspaceLabel }
@@ -260,7 +352,7 @@ struct WorkInboxView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button("Pair again") { showScanner = true }
                 .buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this iPhone") { confirmRemove = true }
+            Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.danger)
                 .frame(maxWidth: .infinity, minHeight: 40)
@@ -272,12 +364,24 @@ struct WorkInboxView: View {
     // MARK: Filter pills
 
     @ViewBuilder
+    /// Needs you lists two or more: the sort is offered.
+    private var sortable: Bool {
+        guard filter == .needsYou, let value = page.value else { return false }
+        return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
+    }
+
+    @ViewBuilder
     private var filterControl: some View {
         if dynamicTypeSize.isAccessibilitySize {
             Menu {
                 Picker("Show", selection: $filter) {
                     ForEach(WorkFilter.allCases) { item in
                         Text(label(for: item)).tag(item)
+                    }
+                }
+                if sortable {
+                    Picker("Sort", selection: $appState.needsOrder) {
+                        ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
                     }
                 }
             } label: {
@@ -294,12 +398,16 @@ struct WorkInboxView: View {
             }
             .accessibilityLabel("Show \(label(for: filter))")
         } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(WorkFilter.allCases) { item in pill(item) }
+            // Newest / Oldest first ends the same row, always in view, while two or more wait (never a row of its own).
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(WorkFilter.allCases) { item in pill(item) }
+                    }
                 }
+                .scrollClipDisabled(!sortable)
+                if sortable { NeedsOrderMenu(order: $appState.needsOrder, compact: true) }
             }
-            .scrollClipDisabled()
         }
     }
 
@@ -369,14 +477,19 @@ struct WorkInboxView: View {
                 }
                 let rows = filter == .needsYou ? value.rows.filter { $0.kind.isNeedsYou } : value.rows
                 Group {
-                    ForEach(rows) { row in
-                        NavigationLink(value: Route.task(row.id)) {
-                            WorkRowCard(row: row, steps: appState.steps(row.id).value, diff: appState.diff(row.id).value, offline: appState.isOffline)
+                    if filter == .needsYou {
+                        // Every waiting task and ask in one list, in the order this device keeps.
+                        ForEach(NeedsEntry.sorted(tasks: rows, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
+                            switch entry {
+                            case .task(let row): rowLink(row)
+                            case .ask(let need): NeedOnlyRow(need: need)
+                            }
                         }
-                        .buttonStyle(.plain)
-                    }
-                    ForEach(value.otherNeeds) { need in
-                        NeedOnlyRow(need: need)
+                    } else {
+                        ForEach(rows) { row in rowLink(row) }
+                        ForEach(value.otherNeeds) { need in
+                            NeedOnlyRow(need: need)
+                        }
                     }
                 }
                 .opacity(appState.isOffline ? 0.72 : 1)
@@ -386,10 +499,7 @@ struct WorkInboxView: View {
                         .padding(.top, 14)
                         .padding(.horizontal, 2)
                     ForEach(runningRows) { row in
-                        NavigationLink(value: Route.task(row.id)) {
-                            WorkRowCard(row: row, steps: appState.steps(row.id).value, diff: nil, offline: appState.isOffline)
-                        }
-                        .buttonStyle(.plain)
+                        rowLink(row, includeDiff: false)
                     }
                     .opacity(appState.isOffline ? 0.72 : 1)
                 }
@@ -416,6 +526,31 @@ struct WorkInboxView: View {
         } else {
             loadingState
         }
+    }
+
+    private func rowLink(_ row: WorkRow, includeDiff: Bool = true) -> some View {
+        let steps = appState.steps(row.id).value
+        let tile = appState.liveTile(for: row.id)
+        return NavigationLink(value: Route.task(row.id)) {
+            WorkRowCard(
+                row: row,
+                steps: steps,
+                diff: includeDiff ? appState.diff(row.id).value : nil,
+                liveTile: tile,
+                offline: appState.isOffline
+            )
+        }
+        .buttonStyle(.plain)
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState,
+            row: row,
+            steps: steps,
+            liveTile: tile,
+            onOpen: { path.append(.task(row.id)) },
+            onWatchLive: { runId in
+                watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title)
+            }
+        ))
     }
 
     private var runningRows: [WorkRow] {
@@ -554,6 +689,8 @@ struct WorkInboxView: View {
             showCanvas = true
         case "all":
             filter = .all
+        case "newtask":
+            showNewTask = true
         case "task" where parts.count >= 2:
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:
@@ -582,13 +719,42 @@ struct WorkInboxView: View {
     }
 }
 
+/// One line about what just happened to a Mac (removed, pairing outcome), with a close button.
+struct MacNoticeCard: View {
+    let text: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button(action: dismiss) {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 8)
+        .card()
+    }
+}
+
 struct LocalNetworkCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Allow Local Network for Toolroll")
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
-            Text("This iPhone can't reach your Mac on your Wi-Fi until Local Network is on for Toolroll.")
+            Text("This \(CompanionDeviceName.current) can't reach your Mac on your Wi-Fi until Local Network is on for Toolroll.")
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
@@ -617,7 +783,7 @@ struct ApprovalsNeedPasskeyCard: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .accessibilityAddTraits(.isHeader)
             Text(open
-                ? "Your Mac is ready. Save a passkey on this iPhone to approve plans and accept results here."
+                ? "Your Mac is ready. Save a passkey on this \(CompanionDeviceName.current) to approve plans and accept results here."
                 : "On your Mac, open Settings → Phone → Passkey approvals → Set up.")
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.body)
@@ -664,13 +830,15 @@ extension CompanionConnectionState {
 }
 
 /// One Work row as a card: an ink chip for what waits on you (or a blue live dot while running), the project and age,
-/// the title, and one line of facts.
+/// the title, and one line of facts (enriched with live `Now`, helper pill, and `+N files` pill when `agents.live` is active).
 struct WorkRowCard: View {
     let row: WorkRow
     let steps: StepCards?
     let diff: ResultDiff?
+    var liveTile: LiveFleetTile? = nil
     var offline = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
         let kind = row.kind
@@ -678,9 +846,9 @@ struct WorkRowCard: View {
             HStack(spacing: 8) {
                 if kind == .running {
                     LiveDot()
-                    Text(progress?.label ?? "Running")
+                    Text(liveTile?.isPaused == true ? "Paused" : (progress?.label ?? "Running"))
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.info)
+                        .foregroundStyle(liveTile?.isPaused == true ? ToolrollTheme.muted : ToolrollTheme.info)
                         .lineLimit(1)
                 } else if let chip = kind.chip(for: row) {
                     InkChip(text: chip)
@@ -694,7 +862,12 @@ struct WorkRowCard: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                if !row.age.isEmpty, !offline {
+                if kind == .running, let agent = liveTile?.agentLabel {
+                    Text(agent)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(ToolrollTheme.subtle)
+                        .lineLimit(1)
+                } else if !row.age.isEmpty, !offline {
                     Text(row.age.replacingOccurrences(of: " ago", with: ""))
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
@@ -708,6 +881,26 @@ struct WorkRowCard: View {
                 .multilineTextAlignment(.leading)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 4 : 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+
+            if kind == .running, let tile = liveTile, !offline {
+                if let nowLine = tile.peekSummary.now, !nowLine.isEmpty {
+                    Text(nowLine)
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.body)
+                        .lineLimit(1)
+                }
+                if tile.peekSummary.helperPillText != nil || tile.peekSummary.filesPillText != nil {
+                    HStack(spacing: 6) {
+                        if let helpers = tile.peekSummary.helperPillText {
+                            FleetMetaPill(text: helpers, symbol: "person.2", accent: true)
+                        }
+                        if let files = tile.peekSummary.filesPillText {
+                            FleetMetaPill(text: files, symbol: "doc.text", accent: false)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
 
             if kind == .running, let progress {
                 GeometryReader { geo in
@@ -782,7 +975,7 @@ struct WorkRowCard: View {
 }
 
 /// Mac unreachable: what's shown is saved, approvals are paused, nothing is queued — and the one useful act.
-private struct OfflineCard: View {
+struct OfflineCard: View {
     let appState: CompanionAppState
     let hint: CompanionUnreachableHint
     let pairAgain: () -> Void
@@ -860,6 +1053,37 @@ private struct OfflineCard: View {
     }
 }
 
+/// Needs you's sort: Newest first or Oldest first, by when each was raised (the Mac sorts and pages it; kept on this
+/// device). A pill like the filters beside it; `compact`: the arrows alone, for a narrow sidebar.
+struct NeedsOrderMenu: View {
+    @Binding var order: NeedsOrder
+    var compact = false
+
+    var body: some View {
+        Menu {
+            Picker("Sort", selection: $order) {
+                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                if !compact { Text(order.title) }
+                Image(systemName: compact ? "arrow.up.arrow.down" : "chevron.up.chevron.down")
+                    .font(compact ? .subheadline.weight(.medium) : .caption2.weight(.semibold))
+                    .accessibilityHidden(true)
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, compact ? 10 : 14)
+            .frame(minHeight: 36)
+            .background(Capsule().fill(ToolrollTheme.surface))
+            .overlay { Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 1) }
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("Sort")
+        .accessibilityValue(order.title)
+    }
+}
+
 /// A waiting ask inside the grouped Needs you card that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
@@ -907,6 +1131,194 @@ struct NeedOnlyRow: View {
         case .unblock: return "Unblock"
         default: return "Decide"
         }
+    }
+}
+
+/// Compact pill for live fleet metrics (`2 helpers`, `+4 files`) tinted with the user's Signal accent.
+struct FleetMetaPill: View {
+    let text: String
+    let symbol: String
+    var accent: Bool = false
+    @Environment(\.toolrollAppearance) private var appearance
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .font(.caption2.weight(.semibold))
+                .accessibilityHidden(true)
+            Text(text)
+                .font(.caption.monospacedDigit().weight(.medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(accent ? appearance.signalText : ToolrollTheme.ink)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(
+            Capsule().fill(accent ? appearance.signalSoft : ToolrollTheme.raised)
+        )
+        .overlay(
+            Capsule().strokeBorder(accent ? appearance.signal.opacity(0.28) : ToolrollTheme.border, lineWidth: 1)
+        )
+    }
+}
+
+/// Long-press Peek preview + quick actions (`Watch live`, `Pause`/`Resume`, `Stop`, `Open`).
+struct WorkRowPeekContextMenu: ViewModifier {
+    let appState: CompanionAppState
+    let row: WorkRow
+    let steps: StepCards?
+    let liveTile: LiveFleetTile?
+    let onOpen: () -> Void
+    let onWatchLive: (Int) -> Void
+
+    private var activeRunId: Int? {
+        if let run = liveTile?.runId, run > 0 { return run }
+        if let run = steps?.liveRun { return run }
+        return nil
+    }
+
+    private var isPaused: Bool {
+        liveTile?.isPaused == true || row.status.token.contains("paused")
+    }
+
+    func body(content: Content) -> some View {
+        content.contextMenu {
+            if let runId = activeRunId, !appState.isOffline {
+                Button {
+                    onWatchLive(runId)
+                } label: {
+                    Label("Watch live", systemImage: "waveform.path.ecg")
+                }
+            }
+            if row.kind == .running || liveTile?.isActive == true, appState.canRunActions {
+                Button {
+                    Task {
+                        if isPaused {
+                            _ = try? await appState.resumeLiveTask(taskId: row.id)
+                        } else {
+                            _ = try? await appState.pauseTask(taskId: row.id)
+                        }
+                    }
+                } label: {
+                    Label(isPaused ? "Resume" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
+                }
+            }
+            if let runId = activeRunId, appState.canRunActions {
+                Button(role: .destructive) {
+                    Task {
+                        _ = try? await appState.stopTask(taskId: row.id, run: runId)
+                    }
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                }
+            }
+            Button(action: onOpen) {
+                Label("Open", systemImage: "arrow.up.right.square")
+            }
+        } preview: {
+            PeekSummaryPreviewCard(row: row, steps: steps, liveTile: liveTile)
+        }
+    }
+}
+
+/// Concise Layer-1 Peek preview card rendered on long-press (Signal design language, zero amber).
+struct PeekSummaryPreviewCard: View {
+    let row: WorkRow
+    let steps: StepCards?
+    let liveTile: LiveFleetTile?
+    @Environment(\.toolrollAppearance) private var appearance
+
+    private var summary: PeekSummary {
+        if let tile = liveTile { return tile.peekSummary }
+        let buildCard = steps?.cards?.first(where: { $0.key == .build })
+        let agentParts: [String] = [buildCard?.agent?.provider, buildCard?.agent?.model]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        let agent = agentParts.joined(separator: " / ")
+        return PeekSummary(
+            title: row.title,
+            state: row.status.label,
+            role: "builder",
+            agentLine: agent.isEmpty ? nil : agent,
+            now: row.detail ?? row.askLine,
+            subagentCount: 0,
+            changedFiles: 0,
+            startedAt: buildCard?.startedAt
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                if row.kind == .running {
+                    LiveDot()
+                    Text(liveTile?.isPaused == true ? "Paused" : summary.role.capitalized)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(liveTile?.isPaused == true ? ToolrollTheme.muted : ToolrollTheme.info)
+                } else {
+                    StatusDotLabel(word: row.status.label, tone: row.kind.tone, size: .caption)
+                }
+                if let project = row.project, !project.isEmpty {
+                    Text(project)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+                if let agent = summary.agentLine {
+                    Text(agent)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(ToolrollTheme.subtle)
+                        .lineLimit(1)
+                }
+            }
+
+            Text(summary.title)
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let now = summary.now, !now.isEmpty {
+                Text(now)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.body)
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if summary.helperPillText != nil || summary.filesPillText != nil || (summary.insertions != nil && summary.deletions != nil) {
+                HStack(spacing: 6) {
+                    if let helpers = summary.helperPillText {
+                        FleetMetaPill(text: helpers, symbol: "person.2", accent: true)
+                    }
+                    if let files = summary.filesPillText {
+                        FleetMetaPill(text: files, symbol: "doc.text", accent: false)
+                    }
+                    if let ins = summary.insertions, let del = summary.deletions, ins > 0 || del > 0 {
+                        HStack(spacing: 4) {
+                            Text("+\(ins)").foregroundStyle(ToolrollTheme.success)
+                            Text("−\(del)").foregroundStyle(ToolrollTheme.danger)
+                        }
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .padding(.leading, 2)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+
+            if let started = RelativeTime.date(summary.startedAt) {
+                Text("Started \(RelativeTime.ago(started))")
+                    .font(.caption)
+                    .foregroundStyle(ToolrollTheme.subtle)
+            }
+        }
+        .padding(16)
+        .frame(width: 320, alignment: .leading)
+        .background(ToolrollTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(appearance.signal.opacity(0.22), lineWidth: 1)
+        )
     }
 }
 

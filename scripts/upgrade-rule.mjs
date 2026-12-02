@@ -17,9 +17,9 @@ export const VERSIONED = ["package.json", "package-lock.json"];
 export function needsUpgrade(changed, full = false, versionBumps = []) {
   return full || changed === null || changed.some(file => {
     if (versionBumps.includes(file) && VERSIONED.includes(file)) return false;
-    if (/^(docs|evidence|design|output)\//.test(file) || /\.md$/.test(file) || file === "LICENSE") return false;
-    if (/\.test\.[cm]?[jt]sx?$/.test(file) || /^test\//.test(file)) return false;
-    if (/^src\/(browser|design)\//.test(file) || /\.css$/.test(file)) return false;
+    if (/^(docs|evidence|design|output)\//.test(file) || file.endsWith(".md") || file === "LICENSE") return false;
+    if (/\.test\.[cm]?[jt]sx?$/.test(file) || file.startsWith("test/")) return false;
+    if (/^src\/(browser|design)\//.test(file) || file.endsWith(".css")) return false;
     // Standalone journeys are not imported by the upgrade runner. Other scripts,
     // including its provider gate and lifecycle helpers, conservatively run it.
     if (/^scripts\/(app-e2e|flows-e2e|e2e-parallel)\.mjs$/.test(file)) return false;

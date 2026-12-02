@@ -23,14 +23,14 @@ const who = z.object({ kind: z.enum(["person", "agent"]), name: text(100) });
 // The published schema's date-time: an ISO timestamp with a zone.
 const when = z.string().max(40).regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/);
 
-export const YOUIYOUX_EVIDENCE = ["screenshot", "check", "changed-path", "manual-review"] as const;
+const YOUIYOUX_EVIDENCE = ["screenshot", "check", "changed-path", "manual-review"] as const;
 /** A component prop as youiyoux names one: what an option may set. */
 const PROP = /^[A-Za-z_$][\w$]{0,63}$/;
 const value = z.union([z.string().max(2000), z.number().finite(), z.boolean()]);
 
 /** What an options request offers its agent: the one file to write (`.youi/proposals/<proposal>.json`), the props an
  * option may set (enum values from `values`), and whether it may give the component new text. */
-export const youiyouxOfferSchema = z.object({
+const youiyouxOfferSchema = z.object({
   proposal: z.string().regex(PROPOSAL_ID),
   file: text(500),
   choices: z.record(z.string().regex(PROP), z.object({
@@ -40,9 +40,8 @@ export const youiyouxOfferSchema = z.object({
   })).refine(choices => Object.keys(choices).length <= 50, "at most 50 props"),
   text: z.boolean(),
 });
-export type YouiyouxOffer = z.infer<typeof youiyouxOfferSchema>;
 
-export const youiyouxTaskSchema = z.object({
+const youiyouxTaskSchema = z.object({
   title: text(120),
   goal: text(4000),
   touches: z.array(text(500)).max(50),
@@ -54,7 +53,7 @@ export const youiyouxTaskSchema = z.object({
   offer: youiyouxOfferSchema.optional(),
 });
 
-export const youiyouxRequestSchema = z.object({
+const youiyouxRequestSchema = z.object({
   schema: z.literal("youi.request/v1"),
   id: z.string().regex(REQUEST_ID),
   project: text(200),
@@ -71,7 +70,6 @@ export const youiyouxRequestSchema = z.object({
 });
 
 export type YouiyouxRequest = z.infer<typeof youiyouxRequestSchema>;
-export type YouiyouxTask = z.infer<typeof youiyouxTaskSchema>;
 
 export function readYouiyouxRequest(raw: unknown): ContractResult<YouiyouxRequest> {
   return parseContract(youiyouxRequestSchema, raw);
@@ -98,8 +96,8 @@ export function optionsProblem(request: YouiyouxRequest): string | null {
  * mirrored). Toolroll checks only the shape and what it reads; youiyoux checks each option against the component's
  * contract when it reads the file. */
 const OPTION_IDS = ["a", "b", "c", "d"] as const;
-export const PROPOSAL_STATUSES = ["open", "chosen", "dismissed"] as const;
-export const youiyouxProposalSchema = z.object({
+const PROPOSAL_STATUSES = ["open", "chosen", "dismissed"] as const;
+const youiyouxProposalSchema = z.object({
   $schema: z.string().max(500).optional(),
   schema: z.literal("youi.proposal/v1"),
   id: z.string().regex(PROPOSAL_ID),
@@ -138,18 +136,18 @@ export function readYouiyouxProposal(raw: unknown): ContractResult<YouiyouxPropo
 
 /** What Toolroll writes beside a request (`youi.request-task/v1`): the task it became, how that task stands, and, when
  * the console has an address, the task's link and `home`, where a person sees and approves all waiting work. */
-export const YOUIYOUX_TASK_STATUSES = ["queued", "needs-you", "building", "ready", "done", "failed", "stopped"] as const;
+const YOUIYOUX_TASK_STATUSES = ["queued", "needs-you", "building", "ready", "done", "failed", "stopped"] as const;
 export type YouiyouxTaskStatus = (typeof YOUIYOUX_TASK_STATUSES)[number];
 
 /** A link youiyoux opens: http or https, at most 2,000 characters, with no user name or password in it. */
-export const youiyouxLinkSchema = z.string().max(2000).refine(value => {
+const youiyouxLinkSchema = z.string().max(2000).refine(value => {
   try {
     const url = new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") && url.username === "" && url.password === "";
   } catch { return false; }
 }, "an http or https address with no credentials");
 
-export const youiyouxRequestTaskSchema = z.strictObject({
+const youiyouxRequestTaskSchema = z.strictObject({
   schema: z.literal("youi.request-task/v1"),
   request: z.string().regex(REQUEST_ID),
   runner: z.literal("Toolroll"),

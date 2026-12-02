@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { readSizeAnswer, SIZING_MODEL_SCHEMA, type SizeAnswer } from "./contracts/task-sizing.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run, terminateOwnedProcesses } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, claudeJsonBody, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, claudeJsonBody, type CommandRunner } from "./claude-print.js";
 import { JEV_MODEL, JEV_URL } from "./flow-sort.js";
 import { readProviderKey } from "./keys.js";
 import { PLANNED_FIRST_REASON, SIZING_OFF_REASON, type TaskSize, type TaskSizing } from "./phase-routing.js";
@@ -44,12 +44,12 @@ export type Sizer = (input: SizingInput, signal: AbortSignal, only?: SizerChoice
 /** Which classifier a person consented to: Claude Haiku on their plan, or Jev through their OpenRouter key. */
 export type SizerChoice = "claude" | "jev";
 /** What the approval terms call `claude -p --model claude-haiku-5-5`. */
-export const CLAUDE_SIZER_NAME = "Claude Haiku 5.5";
+const CLAUDE_SIZER_NAME = "Claude Haiku 5.5";
 /** What the approval terms call Jev through OpenRouter. */
-export const JEV_SIZER_NAME = "Jev (OpenRouter)";
+const JEV_SIZER_NAME = "Jev (OpenRouter)";
 
 /** Structural or broad work — the description signal planning has always read. */
-export const SUBSTANTIAL_WORK = /\b(?:architecture|end[- ]to[- ]end|migrat(?:e|ion)|moderni[sz]e|redesign|refactor|rework|workflow|navigation|accessibility|responsive|performance|security|unif(?:y|ied)|multi[- ](?:step|project|service))\b/i;
+const SUBSTANTIAL_WORK = /\b(?:architecture|end[- ]to[- ]end|migrat(?:e|ion)|moderni[sz]e|redesign|refactor|rework|workflow|navigation|accessibility|responsive|performance|security|unif(?:y|ied)|multi[- ](?:step|project|service))\b/i;
 
 /** The description's own signals: several paths, a long description, or
  * structural work means planning first (medium); otherwise small. */
@@ -83,7 +83,7 @@ export const SIZE_MEANS: Record<TaskSize, string> = {
 export const RISKY_MEANS = "Could a mistake here lose data, break security, sign-in, payments or permissions, change a database schema or migration, or be hard to undo?";
 
 /** What the classifier reads: the task as data, bounded, keys blanked. */
-export function sizingText(input: SizingInput): string {
+function sizingText(input: SizingInput): string {
   return [
     `Title: ${blank(clip(input.title, 300))}`,
     ...(input.goal === undefined || input.goal.trim() === "" ? [] : [`Goal:\n${blank(clip(input.goal, 6000))}`]),
@@ -116,8 +116,8 @@ export function claudeSizer(runner: CommandRunner = run, model = SIZING_CLAUDE_M
         sizingText(input),
       ].join("\n");
       const result = await runner("claude", [
-        "-p", "--output-format", "json", "--json-schema", JSON.stringify(SIZING_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, "--model", model,
-      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, owner, beforeSpawn: () => !signal.aborted });
+        "-p", "--output-format", "json", "--json-schema", JSON.stringify(SIZING_MODEL_SCHEMA), ...CLAUDE_NO_TOOLS_ARGS, "--model", model, "--effort", "low",
+      ], { cwd: dir, stdin: prompt, timeoutMs: budgetMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true, owner, beforeSpawn: () => !signal.aborted });
       if (signal.aborted || result.notFound || result.timedOut || result.code !== 0) return null;
       const body = claudeJsonBody(result.stdout, 256 * 1024);
       if (body === null || body["is_error"] === true || body["subtype"] !== "success") return null;
@@ -245,7 +245,7 @@ export function refineFiledSizing(store: Store, taskId: string, input: SizingInp
 
 /** Wait for every classification still in flight (each is bounded by the budget). */
 export async function settleSizings(): Promise<void> {
-  while (pending.size > 0) await Promise.allSettled([...pending]);
+  while (pending.size > 0) await Promise.allSettled(pending);
 }
 
 // ---- the setting (Settings → General, `toolroll config set task-sizing`) -------------------------------------------
@@ -289,13 +289,13 @@ export function setTaskSizing(store: Store, on: SizerChoice | false, by: string,
 }
 
 /** The words that can't be left to a guess with no classifier to flag them: anything they touch plans first. */
-export const RISKY_WORDS = /\b(?:auth\w*|payments?|billing|delet\w*|migrat\w*|secur\w*|deploy\w*)\b/i;
+const RISKY_WORDS = /\b(?:auth\w*|payments?|billing|delet\w*|migrat\w*|secur\w*|deploy\w*)\b/i;
 /** Typo or rename wording: the kind of change that is tiny by its nature. */
 const TINY_WORDING = /\b(?:typos?|misspell\w*|spelling|renam\w*)\b/i;
 /** A file named in the words (math.js, src/app/page.tsx). */
 const NAMED_FILE = /(?:^|[\s`'"(])((?:[\w.-]+\/)*[\w-]{2,}\.[A-Za-z][A-Za-z0-9]{0,7})(?=$|[\s`'"),:;!?]|\.(?:\s|$))/g;
 /** How short a goal must be to count as tiny. */
-export const TINY_TEXT_MAX = 140;
+const TINY_TEXT_MAX = 140;
 
 /** Whether the words alone say this is clearly tiny: a short goal, at most one file and either exactly one named or
  * typo/rename wording, no risky word and none of the planning signals. Anything else is uncertain. */

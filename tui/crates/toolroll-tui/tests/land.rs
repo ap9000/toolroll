@@ -1,11 +1,8 @@
 //! Land from the workbench (everyday-9 A4): B (or the palette's "Land") on a finished task asks the console what landing
 //! does, shows exactly its lines, and Enter posts back exactly the key it read; any other key lands nothing.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
-use serde_json::Value;
+mod common;
+use common::{code, key, parse, screen};
+use crossterm::event::KeyCode;
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Mode, Msg};
@@ -14,21 +11,6 @@ use toolroll_tui::palette::{self, Pick};
 
 const KEY: &str = "0123456789abcdef";
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
 fn on(select: &str) -> App {
     let mut app = App::new(false, Some("/home/me/shop".into()));
     app.update(Msg::Work(Ok(parse(fake::scenario_work()))));

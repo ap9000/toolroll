@@ -1,6 +1,6 @@
 import Foundation
 
-/// Where the Canvas comes from: the Mac (read-only RPCs, src/companion/canvas.ts) or the built-in demo.
+/// Where the Canvas comes from: the Mac (RPCs, src/companion/canvas.ts) or the built-in demo.
 public protocol CanvasDataSource: Sendable {
     func projects() async throws -> CanvasProjects
     func listing(project: String) async throws -> CanvasListing
@@ -9,6 +9,38 @@ public protocol CanvasDataSource: Sendable {
     func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData
     /// The whole capture, read in pieces and checked against the Mac's digest.
     func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData
+    /// Drops a new pin on a Canvas screen (`canvas.v2`).
+    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult
+    /// Files a planned task from an existing open pin (`canvas.v2`).
+    func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult
+    /// Marks a pin addressed (done) or reopens it (`canvas.v2`).
+    func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult
+    /// Starts a remote Canvas screen capture on the Mac (`canvas.v2`).
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse
+    /// Reads the current remote Canvas capture status & project capabilities (`canvas.v2`).
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse
+}
+
+public extension CanvasDataSource {
+    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to drop Canvas pins.")
+    }
+
+    func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to create tasks from Canvas pins.")
+    }
+
+    func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to update Canvas pins.")
+    }
+
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to capture Canvas screens remotely.")
+    }
+
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Update Toolroll on your Mac to check Canvas capture status.")
+    }
 }
 
 // MARK: - Live
@@ -63,6 +95,57 @@ public struct LiveCanvasSource: CanvasDataSource {
         let thumb: CanvasThumb = try await client.call("canvas.screen.thumb", params: ScreenParams(project: project, screen: screen, variant: variant.rawValue, key: key))
         guard let data = Data(base64Encoded: thumb.data), CanvasImageData.isImage(data) else { throw CanvasImageError.malformed }
         return CanvasImageData(key: thumb.key, data: data)
+    }
+
+    struct CreatePinParams: Encodable, Sendable {
+        let project: String
+        let screen: String
+        let variant: String?
+        let kind: String
+        let body: String
+        let x: Double
+        let y: Double
+        let createTask: Bool
+    }
+
+    struct PinTaskParams: Encodable, Sendable {
+        let project: String
+        let pin: String
+    }
+
+    struct PinStatusParams: Encodable, Sendable {
+        let project: String
+        let pin: String
+        let status: String
+    }
+
+    public func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+        try await client.call("canvas.pin.create", params: CreatePinParams(
+            project: project, screen: screen, variant: variant?.rawValue,
+            kind: kind == .comment ? "comment" : "change", body: body, x: x, y: y, createTask: createTask
+        ))
+    }
+
+    public func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
+        try await client.call("canvas.pin.task", params: PinTaskParams(project: project, pin: pin))
+    }
+
+    struct CaptureStartParams: Encodable, Sendable {
+        let project: String
+        let target: String
+        let surface: String?
+    }
+
+    public func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
+        try await client.call("canvas.pin.status", params: PinStatusParams(project: project, pin: pin, status: status))
+    }
+
+    public func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        try await client.call("canvas.capture.start", params: CaptureStartParams(project: project, target: target, surface: surface))
+    }
+
+    public func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        try await client.call("canvas.capture.status", params: ProjectParams(project: project))
     }
 
     public func image(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {

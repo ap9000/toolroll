@@ -17,20 +17,23 @@ import { randomBytes } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import { rmSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../../src/flexible.js";
-import { admitFlexibleTurn, beginFlexibleTurn, flexibleTurn } from "../../src/flexible-turns.js";
-import { flexibleThreadSpawn, prepareFlexibleThread, stopFlexibleThreadAgent } from "../../src/flexible-thread.js";
-import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/flexible-relay.js";
+import { admitFlexibleTurn, beginFlexibleTurn, flexibleDigestOf, flexibleTermsJson, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "../../src/agent-thread/guards.js";
+import { flexibleThreadSpawn, stopFlexibleThreadAgent } from "../../src/agent-thread/fence.js";
+import { prepareFlexibleThread } from "../../src/agent-thread/git-workspace.js";
+import { relayUrlInside, startFlexibleRelay, type FlexibleRelayServer } from "../../src/agent-thread/relay.js";
 import { proxyEnv, startEgressProxy, type EgressProxy } from "../../src/egress.js";
 import { standInSignIn } from "../flexible-sign-in-kit.js";
 import { threadWorld, type ThreadWorld } from "../flexible-thread-world.js";
 import { needs, osFence } from "./harness.js";
 
-vi.mock("../../src/flexible-available.js", async original => ({ ...await original<typeof import("../../src/flexible-available.js")>(), flexibleAvailable: () => true }));
 const scripted = vi.hoisted(() => ({ origin: "http://127.0.0.1:9" }));
-vi.mock("../../src/flexible-relay-upstreams.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../../src/flexible-relay-upstreams.js")>();
-  return { FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, get origin() { return scripted.origin; } } } };
+vi.mock("../../src/agent-thread/guards.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../../src/agent-thread/guards.js")>();
+  return {
+    ...real,
+    flexibleAvailable: () => true,
+    FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, get origin() { return scripted.origin; } } },
+  };
 });
 
 const NOW = new Date();
@@ -99,6 +102,7 @@ describe("attack: reaching the sign-in relay from inside the thread fence", () =
   test("native: the relay rides the fence's second relay port and is reached there; nothing else on this computer opens, and the run proxy forwards no pseudo-host", async ctx => {
     needs(ctx, osFence());
     world.store.saveApprover("alex", "hash-a", NOW);
+    setFlexibleSetting(world.store, true, "alex", NOW);
     const terms: FlexibleTerms = { version: 1, repo: world.project, signer: "alex", signerGeneration: world.store.accountOf("alex")!.generation, starters: "approvers-with-access",
       passwordFreeUpTo: "full", max: "full", default: "full", network: "confined", caps: { liveThreads: 3, turnsPerDayProject: 300, turnsPerDayPerson: 150, measuredMicrousdPerDay: null } };
     const digest = flexibleDigestOf(terms);

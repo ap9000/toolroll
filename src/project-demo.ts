@@ -10,7 +10,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 
-export const projectDemoPath = (databaseFile: string): string => join(dirname(databaseFile), "project-demo.json");
+const projectDemoPath = (databaseFile: string): string => join(dirname(databaseFile), "project-demo.json");
 
 /** A demo URL as typed: an http(s) address with no sign-in details, at most 500 characters, or null. */
 export function parseDemoUrl(value: string): string | null {
@@ -27,7 +27,7 @@ export function parseDemoUrl(value: string): string | null {
 }
 
 /** Every saved demo URL, by canonical project path. An unreadable file reads as none saved. */
-export function savedProjectDemos(databaseFile: string): Map<string, string> {
+function savedProjectDemos(databaseFile: string): Map<string, string> {
   const saved = new Map<string, string>();
   const file = projectDemoPath(databaseFile);
   try {

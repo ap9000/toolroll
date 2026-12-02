@@ -24,15 +24,20 @@ import type { Notification, Store } from "./store.js";
 import { isCheckProgressLine } from "./check-progress.js";
 import { RELEASE_PUSH_WORDS, releasePushOf, releaseReadyObsolete } from "./release-approval.js";
 import { privateValue } from "./outbound-privacy.js";
+import {
+  getOrCreateStoreApnsCoordinator,
+  type ApnsPassReport,
+  type ApnsPushCoordinator,
+} from "./companion/push.js";
 
-export const VAPID_FILE = "vapid-keys.json";
+const VAPID_FILE = "vapid-keys.json";
 /** RFC 8291 §4: rs 4096 leaves room for the record's delimiter and tag. */
 const RECORD_SIZE = 4096;
 /** The plaintext ceiling that keeps one record inside rs (RFC 8291 §4). */
-export const PLAINTEXT_CEILING = 3993;
+const PLAINTEXT_CEILING = 3993;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** The pair lease strictly exceeds the request timeout (finding 12). */
-export const PUSH_CLAIM_TTL_MS = 30_000;
+const PUSH_CLAIM_TTL_MS = 30_000;
 const BACKOFF_MS = [60_000, 300_000, 1_500_000, 7_200_000] as const;
 const MAX_ATTEMPTS = 8;
 
@@ -116,7 +121,7 @@ function readVapidKeys(path: string): VapidKeys | null {
  * the subscriber's materials, an application-server ECDH object, and a
  * salt, produce the complete aes128gcm body — header || ciphertext.
  */
-export function encryptWithMaterials(
+function encryptWithMaterials(
   uaPublic: Buffer,
   authSecret: Buffer,
   asKeys: ReturnType<typeof createECDH>,
@@ -151,7 +156,7 @@ export function encryptWithMaterials(
 }
 
 /** The production wrapper: fresh ephemeral keys and a fresh salt per message. */
-export function encryptPushPayload(p256dh: string, auth: string, plaintext: string): Buffer {
+function encryptPushPayload(p256dh: string, auth: string, plaintext: string): Buffer {
   const ephemeral = createECDH("prime256v1");
   ephemeral.generateKeys();
   return encryptWithMaterials(fromB64url(p256dh), fromB64url(auth), ephemeral, randomBytes(16), Buffer.from(plaintext, "utf8"));
@@ -164,7 +169,7 @@ export function encryptPushPayload(p256dh: string, auth: string, plaintext: stri
  * signed with the STABLE server key (distinct from every message's
  * ephemeral key), in JWS P1363 form — never DER (finding 4).
  */
-export function vapidAuthorization(endpoint: string, keys: VapidKeys, now: Date, contact?: string): string {
+function vapidAuthorization(endpoint: string, keys: VapidKeys, now: Date, contact?: string): string {
   const aud = new URL(endpoint).origin;
   const exp = Math.floor(now.getTime() / 1000) + 12 * 60 * 60; // ≤ 24h per RFC 8292
   const claims: Record<string, unknown> = { aud, exp };
@@ -262,7 +267,7 @@ export function safePushLink(pushClass: PushClass, link: string | null): string 
 /** One line per ping (docs/plans/plain-toolroll.md P1.5), built only from the task's stored number and fixed words: no
  * title, no free text. A fact about a task opens that task (/n/<n>); anything else keeps its class's fixed words and
  * its own allow-listed link. Rows are tried in order; the first that matches says the line. */
-export const PUSH_LINES: readonly { when: (notification: Pick<Notification, "kind" | "pushClass">) => boolean; say: (number: number) => string }[] = [
+const PUSH_LINES: readonly { when: (notification: Pick<Notification, "kind" | "pushClass">) => boolean; say: (number: number) => string }[] = [
   { when: one => one.kind === "plan-ready", say: number => `#${number}: plan ready` },
   { when: one => one.pushClass === "decision" || one.kind === "task-ask" || one.kind === "decision", say: number => `#${number} has a question` },
   { when: one => one.pushClass === "merge" || one.pushClass === "pick" || one.kind === "pull-request-ready" || one.kind === "acceptance-ready", say: number => `#${number} is ready to review` },
@@ -317,6 +322,7 @@ export type PushPassReport = {
   rejected: number;
   retired: number;
   credentialProblem: boolean;
+  apns?: ApnsPassReport;
 };
 
 function backoffFor(attempts: number, retryAfter: string | null, now: Date): Date {
@@ -341,6 +347,7 @@ export async function pushPass(
     clock?: () => Date;
     owner?: string;
     contact?: string;
+    apns?: ApnsPushCoordinator | null;
   },
 ): Promise<PushPassReport> {
   const clock = options.clock ?? (() => new Date());
@@ -451,6 +458,33 @@ export async function pushPass(
   }
   // A working credential closes the episode (finding 27).
   if (sawAccepted) store.resolveEpisodes(`push-credentials:${keys.fingerprint}`, clock());
+
+  // Companion iOS APNs push + Presence Hold + Silent Withdrawal pass (additive).
+  if (options.apns !== null) {
+    const hasTokens =
+      options.apns !== undefined ||
+      store.handle.prepare("SELECT 1 AS hit FROM companion_push_token LIMIT 1").get() !== undefined;
+    if (hasTokens) {
+      const coordinator =
+        options.apns ??
+        getOrCreateStoreApnsCoordinator(store, {
+          configDir: options.configDir,
+          clock: () => clock().getTime(),
+          formatLine: (notification, release) =>
+            privacySafeLine(
+              release !== null
+                ? { body: PUSH_WORDS.release.body, url: safePushLink("release", release.link) }
+                : pushLineOf(notification),
+              release !== null ? "release" : notification.pushClass ?? "attention",
+            ),
+        });
+      if (coordinator !== null) {
+        const apnsReport = await coordinator.pass(clock());
+        report.apns = apnsReport;
+      }
+    }
+  }
+
   return report;
 }
 

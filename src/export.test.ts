@@ -4,6 +4,7 @@
  * command line and from Settings → Data (behind the password), and recorded
  * in the action ledger.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -226,10 +227,7 @@ test("Settings → Data downloads the .zip behind the password, for an instance 
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", [REPO], "alex", NOW)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO, configDir: dir, telegramTokenFile: join(dir, "telegram-token") });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -238,7 +236,7 @@ test("Settings → Data downloads the .zip behind the password, for an instance 
     const page = await (await fetch(`${base}/settings/data`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Data export</h2>');
     expect(page).toContain('name="password"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/data`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     const refused = await post({ password: "wrong" });
     expect(refused.status).toBe(303);

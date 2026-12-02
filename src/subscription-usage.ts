@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
-import { codingEnvironment } from "./coding-provider.js";
+import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
 import { claudeLimitsOf, type LimitReading } from "./provider-limits.js";
 import { billingOf } from "./spend.js";
@@ -37,7 +37,7 @@ export type SubscriptionReaders = {
 const CLAUDE_STALE_MS = 30 * 60_000;
 const GEMINI_STALE_MS = 15 * 60_000;
 
-export function subscriptionStatusPath(databaseFile: string): string {
+function subscriptionStatusPath(databaseFile: string): string {
   return join(dirname(databaseFile), ".toolroll-run", "subscription-status.json");
 }
 
@@ -53,7 +53,7 @@ export function readStoredGeminiStatus(databaseFile: string): GeminiSubscription
   }
 }
 
-export function writeStoredGeminiStatus(databaseFile: string, gemini: GeminiSubscriptionStatus): void {
+function writeStoredGeminiStatus(databaseFile: string, gemini: GeminiSubscriptionStatus): void {
   const path = subscriptionStatusPath(databaseFile);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
@@ -62,7 +62,7 @@ export function writeStoredGeminiStatus(databaseFile: string, gemini: GeminiSubs
   renameSync(tmp, path);
 }
 
-export function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}): Promise<LimitReading | null> {
+function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}): Promise<LimitReading | null> {
   return new Promise(resolve => {
     const bin = options.command ?? resolveExecutable("claude");
     if (!bin) {
@@ -118,7 +118,7 @@ export function readClaudeLimits(options: { command?: string; timeoutMs?: number
   });
 }
 
-export function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus> {
+function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus> {
   const nowIso = (options.now ?? new Date()).toISOString();
   return new Promise(resolve => {
     const bin = options.command ?? resolveExecutable("agy");

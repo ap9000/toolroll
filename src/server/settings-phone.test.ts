@@ -12,7 +12,9 @@ import type { PhoneAccess } from "../companion/access.js";
 import { htmlString } from "../html.js";
 import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
-import type { Screen } from "./chrome.js";
+import { drawView } from "../workspace-ssr.js";
+import { authoredSensitive, SENSITIVE_INPUT } from "./sensitivity.js";
+import type { Screen } from "./screen.js";
 import type { HandlerContext } from "./handler-context.js";
 import type { DirectPathState, HostedPathState, PairingView, PhoneRow } from "./phone-engine-api.js";
 import { requestContext } from "./request-context.js";
@@ -95,7 +97,7 @@ afterAll(() => { store.close(); rmSync(dir, { recursive: true, force: true }); }
 
 const LISTENING: DirectPathState = { state: "listening", port: 4199, error: null, tailscale: "found",
   addresses: [{ address: "192.168.1.20", kind: "lan", interface: "en0" }, { address: "100.101.102.103", kind: "tailnet", interface: "utun4" }] };
-const HOSTED_OFF: HostedPathState = { state: "off" };
+const HOSTED_OFF: HostedPathState = { state: "off", superseded: false };
 const SERVICE = { name: "service-1" };
 
 type World = { on: boolean; service: object | null; hostedEnabled: boolean; hostedUrl: string | null };
@@ -150,7 +152,12 @@ function handlers(platform: NodeJS.Platform = "darwin") {
     await requestContext.run({ csrf: who.session.csrf, returnTo: path, actor: who.name } as never, () => byId.get(id)!(ctx));
     const screen = shown as { status: number; s: Screen } | null;
     // Apostrophes read as typed (the templates escape every interpolated one).
-    const body = (screen === null ? response.body : htmlString(screen.s.body)).replace(/&#39;/g, "'");
+    const rawBody = screen === null
+      ? response.body
+      : screen.s.workspace !== undefined
+        ? htmlString(drawView(screen.s.workspace.view!, who.session.csrf, { zone: "UTC", locale: "en-US", width: 1280 }, NOW.getTime()) ?? screen.s.body!)
+        : htmlString(screen.s.body!);
+    const body = rawBody.replace(/&#39;|&#x27;/g, "'");
     const location = (response.getHeader("location") as string | undefined) ?? null;
     const json = String(response.getHeader("content-type") ?? "").startsWith("application/json") ? JSON.parse(response.body) : null;
     return { status: screen?.status ?? response.statusCode, screen: screen?.s ?? null, body, location, json };
@@ -158,7 +165,7 @@ function handlers(platform: NodeJS.Platform = "darwin") {
 }
 
 const primaries = (body: string) => (body.match(/k-btn-primary/g) ?? []).length;
-const visible = (body: string, view: string) => new RegExp(`data-view="${view}"(?! hidden)>`).test(body);
+const visible = (body: string, view: string) => new RegExp(`data-view="${view}"(?!\\s+hidden(?:="")?)>`).test(body);
 
 describe("the page", () => {
   test("an account without a password gets one notice and the way to set one, and no act it can't finish (U1)", async () => {
@@ -182,7 +189,7 @@ describe("the page", () => {
     const page = await handlers()("settings.phone", "/settings/phone");
     expect(page.body).toContain("iPhone app");
     expect(page.body).toContain("Turn on phone access");
-    expect(page.body).toContain("relay.toolroll.dev</code>, run by Toolroll. It's end-to-end encrypted: the relay sees when your phone and this Mac connect, never what they send, and it can't act for you.");
+    expect(page.body).toContain("relay.toolroll.dev, run by Toolroll. It's end-to-end encrypted: the relay sees when your phone and this Mac connect, never what they send, and it can't act for you.");
     expect(page.body).toContain("Turn on phone access first.");
     expect(page.body).toContain("The iPhone app isn't on the App Store yet.");
     expect(page.body).toContain("docs/companion-app.md");
@@ -241,7 +248,7 @@ describe("the page", () => {
   test("a self-hosted relay is named as this Toolroll's own setting", async () => {
     world = { ...world, on: false, service: null, hostedUrl: "wss://relay.example.com" };
     const page = await handlers()("settings.phone", "/settings/phone");
-    expect(page.body).toContain("relay.example.com</code>, the relay this Toolroll is set up to use (TOOLROLL_RELAY_URL).");
+    expect(page.body).toContain("relay.example.com, the relay this Toolroll is set up to use (TOOLROLL_RELAY_URL).");
   });
 
   test("off macOS the page says \"this computer\" and has no macOS line", async () => {
@@ -263,7 +270,7 @@ describe("pairing", () => {
     expect(shown.status).toBe(200);
     expect(shown.screen?.forceSensitive).toBe(true);
     expect(shown.screen?.functional).toEqual({ script: PHONE_PAIRING_SCRIPT, fetches: true });
-    expect(shown.body).toContain('id="phone-pairing" class="k-phone-pairing" data-pairing="pair_aaaaaaaaaaaaaaaa" data-left-ms="300000"');
+    expect(shown.body).toMatch(/id="phone-pairing" class="k-phone-pairing" data-one-time-secret(?:="")? data-pairing="pair_aaaaaaaaaaaaaaaa" data-left-ms="300000"/);
     expect(visible(shown.body, "scan")).toBe(true);
     expect(shown.body).toContain('data-view="code" hidden');
     expect(shown.body).toContain('<figure class="k-phone-qr"><svg');
@@ -292,7 +299,7 @@ describe("pairing", () => {
     engine.views.set("pair_aaaaaaaaaaaaaaaa", { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 120_000, confirmCode: "HFX-2B0", deviceName: "iPhone 16 Pro", deviceId: null, error: null });
     const page = await call("settings.phone", "/settings/phone");
     expect(visible(page.body, "code")).toBe(true);
-    expect(page.body).toContain('<p class="k-phone-code"><span aria-hidden="true" data-phone-code>HFX-2B0</span><span class="k-sr" data-phone-code-spoken>H F X, 2 B 0</span></p>');
+    expect(page.body).toMatch(/<p class="k-phone-code"><span aria-hidden="true" data-phone-code(?:="")?>HFX-2B0<\/span><span class="k-sr" data-phone-code-spoken(?:="")?>H F X, 2 B 0<\/span><\/p>/);
     expect(page.body).toContain("“iPhone 16 Pro” should be showing this code:");
     expect(page.body).toContain('data-left-ms="120000"');
     expect(page.body).toMatch(/k-btn-primary[^>]*><span class="k-face">Codes match — pair/);
@@ -306,6 +313,17 @@ describe("pairing", () => {
     expect((await call("settings.phone", "/settings/phone")).body).toContain("Your iPhone should be showing this code:");
   });
 
+  test("a page showing the confirmation code is sensitive (never compressed beside reflected input), on a reload too, for an approver who isn't the operator and has no phone yet", async () => {
+    const call = handlers();
+    await call("settings.phone-pair", "/settings/phone/pair", { as: "kim", form: { password: kimPassword } });
+    engine.views.set("pair_aaaaaaaaaaaaaaaa", { pairSessionId: "pair_aaaaaaaaaaaaaaaa", status: "awaiting_confirm", expiresAtMs: NOW.getTime() + 120_000, confirmCode: "HFX-2B0", deviceName: null, deviceId: null, error: null });
+    const reload = await call("settings.phone", "/settings/phone?echo=HFX", { as: "kim" });
+    expect(reload.body).toContain("HFX-2B0");
+    // No password field: before this page was marked, it was compressed (a stable code next to the reflected address).
+    expect(SENSITIVE_INPUT.test(reload.body)).toBe(false);
+    expect(authoredSensitive(reload.screen!)).toBe(true);
+  });
+
   test("waiting and finishing views reload on their own without JavaScript; the code view doesn't", async () => {
     const call = handlers();
     await call("settings.phone-pair", "/settings/phone/pair", { form: { password } });
@@ -315,7 +333,7 @@ describe("pairing", () => {
       const page = await call("settings.phone", "/settings/phone");
       expect(visible(page.body, view), status).toBe(true);
       expect(page.body, status).toContain(words);
-      expect(page.body, status).toContain('<noscript><meta http-equiv="refresh" content="5"></noscript>');
+      expect(page.body, status).toMatch(/<noscript><meta http-equiv="refresh" content="5"\s*\/?><\/noscript>/i);
     }
     engine.views.set(base.pairSessionId, { ...base, status: "awaiting_confirm", confirmCode: "ABC-123" });
     expect((await call("settings.phone", "/settings/phone")).body).not.toContain('http-equiv="refresh"');
@@ -421,7 +439,7 @@ describe("pairing", () => {
     expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toEqual([]);
     // A form drawn with the line carries the choice, and only then does confirm open setup.
     const shown = await call("settings.phone", "/settings/phone");
-    expect(shown.body).toContain('<input type="hidden" name="setup" value="1">');
+    expect(shown.body).toMatch(/<input type="hidden" name="setup" value="1"\s*\/?>/);
     await call("settings.phone-confirm", "/settings/phone/confirm", { form: { pairing: view.pairSessionId, setup: "1" } });
     expect(engine.calls.filter(one => one[0] === "passkey-setup-on-pair")).toHaveLength(1);
   });
@@ -492,7 +510,7 @@ describe("your phones", () => {
     const active = /data-phone="dev-1"[\s\S]*?(?=data-phone="dev-2")/.exec(page.body)![0];
     expect(active).toContain('action="/settings/phone/rename"');
     expect(active).toContain('action="/settings/phone/remove"');
-    expect(active).toContain('maxlength="48"');
+    expect(active).toMatch(/maxLength="48"/i);
     // A phone that never connected says so.
     engine.phones = [phone({})];
     expect((await handlers()("settings.phone", "/settings/phone")).body).toMatch(/Paired Nov 2\d, \d\d:\d\d · never connected/);
@@ -541,7 +559,7 @@ describe("passkey approvals", () => {
     expect(page.body).toContain("Passkey prompt");
     expect(page.body).toContain('action="/settings/phone/passkey/window"');
     expect(page.body).toMatch(/<option value="0"[^>]*>Every approval<\/option>/);
-    expect(page.body).toMatch(/<option value="15" selected>Once per 15 minutes<\/option>/);
+    expect(page.body).toMatch(/<option value="15" selected(?:="")?>Once per 15 minutes<\/option>/);
     expect(page.body).toMatch(/<option value="60"[^>]*>Once per hour<\/option>/);
     expect(page.body).toContain("Shipping, landing, protected work and exceptions always ask.");
     expect(page.body).not.toContain("recommended");
@@ -623,7 +641,7 @@ describe("passkey approvals", () => {
       expect(of(id), id).toMatchObject({ method: "POST", callers: ["cookie"], scope: "step-up", role: "approver", roleBrowser: true, limited: "self" });
     }
     expect(of("settings.phone-passkey-window")).toMatchObject({ method: "POST", callers: ["cookie"], scope: "step-up", role: "operator", roleBrowser: true, limited: "deny" });
-    expect(of("settings.phone-passkey-window").roleRefusal?.message).toBe("An instance operator sets the passkey prompt.");
+    expect(of("settings.phone-passkey-window").roleRefusal).toMatchObject({ message: "An instance operator sets the passkey prompt." });
   });
 });
 

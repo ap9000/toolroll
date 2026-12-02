@@ -43,7 +43,7 @@ function scripted(answers: Record<string, { code?: number; stdout?: string }> = 
     calls.push({ file, args: [...args] });
     const key = `${file} ${args.join(" ")}`;
     const match = Object.entries(answers).find(([prefix]) => key.startsWith(prefix));
-    return { ...OK, ...(match?.[1] ?? {}) };
+    return { ...OK, ...match?.[1] };
   };
   return { run, calls };
 }

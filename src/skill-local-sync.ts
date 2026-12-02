@@ -193,7 +193,7 @@ function removeManagedSkillDir(skillsDir: string, skillName: string): boolean {
  * Sync an exact list of enabled global skills into one tool's detected skills folder.
  * Only writes/removes folders carrying `.toolroll-managed.json`. Foreign folders are never touched.
  */
-export function syncSkillsToDirectory(
+function syncSkillsToDirectory(
   tool: LocalSkillTool,
   skillsDir: string,
   skills: readonly SavedSkill[],

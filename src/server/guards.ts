@@ -9,7 +9,6 @@ import { tokenLive,tokenProjects } from "../api-tokens.js";
 import { oauthProjects,oauthTokenAllowed } from "../mcp-oauth.js";
 import { REMOTE_MESSAGES,reproveRemote,type Principal } from "../operate-remote.js";
 import {
-canonicalProject,
 rowVisible
 } from "../project.js";
 import {
@@ -25,10 +24,11 @@ type Store
 import { currentLocalOwner, localBindingStands, localOwnerStandsNow } from "../local-owner.js";
 import type { RouteDeclaration } from './route-table.js';
 import { requestContext } from "./request-context.js";
-import { refuse } from "./chrome.js";
+import { refuse } from "./refuse.js";
 import { matchTaskPath } from "./http.js";
 import { PersistentSessions,SESSION_COOKIE,sessionWithinLifetime,type Session,type Who } from "./session.js";
 import { requestFromThisComputer } from "../public-access.js";
+import { csrfMatches } from "./csrf-mask.js";
 /** Shared browser, credential and project guards. Runtime access is lazy to preserve server initialization order. */
 export interface GuardsRuntime {
   store: Store;
@@ -118,6 +118,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     request: IncomingMessage,
     who: Who,
     body: FormView<FormFieldOf<"mutationGuard">>,
+    options?: { allowJson?: boolean },
   ): { status: number; message: string; reconnect?: import("./mutation-key.js").Reconnect } | null {
     // A read token never mutates, whatever its person's role (operate-remote.ts says the same to the remote CLI).
     if (who.via === "bearer") {
@@ -132,7 +133,10 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       return { status: 403, message: "Your access changed. Sign in again." };
     }
     const type = request.headers["content-type"] ?? "";
-    if (!type.startsWith("application/x-www-form-urlencoded")) {
+    const isForm = type.startsWith("application/x-www-form-urlencoded");
+    const isJson = options?.allowJson === true && /^application\/json(?:\s*;|$)/i.test(type);
+    const isEmptyDelete = options?.allowJson === true && request.method === "DELETE" && type === "";
+    if (!isForm && !isJson && !isEmptyDelete) {
       return { status: 415, message: "forms only" };
     }
     for (const field of ["csrf", "token", "digest", "nonce", "confirm"] as const) {
@@ -153,7 +157,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
       if (named !== null && !runtime.allowedHost(named.replace(/^https?:\/\//, "").split("/")[0])) {
         return { status: 403, message: "origin not allowed" };
       }
-      if (body.get("csrf") !== who.session.csrf) {
+      if (!csrfMatches(body.get("csrf"), who.session.csrf)) {
         return { status: 403, message: "stale form — reload and try again" };
       }
       // Easy-start C2: on a protected loopback install the CSRF token is rendered into pages any cookie holder can read,

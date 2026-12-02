@@ -40,7 +40,7 @@ export type ReportOptions = {
 
 export type RemoteMap = ReadonlyMap<string, RemoteState>;
 
-export const DEFAULT_MAX_BRANCHES = 6;
+const DEFAULT_MAX_BRANCHES = 6;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -65,7 +65,7 @@ const MAX_STATE_WIDTH = 20;
 /** One line of the report, before its columns have been sized. */
 type Row = { indent: string; name: string; state: string; tail: string };
 
-export function formatAge(iso: string, now: Date): string {
+function formatAge(iso: string, now: Date): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return "unknown";
 
@@ -80,7 +80,7 @@ export function formatAge(iso: string, now: Date): string {
   return `${Math.floor(elapsed / YEAR)}y ago`;
 }
 
-export function formatTrack(track: TrackingState): string {
+function formatTrack(track: TrackingState): string {
   if (track.gone) return "upstream gone";
 
   const parts: string[] = [];
@@ -476,7 +476,7 @@ export type PullsOptions = {
  * because a pull request opened in May and discussed yesterday is not old in
  * any sense the operator cares about.
  */
-export function formatIdle(iso: string, now: Date): string {
+function formatIdle(iso: string, now: Date): string {
   const age = formatAge(iso, now);
   if (age === "unknown") return "";
   if (age === "just now") return "just now";

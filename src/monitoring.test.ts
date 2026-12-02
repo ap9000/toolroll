@@ -5,6 +5,7 @@
  * skipped); one process sends at a time; settings take a step-up and the
  * ledger keeps each change, never a secret.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -35,10 +36,7 @@ beforeEach(async () => {
     request.on("data", chunk => { body += chunk; });
     request.on("end", () => { received.push({ headers: request.headers, body, url: request.url ?? "" }); response.statusCode = answer; response.end(); });
   });
-  await new Promise<void>(resolve => receiver.listen(0, "127.0.0.1", resolve));
-  const address = receiver.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  receiverUrl = `http://127.0.0.1:${address.port}`;
+  receiverUrl = await listenLocal(receiver);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => receiver.close(() => resolve()));
@@ -280,17 +278,14 @@ test("the Monitoring page takes a step-up, shows the secret once, keeps each cha
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", ["/repo/shop"], "alex", now)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/shop", configDir: dir });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const cookie = await signIn("alex", alex.token);
     const page = await (await fetch(`${base}/settings/monitoring`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Monitoring</h2>');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/monitoring`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ webhook: "https://logs.example.com/in", password: "wrong" })).status).toBe(303);
     expect(readMonitoring(dir).webhook).toBeNull();

@@ -7,7 +7,7 @@ import { freshFacts, addApprover } from "./scope.js";
 import { requestContext } from "./server/request-context.js";
 import { verifyApproverStanding } from "./principal.js";
 import { openStore, type ChatConfig, type Store } from "./store.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { credentialKeyOf } from "./converse.js";
 
 const T0 = new Date("2026-10-20T12:00:00.000Z");

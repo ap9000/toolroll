@@ -152,7 +152,7 @@ export function sweepRoots(store: Store, pool: WorktreePool | null, census: read
   return roots;
 }
 
-export type OrphanStop = { pid: number; name: string; where: string; kind: SweepRoot["kind"]; ranMs: number; killed: boolean };
+type OrphanStop = { pid: number; name: string; where: string; kind: SweepRoot["kind"]; ranMs: number; killed: boolean };
 export type OrphanSweep = { stopped: OrphanStop[]; failed: string[] };
 
 export type OrphanOptions = StopOptions & {

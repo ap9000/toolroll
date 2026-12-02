@@ -2,13 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { roomName, useLiveRoom } from './live.js';
 import type { FormEvent, ReactNode } from 'react';
 import type { TeamMessage, TeamOperation, TeamProposal, TeamResponse, TeamSnapshot } from '../team-contract.js';
-import { Button } from './components/ui/button.js';
-import { Badge } from './components/ui/badge.js';
-import { Input, Label, Textarea } from './components/ui/form-controls.js';
+import { Button } from './ui/button.js';
+import { Badge } from './ui/badge.js';
+import { Input, Label, Textarea } from './ui/form-controls.js';
 import { Alert, Disclosure } from './ui/index.js';
 import { ActionCards } from './chat-cards.js';
 import { leaveFor } from './first-run.js';
 import { keyed } from './mutation-key.js';
+import { searchOf, useBrowserState, usePagePath } from "./render-env.js";
 
 type Draft = { text: string; requestId: string; uncertain: boolean };
 const fresh = (): Draft => ({ text: '', requestId: crypto.randomUUID(), uncertain: false });
@@ -47,7 +48,7 @@ export function TeamChat({ initial, user, csrf, onSnapshot }: { initial: TeamSna
   const [snapshot, setSnapshot] = useState(initial);
   const conversation = snapshot.selected;
   const key = `standing-orders:team-draft:${user}:${conversation?.id ?? 'new'}`;
-  const [draft, setDraft] = useState<Draft>(() => restore(key));
+  const [draft, setDraft] = useBrowserState<Draft>(unsaved, () => restore(key));
   const [problem, setProblem] = useState('');
   const [disconnected, setDisconnected] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -59,7 +60,7 @@ export function TeamChat({ initial, user, csrf, onSnapshot }: { initial: TeamSna
   const busyRef = useRef(false);
   const end = useRef<HTMLDivElement>(null);
   const lead = snapshot.leads.find(row => row.id === conversation?.leadId);
-  const requestedLead = typeof window === 'undefined' ? null : new URL(window.location.href).searchParams.get('lead');
+  const requestedLead = searchOf(usePagePath()).get('lead');
   const selectedLead = lead?.id ?? snapshot.leads.find(row => row.id === requestedLead)?.id ?? snapshot.leads[0]?.id ?? '';
   const [newLead, setNewLead] = useState(selectedLead);
   const currentLead = snapshot.leads.find(row => row.id === newLead);
@@ -176,3 +177,6 @@ function TeamConsent({ snapshot, execute, busy }: { snapshot: TeamSnapshot; exec
   if (auth.enabled) return null;
   return <div className="so-team-consent"><p>Enable {auth.provider} · {auth.model} for your messages in this conversation, using the installation’s configured provider account.</p><p>{auth.dailyTurns} turns per day{auth.weeklyCeilingUsd === null ? '. Your provider subscription limits apply.' : `, $${auth.weeklyCeilingUsd} per week and $${auth.conversationCeilingUsd} for this conversation.`} Execution approvals still apply.</p><Button className="h-11 min-h-11" disabled={busy} onClick={() => { void execute('authorize', { conversationId: snapshot.selected!.id, termsDigest: auth.termsDigest, ceilingUsd: auth.conversationCeilingUsd }); }}>Enable chat</Button></div>;
 }
+
+/** The draft a server or hydrating render shows (render-env.ts): this tab's saved one is read once the page has hydrated. */
+function unsaved(): Draft { return { text: '', requestId: '', uncertain: false }; }

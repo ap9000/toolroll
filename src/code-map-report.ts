@@ -7,14 +7,14 @@
 import { firstCheckPassedOf, personRevisionsOf } from "./route-results.js";
 import { runAccounting, type Run, type Store } from "./store.js";
 
-export const ENOUGH_FAMILIES = 10;
+const ENOUGH_FAMILIES = 10;
 export type Arm = "map" | "holdout";
 type FamilyRead = {
   root: string; arm: Arm; eligible: boolean; status: "complete" | "still-running" | "in-window";
   revisions: number; firstCheck: boolean | null; apiMicrousd: number | null; subscriptionTokens: number | null; turns: number | null;
   differently: boolean; record: string | null;
 };
-export type ArmReport = {
+type ArmReport = {
   families: number; notEligible: number; complete: number; stillRunning: number; inWindow: number; deliveredDifferently: number;
   /** Per complete family; null with no known value. */
   personRevisions: number | null; firstCheckPassed: { passed: number; known: number }; apiUsd: number | null; subscriptionTokens: number | null; turns: number | null;

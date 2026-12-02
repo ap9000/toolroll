@@ -10,13 +10,13 @@
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { isAlive, type Runner } from "./runner.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
+import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
 import { authPauseOf, authWaitOf, messageCommand, providerName, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
-import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-ui.js";
+import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
 import { replacedWords } from "./task-status.js";
 import { failedAttemptSentence, latestFinishedAttempt } from "./needs-you.js";
 import { buildReviewOf } from "./review-switch.js";
@@ -24,9 +24,8 @@ import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 import { routeChangeOf } from "./route-change.js";
 import { wasInterrupted } from "./run-ending.js";
 import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
-import { shortWhen, viewerZone } from "./when-html.js";
-
-export const DEFAULT_MAX_OPEN_DECISIONS = 5;
+import { shortWhen, viewerZone } from "./when.js";
+import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
@@ -55,7 +54,7 @@ export type DispatchAction =
    * or the console's Resume). */
   | "resume-run";
 
-export type DispatchDiagnosisCode =
+type DispatchDiagnosisCode =
   | "updating"
   | "complete"
   | "needs-verification"
@@ -95,6 +94,8 @@ export type DispatchDiagnosisCode =
   /** Self-healing: the builder checks in but its loop for this project stopped (no live watch lease); Toolroll is
    * restarting it. Never "ready" without a live watch. */
   | "watch-stalled"
+  /** A release check is running on this Mac: new builds wait for it (release-quiet.ts), then start by themselves. */
+  | "release-check-quiet"
   | "worker-at-capacity"
   | "provider-quota"
   /** The provider's sign-in stopped working; its dispatch is paused. */
@@ -124,7 +125,7 @@ export type DispatchDiagnosis = {
 /** The typed review-retry facts a dispatch reader gets (v50): the source
  * build, the projection's state word, how many root attempts ran and how
  * many explicit retries remain, and the latest attempt's recorded reason. */
-export type ReviewDispatchView = {
+type ReviewDispatchView = {
   sourceRun: number;
   state: ReviewRetryState["state"];
   /** The attempt running, queued, or most recently ended (1..cap); null before any. */
@@ -221,7 +222,7 @@ export function scopeApprovedForDispatch(store: Store, taskRef: number, now: Dat
 
 /** The phase the ordinary dispatch loop would choose before it resolves an
  * agent. */
-export function dispatchRoleFor(store: Store, taskRef: number, now: Date): "builder" | "planner" | "scout" {
+function dispatchRoleFor(store: Store, taskRef: number, now: Date): "builder" | "planner" | "scout" {
   const ref = store.refForId(taskRef);
   const approved = scopeApprovedForDispatch(store, taskRef, now);
   if (ref?.plan === "requested" && !approved) return "planner";
@@ -316,14 +317,14 @@ export function buildersFor(store: Store, repo: string, now: Date, assignedRunne
  * lease for the project lapsed is not free for it, however recently the builder itself checked in: its other projects'
  * loops keep its heartbeat fresh while this one is stopped.
  */
-export function watchingProject(store: Store, runner: string, repo: string, now: Date): boolean {
+function watchingProject(store: Store, runner: string, repo: string, now: Date): boolean {
   const row = store.handle.prepare("SELECT MAX(expires_at) AS until FROM watch_lease WHERE runner = ? AND repo = ?").get(runner, repo);
   const until = row?.["until"];
   return until === null || until === undefined || String(until) > now.toISOString();
 }
 
 /** The words for a project whose builder checks in while its loop there stopped. */
-export const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
+const WATCH_STALLED_WORDS = "This project's builder stopped; Toolroll is restarting it.";
 
 /** Whether a task in `repo` could start for want of nothing but a person: a live builder bound to it, whose loop for
  * the project is running. */
@@ -511,10 +512,6 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   const agentless = agentlessFirstRun(store, ref, role === "planner", alive.map(one => one.name));
   if (agentless !== null) return answer("signed-out", "waiting", NO_AGENT_TITLE, agentless.words, { role });
 
-  const openDecisions = store.countUnanswered();
-  if (openDecisions >= DEFAULT_MAX_OPEN_DECISIONS && (role === "planner" || ref.parkRate > 0)) {
-    return answer("waiting-decision", "waiting", "Decision queue is full", `${openDecisions} decisions already wait; answer some before this task may add another.`, { action: "answer-decision", role });
-  }
   if (role === "planner") {
     // The filed request's own gate (contract handoff, task 1): a request
     // the planner could not be given whole is refused before spend, and
@@ -523,6 +520,8 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     if (sourceProblem !== null) return answer("planner-source", "waiting", sourceProblem.title, sourceProblem.detail, { action: "write-scope", role });
     return answer("planning-ready", "retrying", "Waiting to plan", "A builder can draft the plan next.", { role });
   }
+  // Plane-enforced quiet (release-quiet.ts): the claim refuses the same fact, inside its transaction.
+  if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
   return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
 }
@@ -587,7 +586,7 @@ export function agentlessCommand(claudeInstalled: boolean, codexInstalled: boole
  * failed, a probe timed out), a builder hasn't reported both (a test's fake agent, an older builder), or there is no
  * builder — then the other, more specific answers apply.
  */
-export function agentlessSignIn(store: Store, runners: readonly string[], platform: NodeJS.Platform = process.platform): { command: string; words: string } | null {
+function agentlessSignIn(store: Store, runners: readonly string[], platform: NodeJS.Platform = process.platform): { command: string; words: string } | null {
   if (runners.length === 0) return null;
   let claudeInstalled = false, codexInstalled = false;
   for (const name of runners) {
@@ -604,7 +603,7 @@ export function agentlessSignIn(store: Store, runners: readonly string[], platfo
 
 /** No models chosen anywhere here: no role row, tier row or other-provider candidate, at the installation or any
  * project (the same test as model-choices.ts fillDefaultRouting's "nothing set"). */
-export function modelsUnset(store: Store): boolean {
+function modelsUnset(store: Store): boolean {
   return store.handle.prepare("SELECT 1 FROM phase_config UNION ALL SELECT 1 FROM phase_tier_config UNION ALL SELECT 1 FROM phase_tier_alternate LIMIT 1").get() === undefined;
 }
 
@@ -624,7 +623,7 @@ export function signInAgainWords(pause: Pick<AuthPause, "provider" | "authMode">
 }
 
 /** When a usage limit resets, in this computer's own time: "at 16:40", "tomorrow at 09:00", "on Nov 14 09:00". */
-export function resetWhenWords(at: string, now: Date, zone: string = viewerZone()): string {
+function resetWhenWords(at: string, now: Date, zone: string = viewerZone()): string {
   const words = shortWhen(at, now, zone, true);
   if (words === at) return "later";
   if (/^\d/.test(words)) return `at ${words}`;

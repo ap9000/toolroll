@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { TeamChat } from './team-chat.js';
 import type { TeamSnapshot } from '../team-contract.js';
 import type { BrowserActionCard } from '../browser-workspace.js';
-import { toast } from './components/ui/index.js';
+import { toast } from './toast.js';
 import { FormToken } from './ui/index.js';
 const fixture = (): TeamSnapshot => ({ leads: [{ id: 'lead', name: 'Team lead', instructions: '', projects: ['/project'], revision: 1, status: 'active', createdBy: 'alex' }], conversations: [], selected: { id: 'room', leadId: 'lead', title: 'Settings page', visibility: 'team', projects: ['/project'], revision: 1, threadId: 1, createdBy: 'alex', follow: false }, participants: [{ account: 'alex', role: 'manager', active: true }], messages: [], canManage: true, canSend: true, canCreateLead: true, cursor: 1, truncated: false, projects: ['/project'], accounts: ['alex', 'sam'], chatAuthorization: { enabled: true, provider: 'codex-app', model: 'configured-model', dailyTurns: 20, weeklyCeilingUsd: null, conversationCeilingUsd: null, termsDigest: 'terms' } });
 class Events extends EventTarget { static latest: Events; static CLOSED = 2; readyState = 1; close = vi.fn(() => { this.readyState = 2; }); constructor(readonly url: string) { super(); Events.latest = this; } }
@@ -44,7 +44,7 @@ test('author attribution, queued edit controls and revoked access stay explicit'
 });
 test('provider spend terms appear before enabling replies and Send stays disabled', async () => {
   const snapshot = fixture(); snapshot.chatAuthorization = { enabled: false, provider: 'openrouter-api', model: 'configured-model', dailyTurns: 20, weeklyCeilingUsd: 10, conversationCeilingUsd: 2, termsDigest: 'terms-v1' };
-  const fetcher = vi.fn(async () => json(snapshot)); vi.stubGlobal('fetch', fetcher);
+  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => json(snapshot)); vi.stubGlobal('fetch', fetcher);
   sessionStorage.setItem('standing-orders:team-draft:alex:room', JSON.stringify({ text: 'Plan the work', requestId: 'one', uncertain: false }));
   await mount(snapshot); expect(button('Send').disabled).toBe(true); expect(document.body.textContent).toContain('$10 per week and $2 for this conversation');
   await act(async () => button('Enable chat').click());
@@ -58,7 +58,7 @@ test('an enabled chat shows why saved messages are waiting without asking for co
   expect(button('Enable chat')).toBeUndefined();
 });
 
-const card = (id: number, changes: Partial<BrowserActionCard> = {}): BrowserActionCard => ({ id, kind: 'hold', label: 'Pause work', state: 'pending', body: '<h3>Hold the launch</h3><p>Wait for the audit.</p>', said: null, links: [], primary: { kind: 'confirm', label: 'Hold', irreversible: false, native: false }, dismissable: true, note: null, ...changes });
+const card = (id: number, changes: Partial<BrowserActionCard> = {}): BrowserActionCard => ({ id, kind: 'hold', label: 'Pause work', state: 'pending', body: [{ kind: 'heading', parts: ['Hold the launch'] }, { kind: 'p', parts: ['Wait for the audit.'] }], said: null, links: [], primary: { kind: 'confirm', label: 'Hold', irreversible: false, native: false }, dismissable: true, note: null, ...changes });
 const proposal = (id: number, turnId: number, changes: Partial<BrowserActionCard> = {}) => ({ id, turnId, title: 'Launch audit', state: changes.state ?? 'pending', href: `/chat?conversation=room&proposal=${id}`, card: card(id, changes) });
 function proposed() {
   const snapshot = fixture();

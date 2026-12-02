@@ -19,10 +19,12 @@ import { mintApiToken } from "./api-tokens.js";
 import { html, htmlString, postForm, scriptElement } from "./html.js";
 import type { Admission } from "./request-budget.js";
 import { credentialProof, freshFacts, proveAccountNow, type FreshFacts } from "./scope.js";
+import { bareInlineDocument } from "./server/bare-document.js";
 import { KEY_FILL_SCRIPT, type BrowserKeys } from "./server/mutation-key.js";
 import { withFormToken } from "./server/request-context.js";
 import type { Who } from "./server/session.js";
 import type { Store } from "./store.js";
+import { csrfMatches } from "./server/csrf-mask.js";
 
 const PAIR_TTL_MS = 5 * 60_000;
 const MAX_PENDING_PAIRS = 64;
@@ -198,9 +200,10 @@ export function createDevicePairHandlers(options: DevicePairOptions) {
 
   function renderPage(code: string, who: Who & { via: "cookie" }, problem: string | null, done: boolean): ReturnType<typeof html> {
     const canAct = who.role === "approver";
-    return html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect terminal — Toolroll</title>
-      <style>body{font-family:system-ui,-apple-system,sans-serif;background:#0c0e12;color:#f3f4f6;margin:0;padding:32px;display:flex;justify-content:center}main{max-width:440px;width:100%;background:#141821;border:1px solid #262c3a;border-radius:12px;padding:24px}h1{font-size:20px;margin:0 0 8px}.code{font-family:ui-monospace,monospace;font-size:28px;letter-spacing:3px;background:#0c0e12;border:1px solid #2e3648;border-radius:8px;padding:12px;text-align:center;margin:16px 0}label{display:block;font-size:13px;margin:12px 0 4px;color:#cbd5e1}input,select{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#0c0e12;color:#f8fafc;font-size:14px}button{margin-top:16px;width:100%;padding:10px 14px;border-radius:8px;border:none;background:#38bdf8;color:#082f49;font-weight:600;font-size:14px;cursor:pointer}.err{background:#450a0a;border:1px solid #991b1b;color:#fecaca;padding:10px;border-radius:8px;font-size:13px;margin-bottom:12px}.ok{background:#052e16;border:1px solid #166534;color:#bbf7d0;padding:12px;border-radius:8px;font-size:14px}</style></head>
-      <body><main>
+    return bareInlineDocument({
+      title: "Connect terminal — Toolroll",
+      style: `body{font-family:system-ui,-apple-system,sans-serif;background:#0c0e12;color:#f3f4f6;margin:0;padding:32px;display:flex;justify-content:center}main{max-width:440px;width:100%;background:#141821;border:1px solid #262c3a;border-radius:12px;padding:24px}h1{font-size:20px;margin:0 0 8px}.code{font-family:ui-monospace,monospace;font-size:28px;letter-spacing:3px;background:#0c0e12;border:1px solid #2e3648;border-radius:8px;padding:12px;text-align:center;margin:16px 0}label{display:block;font-size:13px;margin:12px 0 4px;color:#cbd5e1}input,select{width:100%;box-sizing:border-box;padding:8px 10px;border-radius:6px;border:1px solid #334155;background:#0c0e12;color:#f8fafc;font-size:14px}button{margin-top:16px;width:100%;padding:10px 14px;border-radius:8px;border:none;background:#38bdf8;color:#082f49;font-weight:600;font-size:14px;cursor:pointer}.err{background:#450a0a;border:1px solid #991b1b;color:#fecaca;padding:10px;border-radius:8px;font-size:13px;margin-bottom:12px}.ok{background:#052e16;border:1px solid #166534;color:#bbf7d0;padding:12px;border-radius:8px;font-size:14px}`,
+      body: html`
         <h1>Connect a remote terminal</h1>
         <p style="font-size:13px;color:#94a3b8;margin:0 0 8px">Signed in as <strong>${who.name}</strong>. Confirm the code shown in your terminal to mint a personal API token.</p>
         <div class="code">${code}</div>
@@ -217,7 +220,8 @@ export function createDevicePairHandlers(options: DevicePairOptions) {
               <input id="password" name="password" type="password" autocomplete="current-password" required>
               <button type="submit">Approve terminal connection</button>
             `))}
-      </main></body></html>`;
+      `,
+    });
   }
 
   /** GET /connect/pair/:code — browser confirmation page. */
@@ -262,7 +266,7 @@ export function createDevicePairHandlers(options: DevicePairOptions) {
     const raw = await readRawBody(request, MAX_BODY_BYTES);
     if (raw === null) return sendHtml(response, 413, html`<p>Request too large.</p>`);
     const form = new URLSearchParams(raw);
-    if (form.get("csrf") !== who.session.csrf) return sendHtml(response, 403, renderPage(code, who, "Invalid form token. Reload and try again.", false), browserKeys.required());
+    if (!csrfMatches(form.get("csrf"), who.session.csrf)) return sendHtml(response, 403, renderPage(code, who, "Invalid form token. Reload and try again.", false), browserKeys.required());
     const keyErr = browserKeys.check(who, request, form);
     if (keyErr !== null) return sendHtml(response, keyErr.status, renderPage(code, who, keyErr.message, false), browserKeys.required());
 

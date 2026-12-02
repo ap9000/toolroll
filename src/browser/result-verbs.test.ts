@@ -43,15 +43,15 @@ describe("each verb is today's post, relabelled", () => {
   });
 
   test("Send back: saved notes become the revision, through the same /revise post", () => {
-    render(base({ next: { kind: "revise", title: "2 notes ready", detail: "Sends it back with your notes.", control: '<form method="post" action="/r/7/revise"><input type="hidden" name="batch" value="b"><input type="hidden" name="source" value="s"><button type="submit">Send back</button></form>' },
+    render(base({ next: { kind: "revise", title: "2 notes ready", detail: "Sends it back with your notes.", control: { kind: "post", action: "/r/7/revise", label: "Send back", fields: { batch: "b", source: "s" } } },
       acts: { primary: "revise", secondary: null, line: null } }));
     const form = host.querySelector<HTMLFormElement>('[data-result-acts] form[action="/r/7/revise"]');
     expect(form?.querySelector("button")?.textContent).toBe("Send back");
-    expect([...form!.querySelectorAll<HTMLInputElement>("input[name]")].map(one => one.name).sort()).toEqual(["batch", "source"]);
+    expect([...form!.querySelectorAll<HTMLInputElement>("input[name]")].map(one => one.name).filter(n => n !== "csrf").sort()).toEqual(["batch", "source"]);
   });
 
   test("Retry: a failed build's Retry posts the same requeue with its note", () => {
-    render(base({ status: { label: "Failed", tone: "danger", token: "failed" },
+    render(base({ status: { label: "Failed", tone: "problem", token: "failed" },
       failure: { line: "The agent failed.", evidence: null, suggestion: "Say what to do differently this time.", link: null, retry: { action: "/t/t-1/requeue", note: "Say what to do differently this time." } },
       acts: { primary: "retry", secondary: null, line: null } }));
     const form = host.querySelector<HTMLFormElement>('[data-result-acts] form[action="/t/t-1/requeue"]');

@@ -45,15 +45,15 @@ export type PlaneProblem = {
   evidence: string[];
 };
 
-export const REVIEW_HOURS = 24;
+const REVIEW_HOURS = 24;
 const EVIDENCE_LINES = 5;
 const WAITING_DAYS = 1;
 /** A person's wait this long is mentioned in the review's summary line. */
-export const LONG_WAIT_DAYS = 3;
+const LONG_WAIT_DAYS = 3;
 /** What a person, not the code, must do next (lead-status.ts `taskWaitSnapshot`). The rest have a system cause. */
 const PERSON_NEXT = new Set(["Open result", "Answer the task's question", "Answer question", "Remove hold", "Review plan", "Resume or close attempt", "Choose a result", "Approve plan", "Add scope", "Approve task"]);
 
-export const RUN_CAUSES = ["provider", "sign-in", "check", "timeout", "no-handoff", "stuck-lease", "orphaned", "no-change", "other"] as const;
+const RUN_CAUSES = ["provider", "sign-in", "check", "timeout", "no-handoff", "stuck-lease", "orphaned", "no-change", "other"] as const;
 export type RunCause = (typeof RUN_CAUSES)[number];
 const CAUSE_TITLES: Record<RunCause, string> = {
   provider: "Runs failed on a provider error",

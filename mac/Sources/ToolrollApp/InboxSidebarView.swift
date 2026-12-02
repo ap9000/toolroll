@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct InboxSidebarView: View {
     @Bindable var store: WorkbenchStore
@@ -119,6 +120,7 @@ public struct InboxSidebarView: View {
 
             VStack(spacing: 1) {
                 workNavRow
+                fleetNavRow
                 canvasNavRow
                 automationsNavRow
             }
@@ -132,7 +134,7 @@ public struct InboxSidebarView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
                     if !store.needsRows.isEmpty {
-                        activeSection(title: "Needs you", count: store.needsRows.count, solidBadge: true, rows: store.needsRows)
+                        activeSection(title: "Needs you", count: store.needsRows.count, solidBadge: true, rows: store.needsRows, sortable: store.needsRows.count > 1)
                     }
 
                     let activeTasks = store.runningRows + store.queuedRows
@@ -308,6 +310,65 @@ public struct InboxSidebarView: View {
         .buttonStyle(.plain)
         .accessibilityLabel(pending > 0 ? "Home, \(pending) proposals" : "Home")
         .help("Home — Lead canvas and unified Lead, Chat, or Task launcher (⌘N)")
+    }
+
+    private var fleetNavRow: some View {
+        let isFleetActive = store.workspaceMode == .fleet
+        let activeCount = max(
+            store.liveFleetTiles.filter(\.isActive).count,
+            store.runningRows.count
+        )
+        return Button {
+            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                if isFleetActive {
+                    store.workspaceMode = .workbench
+                } else {
+                    store.openLiveFleet()
+                }
+            }
+        } label: {
+            HStack(spacing: 8) {
+                if activeCount > 0 {
+                    ToolrollKineticLoader(provider: "lead", height: 10)
+                        .frame(width: 16, height: 16)
+                } else {
+                    Image(systemName: isFleetActive ? "square.grid.2x2.fill" : "square.grid.2x2")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(isFleetActive ? ToolrollPalette.ink : ToolrollPalette.muted)
+                        .frame(width: 16)
+                }
+                Text("Live Fleet")
+                    .font(.system(size: 12.5, weight: isFleetActive ? .semibold : .medium))
+                    .tracking(-0.15)
+                    .foregroundStyle(isFleetActive ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.85))
+                Spacer()
+                if activeCount > 0 {
+                    Text("\(activeCount)")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.signal)
+                        .padding(.horizontal, 5.5)
+                        .padding(.vertical, 1)
+                        .background(ToolrollPalette.signalSoft, in: Capsule())
+                } else {
+                    Text("⌘⇧L")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
+                }
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 28)
+            .background(
+                isFleetActive ? Color.white.opacity(0.08) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(activeCount > 0 ? "Live Fleet, \(activeCount) active" : "Live Fleet")
+        .help("Live Fleet Grid (⌘⇧L)")
     }
 
     private var canvasNavRow: some View {
@@ -516,10 +577,11 @@ public struct InboxSidebarView: View {
             .help("Settings, Projects & Appearance")
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
     }
 
-    private func activeSection(title: String, count: Int, solidBadge: Bool, rows: [WorkRow]) -> some View {
+    private func activeSection(title: String, count: Int, solidBadge: Bool, rows: [WorkRow], sortable: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(title)
@@ -527,6 +589,7 @@ public struct InboxSidebarView: View {
                     .tracking(-0.1)
                     .foregroundStyle(solidBadge ? ToolrollPalette.ink : ToolrollPalette.muted)
                 Spacer()
+                if sortable { NeedsOrderMenu(order: $store.needsOrder) }
                 Text("\(count)")
                     .font(.system(size: 10.5, weight: solidBadge ? .semibold : .regular))
                     .monospacedDigit()
@@ -545,62 +608,9 @@ public struct InboxSidebarView: View {
     }
 
     private func activeRow(_ row: WorkRow) -> some View {
-        let isSelected = (!store.isComposingNewWork && store.selectedTaskId == row.id) || store.bulkSelection.contains(row.id)
-        let pres = store.presence.tasks[row.id]
-
-        return Button {
-            Task { await store.handleRowClick(row) }
-        } label: {
-            VStack(alignment: .leading, spacing: 2.5) {
-                HStack(alignment: .top, spacing: 7) {
-                    statusDot(for: row.status)
-                        .padding(.top, 5)
-                    Text(row.title)
-                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
-                        .tracking(-0.1)
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Spacer(minLength: 4)
-                    Text(row.age)
-                        .font(.system(size: 10.5))
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
-                }
-
-                if let project = row.project, !project.isEmpty {
-                    HStack(spacing: 5) {
-                        Text(project)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                        if let summary = pres?.summary {
-                            Text("· \(summary)")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(ToolrollPalette.live)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    .padding(.leading, 13)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                isSelected ? Color.white.opacity(0.09) : Color.clear,
-                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-            )
-            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
-            .contentShape(Rectangle())
+        SidebarHoverPeekTaskRow(store: store, row: row) {
+            statusDot(for: row.status)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .accessibilityLabel("\(row.title), \(row.word)")
-        .accessibilityHint("Opens the task. More actions in its context menu.")
-        .contextMenu { TaskRowMenuItems(store: store, row: row) }
     }
 
     private func archivedGroup(indented: Bool) -> some View {
@@ -762,17 +772,7 @@ struct ToolrollBrandMark: View {
     var height: CGFloat = 17
 
     var body: some View {
-        let scale = height / 20
-        HStack(alignment: .center, spacing: 3 * scale) {
-            ForEach(0..<3, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 1 * scale)
-                    .fill(ToolrollPalette.ink)
-                    .frame(width: 3.5 * scale, height: (index == 1 ? 20 : 13) * scale)
-            }
-        }
-        .frame(width: 16 * scale, height: height)
-        .transformEffect(CGAffineTransform(a: 1, b: tan(-10 * .pi / 180), c: 0, d: 1, tx: 0, ty: 8 * scale * tan(10 * .pi / 180)))
-        .accessibilityHidden(true)
+        ToolrollSharedUI.ToolrollBrandMark(height: height, color: ToolrollPalette.ink)
     }
 }
 
@@ -803,12 +803,6 @@ struct WorkspaceMenu: View {
             Button("Connect Remote Workspace…") { store.isPairSheetOpen = true }
             Button("Pair Phone (Telegram / Slack / Discord)…") { store.isPhonePairSheetOpen = true }
             Button("Appearance & Themes…") { store.isAppearanceSheetOpen = true }
-            if !store.activeProfile.isDemo {
-                Divider()
-                Button("Preview Demo Workspace") {
-                    Task { await store.switchProfile(name: "demo") }
-                }
-            }
         } label: {
             HStack(spacing: 7) {
                 ToolrollBrandMark(height: 16)
@@ -834,5 +828,139 @@ struct WorkspaceMenu: View {
         .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
         .help("Workspace: \(store.activeProfile.displayTitle)")
         .accessibilityLabel("Toolroll workspace menu, \(store.activeProfile.displayTitle), \(store.sseConnected ? "connected" : "not connected")")
+    }
+}
+
+struct NeedsOrderMenu: View {
+    @Binding var order: NeedsOrder
+
+    var body: some View {
+        Menu {
+            Picker("Sort", selection: $order) {
+                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Text(order.title)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ToolrollPalette.muted)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .accessibilityLabel("Sort")
+        .accessibilityValue(order.title)
+    }
+}
+
+private struct SidebarHoverPeekTaskRow<StatusDot: View>: View {
+    @Bindable var store: WorkbenchStore
+    let row: WorkRow
+    let statusDot: () -> StatusDot
+
+    @State private var isPeeking: Bool = false
+    @State private var hoverTask: Task<Void, Never>? = nil
+
+    private var canPeek: Bool {
+        row.status == .running || (store.liveTile(forTaskId: row.id)?.isActive == true)
+    }
+
+    private var isSelected: Bool {
+        (!store.isComposingNewWork && store.selectedTaskId == row.id) || store.bulkSelection.contains(row.id)
+    }
+
+    private var popoverEdge: Edge {
+        WorkspaceThemeEngine.shared.config.isSidebarOnRight ? .leading : .trailing
+    }
+
+    var body: some View {
+        let pres = store.presence.tasks[row.id]
+        Button {
+            cancelHoverPeek()
+            Task { await store.handleRowClick(row) }
+        } label: {
+            VStack(alignment: .leading, spacing: 2.5) {
+                HStack(alignment: .top, spacing: 7) {
+                    statusDot()
+                        .padding(.top, 5)
+                    Text(row.title)
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .tracking(-0.1)
+                        .foregroundStyle(ToolrollPalette.ink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Spacer(minLength: 4)
+                    Text(row.age)
+                        .font(.system(size: 10.5))
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(1)
+                }
+
+                if let project = row.project, !project.isEmpty {
+                    HStack(spacing: 5) {
+                        Text(project)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                        if let summary = pres?.summary {
+                            Text("· \(summary)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(ToolrollPalette.live)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                    }
+                    .padding(.leading, 13)
+                }
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                isSelected ? Color.white.opacity(0.09) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            )
+            .toolrollHoverSurface(cornerRadius: 7, isSelected: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8)
+        .accessibilityLabel("\(row.title), \(row.word)")
+        .accessibilityHint("Opens the task. More actions in its context menu.")
+        .contextMenu { TaskRowMenuItems(store: store, row: row) }
+        .onHover { hovering in
+            if hovering && canPeek {
+                hoverTask?.cancel()
+                hoverTask = Task {
+                    try? await Task.sleep(for: .milliseconds(180))
+                    guard !Task.isCancelled else { return }
+                    await MainActor.run {
+                        if canPeek {
+                            isPeeking = true
+                        }
+                    }
+                    if store.liveFleetTiles.isEmpty {
+                        await store.refreshLiveFleet()
+                    }
+                }
+            } else {
+                cancelHoverPeek()
+            }
+        }
+        .onDisappear {
+            cancelHoverPeek()
+        }
+        .popover(isPresented: $isPeeking, arrowEdge: popoverEdge) {
+            FleetPeekCard(row: row, tile: store.liveTile(forTaskId: row.id))
+        }
+    }
+
+    private func cancelHoverPeek() {
+        hoverTask?.cancel()
+        hoverTask = nil
+        if isPeeking {
+            isPeeking = false
+        }
     }
 }

@@ -11,13 +11,13 @@ import { remoteUrlProblem } from "./remote-main.js";
 import { trustedRemoteIdentity, type Store } from "./store.js";
 
 export const ANSWER_BYTES = 6 * 1024;
-export type MapStateName = "not-available" | "off" | "making" | "current" | "stale" | "couldnt-check" | "too-large" | "remote-changed" | "empty" | "no-main";
+type MapStateName = "not-available" | "off" | "making" | "current" | "stale" | "couldnt-check" | "too-large" | "remote-changed" | "empty" | "no-main";
 export type MapStatus = { state: MapStateName; words: string; version: VersionRow | null; nextTry: string | null; movedTo: string | null; refresh: Refresh | null };
 
 const short = (commit: string): string => commit.slice(0, 7);
 
 /** The project's map state, as every surface states it. `at` renders a time; tests and the CLI use the plain ISO. */
-export function codeMapStatus(store: Store, repo: string, now: Date, at: (iso: string) => string = iso => iso): MapStatus {
+export function codeMapStatus(store: Store, repo: string, at: (iso: string) => string = iso => iso): MapStatus {
   const identity = trustedRemoteIdentity(store, repo);
   const refresh = readRefresh(store, repo);
   const base = { version: null as VersionRow | null, nextTry: null as string | null, movedTo: null as string | null, refresh };
@@ -65,7 +65,7 @@ const connections = (map: CodeMap, id: string): Pick<AreaRow, "uses" | "usedBy">
   uses: map.areaEdges.filter(one => one.from === id).sort((a, b) => b.count - a.count).map(one => ({ id: one.to, count: one.count })),
   usedBy: map.areaEdges.filter(one => one.to === id).sort((a, b) => b.count - a.count).map(one => ({ id: one.from, count: one.count })),
 });
-export const areaRow = (map: CodeMap, area: MapArea): AreaRow => ({ id: area.id, name: area.name, files: area.files, languages: mainLanguages(area), tests: area.tests, ...connections(map, area.id) });
+const areaRow = (map: CodeMap, area: MapArea): AreaRow => ({ id: area.id, name: area.name, files: area.files, languages: mainLanguages(area), tests: area.tests, ...connections(map, area.id) });
 export const areaRows = (map: CodeMap): AreaRow[] => map.areas.map(area => areaRow(map, area));
 
 export type AreaView = { area: AreaRow; entryPoints: string[]; external: string[]; files: MapFile[] };

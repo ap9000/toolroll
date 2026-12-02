@@ -1,0 +1,9 @@
+{
+  "version": 1, "task": "t-restore-wipe", "run": 33,
+  "totals": {"files": 2, "additions": 10, "deletions": 1, "binary": 0, "filesTruncated": false},
+  "files": [
+    {"file": 0, "path": "src/companion/store.ts", "oldPath": "src/companion/store.ts", "additions": 6, "deletions": 1, "binary": false, "hunks": 1},
+    {"file": 1, "path": "src/companion/store.test.ts", "oldPath": "src/companion/store.test.ts", "additions": 4, "deletions": 0, "binary": false, "hunks": 1}
+  ],
+  "patchTruncated": false, "problem": null
+}

@@ -4,21 +4,23 @@
 import { DISPLAY_STATES as DISPLAY_ORDER, type DisplayState, type StateCounts } from './agent-state-words.js';
 import type { TeamSnapshot } from './team-contract.js';
 import type { RunActivity } from './activity-line.js';
-import type { BrandIconId } from './brand-icons.js';
 import type { AssignmentSnapshot } from './assignment.js';
 import { browserCrewFromIndex } from './browser-crew.js';
 export { browserCrewFromIndex, browserWorkActionHref } from './browser-crew.js';
 import type { Store } from './store.js';
 import type { WorkSummaryAccess } from './work-summary.js';
 import { workIndexPage } from './work-index.js';
-import type { StatusTone, StepRow } from './workspace-ui.js';
+import type { StatusTone, StepRow } from './workspace-projection.js';
 import type { PageWork } from './page-work-contract.js';
 import type { Ask, AskChip } from './needs-you.js';
 import type { WorkIndexGroup } from './work-index.js';
-import type { AssignmentCard } from './assignment-ui.js';
+import type { AssignmentCard } from './assignment-presentation.js';
 import type { TaskStatus } from './task-status.js';
 import type { AcceptLabel, ResultActFacts, ResultActs } from './result-acts.js';
 import type { FirstRunStep, FirstTaskSuggestion, JourneyStep } from './first-run.js';
+import type { BrowserFirstRunAgentsSummary } from './first-run-detect.js';
+import type { SettingsBrowserView } from './browser/views/settings-types.js';
+import type { ExtraBrowserView } from './browser/views/extra-types.js';
 
 export type BrowserProject = { name: string; path: string; href: string; knowledgeHref: string };
 /** A project's state for one person (agent-state.ts): the strongest of its counts, the counts, and its tasks with
@@ -42,7 +44,7 @@ export const SUMMARY_BUDGET = 24_000;
 const SUMMARY_ENVELOPE_BYTES = 512;
 const utf8 = new TextEncoder();
 /** A snapshot's size on the wire: UTF-8 bytes of the JSON string the frame carries, plus its envelope. */
-export function summaryFrameBytes(value: unknown): number {
+function summaryFrameBytes(value: unknown): number {
   return utf8.encode(JSON.stringify({ at: JSON.stringify(value) })).length + SUMMARY_ENVELOPE_BYTES;
 }
 const clip = (text: string, max: number) => text.length <= max ? text : `${text.slice(0, max - 1)}…`;
@@ -53,7 +55,7 @@ const clip = (text: string, max: number) => text.length <= max ? text : `${text.
  */
 export function boundProjectSummary(rows: readonly BrowserProjectState[], budget = SUMMARY_BUDGET): BrowserProjectState[] {
   const size = summaryFrameBytes;
-  let out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
+  const out = rows.map(one => ({ ...one, name: clip(one.name, 80), tasks: one.tasks.map(task => ({ ...task, title: clip(task.title, 120), line: clip(task.line, 120) })) }));
   while (size(out) > budget) {
     const fullest = out.reduce((best, one, index) => one.tasks.length > (out[best]?.tasks.length ?? -1) ? index : best, -1);
     if (fullest === -1 || out[fullest]!.tasks.length === 0) break;
@@ -117,18 +119,92 @@ export type BrowserCrewItem = {
   /** A running task: what its agent did last, and when. */
   activity?: RunActivity;
 };
+export type BrowserReplyInline =
+  | { kind: 'text'; text: string }
+  | { kind: 'bold'; text: string }
+  | { kind: 'code'; text: string }
+  | { kind: 'link'; label: string; url: string };
+
+export type BrowserReplyBlock =
+  | { kind: 'paragraph'; lines: BrowserReplyInline[][] }
+  | { kind: 'list'; ordered: boolean; items: { value?: number; pieces: BrowserReplyInline[] }[] }
+  | { kind: 'code'; lang: string; code: string }
+  | { kind: 'steer'; path: string; line: string; removed: boolean; run: string; code: string; comment: string }
+  | { kind: 'queued'; messageId: number; status: 'queued' | 'starting' | 'cancelled' | 'failed' | 'uncertain'; detail: string; removeAction: string | null; returnTo: string | null }
+  | { kind: 'ask'; turn: number; question: string; options: string[]; open: boolean; stale: boolean; composerId: string; task: string | null; project: string | null };
+
 export type BrowserMessage = {
-  id: number; role: 'operator' | 'assistant'; text: string; html: string;
-  activity: string | null; createdAt: string; cardsHtml: string;
-  /** The same cards as data, confirmed in place (chat cards). */
-  cards?: BrowserActionCard[];
+  id: number; role: 'operator' | 'assistant'; text: string; blocks: BrowserReplyBlock[];
+  activity: string | null; createdAt: string;
+  /** The cards produced in this turn, rendered directly in place. */
+  cards: BrowserActionCard[];
 };
-/** A card the lead proposed: what it would do (the server's own body) and
- * the one act it offers. Confirming posts to the card's own door. */
+
+export type BrowserCoordinatorProposal = {
+  card: BrowserActionCard;
+  state: string;
+  byName: string;
+  byAgo: string;
+  inert: boolean;
+  returnTo: string | null;
+};
+
+export type BrowserCatchUpBrief = {
+  brief: {
+    groups: {
+      title: string;
+      entries: {
+        rootId: string;
+        title: string;
+        state: string;
+        chipWords: string | null;
+        detail: string | null;
+        nextAction: { label: string; href: string } | null;
+      }[];
+    }[];
+    seeAll: boolean;
+  } | null;
+  coordinatorProposals: BrowserCoordinatorProposal[];
+  latchedTurns: number[];
+};
+
+export type BrowserChatControls = {
+  returnTo: string;
+  provider: string;
+  model: string;
+  subscription: boolean;
+  turnsToday: number;
+  dailyTurns: number;
+  spentWords: string;
+  ceilingWords: string;
+  weeklySpentWords: string;
+  weeklyCeilingWords: string;
+  startedAt: string | null;
+  follow: { enabled: boolean; detail: string } | null;
+  recentTurns: { id: number; state: string; failureReason: string | null; costWords: string }[];
+};
+/** One inline span inside a proposal or action card body. */
+export type BrowserCardSpan =
+  | string
+  | { kind: 'mono'; text: string }
+  | { kind: 'link'; label: string; href: string }
+  | { kind: 'br' };
+
+/** One structured block inside a proposal or data card body. */
+export type BrowserCardBlock =
+  | { kind: 'heading'; parts: BrowserCardSpan[] }
+  | { kind: 'p'; parts: BrowserCardSpan[]; className?: string; wrap?: boolean }
+  | { kind: 'facts'; rows: { label: string; value: BrowserCardSpan[] }[] }
+  | { kind: 'review-notes'; items: { image?: { run: number; artifact: number }; path?: string; line?: number | null; note: string }[] }
+  | { kind: 'answer-options'; missing?: boolean; options: { id: string; label: string; picked: boolean; irreversible: boolean; recommended: boolean; consequence: string }[] }
+  | { kind: 'rationale'; label: string; rationale: string }
+  | { kind: 'chat-card'; card: import('./contracts/chat-card.js').ChatCard };
+
+/** A card the lead proposed: what it would do and the one act it offers. Confirming posts to the card's own door. */
 export type BrowserActionCard = {
   id: number; kind: string; label: string;
   state: 'drafting' | 'pending' | 'confirming' | 'confirmed' | 'refused' | 'dismissed' | 'expired';
-  body: string;
+  body: BrowserCardBlock[];
   said: string | null;
   links: BrowserLink[];
   primary: { kind: 'confirm'; label: string; irreversible: boolean; native: boolean } | { kind: 'link'; label: string; href: string } | null;
@@ -150,11 +226,13 @@ export type BrowserConversation = {
 };
 /** A page rebuilt as React components (shadcn/ui). The server still renders
  * its HTML as the no-JavaScript fallback; forms post to the same routes. */
-export type BrowserLink = { label: string; href: string };
+type BrowserLink = { label: string; href: string };
 export type BrowserTasksView = {
   kind: 'tasks';
   /** List (rows under group headings) or Board (the same index as columns). */
   layout: 'list' | 'board';
+  /** What waits on a person, newest or oldest raised first (the server sorted and paged it so; absent: newest). */
+  order?: 'newest' | 'oldest';
   /** The status filters (All, Needs you, Running, Queued, Finished), as addresses with their counts. */
   tabs: (BrowserLink & { key?: string; count: number; active: boolean })[];
   /** The project filter: All and each project in view (null with one project). */
@@ -205,7 +283,7 @@ export type BrowserTaskRow = {
   need?: BrowserHomeRow;
 };
 /** One limit: a plan's usage window ("Claude · 5-hour, 48%") or a monthly budget ("shop · Budget, $4.20 of $10"). */
-export type BrowserTaskGroup = WorkIndexGroup;
+type BrowserTaskGroup = WorkIndexGroup;
 export type BrowserLimitTile = {
   key: string; name: string; window: string; value: string; unit: string; percent: number;
   detail: string; tone: 'neutral' | 'warning' | 'danger'; marks: number[]; title: string | null; href: string | null;
@@ -222,20 +300,406 @@ export type BrowserUpdates = {
   check: { on: boolean; byEnv: boolean; canManage: boolean };
   workers: { name: string; version: string | null; older: boolean }[];
 };
-/** A fold on the task page. Its HTML is the server's own section body, so
- * forms, ids and page scripts are unchanged. */
-export type BrowserTaskSection = { id: string; title: string; html: string; open: boolean; count: number | null };
+export type BrowserCompletionReceipt = {
+  runId: number;
+  attributes: Record<string, string>;
+  heading: string;
+  headline: boolean;
+  statusToken: string;
+  statusTone: string;
+  statusLabel: string;
+  statusDetail: string;
+  report: { state: 'ok'; title: string; summary: string } | { state: 'problem'; problem: string } | null;
+  screenshots: { artifactId: number; caption: string }[];
+  totalScreenshots: number;
+  unavailableScreenshots: number;
+  summary: string;
+  fullSummary: string | null;
+  primaryHref: string;
+  primaryLabel: string;
+  publicationFailedNote: boolean;
+  caveats: string[];
+  coverage: { lines: string[]; secondary: boolean } | null;
+  publicationState: string;
+  publicationWords: string;
+  inReview: boolean;
+  criteriaWords: string;
+  criteriaSub: 'agent-words' | 'agent-unverified' | 'approved-plan';
+  diffWords: string;
+  diffSub: string;
+  secondaryLink: { href: string; label: string };
+  reviewHref: string;
+};
+export type BrowserTaskStatusFallback = {
+  checkProgress: import('./store.js').CheckProgress | null;
+  receipt: BrowserCompletionReceipt | null;
+  statusCard: {
+    token: string;
+    label: string;
+    detail: string;
+    action: { label: string; href: string } | null;
+    diagnostics: { token: string; label: string; detail: string }[];
+  } | null;
+};
+export type BrowserTaskApproval =
+  | { key: string; kind: 'revision-problem'; leads: boolean; problem: string }
+  | { key: string; kind: 'unresolved-profile'; leads: boolean; note: string; editHref: string }
+  | { key: string; kind: 'consent-closed'; leads: boolean; title: string; why: string; href: string; actionLabel: string }
+  | { key: string; kind: 'sheet'; leads: boolean; sheet: BrowserPlanSheet };
+export type BrowserTaskControl = {
+  taskId: string;
+  surface: 'task' | 'chat';
+  inert: boolean;
+  stopElsewhere: boolean;
+  folded: boolean;
+  control: import('./task-control.js').TaskControlView;
+  livePause: import('./task-projection.js').LivePauseFact | null;
+};
+export type BrowserDecisionCard = {
+  id: number;
+  taskId: string;
+  question: string;
+  recap: string;
+  project: string | null;
+  overdue: boolean;
+  degraded: boolean;
+  returnTo: string | null;
+  options: {
+    id: string;
+    label: string;
+    consequence: string;
+    reversible: boolean;
+    recommended: boolean;
+  }[];
+};
+export type BrowserPlanRevisionLedger = {
+  taskId: string;
+  canAct: boolean;
+  currentRevision: number;
+  currentReason: string;
+  currentEvidenceLink: string | null;
+  pending: {
+    id: number | null;
+    revision: number;
+    reason: string;
+    authorityKind: string;
+    changedAuthorityWords: string;
+    evidenceLink: string | null;
+    document: string;
+    parsed: { approach: string; milestones: string[]; dependencies: string[]; risks: string[]; proof: string[] } | null;
+    requiresPassword: boolean;
+  } | null;
+  history: { revision: number; status: string; author: string; createdAt: string; reason: string }[];
+};
+export type BrowserTaskPullRequest = {
+  taskId: string;
+  offer: { digest: string; runId: number } | null;
+  view: {
+    runId: number;
+    state: string;
+    tone: string;
+    label: string;
+    prNumber: number | null;
+    prHref: string | null;
+    detail: string;
+    revisionHref: string | null;
+    mergeCommitShort: string | null;
+    targetBranch: string;
+    canMerge: boolean;
+    mergeMethod: string | null;
+    needsAnyway: boolean;
+  } | null;
+};
+export type BrowserTaskLanding = {
+  taskId: string;
+  landed: string | null;
+  canLand: boolean;
+  canUndo: boolean;
+  onBranch: boolean;
+  kept: { commitShort: string; branch: string; command: string | null; words: string } | null;
+};
+export type BrowserTaskAgentsCard = {
+  taskId: string;
+  view: import('./task-projection.js').RouteView;
+  summary: string;
+  canEdit: boolean;
+  signIn: { href: string; action: string } | null;
+  phases: {
+    phase: 'plan' | 'build' | 'repair';
+    roleNoun: string;
+    options: { value: string; label: string; current: boolean }[];
+    staleLabel: string | null;
+  }[];
+  sizeOptions: { value: string; label: string; selected: boolean }[];
+  risky: boolean;
+  overrides: { phase: string; roleNoun: string; provider: string; model: string; by: string; at: string }[];
+};
+export type BrowserScopeFormData = {
+  action: string;
+  open: boolean;
+  summary: string;
+  problem: string | null;
+  goal: string;
+  not: string;
+  touches: string;
+  acceptance: string;
+  budgetUsd: string;
+  permissionMode: 'auto' | 'bypassPermissions';
+  qualityMode: 'default' | 'strict';
+  sawDigest: string;
+  autofocusGoal: boolean;
+};
+export type BrowserTaskLeadBlock =
+  | { key: 'history'; instance?: string; history: BrowserFamilyHistory }
+  | { key: 'control'; instance?: string; control: BrowserTaskControl }
+  | { key: 'problem'; instance?: string; text: string }
+  | { key: 'questions'; instance?: string; cards: BrowserDecisionCard[] }
+  | { key: 'plan-revisions'; instance?: string; ledger: BrowserPlanRevisionLedger }
+  | { key: 'route-change'; instance?: string; text: string }
+  | { key: 'fast-grown'; instance?: string; text: string; action: string }
+  | { key: 'pull-request'; instance?: string; pr: BrowserTaskPullRequest }
+  | { key: 'landed' | 'landing'; instance?: string; landing: BrowserTaskLanding }
+  | { key: 'needs-scope'; instance?: string; coordinatorLabel: string | null }
+  | { key: 'mirror'; instance?: string; linkHref: string | null; label: string; stateText: string; reopenAction: string | null }
+  | { key: 'attempt'; instance?: string; runId: number; runner: string; startedAt: string; minutes: number; degradedText: string | null; peekable: boolean };
+export type BrowserTaskSectionContent =
+  | { kind: 'result'; receipt: BrowserCompletionReceipt }
+  | { kind: 'proposals'; taskHref: string; proposals: BrowserCoordinatorProposal[] }
+  | { kind: 'decisions'; items: { id: number; question: string; meta: string }[] }
+  | {
+      kind: 'incidents';
+      planStopped: { line: string; problems: string[] | null; agentSaid: string[] | null } | null;
+      items: { id: number; words: string; planAgain: { action: string; fields: Record<string, string> } | null; resolveAction: string | null; resolvedBy: string | null }[];
+    }
+  | { kind: 'attempts'; heading: boolean; rows: { id: number; noun: string; badgeWord: string; badgeClass: string; reason: string | null; bits: string[]; startedAt: string }[] }
+  | { kind: 'spend'; rows: { provider: string; summary: string }[] }
+  | { kind: 'steering'; notes: { author: string; createdAt: string; standingWords: string; readAt: string | null; note: string }[]; form: { action: string; run: number | null; key: string | null; destinationWords: string } | null }
+  | { kind: 'findings'; taskHref: string; canAct: boolean; items: { id: number; state: string; line: string; standing: string; from: string; action: string; answered: boolean }[] }
+  | { kind: 'repairs'; taskHref: string; canAct: boolean; items: { state: string; words: string; repairTask: string | null; sourceRun: number }[] }
+  | {
+      kind: 'evidence';
+      taskHref: string;
+      canAct: boolean;
+      pairs: { reading: string; words: string; beforeRun: number; afterRun: number | null; screenshots: number; beforeScreenshots?: number[]; afterScreenshots?: number[] }[];
+      stepWords: string | null;
+      stepOutput: string | null;
+      failingFirst: boolean;
+      latestFailedRun: number | null;
+      hasRun: boolean;
+      captures: { id: number; provider: string; run: number; label: string | null; text: string }[];
+    }
+  | { kind: 'handover-note'; text: string }
+  | {
+      kind: 'scope';
+      noPlanNote: boolean;
+      release: {
+        kind: 'carried' | 'anchor';
+        version: string;
+        approver: string | null;
+        anchorTask: string | null;
+        pr: number | null;
+        carrying: boolean;
+        state: string;
+        why: string | null;
+        untilLabel: string;
+        landed: { task: string; shaShort: string; filesSummary: string }[];
+        obligations: string[];
+        nightly: { outcome: string | null; shaShort: string; openMainFailures: number } | null;
+        githubNightly: string[];
+        stopAction: string | null;
+      } | null;
+      reuseRecipeHref: string | null;
+      auditHref: string;
+      agents: BrowserTaskAgentsCard | null;
+      revision: {
+        problem: string | null;
+        kindLabel: string;
+        sourceRun: number;
+        comments: { author: string; image: { run: number; artifact: number } | null; path: string | null; line: number | null; note: string }[];
+        lineage: string[];
+      } | null;
+      repairChain: import('./store.js').RepairChainRow | null;
+      form: BrowserScopeFormData | null;
+    }
+  | {
+      kind: 'report';
+      placeholder: boolean;
+      problem: { text: string; runId: number } | null;
+      ok: {
+        runId: number;
+        title: string;
+        summary: string;
+        report: string;
+        items: import('./scout-report.js').ReportItem[];
+        shots: { file: string; artifactId: number | null; caption: string; problem: string | null }[];
+        followUps: { title: string; goal: string; index: number; canFile: boolean; noRepo: boolean }[];
+        followUpAction: string;
+      } | null;
+    }
+  | { kind: 'waits-for'; taskId: string; canAct: boolean; waitsFor: { id: string; state: string | null; admitted: boolean }[]; candidates: { id: string; title: string }[] }
+  | { kind: 'holds'; items: { text: string; until: string | null }[] }
+  | {
+      kind: 'task-diagnostics';
+      identity: { taskId: string; executionTitle: string | null; repoName: string | null; provenance: string | null; isReport: boolean };
+      dispatch:
+        | null
+        | {
+            kind: 'assigned-assessment';
+            runId: number;
+            accepted: { approver: string; note: string | null } | null;
+            reasons: string[];
+            matrix: BrowserResultChecksView['matrix'];
+            semanticCoverage: BrowserResultChecksView['semanticCoverage'];
+          }
+        | {
+            kind: 'box';
+            tone: 'ok' | 'problem';
+            isFailedClass: boolean;
+            title: string;
+            code: string;
+            workToken: string;
+            prefixRunLink: number | null;
+            detailText: string;
+            strongBlockerTitle: string | null;
+            automaticRecoveryBadge: boolean;
+            detailSuffix: string;
+            runningLink: { runner: string; runId: number } | null;
+            actionLink: { prefix: string; label: string; href: string; suffix: string } | null;
+            repairDependency: { endpoint: string; blockerId: string; canRetry: boolean; replacements: { id: string; title: string }[] } | null;
+            recoveryStartWorker: { label: string; firstConnection: boolean; command: string; href: string } | null;
+            recoveryLink: { label: string; href: string } | null;
+            reviewRetry: { state: string; attempts: { attempt: number; outcome: string | null; runId: number; reason: string | null }[] } | null;
+            reviewLink: { label: string; href: string } | null;
+            acceptProof: { action: string; run: number; humanReview: boolean } | null;
+            proofDetails: {
+              summary: string;
+              matrix: BrowserResultChecksView['matrix'];
+              runId: number;
+              semanticCoverage: BrowserResultChecksView['semanticCoverage'];
+              reviewConflict: boolean;
+              repairChain: import('./store.js').RepairChainRow | null;
+            } | null;
+          };
+      actsBar: {
+        taskId: string;
+        primary: { verb: string; label: string; hidden: Record<string, string>; why: string; whyClass: string } | null;
+        approvalTakesPrimary: boolean;
+        backToFilingOrder: boolean;
+        showHold: boolean;
+        unholdLabel: string | null;
+        claimedNote: { stalled: boolean } | null;
+      };
+    }
+  | { kind: 'record'; pack: import('./evidence-pack.js').EvidencePack };
+/** A structured section or manage panel on the task page. */
+export type BrowserTaskSection = { id: string; title: string; content: BrowserTaskSectionContent; open: boolean; count: number | null };
 /** `at`: a moment, shown in the reader's own time ("16:39", "Yesterday 16:39", "Sep 28"). */
 export type BrowserTaskFact = { label: string; parts: (string | BrowserLink | { seal: string } | { at: string })[] };
 /** One entry in a task's thread, in time order beside the task's own
  * conversation: the plan, the agent's progress notes and results, its
- * questions, and the person's replies. `html` is the server's own card (same
- * forms and ids) when the entry carries one. */
+ * questions, and the person's replies. */
 export type BrowserTaskThreadItem = {
   key: string; at: string; kind: 'filed' | 'plan' | 'progress' | 'result' | 'question' | 'reply';
   who: 'agent' | 'person'; author: string; title: string; text: string | null;
-  link: BrowserLink | null; html: string; more: { summary: string; html: string } | null;
+  link: BrowserLink | null; progress?: import('./task-projection.js').MilestoneProgressView[] | null;
+  more: { summary: string; receipt: BrowserCompletionReceipt } | null;
 };
+export type BrowserPlanTermRow = {
+  label: string;
+  words: string;
+  lines: string[];
+  touchPaths?: string[];
+  criteria?: { statement: string; evidence: string }[];
+  note?: string;
+};
+
+export type BrowserPlanSheet = {
+  digest: string;
+  deliverable: "report" | "branch";
+  lead: string;
+  approachRest: string;
+  coordinator: { label: string; filedAgo: string | null } | null;
+  reportNote: boolean;
+  originNote: string | null;
+  revisionLead: string | null;
+  revising: boolean;
+  unparsedDocument: string | null;
+  goalShown: string | null;
+  briefShown: string | null;
+  revisionCard: {
+    sourceRun: number;
+    sourceHref: string;
+    comments: {
+      author: string;
+      note: string;
+      path: string | null;
+      line: number | null;
+      image: { run: number; artifact: number } | null;
+    }[];
+  } | null;
+  release: {
+    texts: string[];
+    ciRunningNote: string | null;
+    asksAgain: string[];
+    extraLines: string[];
+  } | null;
+  steps: string[];
+  doneWhen: {
+    criteria: { statement: string; evidence: string }[];
+    extraProof: string[];
+  };
+  before: {
+    amendment: {
+      heading: string;
+      lines: { prefix: string; mono: string | null }[];
+      why: string | null;
+    } | null;
+    summaryWarnings: string[];
+    revisionNotes: string[];
+    revisionChanges: BrowserPlanTermRow[];
+    warnings: string[];
+    riskyRows: BrowserPlanTermRow[];
+    risks: string[];
+    dependencies: string[];
+    contractNote: { text: string; run: number | null } | null;
+  };
+  mayDo: {
+    decisions: BrowserPlanTermRow[];
+    whyModel: string | null;
+    /** Plain-English quota-aware model routing reason (shown inside folded Details on PlanSheet). */
+    routingReason?: string | null;
+    usualSummary: string;
+    usual: { label: string; words: string }[];
+    versionShort: string;
+    /** The filed terms kept exactly (or, revised, the previous version's): said, with the planner's record. */
+    record: { run: number; words: string } | null;
+  };
+};
+
+export type BrowserPlanEditor = {
+  action: string;
+  open: boolean;
+  problem: string | null;
+  sawDigest: string;
+  goalBrief: string | null;
+  permissionMode: string | null;
+  qualityMode: string;
+  budgetMicrousd: string;
+  goal: string;
+  touches: string;
+  not: string;
+  requirements: { value: string; how: string; plannedEvidence: string[] | null }[];
+  added: string;
+  addedHow: string;
+  stepsHref: string | null;
+};
+
+export type BrowserPlanDocEditor = {
+  action: string;
+  sawPlan: string;
+  document: string;
+};
+
 /** The task's metadata, grouped for the Details panel (desk) or sheet (phone). */
 export type BrowserTaskDetailGroup = { title: 'Work' | 'Links' | 'Review' | 'About'; facts: BrowserTaskFact[] };
 export type BrowserTaskView = {
@@ -245,11 +709,11 @@ export type BrowserTaskView = {
   version: { label: string; current: BrowserLink } | null;
   /** Put away (task-tidy.md): "Archived by tidy: <why>", when, and Restore for an approver. */
   archived?: { words: string; at: string; restore: { action: string; returnTo: string } | null } | null;
-  /** The status card; `statusHtml` stands in when no assignment projection exists. */
+  /** The status card; `statusCard` stands in when no assignment projection exists. */
   status: AssignmentCard | null;
-  statusHtml: string;
-  /** The approval ceremony or its updated terms, exactly as signed. */
-  approval: string;
+  statusCard?: BrowserTaskStatusFallback | null;
+  /** The approval ceremony or its updated terms when `approve` isn't shown. */
+  approval: BrowserTaskApproval | null;
   /** Check again (a build Toolroll could not prove stopped from this computer), when the status asks for it. */
   recheckStopped?: { action: string; run: number } | null;
   /** Build again, in place, when the status asks for it (a result built to an earlier plan). */
@@ -274,7 +738,29 @@ export type BrowserTaskView = {
    * only the editor while the approval shows the sheet). `planning`: a planner is writing it now. Null: no plan yet.
    * `key` names what the body holds (the editor alone, or the sheet of one exact plan): the page installs the body once
    * and again when the key changes. */
-  plan?: { lead: string | null; by: string | null; at: string | null; html: string; planning: boolean; updating?: boolean; key: string } | null;
+  plan?: {
+    lead: string | null;
+    by: string | null;
+    at: string | null;
+    planning: boolean;
+    updating?: boolean;
+    key: string;
+    card?:
+      | null
+      | { kind: 'updating' }
+      | { kind: 'requested'; planAuto: boolean; running: boolean }
+      | {
+          kind: 'execution';
+          approved: boolean;
+          milestoneCount: number | null;
+          standing: string;
+          document: string;
+          parsed: { approach: string; milestones: string[]; dependencies: string[]; risks: string[]; proof: string[] } | null;
+          contract: import('./task-projection.js').PlanContractView | null;
+        };
+    sheet?: BrowserPlanSheet | null;
+    docEditor?: BrowserPlanDocEditor | null;
+  } | null;
   /** What the agent did last on the live run, and when; the page words it against its own clock (activity-line.ts). */
   activity?: RunActivity | null;
   /** The task's live room (GET /live?room=task:<root>): change nudges and who else has it open. */
@@ -297,15 +783,12 @@ export type BrowserTaskView = {
   record?: BrowserLink | null;
   earlier?: { summary: string; attempts: { label: string; href: string; text: string | null }[] } | null;
   /** Server cards that may need a person now (stop/resume, scope prompt, plan, live attempt). */
-  /** `instance`: what the block is about now (the attempt card: its build). The page installs a block's HTML once;
-   * another instance replaces it. */
-  lead: { key: string; html: string; instance?: string }[];
-  questions: string;
+  lead: BrowserTaskLeadBlock[];
   facts: BrowserTaskFact[];
   sections: BrowserTaskSection[];
   manage: BrowserTaskSection[];
   /** The armed cancel form; null once the task cannot be cancelled. */
-  cancel: { html: string; open: boolean } | null;
+  cancel: { open: boolean; action: string; fields: Record<string, string>; hasCoordinator: boolean; draft: string | null } | null;
   /** "Do this every time…": Settings → Flows with the matching starter flow marked. */
   everyTime?: { href: string; starter: string } | null;
   /** The task's road, Plan → Approval → Build → Checks → Ready (four for a report), from recorded facts. */
@@ -332,15 +815,15 @@ export type BrowserTaskView = {
   /** Where the approval sits: under the header when it is the thing to do now, else at the top of the Plan tab. */
   approvalPlacement?: "lead" | "plan";
   /** The kit approval box (src/design/KIT.md): the act's form and the facts that decide password, one click or none;
-   * `planHtml` is what it signs, for the Plan tab. Null when nothing waits on this person's approval here. */
+   * `sheet` is the structured plan sheet it signs. Null when nothing waits on this person's approval here. */
   approve?: { action: string; fields: Record<string, string>; label: string; heading: string; text: string;
     kind: import("./design/kit.js").ApprovalKind; facts: { passwordless: boolean; remembered: boolean; automatic?: boolean };
     /** When a remembered password stops counting (ISO); the page words it in the viewer's zone. */
-    rememberedUntil: string | null; planHtml: string;
-    /** The plan sheet alone (no editor, no form): what Home shows beside its Approve (live-pages-and-home.md B2.1). */
-    sheetHtml?: string;
+    rememberedUntil: string | null;
+    /** The plan sheet alone (no editor, no form): what Home and TaskView render natively. */
+    sheet: BrowserPlanSheet | null;
     /** The in-place plan editor and its own form (outside the approval's form): what Request changes opens. */
-    editorHtml?: string;
+    editor: BrowserPlanEditor | null;
     /** The terms line in words, when the rule isn't one of the kit's (easy-start C5: a laptop's own owner). */
     termsWords?: string } | null;
   /** Ship: the pull request's checks, each on one time axis (task ship's twin). Null: no checks read yet. */
@@ -383,6 +866,17 @@ export type BrowserProjectRow = {
   /** Its counts in words ("2 need you · 1 running"); null when not scanned. */
   summary: string | null;
 };
+export type BrowserProjectCloneReview = {
+  nonce: string;
+  nameWithOwner: string;
+  shortTarget: string;
+  diskUsageKib: number | null;
+  sizeLabel: string;
+  large: boolean;
+  localOwner: boolean;
+  terms: string;
+  problem: string | null;
+};
 export type BrowserProjectsView = {
   kind: 'projects';
   /** Arrived from New task: choosing where the task belongs. */
@@ -394,16 +888,297 @@ export type BrowserProjectsView = {
   returnTo: string;
   recent: BrowserProjectRow[];
   available: BrowserProjectRow[];
-  /** The add ways (the server's forms), the clone review a preview minted, and whether the drawer opens at once
+  /** The add ways, the clone review a preview minted, and whether the drawer opens at once
    * (a refused GitHub link, shown next to its field). */
-  add: { html: string; review: string | null; openOnLoad: boolean };
+  add: {
+    github:
+      | null
+      | { enabled: false; why: string }
+      | { enabled: true; roots: { value: string; label: string }[]; linkProblem: string | null };
+    local: {
+      outside: boolean;
+      pick: boolean;
+      browsable: boolean;
+      pathProblem: string | null;
+      pathValue: string;
+    };
+    review: BrowserProjectCloneReview | null;
+    openOnLoad: boolean;
+  };
 };
 export type BrowserResultTab = 'summary' | 'changes' | 'checks';
-/** The shared result panel in parts. Each tab's content, the feedback
- * section and the learning card are the server's own HTML; the page script
- * binds to the same data attributes and ids (tabs, drafts, line notes). */
+export type BrowserFamilyHistory = {
+  rootId: string;
+  problem: string | null;
+  otherActive: number;
+  versions: {
+    id: string;
+    label: string;
+    current: boolean;
+    statusLabel: string;
+    href: string;
+    runs: { id: number; href: string; outcomeLabel: string | null }[];
+  }[];
+};
+export type BrowserResultNextControl =
+  | { kind: 'link'; label: string; href: string }
+  | { kind: 'post'; action: string; label: string; fields: Record<string, string>; returnTo?: string };
+export type BrowserResultIntent = {
+  approval: string;
+  approvedAt: string | null;
+  goal: string;
+  outOfScope: string | null;
+  touches: string[];
+  plan: { revision: number; shaShort: string; approach: string | null } | null;
+};
+export type BrowserCompletionForm = {
+  action: string;
+  receipt: string;
+  run: number;
+  pullRequestTo: string | null;
+  accept: { note: string | null } | null;
+};
+export type BrowserResultShot = {
+  artifactId: number;
+  caption: string;
+  sha256?: string;
+  commentable: boolean;
+};
+export type BrowserResultSummaryView = {
+  lead: 'report' | 'screenshots' | 'changes' | 'summary';
+  report: null
+    | { state: 'missing' }
+    | { state: 'problem'; problem: string }
+    | {
+        state: 'ok';
+        title: string;
+        artifactId: number;
+        truncated: boolean;
+        document: string;
+        followUps: number;
+        taskHref: string;
+        items: import('./scout-report.js').ReportItem[];
+        shots: { file: string; artifactId: number | null; caption: string; problem: string | null }[];
+      };
+  screenshots: BrowserResultShot[];
+  unavailableShots: { path: string; problem: string }[];
+  filesLead: { paths: string[]; more: number; changesHref: string } | null;
+  noChangeNote: string | null;
+  agentAccount: { conclusion: string | null; changes: string[]; verification: string[]; reportNotes: string[] } | null;
+  followUps: { severity: 'Medium' | 'Low'; file: string; line: number; scenario: string; sendAction: string | null; pointer: string }[];
+  details: {
+    runId: number;
+    runner: string;
+    provider: string;
+    agent: string | null;
+    finishedAt: string | null;
+    base: string | null;
+    head: string | null;
+    headSource: string | null;
+    evidenceSources: string[];
+    publication: {
+      state: string;
+      words: string;
+      prNumber: number | null;
+      prUrl: string | null;
+      ciState: string;
+      lastCheckAt: string | null;
+      ciFailing: boolean;
+    };
+    links: { label: string; href: string }[];
+  };
+};
+export type BrowserResultChangesView = {
+  noTerminal: boolean;
+  scout: boolean;
+  stat:
+    | null
+    | { problem: string }
+    | { baseShort: string; headShort: string; fileCount: number; additions: number; deletions: number; binaryCount: number; filesTruncated: boolean };
+  outsideTouches: string[];
+  files: {
+    path: string;
+    additions: number | null;
+    deletions: number | null;
+    renamedFrom: string | null;
+    anchor: string | null;
+    editorHref: string | null;
+    outsideTouches: boolean;
+    cited: boolean;
+    priorityBand: number;
+    priorityReasons: string[];
+  }[];
+  canAnnotate: boolean;
+  hasEditorLinks: boolean;
+  diff:
+    | { kind: 'none' }
+    | { kind: 'problem'; problem: string }
+    | { kind: 'empty' }
+    | { kind: 'raw'; text: string; truncated: boolean; downloadHref: string; downloadLabel: string }
+    | {
+        kind: 'files';
+        files: {
+          path: string;
+          oldPath: string | null;
+          anchor: string | null;
+          additions: number | null;
+          deletions: number | null;
+          lazyHref: string | null;
+          hunks: import('./result-projection.js').ReviewDiffHunk[];
+        }[];
+        commentable: boolean;
+        patchTruncated: boolean;
+        linesTruncated: boolean;
+        downloadHref: string;
+        downloadLabel: string;
+      };
+};
+export type BrowserResultChecksView = {
+  previousAssessment: { severity: string; isProblem: boolean; path: string | null; line: number | null; note: string; author: string; canRequestChange: boolean }[];
+  noChangeNoDirect: boolean;
+  hasProof: boolean;
+  verdictLine: { token: string; words: string; checkNow: string | null } | null;
+  acceptedLine: { humanReview: boolean; by: string; at: string; note: string | null } | null;
+  signedCriteriaCount: number;
+  matrix: {
+    id: string;
+    statement: string;
+    state: string;
+    label: string;
+    badgeClass: string;
+    awaitingAssessment: boolean;
+    confirmed: boolean;
+    upheldOnly: boolean;
+    detail: string[];
+    review: { judgement: string; note: string; author: string } | null;
+    coverage: { state: string; gaps: string[]; priorSupport?: string; words: string; assets?: string } | null;
+    requiredLabels: string;
+    answered: { kindLabel: string; refs: { ref: string; anchor: string | null; artifactId: number | null }[] }[];
+  }[];
+  semanticCoverage: { satisfied: 'satisfied' | 'unsettled' | 'unsatisfied'; policy: string; upheldCount: number; total: number } | null;
+  reviewConflict: boolean;
+  repairChain: import('./store.js').RepairChainRow | null;
+  reviewerFindings: { severity: string; isProblem: boolean; path: string | null; line: number | null; note: string; author: string; canRequestChange: boolean }[];
+  proofProblem: string | null;
+  checkLog:
+    | { state: 'none'; off: boolean }
+    | { state: 'damaged'; problem: string }
+    | { state: 'ok'; truncated: boolean; bytesStored: number; bytesOriginal: number; lines: string[]; downloadHref: string; downloadLabel: string }
+    | null;
+  agentChecks: { hideWhenEmpty: boolean; items: { command: string; exitCode: number; summary: string }[] } | null;
+  screenshots: { hideWhenEmpty: boolean; required: boolean; leadIsScreenshots: boolean; totalCount: number; shownCount: number; unavailableCount: number; shown: BrowserResultShot[] } | null;
+  caveats: { hideWhenEmpty: boolean; items: string[] } | null;
+  followUps: {
+    checks: { state: string; text: string; batchMode: string | null; commitShort: string; meta: string; logHref: string | null }[];
+    quick: boolean;
+    full: boolean;
+    canAct: boolean;
+    action: string;
+    returnTo: string;
+    testsTask: string | null;
+    addTestsAction: string | null;
+    setupHref: string | null;
+  } | null;
+  agentOwnAccount: string[];
+  reviewRetry: { state: string; attempts: { attempt: number; outcome: string | null; runId: number; reason: string | null }[] } | null;
+};
+export type BrowserResultRequestComment = {
+  id: number;
+  path: string | null;
+  line: number | null;
+  editorHref: string | null;
+  note: string;
+  author: string;
+  createdAt: string;
+  image: { run: number; artifact: number; caption: string | null; dropAction: string | null; dropTab: BrowserResultTab; returnTo: string } | null;
+};
+export type BrowserResultRequest = {
+  runId: number;
+  comments: BrowserResultRequestComment[];
+  reviseFromComments: { action: string; batch: string; source: string; returnTo: string } | null;
+  pastComments: BrowserResultRequestComment[];
+  revisions: { id: string; title: string; approved: boolean; standing: string; tone: string }[];
+  availability: 'ok' | 'signed-out' | 'no-diff' | 'unverified-diff';
+  chatHref: string;
+  form: {
+    action: string;
+    batch: string;
+    source: string;
+    recordedKeys: string;
+    noteMaxLength: number;
+    noted: boolean;
+    buildNowOnSendBack: boolean;
+    returnTo: string;
+    tab: BrowserResultTab;
+    requestToken: string;
+  } | null;
+};
+export type BrowserResultLearning = {
+  contextProblem: string | null;
+  skillsSnapshot: {
+    packages: {
+      name: string;
+      shaShort: string;
+      source: string;
+      fileCountLabel: string;
+      kb: number;
+      skillMd: string;
+      files: string[];
+    }[];
+  } | null;
+  knowledgeSnapshot: {
+    revision: number;
+    inheritedFrom: number | null;
+    instructions: string | null;
+    references: { title: string; path: string | null; sourceRevision: string | null; content: string }[];
+    omitted: { title: string; reason: string }[];
+  } | null;
+  skillTestProblem: string | null;
+  skillTest: {
+    run: number;
+    repo: string;
+    sourceRun: number | null;
+    feedback: string | null;
+    revisions: string[];
+    canRevise: boolean;
+    nonce: string | null;
+  } | null;
+  learning: {
+    repo: string;
+    identity: string;
+    revision: number;
+    canManage: boolean;
+    source: number;
+    lessons: {
+      id: number;
+      version: number;
+      sha: string;
+      observation: string;
+      action: string;
+      lastIncluded: string;
+      kindLabel: string;
+      isProject: boolean;
+      status: string;
+      source: number;
+      reviewer: number;
+      metaSummary: string;
+      evidence: { runId: number | null; artifactId: number; excerpt: string; sha256: string }[];
+    }[];
+  } | null;
+};
+/** The shared result panel in structured parts: tabs, history, feedback and learning carry typed data;
+ * React renders them natively without HTML injection. */
 export type BrowserResultPanel = {
   attributes: Record<string, string>;
+  back?: { href: string; label: string } | null;
+  failed?: { line: string; evidence: string | null; link: { label: string; href: string } | null } | null;
+  showHeadStatus?: boolean;
+  showPanelAction?: boolean;
+  headVerdict?: {
+    hasCurrentOutcome: boolean;
+    statusToken: string;
+    status: TaskStatus | null;
+  };
   heading: string;
   outcome: string;
   /** The shared task status (task-status.ts): headline, sentence and detail rows. */
@@ -418,10 +1193,12 @@ export type BrowserResultPanel = {
   /** Storage limits on saved output (shortened logs or diffs): shown on request. */
   limits: string[];
   tabs: { key: BrowserResultTab; label: string; count: string; href: string; active: boolean }[];
-  views: { key: BrowserResultTab; html: string }[];
-  history: string;
-  learning: string;
-  request: string | null;
+  summary: BrowserResultSummaryView;
+  changes: BrowserResultChangesView;
+  checks: BrowserResultChecksView;
+  history: BrowserFamilyHistory | null;
+  learning: BrowserResultLearning | null;
+  request: BrowserResultRequest | null;
   /** A browser session may attach feedback to this result's sealed diff. */
   canRequest: boolean;
   /** Send back, as data (the request form's own fields): the run's comment route, the saved notes it seals (`batch`),
@@ -444,7 +1221,7 @@ export type BrowserCheckItem = {
 /** The result's one decision: what Accept is called, why it isn't plain
  * Accept and finish, and what pressing it does. `base`: the same words before
  * the person's own checks, which the page adds as they answer them. */
-export type BrowserResultDecision = { label: AcceptLabel; ready: boolean; why: string | null; effect: string; sentence: string;
+type BrowserResultDecision = { label: AcceptLabel; ready: boolean; why: string | null; effect: string; sentence: string;
   base?: { label: AcceptLabel; ready: boolean; why: string | null } };
 /** A Needs you action: a link, (Check again, Build again) one
  * button, or (on the result itself) Accept, which records the person's acceptance; `note` asks why
@@ -466,7 +1243,7 @@ export type BrowserResultView = {
     taskHref: string; chatHref: string;
     status: { label: string; tone: StatusTone; token: string };
     problem: string | null;
-    next: { kind: string; title: string; detail: string; control: string } | null;
+    next: { kind: string; title: string; detail: string; control: BrowserResultNextControl } | null;
     /** Accept and finish: the exact receipt read; `accept` when the one request also records the person's acceptance
      * (`note`: the words over the reason field it asks for, or null for none). */
     complete: { action: string; receipt: string; run: number; accept?: { note: string | null } | null; returnTo?: string } | null;
@@ -498,7 +1275,7 @@ export type BrowserResultView = {
     /** The raw run record, under Details: its facts and the full record. */
     record: { build: number; href: string; facts: { label: string; value: string }[] } | null;
     /** The signed scope; null when none was filed. */
-    intent: { approval: string; approvedAt: string | null; html: string } | null;
+    intent: BrowserResultIntent | null;
     noRun: string | null;
     panel: BrowserResultPanel | null;
     notes: { author: string; at: string; note: string }[];
@@ -513,8 +1290,8 @@ export type BrowserResultView = {
       question?: string | null }[];
   } | null;
 };
-export type BrowserFailure = { line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
-export type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
+type BrowserFailure = { line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
+type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
 /** One zone on a flow's canvas: its step, where it leads, and where it sits. */
 export type BrowserFlowStage = {
   id: string; title: string; kind: "inbox" | "task" | "report" | "approval" | "check" | "pull-request" | "update" | "notify" | "sort" | "draft" | "request" | "email" | "tool" | "wait" | "subagent" | "send" | "choose" | "done";
@@ -587,9 +1364,9 @@ export type BrowserFlowCard = {
   /** Waiting at a "Person chooses" zone: what was sent, its options and whether the viewer is the one who chooses. */
   choose?: { entry: number; title: string; summary: string; links: { label: string; href: string }[]; items?: BrowserFlowSentItem[]; person: string; mine: boolean; options: { choice: number; label: string }[]; reply: boolean } | null;
   /** What a "Send to me" (or an earlier choice) last sent the card's person. */
-  sent?: { title: string; summary: string; links: { label: string; href: string }[]; items?: BrowserFlowSentItem[]; person: string; at: string; cardHtml?: string } | null;
+  sent?: { title: string; summary: string; links: { label: string; href: string }[]; items?: BrowserFlowSentItem[]; person: string; at: string; card?: import("./contracts/chat-card.js").ChatCard } | null;
   /** A finished card's steps as a Toolroll card (flow-result-card.ts), when no "Send to me" already showed them. */
-  resultHtml?: string;
+  result?: import("./contracts/chat-card.js").ChatCard;
   /** v94: every tool call subagents made or asked to make on this card, oldest first: the receipts. */
   calls?: { id: number; who: string; words: string; state: string; outcome: string; why: string; result: string | null; at: string;
     /** v97: the subagent's id and the action that undoes this call, when a person can press Undo. */
@@ -618,11 +1395,14 @@ export type BrowserFlowTrigger = {
   order?: string[];
 };
 
+/** SSO step-up state sent to the workspace: confirmed (fresh) or a confirm link. */
+export type BrowserStepUp = { label: string; fresh: boolean; confirmHref: string };
+
 /** A flow's canvas: zones, cards, and what this person may change. */
 export type BrowserFlowView = {
   kind: "flow";
   /** v100: signed in with the identity provider, a step-up is that sign-in (confirmed, or a link to confirm), not a password. */
-  stepUp?: { label: string; fresh: boolean; confirmHref: string };
+  stepUp?: BrowserStepUp;
   flow: { id: number; name: string; project: string; revision: number; href: string; owner: string };
   /** Opens the lead's chat with a message about this flow started for the person to finish. */
   chatHref: string;
@@ -697,12 +1477,27 @@ export type BrowserAgentRow = {
   diff: string | null;
   agent: string;
 };
-export type BrowserAgentQuestion = { id: number; key: string; text: string; action: string };
+type BrowserAgentQuestion = { id: number; key: string; text: string; action: string };
 export type BrowserAgentControls = {
   send: "live" | "mailbox" | null; words: string;
   pause: { action: string; run: number; state: "pausing" | "paused" | null; requests: [string, string, string]; until: string | null } | null;
   stop: { action: string; run: number; label: string } | null;
 };
+export type BrowserLivePeek =
+  | { kind: "note"; message: string; final: boolean }
+  | {
+      kind: "snapshot";
+      stamp: string;
+      oversized: boolean;
+      empty: boolean;
+      changed: { path: string; detail: string; href: string | null }[];
+      deleted: { path: string; detail: string; href: string | null }[];
+      added: { total: number; rows: { label: string; collapsed: boolean; count: number }[]; omitted: number };
+      unchecked: { path: string; detail: string; href: string | null }[];
+      partial: string | null;
+      counts: { changed: number; deleted: number; added: number; unchecked: number };
+    };
+
 export type BrowserAgentDetail = BrowserAgentRow & {
   live: boolean;
   question: BrowserAgentQuestion | null;
@@ -816,7 +1611,68 @@ export type BrowserAgentsSystem = {
   external: { repo: string; state: string }[];
 };
 
-export type BrowserView = BrowserTasksView | BrowserTaskView | BrowserProjectsView | BrowserResultView | BrowserFlowView | BrowserAgentsView | BrowserHomeView | BrowserSearchView | BrowserWorkView;
+export type { SettingsBrowserView } from './browser/views/settings-types.js';
+export type BrowserView =
+  | BrowserTasksView
+  | BrowserTaskView
+  | BrowserProjectsView
+  | BrowserResultView
+  | BrowserFlowView
+  | BrowserAgentsView
+  | BrowserHomeView
+  | BrowserSearchView
+  | BrowserWorkView
+  | SettingsBrowserView
+  | ExtraBrowserView;
+
+export type BrowserFocusTask = {
+  id: string;
+  executionId: string;
+  title: string;
+  /** The task's live room while its status can still move under the reader (live-task.tsx): the page reads itself
+   * again on its change; null once nothing more is coming (done, cancelled, or an approval form open). */
+  live: { room: string } | null;
+  approvalDigest: string;
+  planState: string;
+  journey: JourneyStep[] | null;
+  assignment: { rootId: string; card: import('./assignment-presentation.js').AssignmentCard } | null;
+  assignmentSentence: string | null;
+  resultHref: string | null;
+  status: import('./workspace-projection.js').DisplayStatus;
+  hideStatusAction: boolean;
+  liveRunId: number | null;
+  dispatch: import('./dispatch.js').DispatchDiagnosis | null;
+  receipt: BrowserCompletionReceipt | null;
+  checkProgress: import('./store.js').CheckProgress | null;
+  control: BrowserTaskControl;
+  agentsStrip: { unreadable: boolean; summary: string; taskId: string } | null;
+  milestoneProgress: import('./task-projection.js').MilestoneProgressView[] | null;
+  planRevisions: BrowserPlanRevisionLedger | null;
+  approval:
+    | null
+    | { kind: 'finish-chat'; folded: boolean }
+    | { kind: 'review-link'; href: string; folded: boolean }
+    | { kind: 'revision-problem'; problem: string; taskHref: string; folded: boolean }
+    | { kind: 'consent-closed'; title: string; why: string; href: string; actionLabel: string; folded: boolean }
+    | { kind: 'unresolved-profile'; note: string; taskHref: string; folded: boolean }
+    | { kind: 'sheet'; action: string; digest: string; nonce: string; returnTo: string; sheet: BrowserPlanSheet; passwordless: boolean; folded: boolean };
+  history: BrowserFamilyHistory | null;
+  decisions: {
+    id: number;
+    question: string;
+    recap: string;
+    linkOnly: boolean;
+    href: string | null;
+    card: BrowserDecisionCard | null;
+  }[];
+  previousResult: BrowserCompletionReceipt | null;
+  publication: {
+    prNumber: number | null;
+    prUrl: string | null;
+    state: string;
+    lastCheckState: string | null;
+  } | null;
+};
 
 export type BrowserWorkspace = {
   /** Settings → Advanced: false when this person's pages leave out advanced entry points (absent: shown). Display only. */
@@ -826,6 +1682,10 @@ export type BrowserWorkspace = {
   needsYou?: { count: number; saturated: boolean; scope: string | null; label: string; href: string };
   /** The same Needs-you count for each project (`path` null: work with no project), from the same work index totals. */
   needsYouByProject?: { path: string | null; count: number }[];
+  /** Who else works here, on a page that shows it (Work's team filter, a task's hand-off), so its first render already
+   * has them (the presence read keeps it current): this person, the active accounts, and the owners known now (a task
+   * page: its own). Only where more than one account is active. Display only. */
+  presence?: { me: string; accounts: string[]; owners: Record<string, string | null> };
   version: 1; path: string; title: string; user: string; csrf: string; sensitive: boolean;
   /** True when this page may replace another without a document load (docs/plans/live-pages-and-home.md A1.1): the server
    * sets it on every workspace it sends; absent (an older server, a fixture) is false. */
@@ -838,6 +1698,10 @@ export type BrowserWorkspace = {
   scripted?: boolean;
   /** Passwordless is on for this signed-in browser: ceremony password fields are left out (docs/plans/passwordless.md). */
   passwordless?: boolean;
+  /** Signed in with the identity provider: step-up status (confirmed or confirm link) for workspace forms. */
+  stepUp?: BrowserStepUp;
+  /** Easy start: local owner with no password yet — href to /password/set carrying this page on. */
+  localStepUp?: string;
   /** The session's open project (its path), or null: the sidebar's project picker names it. */
   openProject?: string | null;
   /** The settings frame's breadcrumb ("Settings / <page>"; settings-kit.ts): the header shows it as links. */
@@ -855,9 +1719,9 @@ export type BrowserWorkspace = {
   usage?: BrowserUsageChip;
   conversation: BrowserConversation | null;
   team?: TeamSnapshot;
-  focus: { id: string; title: string; html: string } | null;
-  result: { runId: number; html: string } | null;
-  catchUpHtml: string; controlsHtml: string; notices: string[]; pageHtml: string | null;
+  focus: BrowserFocusTask | null;
+  result: { runId: number; panel: BrowserResultPanel; completion: BrowserCompletionForm | null } | null;
+  catchUp?: BrowserCatchUpBrief | null; controls?: BrowserChatControls | null; notices: string[];
   navigation: BrowserNavigationItem[];
   /** This person's recent project and task conversations (v77), newest first. */
   chats?: BrowserChatLink[];
@@ -941,6 +1805,8 @@ export type BrowserHomeAsk = 'release' | 'approve' | 'answer' | 'flow' | 'wrong'
 export type BrowserHomeRow = {
   /** A task row's family id; a row that isn't a task is namespaced (`release:<task>`, `flow:<card>`, `setup:<step>`). */
   id: string; title: string; href: string; project: string | null; age: string;
+  /** When it began waiting, as ISO time (the moment `age` counts from); absent when unknown. Newest / Oldest first sorts by it. */
+  at?: string;
   /** Which list it is in: it needs you, it runs, it waits its turn, or it finished. */
   state: 'needs' | 'running' | 'queued' | 'done';
   /** What it asks of you (its group), or null when it doesn't wait on you. */
@@ -968,11 +1834,11 @@ export type BrowserSearchView = {
 };
 
 /** One agent at work now: its task and the machine's own phase, in words. */
-export type BrowserHomeAgent = { runId: number; taskId: string; title: string; href: string; agent: string; phase: string; project: string | null; since: string;
+type BrowserHomeAgent = { runId: number; taskId: string; title: string; href: string; agent: string; phase: string; project: string | null; since: string;
   /** What the agent did last, and when. */
   activity?: RunActivity };
 export type BrowserHomeCount = { key: 'working' | 'waiting' | 'ready' | 'done'; label: string; value: number; href: string };
-export type BrowserCatchUpTab = 'needs-you' | 'ready' | 'running' | 'all';
+type BrowserCatchUpTab = 'needs-you' | 'ready' | 'running' | 'all';
 export type BrowserCatchUpItem = {
   id: string; title: string; href: string; project: string | null; tab: Exclude<BrowserCatchUpTab, 'all'> | 'finished';
   label: string; tone: StatusTone; detail: string; at: string;
@@ -992,7 +1858,8 @@ export type BrowserHome = {
  * once, above the composer with the suggestions. `lead`: the one line saying what runs the lead, and where to change it.
  * `recheck`: while no agent is signed in, where the page asks again on its own. */
 export type BrowserFirstRun = { steps: FirstRunStep[]; suggestions: FirstTaskSuggestion[]; sandbox: string | null;
-  intro?: string; lead?: { words: string; href: string } | null; recheck?: string | null };
+  intro?: string; lead?: { words: string; href: string } | null; recheck?: string | null;
+  detectedAgents?: BrowserFirstRunAgentsSummary | null };
 
 /** After the first Ready result: the phone, through a chat app or the console over Tailscale. `tailnet.restart`: the
  * command that makes the console listen beyond this computer, when it doesn't yet. */
@@ -1007,7 +1874,7 @@ export type BrowserSignIn = { provider: string; title: string; command: string; 
 
 /** Safe inside a script[type=application/json] element. JSON escaping alone
  * does not stop the HTML parser from closing that element at </script>. */
-export const BROWSER_CREW_LIMIT = 40;
+const BROWSER_CREW_LIMIT = 40;
 export type BrowserCrewOptions = { evidenceRoot?: string; limit?: number; project?: string | null };
 
 /** A bounded recent family list. The caller supplies its already admitted

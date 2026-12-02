@@ -23,10 +23,10 @@ import {
   type KeyObject,
 } from "node:crypto";
 
-export const NOISE_PROTOCOL_NAME = "Noise_IKpsk2_25519_ChaChaPoly_SHA256";
+const NOISE_PROTOCOL_NAME = "Noise_IKpsk2_25519_ChaChaPoly_SHA256";
 /** Noise Protocol Framework Rev 34 §3 hard ceiling (ciphertext including 16-byte AEAD tag). */
 export const MAX_NOISE_MESSAGE_BYTES = 65_535;
-export const AEAD_TAG_BYTES = 16;
+const AEAD_TAG_BYTES = 16;
 export const MAX_NOISE_PLAINTEXT_BYTES = MAX_NOISE_MESSAGE_BYTES - AEAD_TAG_BYTES; // 65_519
 /** Noise Rev 34 §5.1 reserved REKEY nonce; MUST NEVER be used for transport encryption/decryption. */
 export const RESERVED_MAX_NONCE = 0xffff_ffff_ffff_ffffn;

@@ -6,7 +6,7 @@
  * off` and `stop` record that it should not, before they stop it. Nothing else writes that wish, and only a recorded
  * wish to run is ever acted on.
  */
-import { updateAdmissionPaused } from "./desktop-update-gate.js";
+import { updateAdmissionPaused } from "./update-gate.js";
 import { drainOf } from "./runner.js";
 import { readSchemaVersion, type Store } from "./store.js";
 
@@ -16,7 +16,7 @@ import { readSchemaVersion, type Store } from "./store.js";
 export const RESTART_LIMIT = 3;
 export const RESTART_BACKOFF_MS = 5 * 60_000;
 export const RESTART_BACKOFF_MAX_MS = 30 * 60_000;
-export const RESTART_MEMORY_MS = 6 * 60 * 60_000;
+const RESTART_MEMORY_MS = 6 * 60 * 60_000;
 
 export type BuilderWish = { desired: "running" | "stopped"; build: string; schema: number; setBy: string; setAt: string };
 
@@ -59,7 +59,7 @@ export function admitBuilderRestart(store: Store, now: Date): RestartAdmission {
 }
 
 /** How long until the next automatic restart may be tried, past the first RESTART_LIMIT: 0 when one may go now. */
-export function restartBackoffMs(store: Store, now: Date): number {
+function restartBackoffMs(store: Store, now: Date): number {
   const remembered = new Date(now.getTime() - RESTART_MEMORY_MS).toISOString();
   const row = store.handle.prepare("SELECT COUNT(*) AS n, MAX(at) AS last FROM builder_restart WHERE at > ?").get(remembered);
   const count = Number(row?.["n"] ?? 0);

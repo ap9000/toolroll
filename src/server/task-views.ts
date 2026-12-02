@@ -1,6 +1,6 @@
 import { localOwnerRefusal } from "../local-owner.js";
 import { broughtInOnBranch, keptHandoffOf, landingHistoryOf, landingOf, publishesThroughPullRequests } from "../local-landing.js";
-import type { TaskLanding } from "./render-tasks.js";
+import type { TaskLanding } from "../task-projection.js";
 import { requestContext } from "./request-context.js";
 import { heldFindingCount } from "../findings.js";
 import { familyInWebReach } from "../findings.js";
@@ -13,6 +13,7 @@ import { releaseViewOf } from "../release-view.js";
 import { RELEASE_STEPS } from "../release.js";
 import { agentSaidOf, releaseProgressFor, shipChecksForTask, type CiCheckRow, type ShipChecks } from "../store.js";
 import type { TimingRow } from "../design/kit.js";
+import type { PageWork } from "../page-work-contract.js";
 import { releaseCiRunningOf } from "../release-ci-hold.js";
 import { releaseObligationsOf } from "../release-recheck.js";
 import { approvalProofOf, freshnessFor, withFreshness } from "../scope.js";
@@ -24,11 +25,8 @@ import { liveAttemptOf, steerControlsFor } from "../steer-controls.js";
 import { originOf } from "../task-source.js";
 import { recentGitReads, taskBaseOf } from "../task-base.js";
 import { landedNowOf } from "../merge-checklist.js";
-import { assignmentPresentationOf,historicalAssessmentReason } from '../assignment-presentation.js';
-import { html, htmlString, joinHtml, type Html } from "../html.js";
-import { assignmentStatusOf,assignmentWithEvidence } from '../assignment-ui.js';
+import { assignmentPresentationOf, assignmentStatusOf, assignmentWithEvidence, historicalAssessmentReason } from '../assignment-presentation.js';
 import { assignmentOf,personCompletionRefusal,type AssignmentSnapshot } from '../assignment.js';
-import { knowledgeContextHtml } from "../knowledge-ui.js";
 import { codexOfflineDependencySuggestion,failedAttemptSentence,failingCheckSuggestion,GENERAL_SUGGESTION,isInternalErrorReason,latestFinishedAttempt,missedRequirementLine,missedRequirementSuggestion,NO_REASON_RECORDED,stopSuggestionOf,type FailureExplanation } from '../needs-you.js';
 import { planAutoPending } from "../plan-auto.js";
 import { planSourceOf, retryPinsOf } from "../local-owner-acts.js";
@@ -40,20 +38,20 @@ import { newestPullRequestOf,publishingOf,pullRequestBlocker } from '../pull-req
 import { structuredHandoffView,terminalDiffView } from "../result-evidence-readers.js";
 import { resultCheckLevel } from '../result-follow-ups.js';
 import { projectCheckSet } from '../check-levels.js';
-import { followThroughView } from "./render-follow-through.js";
-import { skillsSnapshotHtml,skillTestFeedbackHtml } from "../skills-ui.js";
-import type { TaskFamily, TaskArchive } from "../store.js";
+import type { TaskFamily } from "../store.js";
 import { archiveOf } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { taskFingerprint } from "../task-live.js";
 import { pullRequestFactOf } from '../task-status.js';
 import { openWorkDecisionOf } from "../work-summary.js";
-import { learningHtml, stepRowsOf } from "../workspace-ui.js";
+import { stepRowsOf } from "../workspace-projection.js";
 
-import { createHash, randomBytes } from "node:crypto";
+import { lastIncludedWords } from "../memory-use.js";
+import { plural } from "../design/kit.js";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { type ServerResponse } from "node:http";
 import { agentChoicesFor,routeOfTask } from "../agentconfig.js";
-import { rulesSummary } from "../approval-rules-ui.js";
+import { rulesSummary } from "../approval-policy.js";
 import { hasForbiddenControls } from "../decision.js";
 import { diagnoseTaskDispatch } from "../dispatch.js";
 import { readVerifiedArtifact,readVerifiedReport } from "../evidence.js";
@@ -73,20 +71,21 @@ import {
 approvalOf,
 type Scope
 } from "../scope.js";
-import { oneLineOf,refuse,screen,withScript,type Chrome,type Screen } from "./chrome.js";
-import { chatResultHref,refusedInPlace,reviewHref,taskChatHref,taskHref,type ServeOptions } from "./http.js";
-import { decisionsFor,type TaskChatFocus } from "./render-chat.js";
-import { type ProjectPeek,type WorkRow } from "./render-pages.js";
-import { completionReceiptView,diffFileAnchor,evidenceLinksFor,followUpsFor,orderChangedFiles,parseReviewDiff,proofBundleView,receiptStatusOf,withinSignedTouches,type CompletionReceiptView,type ResultDetail,type TaskPullRequest } from "./render-results.js";
+import { oneLineOf } from "../plain-words.js";
+import { type Chrome, type Screen } from "./screen.js";
+import { refuse } from "./refuse.js";
+import { chatResultHref,refusedInPlace,taskChatHref,taskHref,type ServeOptions } from "./http.js";
+import { decisionsFor, type TaskChatFocus } from "./chat-projection.js";
+import { type ProjectPeek,type WorkRow } from "../task-projection.js";
+import { completionReceiptView,diffFileAnchor,evidenceLinksFor,followUpsFor,orderChangedFiles,parseReviewDiff,proofBundleView,receiptStatusOf,withinSignedTouches,type CompletionReceiptView,type ResultDetail,type TaskPullRequest } from "../result-projection.js";
 import { approvalSummaryOf, summaryContextOf } from "../approval-summary.js";
-import { approvalFormDigest,consentDoorOf,nonceHashOf,publicationFactsOf,resumeCeremonyPage,resumeDigestOf,taskBody,taskPage,type MilestoneProgressView,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView,type LocalApprovalView } from "./render-tasks.js";
+import { approvalFormDigest,consentDoorOf,nonceHashOf,publicationFactsOf,resumeDigestOf,type MilestoneProgressView,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView,type LocalApprovalView } from "../task-projection.js";
+import { buildTaskView, followThroughData, type TaskViewInput } from "./task-view-data.js";
 import { type Who } from "./session.js";
 import { mergeReadyViewOf } from "./merge-ready-view.js";
 import { machineChecked, machineCheckWords } from "../machine-check.js";
 import type { TaskPageExtras } from "./runtime.js";
-import type { BrowserTaskView } from "../browser-workspace.js";
-import { RESULT_REVIEW_SCRIPT } from "../result-review.js";
-import { reviewEvidenceScript } from "./render-results.js";
+import type { BrowserFamilyHistory, BrowserResultLearning, BrowserTaskView } from "../browser-workspace.js";
 import { budgetHoldWords,budgetLabel,monthOf } from "../spend.js";
 import type { PlanRevision,TaskRef } from "../store.js";
 import {
@@ -102,7 +101,7 @@ lastErrorLineOf,missedRequirementOf,
 workStatusOf,
 type ReviewFacts,
 type WorkFacts
-} from "../workspace-ui.js";
+} from "../workspace-projection.js";
 /** Shared task/result views, moved with their captured state. Lazy access preserves initialization order. */
 export interface TaskViewsRuntime {
   store: Store;
@@ -118,7 +117,7 @@ export interface TaskViewsRuntime {
   restricted: () => boolean;
   options: ServeOptions;
   sendScreen: (response: ServerResponse, status: number, s: Screen) => void;
-  chromeFor: (project: string | null, active: Chrome["active"], listPane?: Html, scope?: Chrome["scope"]) => Chrome;
+  chromeFor: (project: string | null, active: Chrome["active"], listPane?: unknown, scope?: Chrome["scope"]) => Chrome;
   unscopedMode: boolean;
   dockedConversation: (who: Who, focusTask: TaskChatFocus | null, chatProject: string | null, now: Date, back: string, resultRunId?: number | null) => import("../browser-workspace.js").BrowserConversation | null;
   liveRefreshSeconds: () => number;
@@ -158,21 +157,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     if (ids.length === 0) return [];
     return runtime.store.taskActivityCandidates(family.root.repo === null ? [] : [family.root.repo], family.root.repo === null, now, ids)
       .filter(task => workRowOf(task, now).status.views.includes("running")).map(task => task.id);
-  }
-  function familyHistory(family: TaskFamily): Html {
-    const warning = family.problem === null ? "" : html`<p class="problem" data-history-problem>${family.problem}</p>`;
-    const otherActive = new Set([...family.otherActive.map(one => one.id), ...earlierLiveVersions(family, runtime.clock())]).size;
-    const active = otherActive === 0 ? "" : html`<p class="problem" data-other-active>${otherActive} earlier version${otherActive === 1 ? " is" : "s are"} still waiting or running. Review History.</p>`;
-    if (family.versions.length < 2) return html`${warning}`;
-    const versions = family.versions.map((version, index) => {
-      const label = index === 0 ? "Original" : `Revision ${index}`;
-      const status = workRowOf(version, runtime.clock()).status;
-      const runs = runtime.store.runsFor(version.refId).filter(runIsTaskResult);
-      const href = `${taskHref(family.root.id)}?version=${encodeURIComponent(version.id)}`;
-      return html`<li data-history-version="${version.id}"><a href="${href}">${label}</a>${version.id === family.current.id ? " · Current" : ""} · ${status.label}${
-        runs.map(run => html`<a href="${run.outcome === "built" || run.outcome === "no-change" ? chatResultHref(family.root.id, run.id) : `/r/${run.id}`}">Build #${run.id}${run.outcome === "built" ? "" : ` · ${run.outcome === "no-change" ? "No changes" : run.outcome === "failed" ? "Failed" : run.outcome ?? "Unfinished"}`}</a>`)}</li>`;
-    });
-    return html`${warning}${active}<details class="task-history" data-root-task="${family.root.id}"><summary>History</summary><ol>${versions}</ol></details>`;
   }
 
   /** Keep detailed receipt diagnostics; shared assignment reads own readiness. */
@@ -247,20 +231,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       status: assignment === null ? status : { ...assignmentStatus, diagnostics: assignmentPresentationOf(assignment, { workStatus: status, diagnostics: [...(status.diagnostics ?? []), ...(status.tone === "problem" && status.detail !== assignment.detail ? [status] : [])] }).diagnostics }, assignment, assignmentProblem: status.tone === "problem", resultRunId: latest === null ? null : latest.id };
   }
 
-  /** The compact task list for the master pane, the current row marked. */
-  function taskListPane(project: string | null, currentId: string | null): Html {
-    const rows = familyTasksInView(project, undefined, 100);
-    if (currentId !== null && !rows.some(one => one.id === currentId)) {
-      const family = runtime.familyOf(currentId);
-      if (family !== null && (project === null || family.root.repo === null || family.root.repo === project)) rows.push({ ...family.current, id: family.root.id, title: family.root.title });
-    }
-    const items = joinHtml(rows
-      .map(
-        task =>
-          html`<a class="item${task.id === currentId ? " current" : ""}" href="${taskHref(task.id)}"><span class="t">${task.title}</span></a>`,
-      ), "\n");
-    return html`<h2>Tasks</h2>\n${rows.length === 0 ? html`<p class="meta">None yet</p>` : items}`;
-  }
 
   /**
    * The one liveness fact (round-4 findings 14/15): a run is being built
@@ -319,7 +289,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
 
   /** The task view's facts, shared by the full screen and the workbench
    * pane (attended A1): one assembly, one authorization story. */
-  function taskViewData(taskId: string, who: Who, problem: string | null, render: { mintNonce?: boolean } = {}): Parameters<typeof taskBody>[0] | null {
+  function taskViewData(taskId: string, who: Who, problem: string | null, render: { mintNonce?: boolean } = {}): TaskViewInput | null {
     const found = runtime.store.getTask(taskId);
     if (found === null) return null;
     const ref = runtime.store.lookupRef(taskId);
@@ -607,7 +577,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
               : field.field === "local-refused" ? { eligible: false as const, message: field.message, href: field.href, action: field.action } : null };
         })(),
         routeChange: ref === null ? null : routeChangeOf(runtime.store, ref.externalId),
-        followThrough: who === undefined || familyInWebReach(runtime.store, who, taskId, runtime.visible) === null ? null : followThroughView(runtime.store, runtime.evidenceRoot, taskId, taskHref(taskId), who.role === "approver" && who.via === "cookie" && !runtime.store.isDemo(), runtime.clock()),
+        followThroughData: who === undefined || familyInWebReach(runtime.store, who, taskId, runtime.visible) === null ? null : followThroughData(runtime.store, runtime.evidenceRoot, taskId, taskHref(taskId), who.role === "approver" && who.via === "cookie" && !runtime.store.isDemo(), runtime.clock()),
         fastGrown: (() => {
           if (ref === null || runtime.store.getTask(ref.externalId)?.state !== "done" || !fastStarted(runtime.store, ref.externalId)) return null;
           const last = runtime.store.lastBuilderRun(ref.id);
@@ -685,7 +655,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       executionId: task.id,
       family,
       guide: guided(family.root.id, now),
-      history: familyHistory(family),
+      historyData: familyHistoryData(family),
       title: family.root.title,
       state: task.state,
       status: view?.status ?? workRowOf({ ...task, repo: ref.repo }, now).status,
@@ -927,121 +897,130 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const admittedFamily = runtime.familyOf(taskId);
     // A history that can't be read still shows the result the address named (the one result view): its own warning
     // says the history is unavailable, and its forms stay this result's.
-    if (admittedFamily?.problem != null) return runtime.sendScreen(response, status, screen(admittedFamily.root.title,
-      html`<h1>${admittedFamily.root.title}</h1><p>${admittedFamily.current.state}</p><p class="problem" data-history-problem>${admittedFamily.problem}</p>${extras.result == null ? "" : html`<section class="task-result-tab" id="task-result" aria-label="Result" data-result-task="${extras.result.selected.taskId}">${extras.result.html}</section>`}`,
-      { chrome: runtime.chromeFor(admittedFamily.root.repo, "tasks"), ...(extras.result == null ? {} : { functional: { script: `${reviewEvidenceScript()}${RESULT_REVIEW_SCRIPT}` } }) }));
-    // A read ahead (x-toolroll-read: prefetch, live-pages-and-home.md A1.4) mints nothing: its plan form says "unminted".
+    if (admittedFamily?.problem != null) {
+      return runtime.sendScreen(response, status, {
+        title: admittedFamily.root.title,
+        chrome: runtime.chromeFor(admittedFamily.root.repo, "tasks"),
+        workspace: {
+          view: {
+            kind: "task-history-problem",
+            title: admittedFamily.root.title,
+            state: admittedFamily.current.state,
+            problem: admittedFamily.problem,
+            result: extras.result == null ? null : { selected: extras.result.selected, current: extras.result.current },
+          },
+        },
+      });
+    }
     const data = taskViewData(taskId, who, problem, { mintNonce: requestContext.getStore()?.readPurpose !== "prefetch" });
     if (data === null) return refuse(response, who, 404, "no such task", "/");
     const family = runtime.familyOf(taskId);
-    const presentedData = { ...data, rootId: family?.root.id ?? taskId, rootTitle: family?.root.title ?? data.task.title,
-      ...(family === null || data.assignment != null ? {} : { history: familyHistory(family) }),
-      versionLabel: family !== null && family.current.id !== taskId ? `Viewing ${family.versions.findIndex(one => one.id === taskId) === 0 ? "Original" : `Revision ${family.versions.findIndex(one => one.id === taskId)}`} · ${family.current.state === "running" ? "A newer revision is running" : "A newer revision is current"}` : null };
-    // Put away (v145, task-tidy.md): who or what put it away and why, and whether this person can put it away or restore it.
-    const archived = archiveOf(runtime.store, taskId);
-    (presentedData as { archived?: TaskArchive | null }).archived = archived;
-    (presentedData as { canPutAway?: boolean }).canPutAway = who.via === "cookie" && who.role === "approver";
-    if (scopeDraft !== undefined) presentedData.scopeDraft = scopeDraft;
-    if (cancelDraft !== undefined) presentedData.cancelDraft = cancelDraft;
-    if (editPlan) presentedData.editPlan = true;
-    // The selected result's section: the no-script page composes it under its outcome when it leads with one.
-    const resultSection = extras.result == null ? null
-      : html`<section class="task-result-tab" id="task-result" aria-label="Result" data-result-task="${extras.result.selected.taskId}">${extras.result.html}</section>`;
-    if (resultSection !== null && extras.result!.current) (presentedData as { resultSection?: Html | null }).resultSection = resultSection;
-    (presentedData as { pullRequest?: TaskPullRequest | null }).pullRequest = taskPullRequestOf(taskId, who);
-    (presentedData as { landing?: TaskLanding | null }).landing = taskLandingOf(taskId, who);
-    // The thread reads the whole family: the original, its revisions, and every attempt across them.
+    const presentedData: TaskViewInput = {
+      ...data,
+      rootId: family?.root.id ?? taskId,
+      rootTitle: family?.root.title ?? data.task.title,
+      ...(family === null || data.assignment != null ? {} : { historyData: familyHistoryData(family) }),
+      versionLabel: family !== null && family.current.id !== taskId ? `Viewing ${family.versions.findIndex(one => one.id === taskId) === 0 ? "Original" : `Revision ${family.versions.findIndex(one => one.id === taskId)}`} · ${family.current.state === "running" ? "A newer revision is running" : "A newer revision is current"}` : null,
+      archived: archiveOf(runtime.store, taskId),
+      canPutAway: who.via === "cookie" && who.role === "approver",
+      ...(scopeDraft === undefined ? {} : { scopeDraft }),
+      ...(cancelDraft === undefined ? {} : { cancelDraft }),
+      ...(editPlan ? { editPlan: true } : {}),
+      pullRequest: taskPullRequestOf(taskId, who),
+      landing: taskLandingOf(taskId, who),
+      demo: runtime.store.isDemo(),
+    };
     if (family !== null && family.problem === null) {
-      presentedData.family = { root: { id: family.root.id, title: family.root.title, createdAt: family.root.createdAt, goal: runtime.store.getScope(family.root.id)?.goal ?? null },
+      presentedData.family = {
+        root: { id: family.root.id, title: family.root.title, createdAt: family.root.createdAt, goal: runtime.store.getScope(family.root.id)?.goal ?? null },
         versions: family.versions.map(one => ({ id: one.id, title: one.title, state: one.state })),
-        runs: family.versions.flatMap(version => version.id === data.task.id ? data.runs.map(run => ({ ...run, taskId: version.id })) : runtime.store.runsFor(version.refId).map(run => ({ ...run, taskId: version.id }))) };
+        runs: family.versions.flatMap(version => version.id === data.task.id ? data.runs.map(run => ({ ...run, taskId: version.id })) : runtime.store.runsFor(version.refId).map(run => ({ ...run, taskId: version.id }))),
+      };
     }
-    // What went wrong reads the family's latest finished attempt, as the Tasks row does.
     presentedData.failure = failureOf(presentedData.family?.runs ?? data.runs, data.assignment ?? null);
     presentedData.runChecks = runChecksHere(data.assignment?.receipt?.runId ?? null, who, taskHref(taskId));
     const liveRun = data.liveRunId == null ? undefined : data.runs.find(one => one.id === data.liveRunId);
     if (liveRun !== undefined) presentedData.activity = runActivityOf(runtime.store, liveRun, runtime.clock());
-    presentedData.demo = runtime.store.isDemo();
     const paneProject = runtime.restricted() ? runtime.store.lookupRef(taskId)?.repo ?? null : who.via === "cookie" ? who.session.project : null;
-    const page = taskPage(
-      paneProject === null && !runtime.unscopedMode
-        ? runtime.chromeFor(paneProject, "tasks")
-        : runtime.chromeFor(paneProject, "tasks", taskListPane(paneProject, family?.root.id ?? taskId)),
-      presentedData,
-    );
-    // The task's own conversation, docked beside the page (v77).
+    const chrome = runtime.chromeFor(paneProject, "tasks");
+    const firstView = buildTaskView(presentedData);
+    const mergeReady = mergeReadyViewOf(runtime.store, taskId, data.assignment ?? null, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null);
+    const sensitive =
+      (firstView.approve != null && !firstView.approve.facts.passwordless) ||
+      firstView.lead.some(b =>
+        (b.key === "plan-revisions" && b.ledger.pending?.requiresPassword === true) ||
+        (b.key === "pull-request" && b.pr.view?.canMerge === true) ||
+        (b.key === "mirror" && b.reopenAction !== null),
+      );
+    const builtView = sensitive ? buildTaskView({ ...presentedData, degraded: "sensitive" }) : firstView;
     const focus = taskChatFocus(family?.root.id ?? taskId, runtime.clock(), who, { mintNonce: false });
     const docked = focus === null ? null : runtime.dockedConversation(who, focus, null, runtime.clock(), taskHref(focus.id));
-    // The conversation is the page's own thread here, so the page drops its Ask tab;
-    // only an approver is offered a road to message the agent.
-    const taskView = page.workspace?.view?.kind === "task" ? { ...page.workspace.view, ...(docked === null ? {} : { tabs: [] }), ...(who.role === "approver" ? {} : { chatHref: null }),
-      // A signed-in page hears the moment the task changes, and who else has it open.
-      ...(who.via === "cookie" ? { live: { room: `task:${encodeURIComponent(family?.root.id ?? taskId)}`, at: (() => { try { return taskFingerprint(runtime.store, family?.root.id ?? taskId, runtime.clock()); } catch { return null; } })() } } : {}) } : page.workspace?.view;
-    // A refusal that keeps a draft (a scope edit, an armed cancel) or asks for the plan editor reopens on Plan, where the
-    // draft and its error are; anything else on Activity unless the address named a tab.
+    let taskView: BrowserTaskView = {
+      ...builtView,
+      ...(docked === null ? {} : { tabs: [] }),
+      ...(who.role === "approver" ? {} : { chatHref: null }),
+      ...(who.via === "cookie" ? { live: { room: `task:${encodeURIComponent(family?.root.id ?? taskId)}`, at: (() => { try { return taskFingerprint(runtime.store, family?.root.id ?? taskId, runtime.clock()); } catch { return null; } })() } } : {}),
+    };
     const tab = extras.tab ?? "plan";
-    const onePage = taskView?.kind === "task" ? onePageView(taskView, family, presentedData.family?.runs ?? data.runs.map(run => ({ ...run, taskId: data.task.id })), { ...extras, tab }) : taskView;
-    // Ship (its pull request's checks, each on one time axis) and a release's own steps, read from the store now.
+    taskView = onePageView(taskView, family, presentedData.family?.runs ?? data.runs.map(run => ({ ...run, taskId: data.task.id })), { ...extras, tab });
     const rootId = family?.root.id ?? taskId;
-    const oneTaskView = onePage?.kind === "task" ? { ...onePage, ship: shipViewOf(shipChecksForTask(runtime.store, rootId), runtime.clock()),
+    taskView = {
+      ...taskView,
+      ship: shipViewOf(shipChecksForTask(runtime.store, rootId), runtime.clock()),
       release: releaseStepsViewOf(releaseProgressFor(runtime.store, rootId), runtime.clock()),
-      // "Can I merge?" (P1.6): the checklist from the same assignment this page read, each blocker with its own form.
-      mergeReady: mergeReadyViewOf(runtime.store, taskId, data.assignment, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null) } : onePage;
-    // A check the machine runs (a prepared candidate: a release's check) is said as the check it is, with no agent's
-    // activity, no notes to read, and for a release its own steps instead of the generic Plan → Build stepper.
-    if (oneTaskView?.kind === "task" && machineChecked(runtime.store, taskId)) {
-      const words = machineCheckWords(runtime.store, taskId, data.liveRunId ?? null, oneTaskView.release ?? null, runtime.clock());
-      const card = oneTaskView.status;
-      if (words !== null && card !== null && card.status.headline === "Building") oneTaskView.status = { ...card, status: { ...card.status, sentence: words } };
-      oneTaskView.activity = null;
-      oneTaskView.steering = null;
-      if (oneTaskView.release != null) oneTaskView.journey = null;
+      mergeReady,
+    };
+    if (machineChecked(runtime.store, taskId)) {
+      const words = machineCheckWords(runtime.store, taskId, data.liveRunId ?? null, taskView.release ?? null, runtime.clock());
+      const card = taskView.status;
+      if (words !== null && card !== null && card.status.headline === "Building") taskView.status = { ...card, status: { ...card.status, sentence: words } };
+      taskView.activity = null;
+      taskView.steering = null;
+      if (taskView.release != null) taskView.journey = null;
     }
-    // The step rows read the view as the page will show it (its result, its release, its checks words).
-    if (oneTaskView?.kind === "task") oneTaskView.steps = stepRowsOf(oneTaskView);
-    // An earlier result, not the task's current work (one-workspace plan S1): the page is that result and a way to the
-    // current work, and nothing else. No control that acts on the current work (Stop, a note, the approval, Retry,
-    // completion, the conversation's composer) is on it, in the document or the view.
-    if (oneTaskView?.kind === "task" && extras.result != null && resultSection !== null && !extras.result.current) {
-      const rootId = family?.root.id ?? taskId;
+    taskView.steps = stepRowsOf(taskView);
+    if (extras.result != null && !extras.result.current) {
       const build = extras.result.selected.build;
       const historical = { label: build === null ? "The task has moved on since." : `Build #${build}. The task has moved on since.`, href: taskHref(rootId) };
-      const view: BrowserTaskView = { kind: "task", id: oneTaskView.id, title: oneTaskView.title, project: oneTaskView.project, scout: oneTaskView.scout, tabs: [],
-        version: oneTaskView.version, status: null, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, thread: [],
-        tab: "result", result: oneTaskView.result ?? null, historical, more: [{ group: "share", label: "Copy link", kind: "copy" }] };
-      const top = html`<h1 class="task-main-title">${view.title}</h1><div class="task-historical" data-task-historical><h2>Earlier result</h2><p>${historical.label}</p><p><a class="button-link" href="${historical.href}" data-open-current>Open current work</a></p></div>`;
-      page.body = html`${top}${resultSection}`;
-      page.functional = { script: `${reviewEvidenceScript()}${RESULT_REVIEW_SCRIPT}`, app: [{ kind: "result" }] };
-      page.workspace = { view, pageHtml: top };
-      page.refreshSeconds = runtime.liveRefreshSeconds();
-      return runtime.sendScreen(response, status, page);
+      const view: BrowserTaskView = {
+        kind: "task", id: taskView.id, title: taskView.title, project: taskView.project, scout: taskView.scout, tabs: [],
+        version: taskView.version, status: null, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [],
+        tab: "result", result: taskView.result ?? null, historical, more: [{ group: "share", label: "Copy link", kind: "copy" }],
+      };
+      return runtime.sendScreen(response, status, {
+        title: `task · ${data.task.id}`,
+        chrome,
+        ...(sensitive ? { sensitive: true } : { refreshSeconds: runtime.liveRefreshSeconds(), functional: { script: "", app: [{ kind: "result" }] } }),
+        workspace: { view },
+      });
     }
-    // The Record section (`?tab=record`, /t/:id/evidence's place now): read-only, last under the page, in both the app's
-    // view and the document.
-    if (extras.record != null) {
-      if (oneTaskView?.kind === "task") oneTaskView.sections = [...oneTaskView.sections.filter(one => one.id !== "record"), { id: "record", title: "Record", html: htmlString(extras.record), open: true, count: null }];
-      const recordSection = html`<section class="task-record" id="record" aria-label="Record"><h2>Record</h2>${extras.record}</section>`;
-      page.body = html`${page.body}${recordSection}`;
-      if (page.workspace?.pageHtml != null) page.workspace = { ...page.workspace, pageHtml: html`${page.workspace.pageHtml}${recordSection}` };
+    if (extras.recordPack != null) {
+      taskView.sections = [
+        ...taskView.sections.filter(one => one.id !== "record"),
+        { id: "record", title: "Record", content: { kind: "record", pack: extras.recordPack }, open: true, count: null },
+      ];
     }
-    // The Result tab's no-script page: composed under the outcome when the page leads with one (render-tasks.ts), else
-    // under the task's own; the same HTML its result page served, and its script.
-    const composed = resultSection !== null && page.workspace?.pageHtml != null;
-    const taskBody = composed ? page.workspace!.pageHtml! : page.body;
-    if (extras.result != null && resultSection !== null) {
-      if (!composed) page.body = html`${page.body}${resultSection}`;
-      // The result's own script, as its result page ships it (a password form there keeps it too: Request changes and
-      // the line notes need it).
-      // The app runs its own version (browser/work/result.ts), so a task with a result can open in place.
-      page.functional = withScript(page.functional, { script: `${reviewEvidenceScript()}${RESULT_REVIEW_SCRIPT}`, app: [{ kind: "result" }] });
-    }
-    // The app draws the Result tab from the view (its result's panel in parts), so the workspace's page string leaves out
-    // the section the document carries for a reader without script: the panel is sent once. The document keeps it.
-    const pageHtml = oneTaskView?.kind === "task" && oneTaskView.result != null ? taskBody : page.body;
-    if (docked !== null) page.workspace = { ...page.workspace, ...(oneTaskView === undefined ? {} : { view: oneTaskView }), conversation: docked, pageHtml };
-    else if (oneTaskView !== undefined && page.workspace !== undefined) page.workspace = { ...page.workspace, view: oneTaskView, ...(pageHtml === page.body ? {} : { pageHtml }) };
-    page.refreshSeconds = runtime.liveRefreshSeconds();
-    return runtime.sendScreen(response, status, page);
+    return runtime.sendScreen(response, status, {
+      title: `task · ${data.task.id}`,
+      chrome,
+      ...(sensitive ? { sensitive: true } : { refreshSeconds: runtime.liveRefreshSeconds() }),
+      ...(() => {
+        if (sensitive) return {};
+        const liveRunId = data.liveRunId ?? null;
+        const liveRun = liveRunId === null ? undefined : data.runs.find(one => one.id === liveRunId);
+        const app: PageWork[] = [
+          ...(liveRun === undefined ? [] : [{ kind: "region" as const, region: "check-progress" as const, run: liveRun.id }]),
+          ...(liveRun !== undefined && data.peekable === true ? [{ kind: "region" as const, region: "run-peek" as const, run: liveRun.id }] : []),
+          ...(data.decisions.some(one => one.state === "open" || one.state === "expired") ? [{ kind: "answer" as const }] : []),
+          ...(taskView.result !== null ? [{ kind: "result" as const }] : []),
+        ];
+        return app.length > 0 ? { functional: { script: "", app } } : {};
+      })(),
+      workspace: {
+        view: taskView,
+        ...(docked === null ? {} : { conversation: docked }),
+      },
+    });
   }
 
   /** Shared by task controls and chat proposals; both callers authorize the task first. */
@@ -1075,12 +1054,27 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     );
     if (!minted.ok) return taskScreen(response, who, taskId, "too many unfinished confirmations are open — finish or let them expire", 429);
     const gate = diagnoseTaskDispatch(runtime.store, taskId, now);
-    return runtime.sendScreen(response, 200, resumeCeremonyPage(runtime.chromeFor(who.session.project, "tasks"), {
-      taskId, taskTitle: runtime.store.getTask(taskId)?.title ?? taskId, control, nonceValue, csrf: who.session.csrf,
-      returnTo,
-      gate: gate !== null && gate.code === "stopped" ? null : gate,
-      approved: (() => { const scope = runtime.store.getScope(taskId); return scope !== null && approvalOf(scope).approved; })(),
-    }));
+    const scope = runtime.store.getScope(taskId);
+    const approved = scope !== null && approvalOf(scope).approved;
+    const blocked = !approved ? "The plan isn't approved as it stands, so nothing builds until it is approved again."
+      : gate !== null && gate.code !== "stopped" ? `${gate.summary}: ${gate.detail}` : null;
+    return runtime.sendScreen(response, 200, {
+      title: "resume",
+      chrome: runtime.chromeFor(who.session.project, "tasks"),
+      sensitive: true,
+      workspace: {
+        view: {
+          kind: "task-resume",
+          taskId,
+          taskTitle: runtime.store.getTask(taskId)?.title ?? taskId,
+          run: control.run,
+          committed: control.committed,
+          nonceValue,
+          returnTo,
+          blocked,
+        },
+      },
+    });
   }
 
   /** The newest plan document for a task, verified before a byte renders.
@@ -1261,22 +1255,99 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       cited.size > 0,
     );
     const publication = runtime.store.publicationForRun(run.id);
-    let learning = html``, skillTest = false;
+    let skillTest = false;
+    let learningData: BrowserResultLearning | null = null;
     const learningRepo = runtime.store.refForId(run.taskRef)?.repo;
     if (learningRepo && runtime.visible(learningRepo)) {
-      try { learning = learningHtml(learningView(runtime.store, runtime.evidenceRoot, learningRepo, who.name), who.via === "cookie" ? who.session.csrf : "", who.role === "approver", run.id); }
-      catch { /* Learning failures remain available in Settings; the result is independent. */ }
-      try { const test=skillTestResult(runtime.store,run.id,who.name);if(test){skillTest=true;learning=html`${skillTestFeedbackHtml(test,who.via==='cookie'?who.session.csrf:'',who.role==='approver')}${learning}`;} }
-      catch { learning=html`<p role="alert">The saved skill test could not be verified.</p>${learning}`; }
-      try { learning = html`${skillsSnapshotHtml(readSkillsSnapshot(runtime.store,run.id))}${knowledgeContextHtml(readKnowledgeSnapshot(runtime.store,run.id))}${learning}`; }
-      catch { learning = html`<p class="problem" role="alert">The context saved for this run could not be verified.</p>${learning}`; }
+      const data: BrowserResultLearning = { contextProblem: null, skillsSnapshot: null, knowledgeSnapshot: null, skillTestProblem: null, skillTest: null, learning: null };
+      const csrf = who.via === "cookie" ? who.session.csrf : "";
+      const canManage = who.role === "approver";
+      try {
+        const view = learningView(runtime.store, runtime.evidenceRoot, learningRepo, who.name);
+        const lessons = view.lessons.filter(l => l.source === run.id);
+        if (lessons.length > 0) {
+          const platforms: Record<string, string> = { darwin: "macOS", win32: "Windows", linux: "Linux" };
+          data.learning = {
+            repo: view.repo,
+            identity: view.identity,
+            revision: view.revision,
+            canManage: canManage && csrf !== "",
+            source: run.id,
+            lessons: lessons.map(l => ({
+              id: l.id,
+              version: l.version,
+              sha: l.sha,
+              observation: l.payload.observation,
+              action: l.payload.action,
+              lastIncluded: lastIncludedWords(view.use.get(`lesson:${l.id}`)),
+              kindLabel: l.payload.kind === "system" ? "System suggestion · No change applied" : l.status === "adopted" ? "Adopted advice" : l.status === "disabled" ? "Disabled" : "Proposed lesson",
+              isProject: l.payload.kind === "project",
+              status: l.status,
+              source: l.source,
+              reviewer: l.reviewer,
+              metaSummary: `${l.payload.paths.join(", ")} · ${l.payload.phases.join(", ")} · ${platforms[l.payload.platform] ?? l.payload.platform}`,
+              evidence: l.payload.evidence.map(one => ({ runId: one.runId ?? l.source, artifactId: one.artifactId, excerpt: one.excerpt, sha256: one.sha256 })),
+            })),
+          };
+        }
+      } catch { /* Learning failures remain available in Settings; the result is independent. */ }
+      try {
+        const test = skillTestResult(runtime.store, run.id, who.name);
+        if (test) {
+          skillTest = true;
+          data.skillTest = {
+            run: test.run,
+            repo: test.repo,
+            sourceRun: test.sourceRun,
+            feedback: test.feedback,
+            revisions: [...test.revisions],
+            canRevise: canManage && csrf !== "",
+            nonce: canManage && csrf !== "" ? randomUUID() : null,
+          };
+        }
+      } catch {
+        data.skillTestProblem = "The saved skill test could not be verified.";
+      }
+      try {
+        const skills = readSkillsSnapshot(runtime.store, run.id);
+        const knowledge = readKnowledgeSnapshot(runtime.store, run.id);
+        if (skills && skills.packages.length > 0) {
+          data.skillsSnapshot = {
+            packages: skills.packages.map(s => ({
+              name: s.name,
+              shaShort: s.sha.slice(0, 10),
+              source: s.source,
+              fileCountLabel: plural(s.files.length, "file", "files"),
+              kb: Math.ceil(s.files.reduce((n, f) => n + Buffer.from(f.base64, "base64").length, 0) / 1024),
+              skillMd: Buffer.from(s.files.find(f => f.path === "SKILL.md")!.base64, "base64").toString("utf8"),
+              files: s.files.map(f => f.path),
+            })),
+          };
+        }
+        if (knowledge) {
+          data.knowledgeSnapshot = {
+            revision: knowledge.revision,
+            inheritedFrom: knowledge.inheritedFrom,
+            instructions: knowledge.instructions,
+            references: knowledge.references.map(r => ({ title: r.title, path: r.path, sourceRevision: r.sourceRevision, content: r.content })),
+            omitted: knowledge.omitted.map(r => ({ title: r.title, reason: r.reason })),
+          };
+        }
+      } catch {
+        data.contextProblem = "The context saved for this run could not be verified.";
+      }
+      if (data.contextProblem !== null || data.skillsSnapshot !== null || data.knowledgeSnapshot !== null
+        || data.skillTestProblem !== null || data.skillTest !== null || data.learning !== null) {
+        learningData = data;
+      }
     }
+    const family = runtime.familyOf(taskId);
     return {
-      learning,
+      learningData,
       skillTest,
       taskId,
-      rootId: runtime.familyOf(taskId)?.root.id ?? taskId,
-      ...(() => { const family = runtime.familyOf(taskId); return family === null ? {} : { history: familyHistory(family) }; })(),
+      rootId: family?.root.id ?? taskId,
+      ...(family === null ? {} : { historyData: familyHistoryData(family) }),
       run,
       receipt,
       ...(() => {
@@ -1331,7 +1402,31 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       canAnnotate: who.via === "cookie" && patchOk && patch.text.trim() !== "",
     };
   }
-  return { guided, projectFamilyPeek, familiesInView, familyTasksInView, revisionDestination, earlierLiveVersions, familyHistory, freshAssignment, workRowOf, taskListPane, runIsLive, runIsTaskResult, revisionViewOf, taskViewData, routeViewOf, taskChatFocus, pullRequestTargetOf, taskPullRequestOf, failureOf, explainAttempt, runChecksHere, taskScreen, armTaskResume, planViewOf, planContractViewOf, revisionDocOf, revisionLedgerOf, progressOf, resultDetailOf };
+  function familyHistoryData(family: TaskFamily): BrowserFamilyHistory | null {
+    const problem = family.problem;
+    const otherActive = family.versions.length < 2 ? 0 : new Set([...family.otherActive.map(one => one.id), ...earlierLiveVersions(family, runtime.clock())]).size;
+    const versions = family.versions.length < 2 ? [] : family.versions.map((version, index) => {
+      const label = index === 0 ? "Original" : `Revision ${index}`;
+      const status = workRowOf(version, runtime.clock()).status;
+      const runs = runtime.store.runsFor(version.refId).filter(runIsTaskResult);
+      const href = `${taskHref(family.root.id)}?version=${encodeURIComponent(version.id)}`;
+      return {
+        id: version.id,
+        label,
+        current: version.id === family.current.id,
+        statusLabel: status.label,
+        href,
+        runs: runs.map(run => ({
+          id: run.id,
+          href: run.outcome === "built" || run.outcome === "no-change" ? chatResultHref(family.root.id, run.id) : `/r/${run.id}`,
+          outcomeLabel: run.outcome === "built" ? null : (run.outcome === "no-change" ? "No changes" : run.outcome === "failed" ? "Failed" : run.outcome ?? "Unfinished"),
+        })),
+      };
+    });
+    if (problem === null && versions.length < 2) return null;
+    return { rootId: family.root.id, problem, otherActive, versions };
+  }
+  return { guided, projectFamilyPeek, familiesInView, familyTasksInView, revisionDestination, earlierLiveVersions, familyHistoryData, freshAssignment, workRowOf, runIsLive, runIsTaskResult, revisionViewOf, taskViewData, routeViewOf, taskChatFocus, pullRequestTargetOf, taskPullRequestOf, failureOf, explainAttempt, runChecksHere, taskScreen, armTaskResume, planViewOf, planContractViewOf, revisionDocOf, revisionLedgerOf, progressOf, resultDetailOf };
 }
 
 /** A release task the plane approved (or is checking) itself, for the task page (docs/plans/auto-approve-green.md). */
@@ -1360,7 +1455,6 @@ export function shipViewOf(ship: ShipChecks | null, now: Date): NonNullable<Brow
   });
   const passed = ship.checks.filter(one => one.state === "passed" || one.state === "skipped" || one.state === "neutral").length;
   const failed = ship.checks.filter(one => one.state === "failed" || one.state === "cancelled").length;
-  const running = ship.checks.length - passed - failed;
   // The overall status is the observation's own (the one merges read); the rows only time each check.
   // `none` (the pull request closed or merged, or GitHub reported no checks) is never painted as passed.
   const state = ship.observed === "failing" ? "failed" as const : ship.observed === "passing" ? "passed" as const : ship.observed === "running" ? "running" as const : "none" as const;

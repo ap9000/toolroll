@@ -30,7 +30,7 @@ import { randomBytes } from "node:crypto";
 import type { Store } from "./store.js";
 
 export type AgentTurn = "busy" | "idle" | "crashed";
-export type AgentSaid = "working" | "blocked" | "done";
+type AgentSaid = "working" | "blocked" | "done";
 
 /** A busy run whose transcript and activity are both this old is Stuck. */
 export const STUCK_AFTER_MS = 4 * 60_000;
@@ -41,7 +41,7 @@ export const VIEW_LEASE_MS = 20_000;
 export const QUESTION_KEY = /^[a-z0-9][a-z0-9-]{0,39}$/;
 export const QUESTION_MAX = 300;
 export const NOTE_MAX = 200;
-export const ANSWER_MAX = 1500;
+const ANSWER_MAX = 1500;
 /** An agent is untrusted: at most this many of its questions are open at once per run… */
 export const QUESTIONS_OPEN_MAX = 3;
 /** …and at most this many are ever opened per attempt. A needs-decision past either opens nothing and pages no one. */
@@ -51,63 +51,6 @@ export const QUESTION_PAGE_EVERY_MS = 5 * 60_000;
 /** The board's one note on a run whose agent asked past the caps (set once). */
 export const QUESTIONS_OVERFLOW_NOTE = "The agent asked more questions than the board takes; see its transcript.";
 
-export const AGENT_BOARD_SCHEMA = `
-CREATE TABLE IF NOT EXISTS agent_turn (
-  id          INTEGER PRIMARY KEY,
-  run         INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  attempt_key TEXT NOT NULL,
-  state       TEXT NOT NULL CHECK (state IN ('busy','idle','crashed')),
-  at          TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS agent_turn_run ON agent_turn (run, id);
-CREATE TABLE IF NOT EXISTS agent_now (
-  task_ref         INTEGER PRIMARY KEY REFERENCES task_ref(id) ON DELETE CASCADE,
-  run              INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  attempt_key      TEXT NOT NULL,
-  state            TEXT NOT NULL CHECK (state IN ('busy','idle','crashed')),
-  state_at         TEXT NOT NULL,
-  transcript_bytes INTEGER NOT NULL DEFAULT 0,
-  transcript_at    TEXT NOT NULL,
-  stuck_at         TEXT,
-  said             TEXT CHECK (said IN ('working','blocked','done')),
-  said_note        TEXT,
-  said_at          TEXT,
-  status_offset    INTEGER NOT NULL DEFAULT 0,
-  diff_files       INTEGER,
-  diff_at          TEXT
-);
-CREATE TABLE IF NOT EXISTS agent_question (
-  id          INTEGER PRIMARY KEY,
-  run         INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  task_ref    INTEGER NOT NULL REFERENCES task_ref(id) ON DELETE CASCADE,
-  attempt_key TEXT NOT NULL,
-  key         TEXT NOT NULL,
-  question    TEXT NOT NULL,
-  asked_at    TEXT NOT NULL,
-  closed_at   TEXT,
-  closed_how  TEXT CHECK (closed_how IN ('answered','ended')),
-  answer_note INTEGER REFERENCES task_steer(id),
-  answered_by TEXT,
-  UNIQUE (run, key)
-);
-CREATE INDEX IF NOT EXISTS agent_question_open ON agent_question (task_ref) WHERE closed_at IS NULL;
-CREATE TABLE IF NOT EXISTS agent_seen (
-  account TEXT NOT NULL,
-  run     INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,
-  seen_at TEXT NOT NULL,
-  PRIMARY KEY (account, run)
-);
-CREATE TABLE IF NOT EXISTS agent_view (
-  view       TEXT PRIMARY KEY,
-  account    TEXT NOT NULL,
-  run        INTEGER NOT NULL,
-  expires_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS agent_view_run ON agent_view (run, account);
-CREATE INDEX IF NOT EXISTS agent_board_open ON run (task_ref, id) WHERE role = 'builder' AND outcome IS NULL;
-CREATE INDEX IF NOT EXISTS agent_board_recent ON run (finished_at, task_ref, id) WHERE role = 'builder' AND outcome IS NOT NULL;
-CREATE INDEX IF NOT EXISTS agent_board_repair ON run (parent_run, id) WHERE role = 'repair';
-`;
 /** Added to agent_now after the table first shipped (store.ts addColumn): the oldest open tool call's kind and start. */
 export const AGENT_NOW_COLUMNS: readonly [string, string][] = [["tool_kind", "TEXT"], ["tool_at", "TEXT"],
   // The questions cap's note (set once), and the last question page: when it went and the newest question it covered.
@@ -128,7 +71,7 @@ export function attemptKeyOf(store: Store, run: number): string | null {
 }
 
 /** The task's newest build attempt: a repair mends its parent and never stands in for it. */
-export const NEWEST_BUILDER = (task: string) => `(SELECT MAX(id) FROM run n WHERE n.task_ref = ${task} AND n.role = 'builder')`;
+const NEWEST_BUILDER = (task: string) => `(SELECT MAX(id) FROM run n WHERE n.task_ref = ${task} AND n.role = 'builder')`;
 
 /** The build attempt a run belongs to on the board: a repair's parent, otherwise itself. */
 export function boardRunOf(store: Store, run: number): number {
@@ -379,7 +322,7 @@ export function pageQuestions(store: Store, run: number, attemptKey: string, at:
   });
 }
 
-export const questionsWaiting = (count: number): string => `${count} ${count === 1 ? "question" : "questions"} waiting`;
+const questionsWaiting = (count: number): string => `${count} ${count === 1 ? "question" : "questions"} waiting`;
 
 export type AgentQuestion = { id: number; run: number; taskRef: number; key: string; question: string; askedAt: string };
 const readQuestion = (row: Row): AgentQuestion => ({ id: Number(row["id"]), run: Number(row["run"]), taskRef: Number(row["task_ref"]),
@@ -408,11 +351,11 @@ export function closeRunQuestions(store: Store, run: number, at: Date): number {
   return closed;
 }
 
-export type ReplyRefusal = "no-question" | "closed" | "stale" | "invalid-answer" | "not-saved";
+type ReplyRefusal = "no-question" | "closed" | "stale" | "invalid-answer" | "not-saved";
 export type ReplyResult = { ok: true; note: number; key: string } | { ok: false; reason: ReplyRefusal; problem?: string };
 
 /** The steering note a reply becomes: the agent reads it in its steering folder, under its own key. */
-export function replyNoteText(key: string, answer: string): string {
+function replyNoteText(key: string, answer: string): string {
   return `Reply to your question "${key}": ${answer}`;
 }
 
@@ -470,7 +413,7 @@ export function releaseAgentView(store: Store, view: string, at: Date): void {
 }
 
 /** Until when this person has this exact run open (its repairs count as the run); null when they do not. */
-export function watchingAgentUntil(store: Store, account: string, run: number, at: Date): string | null {
+function watchingAgentUntil(store: Store, account: string, run: number, at: Date): string | null {
   const row = store.handle.prepare("SELECT max(expires_at) AS until FROM agent_view WHERE run = ? AND account = ? AND expires_at > ?")
     .get(boardRunOf(store, run), account, at.toISOString());
   return row === undefined || row["until"] == null ? null : String(row["until"]);

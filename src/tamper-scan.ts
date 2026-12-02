@@ -25,7 +25,7 @@ const TEST_FILE = /\.test\.[cm]?[jt]sx?$/;
 /** Every expression in `text` that could reach the runner, with its arguments, spaces collapsed. */
 export function runnerExpressions(path: string, text: string): string[] {
   const tsc = typescript();
-  const source = tsc.createSourceFile(path, text, tsc.ScriptTarget.Latest, true, /x$/.test(path) ? tsc.ScriptKind.TSX : tsc.ScriptKind.TS);
+  const source = tsc.createSourceFile(path, text, tsc.ScriptTarget.Latest, true, path.endsWith("x") ? tsc.ScriptKind.TSX : tsc.ScriptKind.TS);
   const found: string[] = [];
   const said = (node: ts.Node) => found.push(node.getText(source).replace(/\s+/g, " ").slice(0, 200));
   const named = (node: ts.Node, names: ReadonlySet<string>): boolean => tsc.isIdentifier(node) && names.has(node.text);

@@ -22,10 +22,13 @@ const COOKIE_ONLY_POSTS = [
   'tasks.fast', 'task.act.keep-grown', 'task.release.go-on',
   // Findings, a repair's draft and evidence from a browser: a person's act, and none of them an approval.
   'task.act.follow-through',
-  'chat.config', 'chat.mate-mint', 'chat.mate-follow', 'chat.mate-end', 'chat.mate-stop',
+  'chat.config', 'chat.mate-mint', 'chat.mate-follow', 'chat.mate-end', 'chat.mate-stop', 'chat.mate-take-back',
   // The lead queue: removing your own waiting message, from a browser.
   'chat.queued-remove',
   'agents.seen', 'agents.watch',
+  // The shared browser: a person's own session only (its frames are the human view; takeover and fill act as the person).
+  'api.browser.open', 'api.browser.takeover', 'api.browser.fill', 'api.browser.close',
+  'engine.browser.open', 'engine.browser.takeover', 'engine.browser.fill', 'engine.browser.close',
   // A Flexible thread's owner answering its agent's request, and starting a thread (refused while Flexible is off).
   'agents.live.thread.answer', 'agents.live.thread.start', 'agents.live.thread.turn', 'agents.live.thread.stop', 'agents.live.thread.end', 'agents.live.thread.ship', 'agents.live.thread.ship-cancel', 'agents.live.thread.ship-send-back', 'agents.live.thread.save',
   // Settings → Advanced: the person's own view switch, from their own browser.
@@ -39,7 +42,7 @@ const COOKIE_ONLY_POSTS = [
   // The Agents screen: the workbench's own session only (the handler re-proves it), never a token.
   'term.agent-sign-in', 'term.agent-install', 'engine.agents-check',
   // Passwordless: an operator's switch, from a browser (on proves a typed password in the handler; off is one click).
-  'settings.passwordless-send', 'settings.phone-access', 'settings.phone-pair', 'settings.phone-remove', 'settings.phone-passkey-enable', 'settings.phone-passkey-revoke', 'settings.phone-passkey-window',
+  'settings.passwordless-send', 'settings.phone-access', 'settings.phone-pair', 'settings.phone-remove', 'settings.phone-approvals', 'settings.phone-passkey-enable', 'settings.phone-passkey-revoke', 'settings.phone-passkey-window',
   // Easy-start C5: turning local mode off, an operator's step-up from a full browser session.
   'settings.local-mode-off',
   // Solo or team: "It's just me", an operator's credential act from a full browser session.

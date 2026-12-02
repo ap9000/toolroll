@@ -29,7 +29,7 @@ import {
   type LeadToolSchema,
 } from "./converse.js";
 import { run } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, claudeModelArgs, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
 import { claudeStreamReader } from "./lead-progress.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { SubscriptionChatProviderId } from "./store.js";
@@ -38,18 +38,28 @@ import { claudeBillingFrom } from "./spend.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 import { claudeResultReport, codexUsageReport, reportedModelOf, type ClaudeInitModel, type ProviderReport } from "./reported-usage.js";
 
+export type SubscriptionLeadEffort = "low" | "medium" | "high";
+
 export type SubscriptionLeadRequest = {
   provider: SubscriptionChatProviderId;
   /** `default` lets the authenticated harness choose its current default. */
   model: string;
   system: string;
+  /** Active global + project Standing Directions injected whole right after the static system prefix (never truncated). */
+  standingDirections?: string;
   dataDocument: string;
   history: readonly LeadHistoryMessage[];
   tools: readonly LeadToolSchema[];
+  /** Number of leading static core tools in `tools` (placed in the cached system prompt); trailing tools found mid-reply ride in the user message so the static system prefix never invalidates. */
+  coreToolsCount?: number;
   /** A structured answer of another shape (the memory pass's verdict): this JSON Schema is the harness's
    * `--json-schema` (Codex's `--output-schema`) in place of the lead envelope, and its JSON text comes back as the
    * answer's text, unread, for the caller's own schema to parse. */
   outputSchema?: Record<string, unknown>;
+  /** Thinking effort for Claude subscription turns (`low` for wake/status/one-shot turns, `medium` for operator turns). */
+  effort?: SubscriptionLeadEffort;
+  /** Optional Claude prompt-cache TTL override (`5m` for one-shot helpers whose prefix never repeats). */
+  cacheTtl?: "5m" | "1h";
   timeoutMs: number;
   /** The turn's own deadline: aborting it ends the harness's whole process group. */
   signal?: AbortSignal;
@@ -94,25 +104,56 @@ function outputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown>
   };
 }
 
-/** The model-visible request. Tool results are already redacted by leadView. */
-export function composeSubscriptionLeadPrompt(request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">): string {
+/** Split the subscription prompt into its static cacheable system prefix and per-turn dynamic user message. */
+export function composeSubscriptionLeadParts(
+  request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">,
+): { systemPrompt: string; userMessage: string } {
   const sanitizedHistory = request.history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text } : one));
-  if (request.outputSchema !== undefined) return [request.system,
-    "STRUCTURED RESPONSE PROTOCOL: Return only the JSON object required by the supplied output schema. Do not use any harness tools or inspect the computer. DATA and CONVERSATION below are the only context.",
-    `DATA:\n${request.dataDocument}`, `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`].join("\n\n");
-  return [
+  const directionsBlock = request.standingDirections !== undefined && request.standingDirections.trim() !== ""
+    ? [request.standingDirections.trim()]
+    : [];
+  if (request.outputSchema !== undefined) {
+    return {
+      systemPrompt: [
+        request.system,
+        "STRUCTURED RESPONSE PROTOCOL: Return only the JSON object required by the supplied output schema. Do not use any harness tools or inspect the computer. DATA and CONVERSATION below are the only context.",
+      ].join("\n\n"),
+      userMessage: [
+        ...directionsBlock,
+        `DATA:\n${request.dataDocument}`,
+        `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
+      ].join("\n\n"),
+    };
+  }
+  const coreCount = request.coreToolsCount === undefined
+    ? request.tools.length
+    : Math.max(0, Math.min(request.tools.length, request.coreToolsCount));
+  const coreTools = request.tools.slice(0, coreCount);
+  const foundTools = request.tools.slice(coreCount);
+  const systemPrompt = [
     request.system,
     "SUBSCRIPTION HARNESS PROTOCOL:",
     "Do not use any harness tools or inspect the computer. The only current state is DATA and TOOL RESULTS below.",
     // The model tried host tools as its own tool calls, which the harness refuses, and sometimes then told the operator the
     // project search "wasn't available" (gate run, 2026-09-30). Host tools are requested only through calls.
-    "Host tools are not tools you can call yourself here: calling one directly always fails. Request one only by listing it in calls of the JSON object you return. Every AVAILABLE HOST TOOL below is available this way; never say one is unavailable. For what a project's files or code say, request get_project_context.",
+    "Host tools are not tools you can call yourself here: calling one directly always fails. Request one only by listing it in calls of the JSON object you return. Every AVAILABLE HOST TOOL below (and any ADDITIONAL HOST TOOLS in the message) is available this way; never say one is unavailable. For what a project's files or code say, request get_project_context.",
     "Return the required JSON object. To request a host tool, append {id, name, argumentsJson} to calls; argumentsJson is the JSON serialization of that tool's argument object.",
     "The host validates and runs those calls, then gives you another step. When finished, return a non-empty text and an empty calls array.",
-    `AVAILABLE HOST TOOLS:\n${JSON.stringify(request.tools)}`,
+    `AVAILABLE HOST TOOLS:\n${JSON.stringify(coreTools)}`,
+  ].join("\n\n");
+  const userMessage = [
+    ...directionsBlock,
     `DATA:\n${request.dataDocument}`,
     `CONVERSATION:\n${JSON.stringify(sanitizedHistory)}`,
+    ...(foundTools.length === 0 ? [] : [`ADDITIONAL HOST TOOLS:\n${JSON.stringify(foundTools)}`]),
   ].join("\n\n");
+  return { systemPrompt, userMessage };
+}
+
+/** The model-visible request as one combined string (Codex stdin & secret scanning). Tool results are already redacted by leadView. */
+export function composeSubscriptionLeadPrompt(request: Omit<SubscriptionLeadRequest, "provider" | "model" | "timeoutMs" | "signal">): string {
+  const parts = composeSubscriptionLeadParts(request);
+  return `${parts.systemPrompt}\n\n${parts.userMessage}`;
 }
 
 function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
@@ -255,23 +296,27 @@ export async function performSubscriptionLeadRequest(
   // sent ("status-": nothing billed).
   const evalSlot = takeEvalDispatch(`chat:${request.provider}`);
   if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit" };
-  const dir = mkdtempSync(join(tmpdir(), "standing-orders-mate-"));
+  const scratchDir = request.provider === "codex-subscription" ? mkdtempSync(join(tmpdir(), "standing-orders-mate-")) : null;
   try {
-    const prompt = composeSubscriptionLeadPrompt(request);
+    const parts = composeSubscriptionLeadParts(request);
     const images = request.images ?? [];
     const hasImages = images.length > 0;
     const streaming = request.provider !== "codex-subscription" && (request.onText !== undefined || hasImages);
     const schema = request.outputSchema ?? outputSchema(request.tools);
     let command: string;
     let args: string[];
-    let stdinPayload = prompt;
+    let cwd: string;
+    let stdinPayload: string;
+    let extraEnv: Record<string, string> | undefined;
     if (request.provider === "codex-subscription") {
-      const schemaFile = join(dir, "response-schema.json");
+      cwd = scratchDir!;
+      stdinPayload = `${parts.systemPrompt}\n\n${parts.userMessage}`;
+      const schemaFile = join(cwd, "response-schema.json");
       writeFileSync(schemaFile, JSON.stringify(schema), { mode: 0o600 });
       const imageArgs: string[] = [];
       for (const [idx, img] of images.entries()) {
         const ext = img.mediaType === "image/jpeg" ? "jpg" : img.mediaType === "image/webp" ? "webp" : img.mediaType === "image/gif" ? "gif" : "png";
-        const filePath = join(dir, `user-image-${idx + 1}.${ext}`);
+        const filePath = join(cwd, `user-image-${idx + 1}.${ext}`);
         writeFileSync(filePath, Buffer.from(img.dataBase64, "base64"), { mode: 0o600 });
         imageArgs.push("--image", filePath);
       }
@@ -288,6 +333,13 @@ export async function performSubscriptionLeadRequest(
         "-",
       ];
     } else {
+      // Static prefix + deterministic empty cwd (docs/plans/token-efficiency.md #1): the contract, protocol and core
+      // tools ride in a sha256-keyed --system-prompt-file, while DATA + conversation (+ found tools) ride as the user
+      // message. A fixed empty cwd (never a repo dir) keeps Claude Code's prefix stable across steps and replies.
+      cwd = ensureFixedEmptyDir("lead-cwd");
+      const systemPromptFile = ensureStaticPromptFile(parts.systemPrompt, "lead-prefix");
+      const effort = request.effort ?? (request.outputSchema !== undefined ? "low" : "medium");
+      if (request.cacheTtl !== undefined) extraEnv = { CLAUDE_CODE_PROMPT_CACHE_TTL: request.cacheTtl };
       command = "claude";
       args = [
         // Streaming (someone is watching, or multimodal stream-json input): the same answer, delivered as
@@ -295,27 +347,31 @@ export async function performSubscriptionLeadRequest(
         "-p",
         ...(hasImages ? ["--input-format", "stream-json"] : []),
         ...(streaming ? ["--output-format", "stream-json", "--verbose", ...(request.onText !== undefined ? ["--include-partial-messages"] : [])] : ["--output-format", "json"]),
+        "--system-prompt-file", systemPromptFile,
+        "--exclude-dynamic-system-prompt-sections",
         "--json-schema", JSON.stringify(schema),
         ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
+        "--effort", effort,
       ];
-      if (hasImages) {
-        stdinPayload = `${JSON.stringify({
-          type: "user",
-          message: {
-            role: "user",
-            content: [
-              ...images.map(img => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } })),
-              { type: "text", text: prompt },
-            ],
-          },
-        })}\n`;
-      }
+      stdinPayload = hasImages
+        ? `${JSON.stringify({
+            type: "user",
+            message: {
+              role: "user",
+              content: [
+                ...images.map(img => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.dataBase64 } })),
+                { type: "text", text: parts.userMessage },
+              ],
+            },
+          })}\n`
+        : parts.userMessage;
     }
     const result = await runner(command, args, {
-      cwd: dir,
+      cwd,
       stdin: stdinPayload,
       timeoutMs: request.timeoutMs,
       ...(request.signal === undefined ? {} : { signal: request.signal }),
+      ...(extraEnv === undefined ? {} : { env: extraEnv }),
       // Events repeat the answer (deltas, the message, the result line).
       maxBuffer: streaming ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
@@ -363,6 +419,6 @@ export async function performSubscriptionLeadRequest(
     const parsed = parseSubscriptionLeadAnswer(output.text, output);
     return parsed.ok ? { ok: true, answer: { ...parsed.answer, billingReported } } : parsed;
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (scratchDir !== null) rmSync(scratchDir, { recursive: true, force: true });
   }
 }

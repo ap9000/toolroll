@@ -1,6 +1,6 @@
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { openStore, type Store } from "./store.js";
-import { propose, approve, addApprover, approvalOf, authenticateApprover, digestOf, profileDigestOf, profileFromJson, canonicalProfileJson, chainDigestOf, chainFromJson, canonicalChainJson, scopeAuthorityOf, MAX_TIMER_SECONDS } from "./scope.js";
+import { propose, approve, addApprover, approvalOf, authenticateApprover, digestOf, profileDigestOf, profileFromJson, canonicalProfileJson, chainDigestOf, chainFromJson, canonicalChainJson, scopeAuthorityOf, MAX_TIMER_SECONDS, type ScopeAuthorityEnv } from "./scope.js";
 import { describeScope } from "./approval-summary.js";
 import { routeDigestOf, routeFromJson } from "./phase-routing.js";
 import { proveApprovedProfile } from "./builder.js";
@@ -498,12 +498,14 @@ describe("exact-key, safe-integer, timer-safe rehydration (v48 integrity)", () =
   test("numbers are safe integers and clocks fit a timer: past MAX_SAFE_INTEGER or past 2^31−1 ms rehydrates as nothing", () => {
     expect(MAX_TIMER_SECONDS).toBe(2_147_483);
     expect(profileFromJson(wrap({ ...claude, timeoutSeconds: MAX_TIMER_SECONDS }))).not.toBeNull();
+    // oxlint-disable-next-line no-loss-of-precision -- 2^53 + 1 on purpose: a number JSON can't carry exactly is refused
     for (const bad of [MAX_TIMER_SECONDS + 1, 2_147_483_647, Number.MAX_SAFE_INTEGER, 9007199254740993, 1e300]) {
       expect(profileFromJson(wrap({ ...claude, timeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...claude, repairTimeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...codex, timeoutSeconds: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...gemini, repairTimeoutSeconds: bad }))).toBeNull();
     }
+    // oxlint-disable-next-line no-loss-of-precision -- 2^53 + 1 on purpose: a number JSON can't carry exactly is refused
     for (const bad of [9007199254740993, Number.MAX_SAFE_INTEGER + 2, 1e300]) {
       expect(profileFromJson(wrap({ ...claude, maxTurns: bad }))).toBeNull();
       expect(profileFromJson(wrap({ ...claude, repairMaxTurns: bad }))).toBeNull();
@@ -885,7 +887,7 @@ describe("one strict projection gates filing, consent, the seal, and dispatch (a
     return { ref, scope: store.getScope(id)! };
   };
   const runs = () => Number((store.raw().prepare("SELECT COUNT(*) AS n FROM run").get() as { n: number }).n);
-  const strictEnv = { authMode: (provider: "claude" | "codex" | "gemini" | "openrouter") => readAuthModeStrict(provider) };
+  const strictEnv: ScopeAuthorityEnv = { authMode: provider => readAuthModeStrict(provider) };
 
   /** Every door, on a scope that must not open: the projection names the
    * reason, no seal lands (password or mode), the row stays unapproved,
@@ -1081,7 +1083,8 @@ describe("acceptance rubric on the command line", () => {
     expect(parsed.criteria).toEqual(PLACEHOLDER_RUBRIC);
     expect(rubricIsPlaceholder(parsed.criteria)).toBe(true);
     expect(rubricIsPlaceholder([{ statement: "Real outcome", evidence: ["check"] }])).toBe(false);
-    expect(rubricIsPlaceholder([...PLACEHOLDER_RUBRIC, { id: "c2", statement: "Real outcome", how: null, evidence: ["check"] }])).toBe(false);
+    const real = { id: "c2", statement: "Real outcome", how: null, evidence: ["check"] };
+    expect(rubricIsPlaceholder([...PLACEHOLDER_RUBRIC, real])).toBe(false);
   });
   test("a statement may run to a thousand bytes", async () => {
     const { acceptanceLinesToInput, parseAcceptanceCriteria, ACCEPTANCE_LIMITS } = await import("./scope.js");

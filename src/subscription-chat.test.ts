@@ -1,10 +1,11 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { run } from "./exec.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import {
+  composeSubscriptionLeadParts,
   composeSubscriptionLeadPrompt,
   parseSubscriptionLeadAnswer,
   performSubscriptionLeadRequest,
@@ -174,23 +175,68 @@ describe("subscription chat's isolated harness adapter", () => {
     if (result.ok) expect(result.answer.cacheWriteTokens).toBeUndefined();
   });
 
-  test("Claude runs in safe print mode with an empty tool and MCP surface", async () => {
-    let seen: { args: readonly string[]; cwd: string } | null = null;
-    const result = await performSubscriptionLeadRequest(request("claude-subscription"), async (_file, args, options) => {
-      seen = { args, cwd: options?.cwd ?? "" };
-      expect(options?.stdin).toContain("SYSTEM-CANARY");
-      expect(args).not.toContain(options?.stdin);
-      return {
-        code: 0,
-        stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { text: "Ready.", calls: [] }, usage: { input_tokens: 8, output_tokens: 2 } }),
-        stderr: "",
-        timedOut: false,
-        notFound: false,
-      };
+  test("Claude runs in safe print mode with a static --system-prompt-file, deterministic empty cwd, effort, and empty tool/MCP surface", async () => {
+    const calls: { args: readonly string[]; cwd: string; stdin: string; env: Record<string, string> | undefined }[] = [];
+    const okReply = () => ({
+      code: 0,
+      stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { text: "Ready.", calls: [] }, usage: { input_tokens: 8, output_tokens: 2 } }),
+      stderr: "",
+      timedOut: false,
+      notFound: false,
     });
-    expect(result).toMatchObject({ ok: true, answer: { text: "Ready.", tokensIn: 8, tokensOut: 2 } });
-    expect(seen?.args).toEqual(expect.arrayContaining(["-p", "--safe-mode", "--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config", '{"mcpServers":{}}']));
-    expect(existsSync(seen?.cwd ?? "missing")).toBe(false);
+    const extraTool = { name: "propose_flow", description: "draft a flow", inputSchema: { type: "object", properties: {}, additionalProperties: false } };
+    const step1 = await performSubscriptionLeadRequest({ ...request("claude-subscription"), coreToolsCount: 1 }, async (_file, args, options) => {
+      calls.push({ args, cwd: options?.cwd ?? "", stdin: options?.stdin ?? "", env: options?.env });
+      return okReply();
+    });
+    const step2 = await performSubscriptionLeadRequest(
+      { ...request("claude-subscription"), tools: [...TOOLS, extraTool], coreToolsCount: 1, effort: "low", cacheTtl: "5m" },
+      async (_file, args, options) => {
+        calls.push({ args, cwd: options?.cwd ?? "", stdin: options?.stdin ?? "", env: options?.env });
+        return okReply();
+      },
+    );
+    expect(step1).toMatchObject({ ok: true, answer: { text: "Ready.", tokensIn: 8, tokensOut: 2 } });
+    expect(step2).toMatchObject({ ok: true, answer: { text: "Ready.", tokensIn: 8, tokensOut: 2 } });
+
+    const [first, second] = calls as [typeof calls[number], typeof calls[number]];
+    // Fixed empty working directory: identical across calls, exists, and contains no files or repo metadata.
+    expect(first.cwd).toBe(second.cwd);
+    expect(existsSync(first.cwd)).toBe(true);
+    expect(readdirSync(first.cwd)).toEqual([]);
+    expect(first.cwd).toContain("lead-cwd");
+
+    // Static --system-prompt-file: sha256-keyed, identical across steps even when found tools arrive on step 2.
+    const file1 = first.args[first.args.indexOf("--system-prompt-file") + 1]!;
+    const file2 = second.args[second.args.indexOf("--system-prompt-file") + 1]!;
+    expect(file1).toBe(file2);
+    expect(existsSync(file1)).toBe(true);
+    const systemPromptText = readFileSync(file1, "utf8");
+    expect(systemPromptText).toContain("SYSTEM-CANARY");
+    expect(systemPromptText).toContain('"name":"recap"');
+    expect(systemPromptText).not.toContain("DATA-CANARY");
+    expect(systemPromptText).not.toContain("propose_flow");
+
+    // User stdin carries only DATA + conversation (+ found tools), never the static contract.
+    expect(first.stdin).toContain("DATA-CANARY");
+    expect(first.stdin).not.toContain("SYSTEM-CANARY");
+    expect(second.stdin).toContain("ADDITIONAL HOST TOOLS:");
+    expect(second.stdin).toContain('"name":"propose_flow"');
+
+    // Flags: safe mode, empty tools/MCP, exclude dynamic system prompt sections, and per-turn effort + optional 5m TTL.
+    expect(first.args).toEqual(expect.arrayContaining([
+      "-p", "--exclude-dynamic-system-prompt-sections", "--safe-mode", "--no-session-persistence",
+      "--tools", "", "--permission-mode", "dontAsk", "--strict-mcp-config", '{"mcpServers":{}}', "--effort", "medium",
+    ]));
+    expect(second.args).toEqual(expect.arrayContaining(["--effort", "low"]));
+    expect(first.env).toBeUndefined();
+    expect(second.env).toEqual({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
+
+    // composeSubscriptionLeadParts cleanly separates static systemPrompt from dynamic userMessage.
+    const parts = composeSubscriptionLeadParts({ ...request("claude-subscription"), tools: [...TOOLS, extraTool], coreToolsCount: 1 });
+    expect(parts.systemPrompt).toContain('"name":"recap"');
+    expect(parts.systemPrompt).not.toContain('"name":"propose_flow"');
+    expect(parts.userMessage).toContain('"name":"propose_flow"');
   });
 
   test.skipIf(process.platform === "win32")("the turn's abort ends the harness and everything it started, and the run reads timed out", async () => {

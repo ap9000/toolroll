@@ -1,19 +1,32 @@
 /**
  * The welcome page (/welcome): its three steps from the one model, in plain words, with each step's acts.
  */
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, test } from "vitest";
+import { FormToken } from "../browser/ui/index.js";
+import { WelcomeView } from "../browser/views/pages-extra-view.js";
 import { GENERIC_FIRST_TASKS, welcomeModel, type WelcomeFacts } from "../first-run.js";
-import { htmlString } from "../html.js";
-import { withFormToken } from "./request-context.js";
-import { welcomeBody, type SampleProblem } from "./welcome.js";
+import { welcomeViewData, type SampleProblem } from "./welcome.js";
 
 const base: WelcomeFacts = {
   agents: { claude: "connected", codex: "signed-out" }, inUse: "claude", buildsOn: "claude", canChoose: true,
   projects: [], projectRoot: "/Users/sam/Projects", ready: false, hasTask: false, starters: GENERIC_FIRST_TASKS, platform: "darwin",
 };
 const render = (facts: Partial<WelcomeFacts> = {}, options: { problem?: SampleProblem | null; canAdd?: boolean; inventory?: "full" | "summary" | "none" } = {}) => {
-  const { body, primary } = withFormToken("t0k", () => welcomeBody(welcomeModel({ ...base, ...facts }), { canAdd: options.canAdd ?? true, problem: options.problem ?? null, ...(options.inventory === undefined ? {} : { inventory: options.inventory }) }));
-  return { body: htmlString(body), primary: primary === null ? null : htmlString(primary) };
+  const view = welcomeViewData(welcomeModel({ ...base, ...facts }), {
+    inventory: options.inventory ?? "full",
+    canAdd: options.canAdd ?? true,
+    problem: options.problem ?? null,
+  });
+  const markup = renderToStaticMarkup(
+    createElement(FormToken.Provider, { value: "t0k" }, createElement(WelcomeView, { view })),
+  );
+  const dockAt = markup.indexOf('<div class="k-dock">');
+  return {
+    body: dockAt === -1 ? markup : markup.slice(0, dockAt),
+    primary: dockAt === -1 ? null : markup.slice(dockAt),
+  };
 };
 /** Words these screens never say: the product's inside terms. */
 const JARGON = /\b(approvers?|builders?|scopes?|digests?|runners?|lead|leads)\b/i;

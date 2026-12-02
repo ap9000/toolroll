@@ -47,6 +47,134 @@ public enum LocalCliProvider: String, Codable, Sendable, CaseIterable, Identifia
     }
 }
 
+public enum Tier1AgentId: String, Codable, Sendable, CaseIterable, Identifiable {
+    case claude = "claude"
+    case codex = "codex"
+    case gemini = "gemini"
+    case grok = "grok"
+    case copilot = "copilot"
+    case kiro = "kiro"
+    case amp = "amp"
+    case droid = "droid"
+
+    public var id: String { rawValue }
+
+    public var binaryName: String {
+        switch self {
+        case .claude: return "claude"
+        case .codex: return "codex"
+        case .gemini: return "gemini"
+        case .grok: return "grok"
+        case .copilot: return "copilot"
+        case .kiro: return "kiro-cli"
+        case .amp: return "amp"
+        case .droid: return "droid"
+        }
+    }
+
+    public var fallbackBinaryNames: [String] {
+        switch self {
+        case .amp: return ["amp-acp"]
+        default: return []
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .claude: return "Claude Code"
+        case .codex: return "Codex"
+        case .gemini: return "Gemini CLI"
+        case .grok: return "Grok Build"
+        case .copilot: return "GitHub Copilot"
+        case .kiro: return "Kiro CLI"
+        case .amp: return "Amp"
+        case .droid: return "Factory Droid"
+        }
+    }
+
+    public var signInCommand: String {
+        switch self {
+        case .claude: return "claude auth login"
+        case .codex: return "codex login"
+        case .gemini: return "gemini"
+        case .grok: return "grok login"
+        case .copilot: return "copilot (then /login)"
+        case .kiro: return "kiro-cli login"
+        case .amp: return "amp login"
+        case .droid: return "droid"
+        }
+    }
+
+    public var installCommand: String {
+        switch self {
+        case .claude: return "npm install -g @anthropic-ai/claude-code"
+        case .codex: return "npm install -g @openai/codex"
+        case .gemini: return "npm install -g @google/gemini-cli"
+        case .grok: return "npm install -g @xai-official/grok"
+        case .copilot: return "npm install -g @github/copilot"
+        case .kiro: return "curl -fsSL https://cli.kiro.dev/install | bash"
+        case .amp: return "npm install -g amp-acp"
+        case .droid: return "npm install -g droid"
+        }
+    }
+}
+
+public enum DetectedAgentStatus: String, Codable, Sendable, Equatable {
+    case ready = "ready"
+    case needsSignIn = "needs-sign-in"
+    case notInstalled = "not-installed"
+}
+
+public struct DetectedLocalAgent: Identifiable, Sendable, Equatable {
+    public let id: Tier1AgentId
+    public let name: String
+    public let binary: String
+    public let executablePath: String?
+    public let status: DetectedAgentStatus
+    public let signInCommand: String?
+    public let installCommand: String?
+    public let recommended: Bool
+
+    public init(
+        id: Tier1AgentId,
+        name: String,
+        binary: String,
+        executablePath: String?,
+        status: DetectedAgentStatus,
+        signInCommand: String?,
+        installCommand: String?,
+        recommended: Bool
+    ) {
+        self.id = id
+        self.name = name
+        self.binary = binary
+        self.executablePath = executablePath
+        self.status = status
+        self.signInCommand = signInCommand
+        self.installCommand = installCommand
+        self.recommended = recommended
+    }
+}
+
+public struct DetectedReadyAgentsSummary: Sendable, Equatable {
+    public let agents: [DetectedLocalAgent]
+    public let readyAgents: [DetectedLocalAgent]
+    public let recommendedDefault: Tier1AgentId?
+    public let readinessSummary: String
+
+    public init(
+        agents: [DetectedLocalAgent],
+        readyAgents: [DetectedLocalAgent],
+        recommendedDefault: Tier1AgentId?,
+        readinessSummary: String
+    ) {
+        self.agents = agents
+        self.readyAgents = readyAgents
+        self.recommendedDefault = recommendedDefault
+        self.readinessSummary = readinessSummary
+    }
+}
+
 public struct LocalCliMessage: Identifiable, Sendable, Equatable {
     public let id: String
     public let role: String
@@ -646,5 +774,237 @@ public enum LocalWorkspaceDiscovery {
         guard singleLine.count >= 2 else { return nil }
         if singleLine.count <= 96 { return singleLine }
         return String(singleLine.prefix(95)) + "…"
+    }
+
+    public static func enrichedSearchPaths(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> [String] {
+        var ordered: [String] = []
+        var seen: Set<String> = []
+
+        func appendIfNew(_ dir: String?) {
+            guard let dir, !dir.isEmpty, dir.hasPrefix("/"), !seen.contains(dir) else { return }
+            seen.insert(dir)
+            ordered.append(dir)
+        }
+
+        if let rawPath = environment["PATH"] {
+            for part in rawPath.split(separator: ":") {
+                appendIfNew(String(part))
+            }
+        }
+
+        appendIfNew("/opt/homebrew/bin")
+        appendIfNew("/usr/local/bin")
+        appendIfNew(home.appendingPathComponent(".local/bin", isDirectory: true).path)
+        appendIfNew(home.appendingPathComponent(".grok/bin", isDirectory: true).path)
+        appendIfNew(environment["NVM_BIN"])
+        appendIfNew(home.appendingPathComponent(".nvm/current/bin", isDirectory: true).path)
+
+        let nvmVersionsDir = home.appendingPathComponent(".nvm/versions/node", isDirectory: true)
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmVersionsDir.path) {
+            let sorted = versions.sorted { lhs, rhs in
+                compareSemverDescending(lhs, rhs)
+            }
+            if let latest = sorted.first {
+                appendIfNew(nvmVersionsDir.appendingPathComponent(latest).appendingPathComponent("bin").path)
+            }
+        }
+
+        return ordered
+    }
+
+    public static func detectTier1Agents(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        searchPaths: [String]? = nil
+    ) -> [DetectedLocalAgent] {
+        let paths = searchPaths ?? enrichedSearchPaths(environment: environment, home: home)
+        var raw: [DetectedLocalAgent] = []
+
+        for agent in Tier1AgentId.allCases {
+            let candidates = [agent.binaryName] + agent.fallbackBinaryNames
+            let executable = resolveExecutable(names: candidates, in: paths)
+            guard let executable else {
+                raw.append(DetectedLocalAgent(
+                    id: agent,
+                    name: agent.displayName,
+                    binary: agent.binaryName,
+                    executablePath: nil,
+                    status: .notInstalled,
+                    signInCommand: nil,
+                    installCommand: agent.installCommand,
+                    recommended: false
+                ))
+                continue
+            }
+
+            let isReady = hasLocalAuth(for: agent, environment: environment, home: home)
+            raw.append(DetectedLocalAgent(
+                id: agent,
+                name: agent.displayName,
+                binary: agent.binaryName,
+                executablePath: executable,
+                status: isReady ? .ready : .needsSignIn,
+                signInCommand: isReady ? nil : agent.signInCommand,
+                installCommand: nil,
+                recommended: false
+            ))
+        }
+
+        let recommended = raw.first(where: { $0.status == .ready })?.id
+        return raw.map { item in
+            DetectedLocalAgent(
+                id: item.id,
+                name: item.name,
+                binary: item.binary,
+                executablePath: item.executablePath,
+                status: item.status,
+                signInCommand: item.signInCommand,
+                installCommand: item.installCommand,
+                recommended: item.id == recommended
+            )
+        }
+    }
+
+    public static func detectedReadyAgents(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser,
+        searchPaths: [String]? = nil
+    ) -> DetectedReadyAgentsSummary {
+        let agents = detectTier1Agents(environment: environment, home: home, searchPaths: searchPaths)
+        let ready = agents.filter { $0.status == .ready }
+        let recommended = ready.first?.id
+        let summary = buildReadinessSummary(agents: agents)
+        return DetectedReadyAgentsSummary(
+            agents: agents,
+            readyAgents: ready,
+            recommendedDefault: recommended,
+            readinessSummary: summary
+        )
+    }
+
+    private static func resolveExecutable(names: [String], in searchPaths: [String]) -> String? {
+        let fm = FileManager.default
+        for name in names {
+            for dir in searchPaths {
+                let candidate = URL(fileURLWithPath: dir, isDirectory: true).appendingPathComponent(name).path
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: candidate, isDirectory: &isDir),
+                   !isDir.boolValue,
+                   fm.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func nonEmptyFileExists(atPath path: String) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue else { return false }
+        let size = (try? fm.attributesOfItem(atPath: path)[.size] as? NSNumber)?.intValue ?? 0
+        return size > 0
+    }
+
+    private static func hasNonEmptyEnv(_ keys: [String], in environment: [String: String]) -> Bool {
+        keys.contains { key in
+            guard let val = environment[key] else { return false }
+            return !val.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    private static func xdgDir(_ key: String, fallback: String, environment: [String: String], home: URL) -> URL {
+        if let raw = environment[key], raw.hasPrefix("/") {
+            return URL(fileURLWithPath: raw, isDirectory: true)
+        }
+        return home.appendingPathComponent(fallback, isDirectory: true)
+    }
+
+    private static func hasLocalAuth(for agent: Tier1AgentId, environment: [String: String], home: URL) -> Bool {
+        let toolrollKey = home.appendingPathComponent(".toolroll/keys/\(agent.rawValue)").path
+        if nonEmptyFileExists(atPath: toolrollKey) { return true }
+
+        switch agent {
+        case .claude:
+            if hasNonEmptyEnv(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"], in: environment) { return true }
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".claude/.credentials.json").path)
+                || nonEmptyFileExists(atPath: home.appendingPathComponent(".claude/credentials.json").path)
+                || nonEmptyFileExists(atPath: home.appendingPathComponent(".claude.json").path)
+        case .codex:
+            if hasNonEmptyEnv(["OPENAI_API_KEY", "CODEX_API_KEY"], in: environment) { return true }
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".codex/auth.json").path)
+        case .gemini:
+            if hasNonEmptyEnv(["GEMINI_API_KEY", "GOOGLE_API_KEY"], in: environment) { return true }
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".gemini/oauth_creds.json").path)
+        case .grok:
+            if hasNonEmptyEnv(["XAI_API_KEY", "GROK_API_KEY"], in: environment) { return true }
+            let grokHome = xdgDir("GROK_HOME", fallback: ".grok", environment: environment, home: home)
+            return nonEmptyFileExists(atPath: grokHome.appendingPathComponent("auth.json").path)
+        case .copilot:
+            if hasNonEmptyEnv(["COPILOT_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"], in: environment) { return true }
+            let cfg = xdgDir("XDG_CONFIG_HOME", fallback: ".config", environment: environment, home: home)
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".copilot/config.json").path)
+                || nonEmptyFileExists(atPath: cfg.appendingPathComponent("github-copilot/hosts.json").path)
+                || nonEmptyFileExists(atPath: cfg.appendingPathComponent("github-copilot/apps.json").path)
+        case .kiro:
+            if hasNonEmptyEnv(["KIRO_API_KEY"], in: environment) { return true }
+            let dataDir = xdgDir("XDG_DATA_HOME", fallback: ".local/share", environment: environment, home: home)
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".kiro/auth.json").path)
+                || nonEmptyFileExists(atPath: home.appendingPathComponent(".kiro/credentials.json").path)
+                || nonEmptyFileExists(atPath: dataDir.appendingPathComponent("kiro-cli/data.sqlite3").path)
+        case .amp:
+            if hasNonEmptyEnv(["AMP_API_KEY"], in: environment) { return true }
+            let dataDir = xdgDir("XDG_DATA_HOME", fallback: ".local/share", environment: environment, home: home)
+            let cfgDir = xdgDir("XDG_CONFIG_HOME", fallback: ".config", environment: environment, home: home)
+            return nonEmptyFileExists(atPath: dataDir.appendingPathComponent("amp/secrets.json").path)
+                || nonEmptyFileExists(atPath: cfgDir.appendingPathComponent("amp/auth.json").path)
+        case .droid:
+            if hasNonEmptyEnv(["FACTORY_API_KEY"], in: environment) { return true }
+            return nonEmptyFileExists(atPath: home.appendingPathComponent(".factory/auth.json").path)
+                || nonEmptyFileExists(atPath: home.appendingPathComponent(".factory/credentials.json").path)
+        }
+    }
+
+    private static func buildReadinessSummary(agents: [DetectedLocalAgent]) -> String {
+        let ready = agents.filter { $0.status == .ready }
+        if !ready.isEmpty {
+            let names = ready.map(\.name).joined(separator: ", ")
+            let noun = ready.count == 1 ? "agent" : "agents"
+            return "\(ready.count) \(noun) ready (\(names)) — pick a repo to start."
+        }
+        let needsSignIn = agents.filter { $0.status == .needsSignIn }
+        if let first = needsSignIn.first {
+            let cmd = first.signInCommand ?? first.binary
+            if needsSignIn.count == 1 {
+                return "\(first.name) is installed — run `\(cmd)` to start."
+            }
+            return "\(needsSignIn.count) agents installed — sign in to \(first.name) (`\(cmd)`) to start."
+        }
+        return "No coding agent installed yet — run `\(Tier1AgentId.claude.installCommand) && \(Tier1AgentId.claude.signInCommand)` to start."
+    }
+
+    private static func parseSemver(_ raw: String) -> (Int, Int, Int)? {
+        let stripped = raw.hasPrefix("v") ? String(raw.dropFirst()) : raw
+        let parts = stripped.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
+        return (parts[0], parts[1], parts[2])
+    }
+
+    private static func compareSemverDescending(_ lhs: String, _ rhs: String) -> Bool {
+        switch (parseSemver(lhs), parseSemver(rhs)) {
+        case let (.some(a), .some(b)):
+            if a.0 != b.0 { return a.0 > b.0 }
+            if a.1 != b.1 { return a.1 > b.1 }
+            return a.2 > b.2
+        case (.some, .none):
+            return true
+        case (.none, .some):
+            return false
+        case (.none, .none):
+            return lhs > rhs
+        }
     }
 }

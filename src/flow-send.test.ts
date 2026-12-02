@@ -5,8 +5,8 @@
  * Scripted Telegram transport and a real store; no live account. Slack, Discord and Teams rendering is tested in
  * their own files.
  */
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,10 +17,11 @@ import { storeEvidence } from "./evidence.js";
 import { advanceFlows, crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
 import { chooseFlowCard, flowChoiceAt, readFlowSend } from "./flow-send.js";
 import { flowFromSteps, flowTerms, validateFlowDefinition, type FlowDefinition } from "./flows.js";
-import { BLANK, buildFromGallery, GALLERY, galleryDiagram, galleryTemplateOf, SEND_RESULT, sendsAlready, withSendResult } from "./flow-gallery.js";
-import { galleryUseHtml } from "./flow-gallery-ui.js";
+import { BLANK, buildFromGallery, GALLERY, galleryDiagram, galleryTemplateOf, galleryToolsOf, SEND_RESULT, sendsAlready, withSendResult } from "./flow-gallery.js";
+import { GalleryUseView } from "./browser/views/flows-extra-view.js";
+import { galleryUseViewData } from "./server/flows.js";
 import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS, type TelegramTransport } from "./telegram.js";
-import { flowView } from "./flows-ui.js";
+import { flowView } from "./flow-view-data.js";
 import { createDecisionServer } from "./serve.js";
 
 const T0 = new Date("2026-10-03T09:00:00.000Z");
@@ -363,12 +364,16 @@ describe("c3: another project, and Send me the result", () => {
       expect(asked.definition.stages.filter(one => one.kind === "send"), template.id).toHaveLength(1);
       expect(asked.answers, template.id).not.toHaveProperty(SEND_RESULT.key);
       expect(asked.does, template.id).not.toContain(SEND_RESULT.does);
-      expect(htmlString(withFormToken("x", () => galleryUseHtml({ template, projects: [], repo: ALPHA, answers: {}, name: template.name, preview: null, problem: null, csrf: "x", diagram: null }))), template.id).not.toContain("data-send-result");
+      expect(renderToStaticMarkup(createElement(GalleryUseView, {
+        view: galleryUseViewData({ template, projects: [], repo: ALPHA, answers: {}, name: template.name, preview: null, problem: null, diagram: drawn, tools: galleryToolsOf(template, drawn, null), said: null, canAct: true }),
+      })), template.id).not.toContain("data-send-result");
     }
     for (const template of [...GALLERY, BLANK].filter(one => !already.includes(one.id))) {
       const drawn = galleryDiagram(template);
       expect(sendsAlready(template), template.id).toBe(false);
-      expect(htmlString(withFormToken("x", () => galleryUseHtml({ template, projects: [], repo: ALPHA, answers: {}, name: template.name, preview: null, problem: null, csrf: "x", diagram: null }))), template.id).toContain("data-send-result");
+      expect(renderToStaticMarkup(createElement(GalleryUseView, {
+        view: galleryUseViewData({ template, projects: [], repo: ALPHA, answers: {}, name: template.name, preview: null, problem: null, diagram: drawn, tools: galleryToolsOf(template, drawn, null), said: null, canAct: true }),
+      })), template.id).toContain("data-send-result");
       const sending: FlowDefinition = validateFlowDefinition(withSendResult(drawn));
       // Exactly one is gained.
       expect(sending.stages.filter(one => one.kind === "send"), template.id).toHaveLength(1);

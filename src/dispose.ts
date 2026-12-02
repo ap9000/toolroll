@@ -47,7 +47,7 @@ import { recordExecClass } from "./route-store.js";
  * `build` command: run records only — no task state, no strikes, no
  * publication (its historical shape).
  */
-export type DisposePolicy = "tick" | "standalone";
+type DisposePolicy = "tick" | "standalone";
 
 export type DisposeContext = {
   store: Store;
@@ -467,7 +467,7 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 }
 
 /** How long a task waits after the storage check couldn't finish before it tries again on its own. */
-export const STORAGE_RETRY_MS = 10 * 60_000;
+const STORAGE_RETRY_MS = 10 * 60_000;
 export { STORAGE_HOLD_PREFIX };
 
 /**
@@ -551,7 +551,7 @@ function strictlyShrunk(from: readonly string[], to: readonly string[]): boolean
  * store's own short `repair_chain.outcome` word (the DB enum is a
  * different namespace; these are the CLI/console-facing reason tokens,
  * registered in envelope.ts's DOCUMENTED_REASONS). */
-export type RepairStopReason = "repair-attempts-spent" | "repair-no-progress" | "repair-refused-integrity";
+type RepairStopReason = "repair-attempts-spent" | "repair-no-progress" | "repair-refused-integrity";
 
 /**
  * The chain's happy exit (v40): the instant one of its own attempts

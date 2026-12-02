@@ -32,13 +32,14 @@ function fixture(projects: string[] | null = null) {
 test('the shared password helper refuses a bearer before checking its password', () => {
   const { guards, who, store } = fixture();
   // A successful password checker makes a missing caller guard observable, even for a valid approver password.
-  const checked = vi.mocked(checkPassword).mockReturnValue({ ok: true });
+  const passed = { ok: true, method: 'password-now', at: 0 } as const;
+  const checked = vi.mocked(checkPassword).mockReturnValue(passed);
   try {
-    expect(guards.authenticateApprover(who, 'valid-password', '/allowed')).toEqual({ ok: true });
+    expect(guards.authenticateApprover(who, 'valid-password', '/allowed')).toEqual(passed);
     expect(checked).toHaveBeenCalledExactlyOnceWith(store, 'alice', 'valid-password', '/allowed');
     checked.mockClear();
     const bearer: Who = { name: 'alice', via: 'bearer', role: 'approver', generation: 1,
-      principal: { kind: 'person', account: 'alice', generation: 1, scope: 'act', projects: null } };
+      principal: { kind: 'person', account: 'alice', generation: 1, scope: 'act', tokenId: 'token-1', projects: null } };
     expect(guards.authenticateApprover(bearer, 'valid-password', '/allowed')).toEqual({ ok: false, reason: 'not-an-approver' });
     expect(checked).not.toHaveBeenCalled();
   } finally { checked.mockReset(); }

@@ -362,10 +362,10 @@ The palette is a true neutral grey ramp with one ink accent and three quiet stat
 
 ## Typography
 
-**Body Font:** Geist (with ui-sans-serif, system-ui, -apple-system, Segoe UI)
-**Label/Mono Font:** Geist Mono (with ui-monospace, SF Mono, Menlo, Consolas)
+**Body Font:** Geist (with Geist Fallback, ui-sans-serif, system-ui, -apple-system, Segoe UI)
+**Label/Mono Font:** Geist Mono (with Geist Mono Fallback, ui-monospace, SF Mono, Menlo, Consolas)
 
-Both families are self-hosted as latin woff2 at weights 400, 500 and 600 from `/fonts`, with `font-display: swap`. No CDN is used.
+Both families are self-hosted as latin woff2 at weights 400, 500 and 600 from `/fonts`, with `font-display: swap`. No CDN is used. Geist Fallback and Geist Mono Fallback are not typefaces of their own: they are local Arial and Menlo sized and spaced to Geist's metrics (`src/late-fonts.ts`), so text drawn while Geist loads takes the same room and the swap moves nothing. A phone's first visit draws in the system face and fetches Geist once the page answers; Geist shows from the next page on.
 
 **Character:** Geist is a neutral, slightly engineered grotesque, set tight at display sizes and plain at 13px. Geist Mono sits beside it as a second voice kept for what a machine said.
 
@@ -504,7 +504,7 @@ This is the first block on a task or result page. It shows the state as a Headli
 - **One state per task** from `src/task-status.ts`, in the same words on the Tasks list, the task page, the result page, Crew and chat. A Needs you row sits under its group heading (Decide, Review, Unblock); its chip names the specific ask (Plan, Result, Mismatch, Failed, Builder offline) or is left off, never repeating the heading. Outside a group, a chip-less waiting row wears its headline in the same ink chip. Each Review row says its own reason. Crew is not exempt: it reads the list's own words for each task (the headline), never a group heading or chip in its place.
 - **One source per fact.** Requirement words (Met, You check, Not shown yet, Not met, Unverified) come from `requirementWordOf`, so the card and the Checks tab agree. The project's own checks are "Project checks"; the pull request's are "PR CI".
 - **One time formatter** (`src/when-html.ts`): "16:39" today, "Yesterday 16:39", "Sep 28" otherwise, in the viewer's zone, with the exact minute in the title. Server-rendered times are reworded in the browser by the same formatter.
-- **One name per thing.** Opening a result is always "Open result". "Task details" is the side panel, "Plan details" the plan's fold in the approval, and "More" the status card's fold. One disclosure glyph, the chevron (`src/disclosure.ts`), pointing right when shut and down when open. Badges, labels and buttons are sentence case.
+- **One name per thing.** Opening a result is always "Open result". "Task details" is the side panel, "Plan details" the plan's fold in the approval, and "More" the status card's fold. One disclosure glyph, the chevron (`KDisclose`, `src/design/kit.css`), pointing right when shut and down when open. Badges, labels and buttons are sentence case.
 
 ### Result page (signature)
 There is one result page per builder result, titled with the task (`/review?result=<task>&run=<id>`, never a project path in the URL, and the project switch keeps the person's own choice). `/r/<id>` for that result redirects to it; the raw run record sits in the folds at the foot of the page as "Run record", and the header's Build # opens it there. The status card is the headline, one sentence and the facts rows, with any caveat as one line of its own under the facts; it holds no acts. The acts sit together in the decision row after the evidence (one row, 8px gap at a desk; on a phone a full-width dock at the bottom, the ink act over the outline one). Exactly one act is ink, the one that resolves the state, and it is never navigation (`src/result-acts.ts`): everything met is Accept; checks that didn't run on a project that has one is Run checks, with Accept without checks in outline; a report that doesn't match its saved changes, or a refuted proof, is Request changes, preceded by one plain line ("Can't accept yet: what the agent reported doesn't match the changes it saved.") and followed by Accept in outline where accepting is allowed. Meta links (Build #, Open task, Discuss) are 44px targets on phones.

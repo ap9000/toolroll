@@ -1,5 +1,6 @@
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
-import { flexibleAdoption } from "./flexible-merge-guard.js";
+import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
+import { flexibleAdoption } from "./agent-thread/guards.js";
 import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
@@ -25,8 +26,9 @@ import { planTargetedRecheck, settleCoverage } from "./release-recheck.js";
 import { coveragePasses, effectiveCheckFacts, type ReleaseCheckFacts } from "./verification-evidence.js";
 import { learningContext } from "./project-learning.js";
 import { knowledgeContext } from "./project-knowledge.js";
+import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
-import { readCodingHandoff, verifyCodingHandoffBase } from "./coding-handoff.js";
+import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
 import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
@@ -331,7 +333,7 @@ export type BuildRequest = {
  * evidence rows already written for it. The caller seals it with
  * `finalize` (a `park` ending) — nothing here has touched the claim or the task.
  */
-export type ParkPackage = {
+type ParkPackage = {
   decision: ParsedDecision;
   artifactIds: number[];
 };
@@ -351,7 +353,7 @@ export type BuildResult =
       /** What the agent said on its way out of a failed attempt, cleaned (agent-said.ts): kept on the run. */
       agentSaid?: string[] };
 
-export type BuildRefusal =
+type BuildRefusal =
   | "skills-unavailable"
   /** Sprint 8: the organisation policy stops this provider, model or permission level. */
   | "policy"
@@ -419,25 +421,25 @@ export type BuildRefusal =
   // words say which program macOS may need to allow.
   | "protected-storage";
 
-/** Long enough for real work; short enough that a stuck build ends the same night. */
-export const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60_000;
-export const DEFAULT_MAX_TURNS = 40;
+/** Long enough for real work; short enough that a stuck build ends the same night. A build without a sealed profile has
+ * no turn cap (the reference harness bounds runaways by time, not turns): this clock is what bounds its spend. */
+const DEFAULT_BUILD_TIMEOUT_MS = 30 * 60_000;
 /**
  * Bounded repair (§6): a malformed park gets the same session back, twice,
  * with a compact error naming exactly what failed — then it is an incident.
  * The turns are short and narrow because the job is narrow: re-emit one
  * file. Sandcastle's mechanism, sized to sandcastle's numbers.
  */
-export const REPAIR_TURNS = 2;
-export const REPAIR_MAX_TURNS = 4;
-export const REPAIR_TIMEOUT_MS = 5 * 60_000;
+const REPAIR_TURNS = STRUCTURED_REPAIR_ATTEMPTS;
+const REPAIR_MAX_TURNS = STRUCTURED_REPAIR_MAX_TURNS;
+const REPAIR_TIMEOUT_MS = STRUCTURED_REPAIR_TIMEOUT_MS;
 /**
  * How often a running build says "still here" — extending its lease and its
  * runner's liveness in one beat. Every 15 s against a one-minute liveness
  * window (runner.ts) means three beats can be lost to load before anything
  * looks dead.
  */
-export const DEFAULT_PULSE_MS = RUNNER_HEARTBEAT_MS;
+const DEFAULT_PULSE_MS = RUNNER_HEARTBEAT_MS;
 
 /** Branches an unattended agent may never commit to, whatever it was asked. */
 export const PROTECTED = new Set(["main", "master", "trunk", "develop", "release"]);
@@ -485,7 +487,7 @@ export function gitFailureWords(result: ExecResult): string {
   return redactSecretText(why).slice(0, 400);
 }
 
-export function redactSecretText(text: string): string {
+function redactSecretText(text: string): string {
   return redactSecretAssignments(text).slice(0, 200);
 }
 
@@ -548,7 +550,7 @@ function providerVersionOf(provider: string): string | null {
 
 /** A build's network (egress.ts): the one its approval sealed, or — sealed before network policies existed — the
  * narrowed legacy one (provider hosts and the repository's registries, nothing added since). */
-export function launchNetworkOf(store: Store, taskRef: number, profile: ExecutionProfile): LaunchNetwork {
+function launchNetworkOf(store: Store, taskRef: number, profile: ExecutionProfile): LaunchNetwork {
   if (profile.network !== undefined) return { policy: profile.network };
   const repo = store.refForId(taskRef)?.repo ?? null;
   return { policy: legacyNetwork(profile.provider, repo === null ? [] : repositoryEcosystems(repo)) };
@@ -590,7 +592,7 @@ function commandRunner(store: Store, runId: number, profile: ExecutionProfile, i
 /** A build's checks' level and network: its approval's level as this platform can give it (sign-ins sealed before
  * run sandboxed while sign-ins are off, and the run is stamped with that, what actually ran), and under sign-ins the network its
  * approval sealed less its agent's own provider hosts (never its checks'). */
-export function checkLaunchOf(store: Store, runId: number, profile: ExecutionProfile, platform: NodeJS.Platform = process.platform): { access: CheckAccess; network: NetworkProfile | null } {
+function checkLaunchOf(store: Store, runId: number, profile: ExecutionProfile, platform: NodeJS.Platform = process.platform): { access: CheckAccess; network: NetworkProfile | null } {
   // Easy-start C5: while local mode is on, a sealed unsandboxed level launches with at most sign-ins (re-read here, at launch).
   const asked = checkAccessHere(profile.checkAccess ?? CHECK_ACCESS_DEFAULT, platform);
   const access = localModeOn(store) ? localModeCap(asked) : asked;
@@ -605,7 +607,7 @@ export function checkLaunchOf(store: Store, runId: number, profile: ExecutionPro
 
 /** Where a build may write (writes-mode.ts): what its approval sealed, or — sealed before write allowlists — anywhere
  * its fence allows, as it was approved. */
-export function launchWritesOf(profile: ExecutionProfile): WritesMode {
+function launchWritesOf(profile: ExecutionProfile): WritesMode {
   return profile.writes ?? "anywhere";
 }
 
@@ -738,7 +740,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     permissionMode = "auto",
     skipPermissions = false,
     provider = "claude",
-    maxTurns = DEFAULT_MAX_TURNS,
+    maxTurns,
     timeoutMs = DEFAULT_BUILD_TIMEOUT_MS,
     agent,
     git: givenGit = run,
@@ -1611,7 +1613,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   const retryBase = pinnedBase !== null && pinnedBase !== baseRevision ? pinnedBase : null;
   const contextBase = codingHandoff !== null ? baseRevision : undefined;
   const lessonContext = learningContext(store, root, request.runId, "build", clock(), contextBase);
-  const briefText = projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase, clock()) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const standingDirectionsText = renderStandingDirectionsPrompt(store, { project: leased.repo });
+  const standingDirectionsContext = standingDirectionsText === "" ? "" : `${standingDirectionsText}\n\n`;
+  const briefText = standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase, clock()) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
     mailbox,
@@ -1844,7 +1848,7 @@ export async function bringWorktreeTo(git: Runner, worktree: string, candidate: 
   return { ok: true };
 }
 
-export type CapturedBuild = {
+type CapturedBuild = {
   store: Store;
   request: BuildRequest;
   agent: BuildRequest["agent"];
@@ -1883,7 +1887,7 @@ export type CapturedBuild = {
 };
 
 /** What settlement needs to know about the plan this attempt built against. */
-export type PlanBinding = {
+type PlanBinding = {
   /** This attempt's terminal revision-proposal file, worktree-relative. */
   proposal: string;
   /** The revision number the brief named — what a page and a page's
@@ -1906,7 +1910,7 @@ export type PlanBinding = {
  * the same bytes, and a checkpoint written twice would read as progress
  * twice.
  */
-export type ProgressIngestState = {
+type ProgressIngestState = {
   runId: number;
   taskRef: number;
   /** Null when this task has no ledger row to attach a checkpoint to —
@@ -1981,13 +1985,13 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
-export async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
+async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutcome): Promise<BuildResult> {
   // The canonical input is consumed before parking, committing, or returning
   // a no-change result. Leaving it behind would make the next lease dirty.
   if (captured.rubric !== undefined) {
     try { unlinkSync(join(captured.worktree, captured.rubric)); } catch { /* The commit gate still excludes it. */ }
   }
-  const { store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef, runner, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
+  const { store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef, provider, scope, effective, answers, timeoutMs, root, mailbox, done, clock } = captured;
   // THE STOP FENCE after the provider (v52): a stop recorded while the
   // agent ran ends the attempt HERE, before any handoff is read, any park
   // sealed, or any commit made — whatever the process wrote is preserved
@@ -3221,7 +3225,7 @@ async function keptWorkResult(captured: CapturedBuild, head: string, summary: st
 }
 
 /** The short turn a stopped agent's own session is resumed with. */
-export function handoffResumePrompt(done: string): string {
+function handoffResumePrompt(done: string): string {
   return [
     `Your last turn ended before the handoff. Finish the task and write ${done}.`,
     "Every rule from the original brief still applies.",
@@ -3286,7 +3290,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       {
         phase: "build",
         brief: handoffResumePrompt(done),
-        maxTurns: effective.maxTurns ?? request.maxTurns ?? DEFAULT_MAX_TURNS,
+        maxTurns: effective.maxTurns ?? request.maxTurns,
         permissionMode:
           effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv
@@ -3349,9 +3353,9 @@ async function stoppedWords(captured: CapturedBuild): Promise<string> {
   return `${SERVICE_STOP_WORDS} ${kept}; the task is back in the queue and continues from there. ${RUN_AGAIN_WORDS}`;
 }
 
-export const SERVICE_STOP_WORDS = "Toolroll stopped while this task was building.";
+const SERVICE_STOP_WORDS = "Toolroll stopped while this task was building.";
 /** What a person does after Toolroll stopped: work continues only while Toolroll runs (or keeps running in the background). */
-export const RUN_AGAIN_WORDS = "Run `toolroll` again to continue.";
+const RUN_AGAIN_WORDS = "Run `toolroll` again to continue.";
 
 /**
  * The attempt ended without a handoff, even after any resumed turn. When it
@@ -4320,8 +4324,10 @@ async function commit(
   // markdown heading — the first real build produced the commit subject
   // "**Project:** my-shop · **Branch:** ... work is left uncommitted",
   // which was both unreadable and, by then, untrue. The goal is a sentence a
-  // person already agreed to, which is exactly what a subject line wants.
-  const message = [`${taskId}: ${firstSentence(scope.goal, 68)}`, "", summary].join("\n");
+  // person already agreed to, which is exactly what a subject line wants. It
+  // is never cut here: the filing and planning prompts ask for a short
+  // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
+  const message = [`${taskId}: ${firstSentence(scope.goal)}`, "", summary].join("\n");
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -4342,7 +4348,7 @@ async function commit(
 }
 
 /** The plain words for images left out of a commit. */
-export function evidenceImagesNotice(paths: readonly string[]): string {
+function evidenceImagesNotice(paths: readonly string[]): string {
   return `Left ${paths.length} image${paths.length === 1 ? "" : "s"} under ${WORKTREE_EVIDENCE_DIR} out of the commit: screenshots belong in the run's evidence, not the repository.`;
 }
 
@@ -4386,16 +4392,11 @@ function firstLine(text: string): string {
   return line;
 }
 
-/** Enough of the goal to name the commit, cut on a word rather than mid-word. */
-function firstSentence(goal: string, limit: number): string {
+/** The goal's first sentence, whole, on one line: the commit's subject. */
+function firstSentence(goal: string): string {
   const flat = goal.replace(/\s+/g, " ").trim();
   const stop = flat.indexOf(". ");
-  const sentence = stop > 0 ? flat.slice(0, stop) : flat;
-  if (sentence.length <= limit) return sentence;
-
-  const cut = sentence.slice(0, limit);
-  const lastSpace = cut.lastIndexOf(" ");
-  return `${lastSpace > 20 ? cut.slice(0, lastSpace) : cut}…`;
+  return stop > 0 ? flat.slice(0, stop) : flat;
 }
 
 /**

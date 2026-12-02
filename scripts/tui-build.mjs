@@ -6,12 +6,12 @@
  * no publishing right, places them once each matches its build's report (`--adopt`), refuses unless `--verify` passes
  * and packs the tarball; publish.yml's privileged job only checks that tarball's sha256 and publishes it. The launcher (src/tui-launch.ts)
  * runs the bundled one for this machine after its trust checks and its self-check (`toolroll-tui <version> contract
- * <engine contract digest>`), and falls back to the classic Ink screen when there is none or it fails.
+ * <engine contract digest>`), and falls back to the browser notice when there is none or it fails.
  *
  *   node scripts/tui-build.mjs --bundle <dir> [--reports <dir>] [--targets <list>] [--profile release-s]
  *       Build each target into <dir>/<platform>-<arch>/toolroll-tui (mode 0755). A macOS binary is ad-hoc signed and
  *       its signature checked (`codesign -v --strict`), so only on a Mac. A target that is this machine's own runs its
- *       self-check, which must name the contract this tree was written against (test/fixtures/engine-api/schemas.json).
+ *       self-check, which must name the contract this tree was written against (tui/crates/toolroll-api/src/contract-digest.txt).
  *       --reports <dir>: one <platform>-<arch>.json per target (its sha256, size, self-check line), kept OUT of <dir> so
  *       nothing but the binaries is packed.
  *   node scripts/tui-build.mjs --adopt <dir> --reports <dir> [--targets <list>]
@@ -112,7 +112,7 @@ export function fileSaysOk(name, said) {
   const { os, cpu } = PLATFORMS[name];
   if (os === "darwin") return /Mach-O 64-bit/.test(said) && (cpu === "arm64" ? /\barm64\b/.test(said) && !/x86_64/.test(said) : /x86_64/.test(said) && !/\barm64\b/.test(said));
   const machine = cpu === "x64" ? /x86-64/.test(said) : /aarch64/.test(said);
-  return /^ELF 64-bit LSB/.test(said) && machine && /(statically linked|static-pie linked)/.test(said);
+  return said.startsWith("ELF 64-bit LSB") && machine && /(statically linked|static-pie linked)/.test(said);
 }
 
 /** Problems with one bundled binary's file and header (empty: none). `file`, `lipo` and `codesign`: what this
@@ -204,7 +204,7 @@ function place(name, from, to, { mustSign }) {
 }
 
 function bundle({ targets, profile, dir, reports }) {
-  const contract = JSON.parse(readFileSync(join(root, "test", "fixtures", "engine-api", "schemas.json"), "utf8")).digest;
+  const contract = readFileSync(join(root, "tui", "crates", "toolroll-api", "src", "contract-digest.txt"), "utf8").trim();
   let failed = false;
   for (const name of targets) {
     const started = Date.now();
@@ -354,8 +354,8 @@ function resolveTui() {
 const found = resolveTui();
 if (process.argv[2] === "--which") { console.log(JSON.stringify(found)); process.exit(0); }
 if (!found.ok) {
-  console.log(\`Opening the classic screen: \${found.why}.\`);
-  console.log("INK-FALLBACK"); // the real launcher calls the existing openTui seam (src/tui/entry.tsx) here
+  console.log(\`Terminal workbench unavailable: \${found.why}.\`);
+  console.log("Run toolroll --web to open Toolroll in your browser.");
   process.exit(0);
 }
 const child = spawn(found.bin, process.argv.slice(2), { stdio: "inherit" });

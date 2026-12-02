@@ -14,62 +14,8 @@ import { DEPS_FOLDER, sharedCopies } from "./shared-deps.js";
 import type { Store } from "./store.js";
 import { checkoutCleanupSchema, checkoutIdleSchema, type CheckoutCleanup, type CheckoutIdle } from "./contracts/storage.js";
 
-/** Settings → Storage: when a finished task's clean checkout is removed. One row, or none (the default). */
-export const CHECKOUT_CLEANUP_SCHEMA = `
-CREATE TABLE IF NOT EXISTS checkout_cleanup_setting (
-  id         INTEGER PRIMARY KEY CHECK (id = 1),
-  cleanup    TEXT NOT NULL CHECK (cleanup IN ('finished', '2d', '7d', 'never')),
-  updated_by TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-`;
 
-/**
- * Landed work's teardown (landed-cleanup.ts): the intent is written first, with the completion it follows, and each
- * checkout and local branch it names is one item, finished at the next reconcile when a crash cut it short. A missing
- * resource finishes its item. New tables only (v121).
- */
-export const LANDED_CLEANUP_SCHEMA = `
-CREATE TABLE IF NOT EXISTS landed_cleanup (
-  id          INTEGER PRIMARY KEY,
-  repo        TEXT NOT NULL,
-  task_id     TEXT,
-  run_id      INTEGER,
-  receipt     TEXT,
-  head        TEXT NOT NULL,
-  how         TEXT NOT NULL CHECK (how IN ('merged', 'in-main', 'content-in-main')),
-  reason      TEXT NOT NULL,
-  completed   INTEGER NOT NULL DEFAULT 0 CHECK (completed IN (0, 1)),
-  actor       TEXT NOT NULL,
-  created_at  TEXT NOT NULL,
-  finished_at TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS landed_cleanup_result ON landed_cleanup(run_id) WHERE run_id IS NOT NULL;
-CREATE TABLE IF NOT EXISTS landed_cleanup_item (
-  id      INTEGER PRIMARY KEY,
-  cleanup INTEGER NOT NULL REFERENCES landed_cleanup(id) ON DELETE CASCADE,
-  kind    TEXT NOT NULL CHECK (kind IN ('checkout', 'branch')),
-  repo    TEXT NOT NULL,
-  target  TEXT NOT NULL,
-  expect  TEXT NOT NULL,
-  state   TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'done', 'kept')),
-  why     TEXT,
-  done_at TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS landed_cleanup_pending ON landed_cleanup_item(kind, repo, target) WHERE state = 'pending';
-CREATE INDEX IF NOT EXISTS landed_cleanup_item_of ON landed_cleanup_item(cleanup, state);
-`;
 
-/** What each storage sweep or clean-up by hand did (storage-sweep.ts): the latest few. */
-export const STORAGE_SWEEP_SCHEMA = `
-CREATE TABLE IF NOT EXISTS storage_sweep (
-  id     INTEGER PRIMARY KEY,
-  at     TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source IN ('automatic', 'manual')),
-  actor  TEXT NOT NULL,
-  result TEXT NOT NULL
-);
-`;
 
 export type { CheckoutCleanup, CheckoutIdle } from "./contracts/storage.js";
 export const DEFAULT_CLEANUP: CheckoutCleanup = "finished";
@@ -102,13 +48,6 @@ export function cleanupWords(cleanup: CheckoutCleanup): string {
     : `${cleanup === "2d" ? "2 days" : "a week"} after its task is complete or cancelled`;
 }
 
-/**
- * v151: how long a task stays idle (no run, no person's act, no open lease) before its clean folder goes, even with its
- * result waiting for review or the task unfinished (checkout-cleanup.ts). Saved rows read NULL: the default.
- */
-export const V151_ADDED_COLUMNS: Readonly<Record<string, Readonly<Record<string, { definition: string; saved: string }>>>> = Object.freeze({
-  checkout_cleanup_setting: { idle: { definition: "TEXT CHECK (idle IN ('7d', '14d', '30d', 'never'))", saved: "NULL" } },
-});
 export const DEFAULT_IDLE: CheckoutIdle = "14d";
 export const IDLE_CHOICES: readonly { value: CheckoutIdle; label: string; days: number | null }[] = [
   { value: "7d", label: "After 7 days idle", days: 7 },

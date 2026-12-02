@@ -23,10 +23,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-export const TIMINGS_FILE = join(ROOT, "test", "timings.json");
+const TIMINGS_FILE = join(ROOT, "test", "timings.json");
 /** Workers a shard runs at once when planning (Vitest gets 3 on a hosted Linux runner, 2 on a hosted Mac): fixed, so every shard job of a run
  * plans the same split whatever its machine says. */
-export const PLAN_WORKERS = { linux: 3, darwin: 2 };
+const PLAN_WORKERS = { linux: 3, darwin: 2 };
 /** What a file nobody has timed yet weighs: a typical file, never zero (a new file still costs its shard something). */
 const UNKNOWN_SECONDS = 2;
 /**
@@ -79,7 +79,7 @@ export function planShards(files, timings, count, { platform = "linux", workers 
 }
 
 /** Each file's own time in seconds, from Vitest JSON reports (a file's end minus its start), by checkout-relative path. */
-export function timesFromReports(reports) {
+function timesFromReports(reports) {
   const times = {};
   for (const report of reports) {
     for (const one of report?.testResults ?? []) {

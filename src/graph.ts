@@ -162,8 +162,8 @@ const GH = "gh";
 const BACKLOG = "backlog";
 
 /** Reading a tracker is local work; only the GitHub one crosses the network. */
-export const LOCAL_TIMEOUT_MS = 10_000;
-export const NETWORK_TIMEOUT_MS = 20_000;
+const LOCAL_TIMEOUT_MS = 10_000;
+const NETWORK_TIMEOUT_MS = 20_000;
 
 /**
  * Dependency fields on GitHub Issues need a newer `gh` than the REST route
@@ -171,7 +171,7 @@ export const NETWORK_TIMEOUT_MS = 20_000;
  * issues can be read at all — an older gh still counts them, it just cannot be
  * trusted to schedule from them.
  */
-export const GH_DEPS_MIN_VERSION = "2.94.0";
+const GH_DEPS_MIN_VERSION = "2.94.0";
 
 export const LABELS: Record<BackendKind, string> = {
   beads: "beads",
@@ -400,13 +400,13 @@ async function probeVersion(
 }
 
 /** null when no version-shaped token is present — unknown, not zero. */
-export function parseVersion(text: string): string | null {
+function parseVersion(text: string): string | null {
   const found = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(text);
   return found === null ? null : `${found[1]}.${found[2]}.${found[3] ?? "0"}`;
 }
 
 /** Negative, zero, or positive, like every other comparator. */
-export function compareVersions(left: string, right: string): number {
+function compareVersions(left: string, right: string): number {
   const mine = numbersIn(left);
   const theirs = numbersIn(right);
 

@@ -13,32 +13,15 @@
  * FLUSH_MS, on eviction, on server close and at once on a refusal, so a restart doesn't hand a client hammering the
  * server a fresh budget. Anything unreadable (a policy or saved usage outside its bounds) refuses: fail closed.
  */
-import type { Database, Store } from "./store.js";
+import type { ApiTokenRow, Database, Store } from "./store.js";
 import type { TokenAccess } from "./api-tokens.js";
 import { sourceKey } from "./source-key.js";
 
-export const REQUEST_BUDGET_SCHEMA = `
-CREATE TABLE IF NOT EXISTS request_budget_limit (
-  target          TEXT PRIMARY KEY CHECK (target = '*' OR (length(target) = 12 AND target NOT GLOB '*[^0-9a-f]*')),
-  read_per_minute INTEGER CHECK (read_per_minute IS NULL OR read_per_minute BETWEEN 1 AND 600),
-  act_per_minute  INTEGER CHECK (act_per_minute IS NULL OR act_per_minute BETWEEN 1 AND 600),
-  per_day         INTEGER CHECK (per_day IS NULL OR per_day BETWEEN 1 AND 100000),
-  set_by          TEXT NOT NULL,
-  set_at          TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS request_budget_usage (
-  token_id  TEXT PRIMARY KEY,
-  minute    TEXT NOT NULL,
-  day       TEXT NOT NULL,
-  noted     TEXT NOT NULL,
-  saved_at  INTEGER NOT NULL
-);
-`;
 
 export const REQUEST_BUDGET_DEFAULTS = Object.freeze({ read: 120, act: 30, day: 10_000 });
 export const PER_MINUTE_MAX = 600;
 export const PER_DAY_MAX = 100_000;
-export const TRACKED_TOKENS = 1024;
+const TRACKED_TOKENS = 1024;
 export const FLUSH_MS = 5_000;
 const MINUTE = 60_000, DAY = 86_400_000;
 
@@ -310,4 +293,10 @@ export class SourceAdmission {
     times.push(now);
     return { ok: true };
   }
+}
+
+/** "120 requests a minute · 10,000 a day" for one token's line. */
+export function tokenLimitWords(db: Database, token: ApiTokenRow): string {
+  const limits = effectiveLimits(db, token.id, token.access);
+  return `${limits.perMinute.toLocaleString("en-US")} requests a minute · ${limits.perDay.toLocaleString("en-US")} a day`;
 }

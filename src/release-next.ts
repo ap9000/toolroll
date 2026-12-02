@@ -11,7 +11,7 @@
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { deployActionOf, type DeployAction } from "./deploy-phase.js";
+import { deployActionOf } from "./deploy-phase.js";
 import { rescueDeployment, type RescueWorld } from "./deploy-rescue.js";
 import { releaseGate, type GateReleaseWorld } from "./release-gate.js";
 import { journalFile, readJournal, type ReleaseJournal } from "./release.js";
@@ -64,7 +64,7 @@ export async function takeReleaseRun(stateDir: string, branch: string, say: (lin
 
 export type SettleWorld = { rescue: RescueWorld; gate: GateReleaseWorld };
 /** The one action a deployment's journal calls for: a row of the one phase table (deploy-phase.ts). */
-export { deployActionOf, type DeployAction };
+export { deployActionOf };
 
 /** Settle what a stopped deployment left, saying what was done. A refusal stops the release before it does anything. */
 export async function settleDeployment(world: SettleWorld, say: (line: string) => void): Promise<{ ok: true } | { ok: false; message: string }> {

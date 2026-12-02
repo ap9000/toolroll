@@ -33,7 +33,6 @@ import { createScheduledFlow, fileStandingOrder, standingApproval, standingDiges
 import { parseAcceptanceCriteria } from "./scope.js";
 import { planInChat } from "./chat-decide.js";
 import { taskWaitSnapshot } from "./lead-status.js";
-// @ts-expect-error plain ESM script without declarations
 import { deploymentCandidate } from "../scripts/deploy-candidate.mjs";
 import { termsArgs } from "../test/approval-terms.js";
 
@@ -359,6 +358,7 @@ describe("every surface reads an old lead-made seal the way dispatch does", () =
     filed("t-omitted"); legacySeal("t-omitted", "password-now");
     const { approvalBasis: _dropped, ...omitted } = store.getScope("t-omitted")!;
     expect(approvalOf({ ...omitted })).toMatchObject({ approved: false });
+    // @ts-expect-error an explicit undefined approval kind, as a row written before the column reads
     expect(approvalOf({ ...omitted, approvalBasis: undefined })).toMatchObject({ approved: false });
     expect(approvalOf(store.getScope("t-omitted"))).toMatchObject({ approved: true });
   });

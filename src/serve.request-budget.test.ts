@@ -3,6 +3,7 @@
  * token shared by both routes, 429 with Retry-After, a wrong token still a failed sign-in, the budget surviving a
  * restart, and the instance operator's override in Settings → Sessions & tokens.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,10 +32,7 @@ const runner: RunOperateAs = async (argv, opts) => {
 async function listen(): Promise<void> {
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir, cliRunner: runner, runOperateAs: runner, requestBudgetClock: () => now,
     cliModeOf: argv => { const row = contractRow(argv); return row === null ? null : { ...row, mode: "yes" }; } });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 }
 const stop = () => new Promise<void>(resolve => server.close(() => resolve()));
 beforeEach(async () => {
@@ -128,7 +126,7 @@ test("a restart doesn't reset the budget of a client hammering the server", asyn
 });
 
 const sessionOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 
 test("an instance operator overrides limits in the console with their password; others, and tokens, cannot", async () => {
   const agent = token("act", "agent");

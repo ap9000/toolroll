@@ -12,7 +12,7 @@ import { followUpChecksOf, fullCheckGate } from "./result-follow-ups.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { agentExitWords, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
 import { routeDigestOf } from "./phase-routing.js";
-import { openStore, type Store } from "./store.js";
+import { openStore, verifiedAuthor, type Store } from "./store.js";
 import { register, retireRunnerIfCurrent } from "./runner.js";
 import { acquire, currentClaim, reap } from "./claim.js";
 import { propose, approve, addApprover, profileDigestOf, type ExecutionProfile } from "./scope.js";
@@ -96,7 +96,7 @@ beforeEach(() => {
   wt = freshWorktree();
 });
 /** The open run record the current test's build writes to. */
-let runId = 0;
+const runId = 0;
 
 const freshWorktree = (): string => mkdtempSync(join2(tmpdir2(), "no-wt-"));
 
@@ -260,7 +260,7 @@ describe("the builder's gates", () => {
     let setups = 0, checks = 0;
     const actualGit: Runner = async (file, args, options) => {
       if (options?.cwd === REPO && args.includes('symbolic-ref')) return { ...OK, stdout: 'main\n' };
-      return run(file, args, { ...options, cwd: options?.cwd === REPO ? wt : options?.cwd });
+      return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
     };
     const req = request({ git: actualGit, setup: (async () => {
       setups++;
@@ -311,7 +311,7 @@ describe("the builder's gates", () => {
     };
     const actualGit: Runner = async (file, args, options) => {
       if (options?.cwd === REPO && args.includes('symbolic-ref')) return { ...OK, stdout: 'main\n' };
-      return run(file, args, { ...options, cwd: options?.cwd === REPO ? wt : options?.cwd });
+      return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
     };
     const req = request({ agent: buildingAgent, git: actualGit });
     const result = await build(store, req);
@@ -340,7 +340,7 @@ describe("the builder's gates", () => {
     };
     const actualGit: Runner = async (file, args, options) => {
       if (options?.cwd === REPO && args.includes('symbolic-ref')) return { ...OK, stdout: 'main\n' };
-      return run(file, args, { ...options, cwd: options?.cwd === REPO ? wt : options?.cwd });
+      return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
     };
     const result = await build(store, request({ agent: plantingAgent, git: actualGit }));
     expect(result).toMatchObject({ ok: false, reason: 'commit-failure', message: expect.stringContaining('The result changes .mcp.json, which builds may not write') });
@@ -366,7 +366,7 @@ describe("the builder's gates", () => {
     };
     const actualGit: Runner = async (file, args, options) => {
       if (options?.cwd === REPO && args.includes('symbolic-ref')) return { ...OK, stdout: 'main\n' };
-      return run(file, args, { ...options, cwd: options?.cwd === REPO ? wt : options?.cwd });
+      return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
     };
     const result = await build(store, request({ agent: plantingAgent, git: actualGit }));
     expect(result).toMatchObject({ ok: false, reason: 'commit-failure', message: expect.stringContaining('The result changes pkg/.claude, which builds may not write') });
@@ -857,7 +857,7 @@ describe("the builder's gates", () => {
     propose(store, {
       taskId: "t-1", goal: "add a guard on the payout path", now: T0,
       qualityMode,
-      acceptance: hasRubric ? [{ id: "c1", statement: "the guard rejects a negative payout", evidence: ["check"] }] : [],
+      acceptance: hasRubric ? [{ id: "c1", statement: "the guard rejects a negative payout", evidence: ["check"], how: null }] : [],
     });
     approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken);
 
@@ -1084,7 +1084,7 @@ describe("what the builder tells the agent", () => {
   });
 
   test("steering notes land fenced in the brief, and delivery settles only on the stream's receipt (arc 1)", async () => {
-    store.fileSteerNote("t-1", "alex", "start with the retry path, the guard can wait", T0);
+    store.fileSteerNote("t-1", verifiedAuthor("alex"), "start with the retry path, the guard can wait", T0);
     // This agent's stream fires the receipt — the prompt provably arrived.
     await build1({
       agent: (async (_f: string, args: readonly string[], options?: { onReceipt?: () => void }) => {
@@ -1103,7 +1103,7 @@ describe("what the builder tells the agent", () => {
   });
 
   test("a note whose stream never proved delivery re-attaches to the next attempt (arc 1)", async () => {
-    store.fileSteerNote("t-1", "alex", "the note that must not vanish", T0);
+    store.fileSteerNote("t-1", verifiedAuthor("alex"), "the note that must not vanish", T0);
     const firstRun = store.startRun({
       taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0,
       ...presented(store, taskRef, "builder"),
@@ -1970,6 +1970,14 @@ describe("the commit message", () => {
     expect(subject).not.toContain("**");
   });
 
+  test("the goal's first sentence is the whole subject, never cut (Alex, 2026-11-30: commit naming is guidance)", async () => {
+    const sentence = "Add comparison pages against every competing VA service, with a pricing table and a source link per row";
+    await buildWith(`${sentence}. Keep the existing layout.`, "Done.");
+    const subject = (committed[committed.indexOf("-m") + 1] ?? "").split("\n")[0] ?? "";
+    expect(subject).toBe(`t-1: ${sentence}`);
+    expect(sentence.length).toBeGreaterThan(68);
+  });
+
 });
 
 describe("the pulse", () => {
@@ -2125,7 +2133,7 @@ describe("the pulse", () => {
       const { fence: _fence, ...rest } = options ?? {};
       return runClaudeStreamJsonl(process.execPath, [FAKE_CLAUDE], {
         ...rest,
-        env: { ...(rest.env ?? {}), ...env },
+        env: { ...rest.env, ...env },
         onStreamEvent: event => { rest.onStreamEvent?.(event); watch(event); },
       });
     }, { [STREAM_INPUT]: true }) as Runner;
@@ -3379,7 +3387,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   };
 
   test.each(["default", "correct"])("proof packaging never starts a correction turn: %s", async behavior => {
-    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[] };
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[], how: null };
     propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], qualityMode: behavior === "default" ? "default" : "strict", now: T0 });
     expect(approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken).ok).toBe(true);
     claimIt();
@@ -3419,7 +3427,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
       return { ...OK, stdout: JSON.stringify({ result: "receipt", session_id: "proof-session" }) };
     };
     const req = request({ leaseId: "test-lease", agent,
-      onProviderSpawn: pid => pids.push(pid),
+      onProviderSpawn: (pid: number) => pids.push(pid),
       git: (async (file, args, options) => {
         if (args.includes("commit")) commits++;
         if (moved && args.includes("diff") && args.includes("--binary")) return { ...OK, stdout: "unauthorized patch" };
@@ -3442,7 +3450,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   });
 
   describe("a receipt-only correction freezes every submitted criterion id/verdict pair (comment 397, run 1648)", () => {
-    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[] };
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[], how: null };
     const answer = (id: string, verdict: string, statement: string) => ({
       id, statement, verdict, how: "checked",
       evidence: id === "c1" ? [{ kind: "check", ref: "npm test" }, { kind: "changed-path", ref: "src/index.ts" }] : [],
@@ -4259,7 +4267,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
       if (args.includes("status")) return { ...OK, stdout: "R  scripts/smoke.mjs -> src/fixtures/smoke.mjs\n" };
       return git(file, args, options);
     };
-    const criterion = { id: "c1", statement: "the smoke script lives under src/fixtures", evidence: ["changed-path"] as ("changed-path")[] };
+    const criterion = { id: "c1", statement: "the smoke script lives under src/fixtures", evidence: ["changed-path"] as ("changed-path")[], how: null };
     const proofClaiming = (changed: string[], ref: string) => ({
       ...soundProof,
       criteria: [{ ...criterion, verdict: "met", how: "moved it", evidence: [{ kind: "changed-path", ref }] }],
@@ -4827,7 +4835,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
   const realGit: Runner = async (file, args, options) => {
     const { run } = await import("./exec.js");
     if (options?.cwd === REPO && args.includes("symbolic-ref")) return { ...OK, stdout: "main\n" };
-    return run(file, args, { ...options, cwd: options?.cwd === REPO ? wt : options?.cwd });
+    return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
   };
   const doneFrom = (prompt: string): string => /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)?.[0] ?? "";
   const promptOf = (args: readonly string[]): string => args[args.indexOf("-p") + 1] ?? "";

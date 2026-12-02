@@ -2,39 +2,26 @@
  * "Runs on its own" over real HTTP: the flow page's view says it, signing takes the owner's password and the flow
  * they read, a wrong password and a stale page are refused, and revoking is one click with no password.
  */
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { type Store } from "./store.js";
 import { flowFromSteps } from "./flows.js";
 import { T0, workspaceOf } from "../test/serve-kit.js";
 
+const w = createTestWorld({ phases: false, serve: false });
 let REPO: string;
-let store: Store, server: Server, base: string, home: string, token: string, flow: number;
+let store: Store, base: string, home: string, token: string, flow: number;
 
 beforeEach(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-flow-unattended-")));
+  ({ store, approverToken: token } = w);
+  home = w.dir("so-flow-unattended-", true);
   REPO = home;
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  token = added.token;
   flow = store.createFlow({ repo: REPO, name: "Weekly upkeep", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ id: "update", title: "Update them", kind: "task", instructions: "Update the outdated dependencies." }], null)) }, T0);
   store.addFlowTrigger({ flow, kind: "schedule", configJson: JSON.stringify({ kind: "schedule", schedule: "monday 09:00", title: "Weekly upkeep", description: null, zone: null }), hookHash: null, cursor: null, nextAt: null, by: "alex" }, T0);
-  server = createDecisionServer({ store, evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  await w.boot({ evidenceRoot: home, clock: () => T0, repos: [REPO] } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async () => {
@@ -65,7 +52,8 @@ test("the owner signs with their password; a wrong password and a stale page cha
   const signed = await post(cookie, `/flows/${flow}/unattended`, { csrf, days: "2", budget: "3", runs: "4", password: token, revision, schedules });
   expect(signed).toMatchObject({ status: 200, body: { ok: true, said: "Runs on its own until Aug 13, 22:00 UTC.", view: { unattended: { active: { until: "2026-08-13T22:00:00.000Z" } } } } });
   const html2 = await (await fetch(`${base}/flows/${flow}`, { headers: { cookie } })).text();
-  expect(html2).toContain("Runs on its own until Aug 13, 22:00 UTC");
+  expect(html2).toContain("Runs on its own until Aug 13");
+  expect(html2).toContain("Ends Aug 13, 22:00 UTC");
 
   // No password: lowering authority is one click.
   const off = await post(cookie, `/flows/${flow}/unattended-off`, { csrf });

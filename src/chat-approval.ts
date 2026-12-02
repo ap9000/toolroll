@@ -11,7 +11,7 @@
  * rule still applies at the offer and again at the tap (chat-decide.ts planInChat): protected paths, separation of
  * duties, organisation policy, written-for-you plans, unresolved routes, and the limits here. */
 import { createHash } from "node:crypto";
-import { chatApproveChatsOf, chatNames, modeTermsFromJson, type ModeTerms } from "./modes.js";
+import { chatApproveChatsOf, modeTermsFromJson, type ModeTerms } from "./modes.js";
 import type { Store } from "./store.js";
 
 /** The all-projects row's scope. */

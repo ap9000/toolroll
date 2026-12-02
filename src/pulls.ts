@@ -30,7 +30,7 @@ export type Attention = "human" | "agent" | "machine" | "none";
 
 export type ChecksState = "passing" | "failing" | "running" | "none";
 
-export type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+type Mergeable = "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
 
 export type Pull = {
   number: number;
@@ -67,13 +67,13 @@ export type ReadPullsOptions = {
 const GH = "gh";
 
 /** A pull request read crosses the network, so it gets a network-sized bound. */
-export const PULL_TIMEOUT_MS = 20_000;
+const PULL_TIMEOUT_MS = 20_000;
 
 /**
  * Enough to cover a backlog without paginating. A repository with more open
  * pull requests than this has a problem no report is going to solve.
  */
-export const DEFAULT_PULL_LIMIT = 50;
+const DEFAULT_PULL_LIMIT = 50;
 
 /**
  * Long enough that a busy person is not nagged about this morning's work, short
@@ -86,7 +86,7 @@ export const DEFAULT_STALE_DAYS = 3;
  * The convention this repository's reviewers already use to send a draft back.
  * Callers override it; it is a default, not a rule imposed on anyone.
  */
-export const DEFAULT_REVISION_MARKERS = ["[NEEDS REVISION]"] as const;
+const DEFAULT_REVISION_MARKERS = ["[NEEDS REVISION]"] as const;
 
 const FIELDS = [
   "number",
@@ -155,7 +155,7 @@ export async function readPulls(path: string, options: ReadPullsOptions = {}): P
  * should be; individual records of the wrong shape are dropped rather than
  * trusted, because this is another program's output and not our own.
  */
-export function parsePulls(json: string): Pull[] | null {
+function parsePulls(json: string): Pull[] | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(json);
@@ -258,7 +258,7 @@ export function classify(
   return "human";
 }
 
-export function isFlagged(
+function isFlagged(
   pull: Pull,
   markers: readonly string[] = DEFAULT_REVISION_MARKERS,
 ): boolean {

@@ -21,7 +21,8 @@ import { changeKnowledge, knowledgeView } from './project-knowledge.js';
 import { listDecisions, recordDecision, refuseLeadMemoryWrite } from './project-memory.js';
 import { composeLeadRequest, performLeadRequest, isDirectChatProvider, CHAT_KEY_ENV } from './converse.js';
 import { performSubscriptionLeadRequest } from './subscription-chat.js';
-import type { DirectChatProviderId, SubscriptionChatProviderId } from './store.js';
+import { routeWorkerModel } from './model-routing.js';
+import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId } from './store.js';
 import { TEXT_LIMITS } from './text-limits.js';
 import { lastIncludedWords, memoryUseOf } from './memory-use.js';
 import { lessonNoteOf, lessonNoteSourceRef, NOTE_SURFACE, watchNote } from './lesson-notes.js';
@@ -33,20 +34,20 @@ import { MEMORY_VERDICT_MODEL_SCHEMA, MEMORY_VERDICT_VERSION, memoryEvidenceSche
 export type { MemoryProposal, Verdict };
 
 /** One session's trace, in characters (TEXT_LIMITS.memoryTrace). */
-export const MEMORY_TRACE_BYTES = TEXT_LIMITS.memoryTrace;
-export const MEMORY_MIN_SESSIONS = 2;
-export const MEMORY_MAX_PROPOSALS = 6;
+const MEMORY_TRACE_BYTES = TEXT_LIMITS.memoryTrace;
+const MEMORY_MIN_SESSIONS = 2;
+const MEMORY_MAX_PROPOSALS = 6;
 /** The project instructions' budget: the same limit knowledge holds them to. */
-export const INSTRUCTION_BUDGET_BYTES = TEXT_LIMITS.knowledgeInstructionsBytes;
+const INSTRUCTION_BUDGET_BYTES = TEXT_LIMITS.knowledgeInstructionsBytes;
 /** How many claims of each kind one verdict keeps. */
 const VERDICT_ITEMS = 20;
-export const MEMORY_GAP_MAX_AGE_MS = 90 * 24 * 3_600_000;
+const MEMORY_GAP_MAX_AGE_MS = 90 * 24 * 3_600_000;
 
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
 // ---- 1. collect ------------------------------------------------------------------
 
-export type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
+type MemorySource = { id: string; repo: string; kind: 'claude' | 'codex' | 'lead' | 'crew'; source: string; at: string; trace: () => string };
 
 /** The Claude Code project directory for a checkout: the path with every slash turned into a dash. */
 export const claudeProjectDir = (cwd: string, home = homedir()): string => join(home, '.claude', 'projects', cwd.replaceAll('/', '-'));
@@ -62,7 +63,7 @@ const jsonLines = (path: string): unknown[] => readFileSync(path, 'utf8').split(
 const obj = (v: unknown): Record<string, unknown> => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
 
 /** Claude Code: one JSONL per session; user/assistant text verbatim, tool calls one line, results clipped, thinking dropped. */
-export function distillClaude(path: string): string {
+function distillClaude(path: string): string {
   const lines: string[] = [];
   for (const raw of jsonLines(path)) {
     const row = obj(raw), message = obj(row['message']);
@@ -78,7 +79,7 @@ export function distillClaude(path: string): string {
   return redact(lines.join('\n'));
 }
 /** Codex: rollout JSONL; messages and custom tool calls, outputs clipped. */
-export function distillCodex(path: string): string {
+function distillCodex(path: string): string {
   const lines: string[] = [];
   for (const raw of jsonLines(path)) {
     const row = obj(raw), payload = obj(row['payload']);
@@ -147,7 +148,7 @@ function planeSources(store: Store, repo: string, evidenceRoot: string | undefin
   return out;
 }
 
-export function collectSessions(store: Store, repo: string, options: { evidenceRoot?: string; home?: string; local?: boolean } = {}): MemorySource[] {
+function collectSessions(store: Store, repo: string, options: { evidenceRoot?: string; home?: string; local?: boolean } = {}): MemorySource[] {
   const home = options.home ?? homedir();
   const sources = [...planeSources(store, repo, options.evidenceRoot), ...(options.local === false ? [] : [...fileSources(repo, 'claude', home), ...fileSources(repo, 'codex', home)])];
   return sources.sort((a, b) => b.at.localeCompare(a.at));
@@ -168,7 +169,7 @@ export function memorySurface(store: Store, repo: string, actor: string): Memory
 
 export type MemoryAnalyzer = (input: { trace: string; surface: MemorySurface; openGaps: { key: string; mistake: string }[]; kind: MemorySource['kind'] }) => Promise<{ ok: true; text: string } | { ok: false; problem: string }>;
 
-export function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake: string }[]): string {
+function analysisPrompt(surface: MemorySurface, openGaps: { key: string; mistake: string }[]): string {
   return [
     'You are auditing one past session of an agent working on this project against the project memory it was given. Do not review the code. Measure how the memory steered the session and spot mistakes an instruction or a recorded decision could have prevented.',
     'INSTRUCTIONS (refer to them ONLY by id):', ...surface.instructions.map(i => `[${i.id}] ${i.text}`),
@@ -179,13 +180,23 @@ export function analysisPrompt(surface: MemorySurface, openGaps: { key: string; 
   ].join('\n');
 }
 
-/** The production analyser: one call through the configured chat provider, no tools, no history. */
+/** Route memory-pass classification & contradiction checks through the 4-bucket `low` tier (respecting policy). */
+function memoryPassModel(store: Store, provider: ChatProviderId, fallback: string): string {
+  return routeWorkerModel(store, {
+    taskKind: 'memory-extract',
+    provider,
+    fallbackModel: fallback,
+  }).model;
+}
+
+/** The production analyser: one call through the configured chat provider (Haiku when allowed), no tools, no history. */
 export function defaultAnalyzer(store: Store, options: { configDir?: string; env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; timeoutMs?: number; runner?: Parameters<typeof performSubscriptionLeadRequest>[1] }): MemoryAnalyzer {
   return async input => {
     // An eval world makes no provider call it can't record (eval-gate.ts, Codex round 1 #3): the backward pass waits.
     if (inEvalWorld()) return { ok: false, problem: 'The backward pass makes no provider call in an eval world.' };
     const config = store.getChatConfig();
     if (config === null) return { ok: false, problem: 'Chat is not configured; the backward pass uses the chat model.' };
+    const model = memoryPassModel(store, config.provider, config.model);
     const system = analysisPrompt(input.surface, input.openGaps);
     const dataDocument = `TRACE (${input.kind} session):\n${input.trace}`;
     const history = [{ role: 'operator' as const, text: 'Audit the trace above and return the JSON object.' }];
@@ -194,33 +205,34 @@ export function defaultAnalyzer(store: Store, options: { configDir?: string; env
       let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
       if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
       if (!key) return { ok: false, problem: `No ${config.provider} key is available for the backward pass.` };
-      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model: config.model, key, system, dataDocument, history, tools: [] });
+      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system, dataDocument, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
     // The verdict's own schema is the harness's structured output, so the answer is the verdict itself.
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model: config.model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }
 
-/** The clean-up's question to the chat model, asked only on a person's request (memory-tidy.ts proposeTidy). */
+/** The clean-up's question to the chat model (Haiku when allowed), asked only on a person's request (memory-tidy.ts proposeTidy). */
 export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.ProcessEnv; configDir?: string; fetcher?: typeof fetch; runner?: Parameters<typeof performSubscriptionLeadRequest>[1]; timeoutMs?: number } = {}): TidyAnalyzer {
   return async input => {
     if (inEvalWorld()) return { ok: false, problem: 'Clean up makes no provider call in an eval world.' };
     const config = store.getChatConfig();
     if (config === null) return { ok: false, problem: 'Chat is not configured, so contradictions were not looked for.' };
+    const model = memoryPassModel(store, config.provider, config.model);
     const history = [{ role: 'operator' as const, text: 'Read the decisions above and return the JSON object.' }];
     if (isDirectChatProvider(config.provider)) {
       const env = options.env ?? process.env;
       let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
       if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
       if (!key) return { ok: false, problem: `No ${config.provider} key is available, so contradictions were not looked for.` };
-      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model: config.model, key, system: input.system, dataDocument: input.data, history, tools: [] });
+      const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system: input.system, dataDocument: input.data, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model: config.model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }

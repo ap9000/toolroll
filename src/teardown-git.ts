@@ -313,14 +313,21 @@ type Limit = () => number;
 const setupTimeout = (limit?: Limit): number => limit === undefined ? 5_000 : Math.max(1, Math.min(5_000, limit()));
 
 export function checkoutIncludes(checkout: string, gitFile = "git", limit?: Limit): boolean {
+  return checkoutIncludeReason(checkout, gitFile, limit) !== null;
+}
+
+/** Why a checkout's git config can't be trusted as read (an include it names, a file that isn't a plain readable one,
+ * git not finishing in time, or a `.git` that isn't one repository's own), or null when it can. */
+function checkoutIncludeReason(checkout: string, gitFile = "git", limit?: Limit): string | null {
   const dirs = gitDirsOf(checkout);
-  if (dirs === null) return true;
+  if (dirs === null) return "its .git isn't one repository's own folder";
   for (const path of [join(dirs.common, "config"), join(dirs.gitdir, "config.worktree")]) {
     if (!existsSync(path) && path.endsWith("config.worktree")) continue;
-    if (limit !== undefined && limit() <= 0) return true;
-    if (includeIn(path, gitFile, limit) !== null) return true;
+    if (limit !== undefined && limit() <= 0) return INCLUDE_PARSE_TIMED_OUT;
+    const found = includeIn(path, gitFile, limit);
+    if (found !== null) return `${basename(path)}: ${found}`;
   }
-  return false;
+  return null;
 }
 
 /** One config file, read only as the regular file it is (bounded), or null. */
@@ -365,7 +372,7 @@ function gitDirsOf(checkout: string, vouched: ReadonlySet<string> = NO_VOUCHED):
 
 
 /** What includeIn answers when Git didn't finish parsing the file in time: still a refusal, named as what it is. */
-export const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
+const INCLUDE_PARSE_TIMED_OUT = "Git didn't finish reading it in time";
 /** The include parse's own limit: a loaded machine (a CI runner's parallel test files) can take seconds to start git, and
  * a refusal that names a slow machine an "unreadable file" sent two releases chasing a config that was fine. */
 const INCLUDE_PARSE_MS = 15_000;
@@ -881,7 +888,7 @@ export const WRITE_VIEW_FLAGS: readonly string[] = ["-c", "worktree.useRelativeP
 /** Whether the checkout's .lfsconfig (read as git parses it, that file only) sets any git-lfs key that could name a
  * program (anything but INERT_LFS). A file that
  * isn't a plain one, or doesn't parse, counts as naming one. */
-export function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boolean {
+function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boolean {
   const path = join(checkout, ".lfsconfig");
   try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
   if (limit !== undefined && limit() <= 0) return true;
@@ -925,14 +932,16 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     const cwd = options?.cwd;
     // In the console, a checkout whose folder hasn't answered a look lately is not read on its thread (folder-gate.ts).
     if (cwd !== undefined && !folderAnswers(cwd)) return refused(FOLDER_DIDNT_ANSWER);
-    if (cwd === undefined || checkoutIncludes(cwd)) return refused("the checkout's git config includes another file, or couldn't be read as a plain file");
+    if (cwd === undefined) return refused("the checkout's git config includes another file, or couldn't be read as a plain file (no checkout was named)");
+    const untrusted = checkoutIncludeReason(cwd);
+    if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
     // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
     if (lfsExtensionIn(cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
     const once = async (): Promise<ExecResult> => {
     let view: GitView;
     try { view = gitView(cwd, mode === "read" ? "read" : "write", binding, "git", undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
     try {
-      const viewed = { ...options, env: { ...(options?.env ?? {}), ...view.env } };
+      const viewed = { ...options, env: { ...options?.env, ...view.env } };
       // The checkout's own config may name no command. Read with this runner's own bounds (internalOptions).
       const own = await inner("git", ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
       if (own.code !== 0) return refused(listingFailure(own));
@@ -971,7 +980,7 @@ const withoutFilters = (carried: readonly string[]): string[] =>
  * pager or credential helper; no network (lazy fetch off, every protocol refused); and attributes read from the empty
  * tree, so no filter or textconv a .gitattributes names can run. A diff also takes --no-ext-diff --no-textconv.
  */
-export const PAGE_READ_FLAGS: readonly string[] = [
+const PAGE_READ_FLAGS: readonly string[] = [
   "--no-lazy-fetch", "--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904",
   "-c", "protocol.allow=never", "-c", "core.pager=cat", "-c", "core.alternateRefsCommand=", "-c", "core.attributesFile=/dev/null",
 ];

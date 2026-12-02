@@ -11,13 +11,13 @@ import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../local-owner-world.js";
 import { enrollOwnerPassword, localModeOf } from "../../src/store.js";
 import { hashPassword } from "../../src/scope.js";
-import { flexibleAvailable } from "../../src/flexible-available.js";
-import { flexibleSignInStatus } from "../../src/flexible-sign-in.js";
+import { flexibleAvailable } from "../../src/agent-thread/guards.js";
+import { flexibleSignInStatus } from "../../src/agent-thread/sign-in.js";
 import { standInToken } from "../flexible-sign-in-kit.js";
 
-vi.mock("../../src/flexible-relay-upstreams.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../../src/flexible-relay-upstreams.js")>();
-  return { FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, origin: "http://127.0.0.1:9" } } };
+vi.mock("../../src/agent-thread/guards.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../../src/agent-thread/guards.js")>();
+  return { ...real, FLEXIBLE_RELAY_UPSTREAMS: { claude: { ...real.FLEXIBLE_RELAY_UPSTREAMS.claude, origin: "http://127.0.0.1:9" } } };
 });
 
 const PASSWORD = "correct horse battery";

@@ -60,9 +60,8 @@ export const TOMBSTONE_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_PHONES_PER_MAC = 32;
 
 /** Strip C0/C1 controls, DEL, line/para separators, bidi overrides, and zero-width marks. */
-// eslint-disable-next-line no-control-regex
 const UNSAFE_DEVICE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
-export const MAX_DEVICE_NAME = 48;
+const MAX_DEVICE_NAME = 48;
 
 export function sanitizeDeviceName(raw: unknown): string {
   if (typeof raw !== "string") return "iPhone";
@@ -214,6 +213,11 @@ export function activatePendingDevice(store: StoreView & { transact<T>(work: () 
 export function revokePairedDeviceRecord(db: CompanionDb, deviceId: string, now: Date, reason: RetiredReason = "removed"): boolean {
   const res = db.prepare("UPDATE companion_paired_device SET revoked_at = ?, revoked_reason = ? WHERE device_id = ? AND revoked_at IS NULL")
     .run(now.toISOString(), reason, deviceId);
+  // A retired phone can't send again: its receipts (the lasting ones included) and push tokens go with its pairing.
+  if (Number(res.changes) > 0) {
+    db.prepare("DELETE FROM device_idempotency WHERE device_id = ?").run(deviceId);
+    db.prepare("DELETE FROM companion_push_token WHERE device_id = ?").run(deviceId);
+  }
   return Number(res.changes) > 0;
 }
 
@@ -229,12 +233,15 @@ export function sweepCompanionRecords(db: CompanionDb, now: Date): { tombstones:
   const pending = db.prepare("SELECT device_id FROM companion_paired_device WHERE activated_at IS NULL AND revoked_at IS NULL AND created_at <= ?")
     .all(pendingCutoff).map(row => String(row["device_id"]));
   for (const deviceId of pending) deletePendingDevice(db, deviceId);
+  // Receipts and push tokens of phones that no longer stand (retired by any road, or whose row is gone) go too.
+  db.prepare("DELETE FROM device_idempotency WHERE device_id NOT IN (SELECT device_id FROM companion_paired_device WHERE revoked_at IS NULL)").run();
+  db.prepare("DELETE FROM companion_push_token WHERE device_id NOT IN (SELECT device_id FROM companion_paired_device WHERE revoked_at IS NULL)").run();
   return { tombstones, pending };
 }
 
 // ---- What Settings shows (§7 interface) --------------------------------------------------------------------------
 
-export type PhoneState = "active" | "finishing" | "retired";
+type PhoneState = "active" | "finishing" | "retired";
 
 export interface PhoneRow {
   deviceId: string;
@@ -299,8 +306,14 @@ const COMPANION_RESTORE_TABLES = [
   "account_passkeys",
   "passkey_challenges",
   "device_idempotency",
+  // v193: each phone's approvals setting (a restore retires every phone it names).
+  "phone_approval_policy",
   // ADR 0006: phone message provenance and receipts. restore-retirement.ts ends the phone work they name first.
   "companion_chat_origin",
+  // ADR 0006, Slice 2: unfinished iPhone uploads (restore-retirement.ts retires their unsent attachments first).
+  "companion_upload",
+  // v194: APNs alert and Live Activity push tokens (wiped on restore with paired devices).
+  "companion_push_token",
 ] as const;
 
 export function retireCompanionOnRestore(db: CompanionDb): number {
@@ -315,7 +328,7 @@ export function retireCompanionOnRestore(db: CompanionDb): number {
 
 // ---- Gate 2: Passkeys, Single-Use Challenges, and Mutation Idempotency (ADR 0005) ----------------------------------
 
-export type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock";
+type PasskeyChallengeKind = "register" | "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy";
 
 export interface AccountPasskeyRow {
   credentialId: string;
@@ -343,7 +356,7 @@ export interface PasskeyChallengeRow {
   consumedAt: string | null;
 }
 
-export type DeviceIdempotencyState = "in_flight" | "completed" | "unknown";
+type DeviceIdempotencyState = "in_flight" | "completed" | "unknown";
 
 export interface DeviceIdempotencyRow {
   deviceId: string;
@@ -355,8 +368,28 @@ export interface DeviceIdempotencyRow {
   updatedAt: string;
 }
 
-export const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
+const IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
 export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
+/**
+ * Receipts kept for the life of the pairing, never swept by age or by the per-phone cap: a filing or a send-back from
+ * the phone (companion/work.ts). Each binds the phone's key and request to the task it made, so a retry however late is
+ * that task again, never a second filing. One per task filed (rate-limited), and gone with the pairing (a restore
+ * wipes the table; a removed phone can't send).
+ */
+export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise",
+  // Wave 2's acts and the cards' (Codex Wave 2 #5): a late replay must get its answer, never act again.
+  "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",
+  // task.resume (Codex final #6): its receipt commits with the resume and lasts for the pairing.
+  "task.resume"]);
+/** The most lasting receipts one phone holds. Past it the phone's new filings and send-backs are refused (pairing it
+ * again starts afresh); none is ever evicted, so every receipt it holds keeps a retry from filing twice. */
+export const DURABLE_RECEIPTS_PER_DEVICE = 10_000;
+
+/** How many lasting receipts a phone holds now. */
+export function durableReceiptsOf(db: CompanionDb, deviceId: string): number {
+  const kept = DURABLE_IDEMPOTENCY_METHODS.map(() => "?").join(", ");
+  return Number(db.prepare(`SELECT count(*) AS n FROM device_idempotency WHERE device_id = ? AND method IN (${kept})`).get(deviceId, ...DURABLE_IDEMPOTENCY_METHODS)?.["n"] ?? 0);
+}
 
 function passkeyRowOf(row: Record<string, unknown>): AccountPasskeyRow {
   return {
@@ -553,22 +586,25 @@ export function reconcileIdempotencyOnStartup(db: CompanionDb, now: Date): numbe
  */
 export function pruneDeviceIdempotency(db: CompanionDb, now: Date): number {
   const cutoff = new Date(now.getTime() - IDEMPOTENCY_RETENTION_MS).toISOString();
-  let deleted = Number(db.prepare("DELETE FROM device_idempotency WHERE state IN ('completed', 'unknown') AND updated_at < ?").run(cutoff).changes);
-  const devices = db.prepare("SELECT device_id FROM device_idempotency GROUP BY device_id HAVING count(*) > ?").all(IDEMPOTENCY_MAX_PER_DEVICE);
+  const kept = DURABLE_IDEMPOTENCY_METHODS.map(() => "?").join(", ");
+  let deleted = Number(db.prepare(`DELETE FROM device_idempotency WHERE state IN ('completed', 'unknown') AND updated_at < ? AND method NOT IN (${kept})`)
+    .run(cutoff, ...DURABLE_IDEMPOTENCY_METHODS).changes);
+  const devices = db.prepare(`SELECT device_id FROM device_idempotency WHERE method NOT IN (${kept}) GROUP BY device_id HAVING count(*) > ?`)
+    .all(...DURABLE_IDEMPOTENCY_METHODS, IDEMPOTENCY_MAX_PER_DEVICE);
   for (const row of devices) {
     const deviceId = String(row["device_id"]);
-    const total = Number(db.prepare("SELECT count(*) AS n FROM device_idempotency WHERE device_id = ?").get(deviceId)?.["n"] ?? 0);
+    const total = Number(db.prepare(`SELECT count(*) AS n FROM device_idempotency WHERE device_id = ? AND method NOT IN (${kept})`).get(deviceId, ...DURABLE_IDEMPOTENCY_METHODS)?.["n"] ?? 0);
     const excess = total - IDEMPOTENCY_MAX_PER_DEVICE;
     if (excess <= 0) continue;
     deleted += Number(db.prepare(`
       DELETE FROM device_idempotency
       WHERE rowid IN (
         SELECT rowid FROM device_idempotency
-        WHERE device_id = ? AND state IN ('completed', 'unknown')
+        WHERE device_id = ? AND state IN ('completed', 'unknown') AND method NOT IN (${kept})
         ORDER BY updated_at ASC, rowid ASC
         LIMIT ?
       )
-    `).run(deviceId, excess).changes);
+    `).run(deviceId, ...DURABLE_IDEMPOTENCY_METHODS, excess).changes);
   }
   return deleted;
 }

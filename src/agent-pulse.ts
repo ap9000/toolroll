@@ -23,7 +23,7 @@ import { observeWorktree, parseBaseTreeSnapshot, PEEK_LIMITS, type BaseTreeEntry
 import type { Store } from "./store.js";
 
 /** The whole file may grow this far; past it, nothing more is read. */
-export const STATUS_FILE_CAP = 256 * 1024;
+const STATUS_FILE_CAP = 256 * 1024;
 /** At most this much is read per beat. */
 const STATUS_WINDOW = 64 * 1024;
 /** A line longer than this is skipped, never cut. */
@@ -133,7 +133,7 @@ export function statusBrief(name: string, steerFolder: string | null): string {
 type BaseEntries = readonly BaseTreeEntry[];
 
 /** The run's verified base snapshot, as the live peek reads it; null when it was not captured cleanly. */
-export function baseEntriesOf(store: Store, root: string, run: number): BaseEntries | null {
+function baseEntriesOf(store: Store, root: string, run: number): BaseEntries | null {
   const artifact = store.artifactsFor(run).find(one => one.kind === "base-tree");
   if (artifact === undefined || artifact.captureStatus !== "ok" || artifact.truncated) return null;
   const read = readVerifiedArtifact(root, artifact);
@@ -143,7 +143,7 @@ export function baseEntriesOf(store: Store, root: string, run: number): BaseEntr
 }
 
 /** What a look at the checkout found: changed, deleted and new files together; null when it could not look. */
-export async function changedFileCount(worktree: string, base: BaseEntries): Promise<number | null> {
+async function changedFileCount(worktree: string, base: BaseEntries): Promise<number | null> {
   const seen = await observeWorktree(worktree, base, { ...PEEK_LIMITS, deadlineMs: 1_500 });
   if (!seen.ok) return null;
   return seen.rows.filter(one => one.kind === "changed" || one.kind === "deleted").length + seen.newPaths.length;

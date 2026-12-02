@@ -3,6 +3,7 @@ import ToolrollCompanionCore
 
 @main
 struct ToolrollCompanionApp: App {
+    @UIApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var appState = CompanionAppState()
     @State private var appearance = ToolrollAppearance.shared
@@ -22,6 +23,18 @@ struct ToolrollCompanionApp: App {
                         PrivacyCover()
                     }
                 }
+                #if DEBUG
+                .task { SystemSurfaces.shared.publishDemoIfAsked() }
+                // DEBUG only: `--siri-draft <words>` routes an "Ask the lead" draft exactly as AskLeadIntent.perform does
+                // (UI tests can't speak to Siri).
+                .task {
+                    let args = ProcessInfo.processInfo.arguments
+                    if let i = args.firstIndex(of: "--siri-draft"), i + 1 < args.count,
+                       case .success(let text) = CompanionLeadDraft.validate(args[i + 1]) {
+                        SystemRouter.shared.route(.lead(draft: text))
+                    }
+                }
+                #endif
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .active:
@@ -33,28 +46,42 @@ struct ToolrollCompanionApp: App {
                     }
                 }
         }
+        .commands { ToolrollCommands() }
     }
 }
 
 private struct RootView: View {
     @Bindable var appState: CompanionAppState
+    @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         Group {
             if appState.pairing != .idle {
-                PairingProgressView(appState: appState)
+                PairingProgressView(appState: appState).readableColumn()
             } else if appState.connection == .unpaired {
-                WelcomePairingView(appState: appState)
+                WelcomePairingView(appState: appState).readableColumn()
             } else if appState.lockState != .open {
                 // Nothing of the work is drawn until the unlock finishes.
-                UnlockCover(appState: appState)
+                UnlockCover(appState: appState).readableColumn()
             } else if appState.approvalsSetup != nil {
                 // The pairing flow's last step: turn on approvals with a passkey.
-                TurnOnApprovalsView(appState: appState)
+                TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
-                RootTabs(appState: appState)
+                // Keyed by the Mac on screen: switching Macs rebuilds the screens, so nothing of the previous Mac (an
+                // open task, a sheet, a diff, a half-typed comment) stays up to act on the new one.
+                Group {
+                    if sizeClass == .regular {
+                        IPadRootView(appState: appState)
+                    } else {
+                        RootTabs(appState: appState)
+                    }
+                }
+                .id(appState.activeMacID ?? "none")
+                .systemRoutes(app: appState)
             }
         }
+        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
+        .onOpenURL { SystemRouter.shared.open($0) }
         .animation(.snappy(duration: 0.25), value: appState.pairing)
         .animation(.snappy(duration: 0.25), value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)
@@ -117,6 +144,16 @@ private struct UnlockCover: View {
         .task(id: appState.lockGeneration) {
             if appState.unlocksAutomatically { await appState.unlock() }
         }
+    }
+}
+
+private extension View {
+    /// The one-column screens (pairing, unlock, turning on approvals) keep a readable width on a wide iPad window
+    /// instead of stretching their text and buttons edge to edge; the paper still fills the window.
+    func readableColumn() -> some View {
+        frame(maxWidth: 560)
+            .frame(maxWidth: .infinity)
+            .background(ToolrollTheme.paper.ignoresSafeArea())
     }
 }
 

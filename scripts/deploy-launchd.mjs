@@ -20,7 +20,7 @@ export const BOOTOUT_MS = 75_000;
 /** How long the stop waits, after its bootout, for the service to be proved gone. */
 export const ABSENCE_MS = 75_000;
 /** A fixed PATH and locale for every call, never the caller's environment. */
-export const CALL_ENV = Object.freeze({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" });
+const CALL_ENV = Object.freeze({ PATH: "/usr/bin:/bin:/usr/sbin:/sbin", LC_ALL: "C" });
 
 /** Runs one bounded call through `spawnSync`. A throw from spawnSync itself comes back as a spawn error. */
 export function boundedRunner(spawnSync) {

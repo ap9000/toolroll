@@ -21,7 +21,7 @@ const task = (id: string, repo = "/projects/shop") => {
   store.placeTask(ref, repo);
   return ref;
 };
-const build = (ref: number, startedAt: Date, finishedAt: Date | null, outcome = "built", role: "builder" | "scout" = "builder") => {
+const build = (ref: number, startedAt: Date, finishedAt: Date | null, outcome: Parameters<Store["finishRun"]>[1]["outcome"] = "built", role: "builder" | "scout" = "builder") => {
   const run = store.startRun({ taskRef: ref, leaseId: `l-${ref}-${role}-${startedAt.getTime()}`, runner: "builder-1", branch: `b-${ref}`, worktree: dir, provider: "claude", now: startedAt, ...route, ...(role === "scout" ? { role } : {}) });
   if (finishedAt !== null) store.finishRun(run, { outcome, reason: "agent", now: finishedAt });
   return run;

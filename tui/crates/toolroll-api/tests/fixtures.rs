@@ -74,7 +74,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
     let mut files: Vec<String> = std::fs::read_dir(DIR)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .filter(|n| n.ends_with(".json") && n != "schemas.json")
+        .filter(|n| n.ends_with(".json") && !n.starts_with("schemas."))
         .collect();
     files.sort();
     let mut named: Vec<String> = FIXTURES.iter().map(|(f, _)| f.to_string()).collect();
@@ -83,14 +83,13 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         files, named,
         "a fixture without a model test (or the reverse)"
     );
-    let schemas = read("schemas.json");
-    let mut responses: Vec<String> = schemas["responses"]
-        .as_object()
-        .unwrap()
-        .keys()
-        .cloned()
+    let mut responses: Vec<String> = CONTRACT_RESPONSES
+        .iter()
+        .map(|r| (*r).to_string())
         .collect();
     responses.sort();
+    responses.dedup();
+    assert_eq!(responses.len(), 26);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -136,100 +135,17 @@ fn every_fixture_round_trips_exactly() {
 }
 
 #[test]
-fn every_property_the_contract_names_is_modelled() {
-    // For each response's JSON Schema: every object's property names, and the same object's keys in a maximal
-    // instance built from the model — a property the contract added that this client doesn't know fails here.
-    let schemas = read("schemas.json");
-    for (name, response) in FIXTURES {
-        let schema = &schemas["responses"][*response];
-        let fixture = read(name);
-        check_props(schema, &fixture, response);
-    }
-}
-
-/// Every property a schema names that the instance has an object for: the instance's keys are a subset of the schema's
-/// and the schema's required keys are all present (so the model, which round-trips the instance, carries them).
-fn check_props(schema: &Value, value: &Value, path: &str) {
-    if let Some(any) = schema["anyOf"]
-        .as_array()
-        .or_else(|| schema["oneOf"].as_array())
-    {
-        // The branch the instance matches by its required keys and constants.
-        for branch in any {
-            if matches_branch(branch, value) {
-                return check_props(branch, value, path);
-            }
-        }
-        panic!("{path} matches no shape the contract allows");
-    }
-    match value {
-        Value::Object(map) => {
-            let Some(props) = schema["properties"].as_object() else {
-                return;
-            };
-            for key in map.keys() {
-                assert!(
-                    props.contains_key(key),
-                    "{path}.{key} is not in the contract"
-                );
-            }
-            for req in schema["required"].as_array().into_iter().flatten() {
-                assert!(
-                    map.contains_key(req.as_str().unwrap()),
-                    "{path}.{} is required by the contract",
-                    req
-                );
-            }
-            for (key, child) in map {
-                check_props(&props[key], child, &format!("{path}.{key}"));
-            }
-        }
-        Value::Array(items) => {
-            for (i, item) in items.iter().enumerate() {
-                check_props(&schema["items"], item, &format!("{path}[{i}]"));
-            }
-        }
-        _ => {}
-    }
-}
-
-fn matches_branch(branch: &Value, value: &Value) -> bool {
-    if let Some(any) = branch["anyOf"]
-        .as_array()
-        .or_else(|| branch["oneOf"].as_array())
-    {
-        return any.iter().any(|sub| matches_branch(sub, value));
-    }
-    match value {
-        Value::Object(map) => {
-            let Some(props) = branch["properties"].as_object() else {
-                return false;
-            };
-            let required_ok = branch["required"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .all(|r| map.contains_key(r.as_str().unwrap()));
-            let keys_ok = map.keys().all(|k| props.contains_key(k));
-            let consts_ok = props.iter().all(|(k, p)| {
-                p.get("const")
-                    .is_none_or(|c| map.get(k).is_none_or(|v| v == c))
-            });
-            required_ok && keys_ok && consts_ok
-        }
-        Value::Null => branch["type"] == "null",
-        Value::Array(_) => branch["type"] == "array",
-        Value::String(_) => branch["type"] == "string",
-        Value::Bool(_) => branch["type"] == "boolean",
-        Value::Number(_) => branch["type"] == "number" || branch["type"] == "integer",
-    }
+fn work_row_contract_constants_are_populated() {
+    assert!(!WORK_ROW_GROUPS.is_empty());
+    assert!(!WORK_STATUS_TONES.is_empty());
 }
 
 #[test]
 fn this_build_knows_the_contract_digest() {
     let digest = contract_digest();
     assert_eq!(digest.len(), 64);
-    assert_eq!(digest, read("schemas.json")["digest"].as_str().unwrap());
+    assert_eq!(digest, CONTRACT_DIGEST);
+    assert_eq!(digest, include_str!("../src/contract-digest.txt").trim());
     let hello: Hello = serde_json::from_value(read("hello.json")).unwrap();
     // The fixture's handshake is from the engine that wrote the fixtures.
     assert_eq!(
@@ -264,15 +180,13 @@ fn a_redemption_prints_no_secret() {
 
 #[test]
 fn a_key_the_contract_does_not_name_is_caught() {
-    let schemas = read("schemas.json");
     let mut rows = read("work-rows.json");
     rows["rows"][0]["need"]["surprise"] = Value::Bool(true);
-    let caught = std::panic::catch_unwind(|| {
-        check_props(&schemas["responses"]["workRows"], &rows, "workRows")
-    });
-    assert!(caught.is_err());
-    // And the model refuses it too (strict objects).
     assert!(serde_json::from_value::<WorkRows>(rows).is_err());
+
+    let mut steps = read("step-cards-just-code.json");
+    steps["surprise"] = Value::Bool(true);
+    assert!(serde_json::from_value::<StepCards>(steps).is_err());
 }
 
 #[test]

@@ -26,14 +26,14 @@ import type { TaskRooms } from "./task-live.js";
 import { teardownGit } from "./teardown-git.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "./terminal-connection.js";
 
-export type TaskPresenceEntry = {
+type TaskPresenceEntry = {
   viewers: string[];
   terminalController: string | null;
   terminalProgram: string | null;
   terminalViewers: number;
 };
 
-export type PresenceResponse = {
+type PresenceResponse = {
   ok: true;
   me: string;
   tasks: Record<string, TaskPresenceEntry>;
@@ -41,7 +41,7 @@ export type PresenceResponse = {
   accounts: string[];
 };
 
-export type ApprovalPingResponse = {
+type ApprovalPingResponse = {
   ok: true;
   taskId: string;
   enqueued: boolean;
@@ -106,6 +106,27 @@ function taskOwnersFromStore(store: Store, canSeeRepo: (repo: string) => boolean
     owners[taskId] = owner;
   }
   return owners;
+}
+
+/** What a page's first render knows of who else works here (BrowserWorkspace.presence): the active accounts, and the
+ * owner of `taskId` (a task page) from the same acts the presence read takes owners from. Null on a one-person
+ * installation, where nothing shows them. */
+export function presenceSeedOf(store: Store, me: string, taskId: string | null): { me: string; accounts: string[]; owners: Record<string, string | null> } | null {
+  const accounts = (store.handle.prepare("SELECT name FROM approver WHERE revoked_at IS NULL ORDER BY name").all() as Array<Record<string, unknown>>)
+    .map(row => String(row["name"]));
+  if (accounts.length <= 1) return null;
+  const owners: Record<string, string | null> = {};
+  if (taskId !== null) {
+    const row = store.handle.prepare(`
+      SELECT a.act AS act, a.account AS account, a.person AS person FROM task_act a JOIN task_ref r ON r.id = a.task_ref
+      WHERE r.external_id = ? AND a.act IN ('filed', 'approved', 'asked') ORDER BY a.id DESC LIMIT 1
+    `).get(taskId) as Record<string, unknown> | undefined;
+    if (row !== undefined) {
+      const owner = row["act"] === "asked" ? row["person"] : row["account"];
+      owners[taskId] = typeof owner === "string" && owner !== "" ? owner : null;
+    }
+  }
+  return { me, accounts, owners };
 }
 
 /** Active paired delivery channels for one approver (Web Push + direct chat bindings). */

@@ -8,6 +8,7 @@ struct SettingsView: View {
     @Environment(\.toolrollAppearance) private var appearance
     @State private var confirmUnpair = false
     @State private var removing = false
+    @State private var showScanner = false
 
     var body: some View {
         NavigationStack {
@@ -16,7 +17,7 @@ struct SettingsView: View {
                     if appState.isDemoMode {
                         section("Demo") {
                             VStack(spacing: 0) {
-                                Text("You're looking at sample work. Nothing leaves this iPhone.")
+                                Text("You're looking at sample work. Nothing leaves this \(CompanionDeviceName.current).")
                                     .font(.subheadline)
                                     .foregroundStyle(ToolrollTheme.muted)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -38,18 +39,12 @@ struct SettingsView: View {
                             }
                         }
                     } else if appState.pairedRecord != nil {
-                        section("Paired Mac") {
-                            HStack(spacing: 12) {
-                                Image(systemName: "laptopcomputer").font(.title3).foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(appState.workspaceLabel).font(.system(size: 16, weight: .medium)).foregroundStyle(ToolrollTheme.ink)
-                                    Text(statusText).font(.footnote).foregroundStyle(statusColor)
-                                }
-                                Spacer(minLength: 0)
-                            }
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 14)
-                            .accessibilityElement(children: .combine)
+                        // Every paired Mac: tap one to show it, remove one, or pair another.
+                        section(appState.macs.count > 1 ? "Macs" : "Paired Mac") {
+                            MacsSettingsRows(
+                                appState: appState, activeStatus: statusText, activeStatusColor: statusColor,
+                                onSwitched: { dismiss() }, onPairAnother: { showScanner = true }
+                            )
                         }
                     }
 
@@ -61,6 +56,8 @@ struct SettingsView: View {
                             .padding(.horizontal, 6)
                             .padding(.top, 2)
                     }
+
+                    if appState.pairedRecord != nil, !appState.isDemoMode { SystemSurfacesSettingsSection() }
 
                     section("Security and details") {
                         VStack(spacing: 0) {
@@ -85,34 +82,95 @@ struct SettingsView: View {
                     }
 
                     section("Appearance") {
-                        HStack {
-                            Text("Theme").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
-                            Spacer(minLength: 12)
-                            HStack(spacing: 0) {
-                                ForEach(AppearanceScheme.allCases) { item in
-                                    let selected = appearance.scheme == item
-                                    Button {
-                                        withAnimation(.easeOut(duration: 0.16)) { appearance.scheme = item }
-                                    } label: {
-                                        Text(item.title)
-                                            .font(.footnote.weight(selected ? .semibold : .medium))
-                                            .foregroundStyle(selected ? ToolrollTheme.ink : ToolrollTheme.body)
-                                            .padding(.horizontal, 12)
-                                            .frame(minHeight: 32)
-                                            .background {
-                                                if selected { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ToolrollTheme.surface) }
-                                            }
-                                            .contentShape(Rectangle())
+                        VStack(spacing: 0) {
+                            HStack {
+                                Text("Theme").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
+                                Spacer(minLength: 12)
+                                HStack(spacing: 0) {
+                                    ForEach(AppearanceScheme.allCases) { item in
+                                        let selected = appearance.scheme == item
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.16)) { appearance.scheme = item }
+                                        } label: {
+                                            Text(item.title)
+                                                .font(.footnote.weight(selected ? .semibold : .medium))
+                                                .foregroundStyle(selected ? ToolrollTheme.ink : ToolrollTheme.body)
+                                                .padding(.horizontal, 12)
+                                                .frame(minHeight: 32)
+                                                .background {
+                                                    if selected { RoundedRectangle(cornerRadius: 8, style: .continuous).fill(ToolrollTheme.surface) }
+                                                }
+                                                .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(selected ? .isSelected : [])
                                     }
-                                    .buttonStyle(.plain)
-                                    .accessibilityAddTraits(selected ? .isSelected : [])
+                                }
+                                .padding(3)
+                                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+
+                            divider
+
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack {
+                                    Text("Accent").font(.system(size: 15)).foregroundStyle(ToolrollTheme.ink)
+                                    Spacer(minLength: 8)
+                                    Text(appearance.accentLabel)
+                                        .font(.footnote)
+                                        .foregroundStyle(ToolrollTheme.muted)
+                                }
+                                HStack(spacing: 10) {
+                                    ForEach(SignalAccent.presets) { preset in
+                                        let selected = appearance.accentHex == preset.hex
+                                        let swatch: Color = {
+                                            if SignalAccent.isDefaultInk(preset.hex) { return ToolrollTheme.ink }
+                                            if let rgb = SignalAccent.parseRGB(preset.hex) { return Color(red: rgb.r, green: rgb.g, blue: rgb.b) }
+                                            return ToolrollTheme.ink
+                                        }()
+                                        Button {
+                                            withAnimation(.easeOut(duration: 0.16)) { appearance.accentHex = preset.hex }
+                                        } label: {
+                                            ZStack {
+                                                Circle()
+                                                    .fill(swatch)
+                                                    .frame(width: 28, height: 28)
+                                                if selected {
+                                                    Image(systemName: "checkmark")
+                                                        .font(.caption2.weight(.bold))
+                                                        .foregroundStyle(SignalAccent.isDefaultInk(preset.hex) ? ToolrollTheme.onInk : .white)
+                                                }
+                                            }
+                                            .frame(width: 36, height: 36)
+                                            .overlay {
+                                                if selected {
+                                                    Circle().strokeBorder(swatch, lineWidth: 2)
+                                                }
+                                            }
+                                            .contentShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel(preset.name)
+                                        .accessibilityAddTraits(selected ? .isSelected : [])
+                                    }
+                                    Spacer(minLength: 4)
+                                    ColorPicker("Custom accent", selection: Binding(
+                                        get: { appearance.swatchColor },
+                                        set: { chosen in
+                                            if let hex = ToolrollAppearance.hexString(from: chosen) {
+                                                appearance.accentHex = hex
+                                            }
+                                        }
+                                    ), supportsOpacity: false)
+                                    .labelsHidden()
+                                    .accessibilityLabel("Pick custom accent color")
                                 }
                             }
-                            .padding(3)
-                            .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
                     }
 
                     if !appState.isDemoMode && appState.pairedRecord != nil {
@@ -120,7 +178,7 @@ struct SettingsView: View {
                             confirmUnpair = true
                         } label: {
                             HStack(spacing: 8) {
-                                Text(appState.isTerminal ? "Remove from this iPhone…" : "Remove this iPhone…")
+                                Text(removeTitle)
                                     .font(.system(size: 15, weight: .medium))
                                     .foregroundStyle(ToolrollTheme.danger)
                                 if removing { ProgressView().accessibilityLabel("Removing") }
@@ -133,8 +191,10 @@ struct SettingsView: View {
                         .card()
                         .padding(.top, 26)
                         Text(appState.isTerminal
-                            ? "Removes the pairing and its keys from this iPhone. Your Mac already removed it."
-                            : "Removes the keys from this iPhone and asks your Mac to forget it.")
+                            ? "Removes the pairing and its keys from this \(CompanionDeviceName.current). Your Mac already removed it."
+                            : appState.macs.count > 1
+                                ? "Removes \(appState.workspaceLabel)'s keys from this \(CompanionDeviceName.current) and asks it to forget this \(CompanionDeviceName.current). Your other Macs stay paired."
+                                : "Removes the keys from this \(CompanionDeviceName.current) and asks your Mac to forget it.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                             .padding(.horizontal, 6)
@@ -151,15 +211,23 @@ struct SettingsView: View {
                     Button("Done") { dismiss() }
                         .fontWeight(.semibold)
                         .buttonStyle(.borderedProminent)
-                        .tint(ToolrollTheme.ink)
-                        .foregroundStyle(ToolrollTheme.onInk)
+                        .tint(appearance.signal)
+                        .foregroundStyle(appearance.onSignal)
                 }
             }
             .sensoryFeedback(.selection, trigger: appearance.scheme)
+            .sensoryFeedback(.selection, trigger: appearance.accentHex)
             .task {
                 await appState.refreshPasskeyStatus()
             }
-            .confirmationDialog("Remove this iPhone?", isPresented: $confirmUnpair, titleVisibility: .visible) {
+            .sheet(isPresented: $showScanner) {
+                PairingScannerSheet(deviceName: $appState.deviceName) { payload in
+                    showScanner = false
+                    appState.startPairing(payload: payload)
+                }
+            }
+            .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
+            .confirmationDialog(appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)?" : "Remove this \(CompanionDeviceName.current)?", isPresented: $confirmUnpair, titleVisibility: .visible) {
                 Button("Remove", role: .destructive) {
                     removing = true
                     Task {
@@ -169,15 +237,24 @@ struct SettingsView: View {
                     }
                 }
             } message: {
-                Text("You'll need to pair again to see your work on this iPhone.")
+                Text(appState.macs.count > 1
+                    ? "You'll need to pair again to see that Mac's work on this \(CompanionDeviceName.current). Your other Macs stay paired."
+                    : "You'll need to pair again to see your work on this \(CompanionDeviceName.current).")
             }
         }
+    }
+
+    private var removeTitle: String {
+        if appState.isTerminal { return "Remove from this \(CompanionDeviceName.current)…" }
+        return appState.macs.count > 1 ? "Remove \(appState.workspaceLabel)…" : "Remove this \(CompanionDeviceName.current)…"
     }
 
     // MARK: Passkey approvals
 
     private var registered: Bool { appState.isDemoMode || appState.passkeyStatus?.registered == true }
     private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
+
+    @State private var policyProblem: String?
 
     private var passkeySection: some View {
         section("Passkey approvals") {
@@ -186,32 +263,58 @@ struct SettingsView: View {
                     unlockRow(now: context.date)
                 }
                 divider
-                HStack(spacing: 12) {
-                    labelStack("Passkey prompt", "Set on your Mac in Settings → Phone")
-                    Spacer(minLength: 8)
-                    Text(windowText).font(.system(size: 15)).foregroundStyle(ToolrollTheme.body)
+                if let policy = appState.passkeyStatus?.policy, !appState.isDemoMode {
+                    // This iPhone's own setting (kept on the Mac): asking less often asks for the passkey once.
+                    HStack(spacing: 12) {
+                        labelStack("Approvals", policy.source == "phone" ? "Kept on your Mac for this \(CompanionDeviceName.current)" : "Your Mac's setting until you choose one")
+                        Spacer(minLength: 8)
+                        Picker("Approvals", selection: Binding(
+                            get: { policy.minutes },
+                            set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
+                        )) {
+                            ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
+                                Text(PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .tint(ToolrollTheme.ink)
+                        .accessibilityLabel("Approvals: \(policy.words)")
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    if let policyProblem {
+                        Text(policyProblem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16).padding(.bottom, 10)
+                    }
+                } else {
+                    HStack(spacing: 12) {
+                        labelStack("Passkey prompt", "Set on your Mac in Settings → Phone")
+                        Spacer(minLength: 8)
+                        Text(windowText).font(.system(size: 15)).foregroundStyle(ToolrollTheme.body)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+                    .accessibilityElement(children: .combine)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityElement(children: .combine)
                 divider
                 Toggle(isOn: $appState.unlockOnOpen) {
                     labelStack("Unlock approvals when I open Toolroll", "One \(DeviceUnlockName.current) when you open the app covers routine approvals")
                 }
-                .tint(ToolrollTheme.toggleOn)
+                .tint(appearance.toggleTint)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 if appState.unlockOnOpen, let macWindow, macWindow > 0 {
                     divider
                     HStack(spacing: 12) {
-                        labelStack("Unlock lasts", "Up to \(macWindow) min, the most your Mac allows")
+                        labelStack("Unlock lasts", "Up to \(AppLockPolicy.durationWords(macWindow)), the most your Mac allows")
                         Spacer(minLength: 8)
                         Picker("Unlock lasts", selection: Binding(
                             get: { AppLockPolicy.minutes(chosen: appState.unlockMinutes, macWindow: macWindow) },
                             set: { appState.unlockMinutes = $0 }
                         )) {
                             ForEach(AppLockPolicy.lengths(macWindow: macWindow), id: \.self) { minutes in
-                                Text("\(minutes) min").tag(minutes)
+                                Text(AppLockPolicy.durationWords(minutes)).tag(minutes)
                             }
                         }
                         .pickerStyle(.menu)
@@ -222,9 +325,9 @@ struct SettingsView: View {
                 }
                 divider
                 Toggle(isOn: $appState.alwaysAsk) {
-                    labelStack("Always ask on this iPhone", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
+                    labelStack("Always ask on this \(CompanionDeviceName.current)", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
                 }
-                .tint(ToolrollTheme.toggleOn)
+                .tint(appearance.toggleTint)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 14)
                 divider
@@ -267,7 +370,7 @@ struct SettingsView: View {
                 Image(systemName: "lock.open").font(.body).foregroundStyle(ToolrollTheme.ink).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Approvals unlocked").font(.system(size: 15, weight: .medium)).foregroundStyle(ToolrollTheme.ink)
-                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()) + Text(" on this iPhone"))
+                    (Text("until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote.monospaced()) + Text(" on this \(CompanionDeviceName.current)"))
                         .font(.footnote)
                         .foregroundStyle(ToolrollTheme.muted)
                 }
@@ -298,7 +401,11 @@ struct SettingsView: View {
         }
         if appState.isOffline { return "Approvals are paused until your Mac is back." }
         if appState.alwaysAsk { return "Each approval asks for your passkey (Always ask is on)." }
-        if macWindow == 0 { return "Each approval asks for your passkey (set on your Mac)." }
+        if macWindow == 0 {
+            return appState.passkeyStatus?.policy?.source == "phone"
+                ? "Each approval asks for your passkey."
+                : "Each approval asks for your passkey (set on your Mac)."
+        }
         return "The next approval asks for your passkey."
     }
 
@@ -346,6 +453,7 @@ struct SettingsView: View {
         switch mins {
         case 0: return "Every approval"
         case 60: return "Once per hour"
+        case 480: return "Once every 8 hours"
         default: return "Once per \(mins) min"
         }
     }
@@ -388,7 +496,7 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 detail("Paired", record.pairedAt.formatted(date: .abbreviated, time: .shortened))
-                detail("This iPhone", record.deviceId)
+                detail("This \(CompanionDeviceName.current)", record.deviceId)
                 detail("Workspace", record.workspaceId)
                 detail("Machine", record.machineId)
                 if let connectionText { detail("Connection", connectionText) }
@@ -446,8 +554,8 @@ struct SettingsView: View {
 struct HowItsSecured: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Everything between this iPhone and your Mac is end-to-end encrypted, whether it goes straight over your network or through the relay. The relay can't read it and can't act for you.")
-            Text("Keys stay in this iPhone's keychain and are never backed up to iCloud.")
+            Text("Everything between this \(CompanionDeviceName.current) and your Mac is end-to-end encrypted, whether it goes straight over your network or through the relay. The relay can't read it and can't act for you.")
+            Text("Keys stay in this \(CompanionDeviceName.current)'s keychain and are never backed up to iCloud.")
             Text("Technical details: Noise_IKpsk2_25519_ChaChaPoly_SHA256 with a per-device pre-shared key from pairing, a six-character transcript code to confirm the pairing, and Ed25519-signed relay tokens. The relay sees IP addresses, timing and message sizes only.")
                 .foregroundStyle(ToolrollTheme.muted)
         }

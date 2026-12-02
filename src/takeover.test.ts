@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { briefly, watchLeaseRow, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, lifecycleOf, MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import {
   acquireWatchLeaseAuthed,
   authenticate,
@@ -30,12 +30,7 @@ import {
 } from "./runner.js";
 import { acquire } from "./claim.js";
 import { authenticateApprover, hashToken } from "./scope.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-24T05:00:00Z");
 const later = (ms: number) => new Date(T0.getTime() + ms);

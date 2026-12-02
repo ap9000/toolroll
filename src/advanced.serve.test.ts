@@ -3,6 +3,7 @@
  * view switch. The account is the session's; one strict on/off; viewers, project-limited people and the local owner set
  * their own; an API token, a missing Origin and an ended session change nothing; reading the page writes nothing.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,10 +18,7 @@ let dir: string, store: Store, server: DecisionServer, base: string;
 const passwords: Record<string, string> = {};
 async function start(): Promise<void> {
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 }
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "so-advanced-")); });
 afterEach(async () => {
@@ -30,7 +28,7 @@ afterEach(async () => {
 });
 
 const cookieOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 // The rail is Work · Chat · Settings either way (S2a); Advanced on puts Flows and Agents back in Search (the page's
 // `advanced` flag, absent when on).
 const rail = async (cookie: string) => { const read = (await (await fetch(`${base}/?view=all&format=workspace`, { headers: { cookie } })).json()) as BrowserWorkspace;

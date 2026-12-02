@@ -4,6 +4,7 @@
  * guessed one names no one; a browser session survives a restart and can be
  * ended from elsewhere; coordinator and runner credentials expire.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,10 +19,7 @@ import { authenticate, register, RUNNER_TOKEN_MS } from "./runner.js";
 let dir: string, store: Store, server: Server, base: string, password: string;
 async function listen(): Promise<void> {
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main" });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 }
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-credentials-"));
@@ -39,7 +37,7 @@ afterEach(async () => {
 });
 
 const sessionOf = (answer: Response) => answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const signIn = async (agent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Chrome/129.0 Safari/537.36") =>
   sessionOf(await fetch(`${base}/login`, { method: "POST", headers: { "user-agent": agent }, body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" }));
 async function makeToken(cookie: string, fields: Record<string, string>): Promise<string> {

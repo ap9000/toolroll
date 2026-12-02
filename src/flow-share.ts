@@ -20,18 +20,17 @@ import { flowDefinitionOf } from "./flow-engine.js";
 import { readFlowSecrets } from "./flow-secrets.js";
 import { scriptDigest, validateScript, type ScriptDraft } from "./flow-scripts.js";
 import { addFlowTriggerTo, describeTrigger, HOOK_PATH, readHooksBase, triggerConfigOf, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { durationMinutes, durationWords, FlowContractError, flowTerms, inStepWords, LANGUAGE_WORDS, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { durationMinutes, durationWords, fillJson, FlowContractError, flowTerms, inStepWords, LANGUAGE_WORDS, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { stageReferenceProblems } from "./contracts/stage-output.js";
 import { readVersioned } from "./contracts/contract.js";
 import { FLOW_ALIASES, WEBHOOK_SENDERS, FLOW_FILE_FORMAT, legacyFlowNeed, legacySubagentStep, FLOW_FILE_VERSION, flowFileSchema, type FlowFile, type FlowFileParameter, type FlowFileScript } from "./contracts/flow.js";
 import { parseSchedule } from "./flow-schedule.js";
 import type { FlowRow, Store } from "./store.js";
 
-export { FLOW_FILE_FORMAT, FLOW_FILE_VERSION };
-export type { FlowFile, FlowFileParameter, FlowFileScript };
+export type { FlowFile };
 /** The largest flow file Toolroll reads or fetches. */
 export const FLOW_FILE_MAX_BYTES = 256 * 1024;
-export const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
+const FLOW_FILE_SUFFIX = ".toolroll-flow.json";
 
 const PARAM = /\{\{\s*param\.([a-z0-9][a-z0-9-]{0,39})\s*\}\}/g;
 const REMOVED = "[removed]";
@@ -353,7 +352,7 @@ export function parseFlowFile(text: string): FlowFile {
 }
 
 /** --param k=v lines (or a form's fields) as values; refuses parameters the file doesn't ask for. */
-export function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
+function parameterValues(file: FlowFile, given: Record<string, string>): Record<string, string> {
   const values: Record<string, string> = {};
   for (const [id, value] of Object.entries(given)) {
     if (!file.parameters.some(one => one.id === id)) refuse(`This flow doesn't ask for ${id}. It asks for: ${file.parameters.map(one => one.id).join(", ") || "nothing"}.`);
@@ -370,13 +369,10 @@ export function parameterValues(file: FlowFile, given: Record<string, string>): 
 }
 
 function fill(value: unknown, values: Record<string, string>): unknown {
-  if (typeof value === "string") {
-    const filled = value.replace(PARAM, (_whole, id: string) => values[id] ?? "");
-    return filled.trim() === "" && value.trim() !== "" ? null : filled;
-  }
-  if (Array.isArray(value)) return value.map(one => fill(one, values));
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one, values)]));
-  return value;
+  return fillJson(value, text => {
+    const filled = text.replace(PARAM, (_whole, id: string) => values[id] ?? "");
+    return filled.trim() === "" && text.trim() !== "" ? null : filled;
+  });
 }
 
 const NEED_WORDS: Record<string, string> = {
@@ -412,7 +408,7 @@ export function planFlowImport(store: Store, repo: string, file: FlowFile, given
     if (current.digest !== scriptDigest(draft)) refuse(`This project already has a different script called ${script.name}. Rename it in the file (and in the zones that run it), then import.`);
     kept.push(script.name);
   }
-  const named = new Set([...file.scripts.map(one => one.name)]);
+  const named = new Set(file.scripts.map(one => one.name));
   for (const stage of definition.stages) if (stage.kind === "check" && stage.script !== null && !named.has(stage.script) && store.flowScript(repo, stage.script) === null) refuse(`${stage.title} runs a script called ${stage.script}, which isn't in the file or this project.`);
   const draft: FlowRow = { id: 0, repo, name: file.name, definitionJson: JSON.stringify(definition), revision: 1, state: "active", createdBy: actor, createdAt: "", updatedBy: actor, updatedAt: "", owner: actor };
   const triggers = (fill(file.triggers, values) as Record<string, unknown>[]).map(one => Object.fromEntries(Object.entries(one).filter(([, value]) => value !== null)));

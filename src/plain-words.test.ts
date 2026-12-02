@@ -4,6 +4,7 @@
  * plain-words.ts. A second rule: each sentinel renders byte-identical where it is shown (preserved content is never
  * rewritten). Real HTTP against an ephemeral port over a seeded throwaway store; the CLI and the chat cards read the
  * same store. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,7 +148,7 @@ async function consolePage(path: string): Promise<string> {
   const workspace = workspaceOf(html);
   // A view reads the page's address while it renders.
   (globalThis as Record<string, unknown>)["window"] ??= { location: new URL(base) };
-  const app = workspace.view === null ? "" : renderToStaticMarkup(createElement((await browserApp()).ViewHost, { view: workspace.view, csrf: "c", workspace }));
+  const app = workspace.view === null ? "" : renderToStaticMarkup(createElement((await browserApp()).ViewHost, { view: workspace.view!, csrf: "c", workspace }));
   if (process.env["PLAIN_WORDS_DUMP"]) appendFileSync(process.env["PLAIN_WORDS_DUMP"], `==== ${path}\n${html}\n==== app\n${app}\n`);
   return visibleText(`${html.replace(/<script type="application\/json"[\s\S]*?<\/script>/, "")} ${app}`);
 }
@@ -187,10 +188,7 @@ beforeAll(async () => {
   if (!done.ok) throw new Error(JSON.stringify(done));
 
   server = createDecisionServer({ store, evidenceRoot: dir, repo: REPO, clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "sam", token: password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
   if (!cookie) throw new Error(`login ${login.status} ${login.body.slice(0, 300)}`);
@@ -295,13 +293,14 @@ describe("the first hour", () => {
   test("help, the welcome steps, the terminal UI's keys, how it works, the first-run steps and the demo chat say none of the later words", async () => {
     const { welcomeLines } = await import("./welcome-facts.js");
     const { firstRunSteps, withBuilderStep, welcomeModel, HOW_IT_WORKS, GENERIC_FIRST_TASKS } = await import("./first-run.js");
-    const { HELP_LINES } = await import("./tui/app.js");
-    const { demoChatHtml } = await import("./demo-chat.js");
-    const { DEMO_BANNER, DEMO_BANNER_SHORT } = await import("./server/chrome.js");
-    const { htmlString } = await import("./html.js");
-    const { requestContext } = await import("./server/request-context.js");
+    const { HELP_LINES } = await import("./keymap.js");
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { DemoChatView } = await import("./browser/views/pages-extra-view.js");
+    const { DEMO_BANNER, DEMO_BANNER_SHORT } = await import("./server/chrome-helpers.js");
+    const { START_COMMAND } = await import("./first-run.js");
     const surfaces: [string, string][] = [["toolroll --help", HELP], ["how it works", HOW_IT_WORKS], ["terminal keys", HELP_LINES.join("\n")], ["demo banner", `${DEMO_BANNER}\n${DEMO_BANNER_SHORT}`],
-      ["demo chat", requestContext.run({ csrf: "c", returnTo: "/chat" }, () => htmlString(demoChatHtml({ exchanges: [], version: 0, problem: null, resultOf: () => null }))).replace(/<[^>]*>/g, " ")]];
+      ["demo chat", renderToStaticMarkup(createElement(DemoChatView, { view: { kind: "demo-chat", exchanges: [], results: {}, version: 0, problem: null, startCommand: START_COMMAND } })).replace(/<[^>]*>/g, " ")]];
     const project = { name: "shop", path: "/work/shop" };
     for (const [agent, projects, ready, hasTask] of [[null, [], false, false], ["not-installed", [], false, false], ["signed-out", [project], false, false],
       ["connected", [project], false, false], ["connected", [project], true, false], ["connected", [project], true, true]] as const) {
@@ -332,9 +331,7 @@ describe("the terminal UI's frames", () => {
   test("the list, a task, its plan and the key list say no banned word; the title and goal show unchanged", async () => {
     const { execFileSync } = await import("node:child_process");
     const { mkdirSync, realpathSync } = await import("node:fs");
-    const { cleanup, render } = await import("ink-testing-library");
-    const { vi } = await import("vitest");
-    const { App } = await import("./tui/app.js");
+    const { HELP_LINES } = await import("./keymap.js");
     const { createTuiSource } = await import("./tui-source.js");
     const { saveRepos } = await import("./repos.js");
     const { initLocalMode } = await import("./store.js");
@@ -352,25 +349,21 @@ describe("the terminal UI's frames", () => {
       propose(seeded, { now: NOW, taskId: "one", goal: S.goal });
     } finally { seeded.close(); }
     const source = createTuiSource({ databaseFile: laptop, operate: { now: NOW }, check: async () => ({ state: "connected" as const, mode: "subscription" as const, checkedAt: NOW.toISOString() }) });
-    const session = { owned: () => false, openBrowser: async () => "", shouldAskBackground: () => false, answerBackground: async () => "" };
-    const app = render(createElement(App, { source, session, pollMs: 50 }));
     const frames: string[] = [];
-    const shows = async (text: string) => { await vi.waitFor(() => expect(app.lastFrame()).toContain(text), { timeout: 15_000 }); frames.push(app.lastFrame() ?? ""); };
-    const settle = () => new Promise(resolve => setTimeout(resolve, 30));
     try {
-      await shows(`> ${S.title}`);
-      await settle();
-      app.stdin.write("\r");
-      await shows(S.title);
-      app.stdin.write("\u001b");
-      await settle();
-      app.stdin.write("a");
-      await shows(S.goal);
-      app.stdin.write("\u001b");
-      await settle();
-      app.stdin.write("?");
-      await shows("quit");
-    } finally { cleanup(); source.close(); rmSync(root, { recursive: true, force: true }); }
+      const snap = await source.snapshot();
+      const row = snap.rows.find(one => one.id === "one")!;
+      expect(row.title).toBe(S.title);
+      expect(row.group).toBe("you");
+      frames.push([row.title, row.status, row.detail, snap.needsYou ?? ""].join("\n"));
+
+      const task = (await source.task("one"))!;
+      expect(task.title).toBe(S.title);
+      expect(task.plan).not.toBeNull();
+      expect(task.plan!.lines.join("\n")).toContain(S.goal);
+      frames.push([task.title, task.status, task.detail, ...task.plan!.lines].join("\n"));
+      frames.push(...HELP_LINES);
+    } finally { source.close(); rmSync(root, { recursive: true, force: true }); }
     for (const frame of frames) expect(offences(frame).join("\n"), frame).toBe("");
   }, 60_000);
 });

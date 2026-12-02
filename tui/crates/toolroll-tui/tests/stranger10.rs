@@ -3,11 +3,9 @@
 //! can be retried here"), and every act aimed at the row's root, not the revision its steps read. Now a stopped plan
 //! says why and offers Plan again (r); p asks for a plan on a task filed without one; every act posts to the version the
 //! steps read, and a dialog frozen on one version refuses once a newer one is shown, never moving to it on its own.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+mod common;
+use common::{code, key, parse, screen, select, status};
+use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Mode, Msg, PAUSE_REASON, RESULT_CHANGED, TASK_CHANGED};
@@ -16,36 +14,6 @@ use toolroll_tui::app::{App, Effect, Mode, Msg, PAUSE_REASON, RESULT_CHANGED, TA
 const NOW: i64 = 1_794_657_852;
 const SOURCE: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
-fn status(app: &App) -> String {
-    app.status
-        .as_ref()
-        .map(|(_, w)| w.clone())
-        .unwrap_or_default()
-}
-fn select(app: &mut App, id: &str) {
-    let at = app.items.iter().position(|i| i.id == id).expect("listed");
-    while app.selected < at {
-        app.key(key('j'));
-    }
-    while app.selected > at {
-        app.key(key('k'));
-    }
-}
 /// t-retry's steps as its version `version` reads them (a revision has its own id; the row keeps the root's).
 fn steps(version: &str, state: &str) -> Value {
     let mut s = fake::steps_for("t-retry", "Rename the config loader", None, None);

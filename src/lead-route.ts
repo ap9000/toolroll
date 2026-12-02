@@ -18,7 +18,7 @@ import type { Store } from "./store.js";
  * the main model. Matched as whole words in their plain form, the form a request takes ("fix it", "can you merge",
  * "file a task"): "what's running?" or "is it merged?" ask about a state and stay quick. A quick step that asks to act
  * anyway is escalated (quickStepEscalates), so this list is the first line, not the only one. */
-export const QUICK_ACT_WORDS: readonly string[] = Object.freeze([
+const QUICK_ACT_WORDS: readonly string[] = Object.freeze([
   "file", "make", "create", "add", "fix", "change", "build", "plan", "approve", "confirm", "merge", "release", "ship",
   "deploy", "cancel", "pause", "hold", "resume", "retry", "steer", "remember", "delete", "archive", "send", "run",
   "start", "stop",
@@ -35,7 +35,7 @@ const ASKING_OPENINGS = new Set([
 ]);
 
 /** The longest message the quick model takes: longer ones are rarely a plain status question. */
-export const QUICK_MESSAGE_MAX_CHARS = 240;
+const QUICK_MESSAGE_MAX_CHARS = 240;
 
 const words = (text: string): string[] => text.toLowerCase().replace(/[’]/g, "'").split(/[^a-z0-9']+/).filter(one => one !== "");
 
@@ -61,7 +61,7 @@ export function quickQuestion(message: string): boolean {
 export const QUICK_READ_TOOLS: ReadonlySet<string> = new Set([
   "get_brief", "get_project_context", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills",
   "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls",
-  "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_diff", "get_check_log",
+  "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log",
   "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue",
   "get_findings", "get_subagents", "get_person", "get_integrations", "get_capabilities", "search_project_memory", "get_models", "get_sweep",
 ]);

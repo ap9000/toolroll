@@ -1,12 +1,11 @@
-import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./flexible-merge-guard.js";
+import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
 import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { liveCommandsShown } from "./live-detail.js";
-import { flexibleArmedPass } from "./flexible-ship.js";
-import { directChatArmedPass } from "./direct-chat-ship.js";
-import { flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "./flexible-save.js";
-import { closeFlexibleThread, flexibleShipNeedsFor, flexibleThreadRecords, flexibleThreadShipTerms, flexibleThreadTitleOf, latestFlexibleShip, removeFlexibleThreadCopy, shipFlexibleThread, stopFlexibleThreadsEverywhere, type FlexibleStopReport } from "./flexible-session.js";
+import { directChatArmedPass, flexibleArmedPass, flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "./agent-thread/ship.js";
+import { closeFlexibleThread, flexibleShipNeedsFor, flexibleThreadRecords, flexibleThreadShipTerms, flexibleThreadTitleOf, latestFlexibleShip, removeFlexibleThreadCopy, shipFlexibleThread, stopFlexibleThreadsEverywhere, type FlexibleStopReport } from "./agent-thread/session.js";
 import { runCardCommand } from "./card-cli.js";
+import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
@@ -14,7 +13,7 @@ import { runAcpChecks } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
 import { adapterPolicy } from "./server/route-policy.js";
-import { UNSENT_REPLY_MS } from "./telegram-settings.js";
+import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
@@ -26,9 +25,8 @@ import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks 
 import { buildReviewPass } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
-import { utcMinute } from "./when-html.js";
-import { parseProtectedPaths } from "./approval-policy.js";
-import { rulesSummary } from "./approval-rules-ui.js";
+import { utcMinute } from "./when.js";
+import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
 import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport } from "./storage.js";
@@ -47,8 +45,7 @@ import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
 import { LIFECYCLE_RETENTION_DAYS, NOTIFICATION_RETENTION_WORDS, notificationLifecyclePreview } from "./notification-retention.js";
 import { MIN_DAYS, RETENTION_KINDS, countWords, dailyRetention, isRetentionKind, lastSweepAt, parsePeriod, periodLabel, periodWords, retentionPlan, sweepWords, type RetentionKind, type RetentionSweep } from "./retention.js";
 import { checkPolicy, parseList, policyParts, type SavedPolicy } from "./policy.js";
-import { billingOf, budgetHoldWords, budgetLabel, budgetStates, monthNamed, monthOf, spendItems, subagentNames, usd as spendUsd, type BudgetAgent, type BudgetHold } from "./spend.js";
-import { spendCsv } from "./spend-ui.js";
+import { billingOf, budgetHoldWords, budgetLabel, budgetStates, monthNamed, monthOf, spendCsv, spendItems, subagentNames, usd as spendUsd, type BudgetAgent, type BudgetHold } from "./spend.js";
 import { buildExport, exportSummary, exportZip, writeExportFolder } from "./export.js";
 import { startBudgetAlerts } from "./budget-alerts.js";
 import { runTokensCommand } from "./tokens-cli.js";
@@ -57,13 +54,14 @@ import { liftAuthPause, openAuthPauses, signInGate, signInWords, startSignInProb
 import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
+import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
 import { startLiveBackups } from "./live-backup.js";
 import { pushLimitSink } from "./provider-limits.js";
 import { filingSizing, installFilingSizer, ownerSizer, refineFiledSizing, setTaskSizing, settleSizings, taskSizingSetting, type Sizer } from "./task-sizing.js";
 import { tierLines, tierReport } from "./tier-report.js";
 import { savingsLines, savingsReportOrError } from "./route-savings.js";
-import { limitsView } from "./limits-ui.js";
+import { limitsView } from "./settings-data.js";
 import { codexSignedInNow, startCodexLimits } from "./codex-limits.js";
 import { packageVersion, startMonitoring, targetOf } from "./monitoring.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
@@ -142,7 +140,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, lifecycleOf, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -225,6 +223,7 @@ import {
 } from "./dispatch.js";
 
 import { createDecisionServer, SIGN_IN_LINK_MS, type DecisionServer } from "./serve.js";
+import { warmWorkspaceRenderer } from "./workspace-ssr.js";
 import { readTailnetNames } from "./tailnet.js";
 import {
   daemonLaunchCommand,
@@ -253,9 +252,9 @@ import {
   telegramHookSecret,
   telegramPushUrl,
   type FollowReport,
+  type TelegramConversationOptions,
   type TelegramTransport,
 } from "./telegram.js";
-import type { TelegramConversationOptions } from "./telegram-lead.js";
 import { projectIdentities, type ProjectIdentities } from "./project-identity.js";
 import { lookIdentities, type FolderLookOptions } from "./folder-look.js";
 import { scanRepo } from "./capscan.js";
@@ -337,7 +336,7 @@ import { requestTaskStop, resumeTaskStop, taskControlOf } from "./task-control.j
 import { worktreeAdoptionNotice } from "./worktree-notices.js";
 import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage } from "./work-index.js";
 import { readExecutorOf } from "./read-executor.js";
-import { parseWorkView } from "./workspace-ui.js";
+import { parseWorkView } from "./workspace-projection.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, type AssignmentSnapshot } from "./assignment.js";
 import { completedByOf } from "./task-status.js";
@@ -347,8 +346,9 @@ import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
 import { resolvePhaseAgent, resolveScopeProfile, resolveRouteCandidates, routeOfTask, INSTALLATION_SCOPE, type TaskRoute } from "./agentconfig.js";
-import { applyModelChoices, stateDigest, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
+import { applyModelChoices, type ApplyResult, type ExtraWrite, type ModelChange, type Slot, type SlotPhase } from "./model-choices.js";
 import { isTaskSize, legOf, projectRoute, readinessRefuses, routeDigestOf, routeWords, TASK_SIZES, PHASES as ROUTE_PHASES, type TaskSize, type ReadinessLookup, type ReadinessObservation, type RouteOverride, type RouteStamp } from "./phase-routing.js";
+import { routeWorkerModel } from "./model-routing.js";
 import { observeProviderReadiness, reportProviderReadinessAuthed } from "./runner.js";
 import { retryVanishedWhenStopped } from "./vanished-retry.js";
 import { requestMissingRechecks } from "./check-only.js";
@@ -358,6 +358,9 @@ import { recordBuilderWish } from "./builder-restart.js";
 import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
+import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
+import { closeStillRestarting, noteRestarted, noteStillRestarting, STILL_RESTARTING_AFTER_MS } from "./builder-notice.js";
+import { sweepOrphanedReleases } from "./release-resume.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
@@ -389,7 +392,7 @@ import { WakePoker, wakeHubFor } from "./wake-hub.js";
 import { livePin, modelWatchPass } from "./model-catalog.js";
 import { runModelsCommand } from "./models-cli.js";
 import { ALL_PROJECTS, chatApprovalSettings, chatApprovalWords, setChatApproval } from "./chat-approval.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
+import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { abortablePause } from "./chat-follow.js";
 import { endAfterExitProof, watchdogVerdict } from "./shutdown-proof.js";
 import { loopEndRecovery, relaunchAdmission, relaunchDelayMs, LOOP_STABLE_MS, RELAUNCH_WAIT_WORDS } from "./loop-recovery.js";
@@ -400,9 +403,8 @@ import { latestRelease, newerRelease, notifySecurityRelease, notifyVersionLive, 
 import { installMethod } from "./install-method.js";
 import { PACKAGE_VERSION } from "./version.js";
 import { machineActing } from "./scope.js";
-import { flexibleAvailable, flexibleSetting, setFlexibleSetting } from "./flexible-available.js";
-import { flexibleSignInStatus, looksLikeClaudeCredential, recheckFlexibleSignIn, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInCheckWords, statusCheck, tidyFlexibleSignIns } from "./flexible-sign-in.js";
-import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleStanding, flexibleTermsWords, isFlexibleLevel, lowerFlexible, proposedFlexibleTerms, turnFlexibleOff, type FlexibleChoice, type FlexibleLevel, type FlexibleStanding, type FlexibleTerms } from "./flexible.js";
+import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleStanding, flexibleTermsWords, isFlexibleLevel, lowerFlexible, proposedFlexibleTerms, setFlexibleSetting, turnFlexibleOff, type FlexibleChoice, type FlexibleLevel, type FlexibleStanding, type FlexibleTerms } from "./agent-thread/guards.js";
+import { flexibleSignInStatus, looksLikeClaudeCredential, recheckFlexibleSignIn, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInCheckWords, statusCheck, tidyFlexibleSignIns } from "./agent-thread/sign-in.js";
 import { reevaluateResultRecords } from "./route-results.js";
 import { holdRuleOff, routeRulesPass, taskEvidenceWords } from "./route-rules.js";
 import { ruleHoldOf } from "./route-store.js";
@@ -481,7 +483,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection> };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -1326,38 +1328,9 @@ async function dispatchOn(
       // it matters.
       evidenceRoot: join(dirname(file), "evidence"),
       databaseFile: file,
-      ...(options.tempRoots === undefined ? {} : { tempRoots: options.tempRoots }),
+      ...injectedSeams(options),
       // The bot token's file home. Never a column; see telegram.ts.
       telegramTokenFile: join(dirname(file), "telegram-token"),
-      ...(options.desktopIdentity === undefined ? {} : { desktopIdentity: options.desktopIdentity }),
-      ...(options.inferProjectFromCwd === undefined ? {} : { inferProjectFromCwd: options.inferProjectFromCwd }),
-      ...(options.additionalProjectRepos === undefined ? {} : { additionalProjectRepos: options.additionalProjectRepos }),
-      ...(options.agentRunner === undefined ? {} : { agentRunner: options.agentRunner }),
-      ...(options.gitRunner === undefined ? {} : { gitRunner: options.gitRunner }),
-      ...(options.telegramTransport === undefined ? {} : { telegramTransport: options.telegramTransport }),
-      ...(options.telegramEnv === undefined ? {} : { telegramEnv: options.telegramEnv }),
-      ...(options.publishExec === undefined ? {} : { publishExec: options.publishExec }),
-      ...(options.dispatchAdapter === undefined ? {} : { dispatchAdapter: options.dispatchAdapter }),
-      ...(options.flowTriggerIo === undefined ? {} : { flowTriggerIo: options.flowTriggerIo }),
-      ...(options.flowStepIo === undefined ? {} : { flowStepIo: options.flowStepIo }),
-      ...(options.flowEveryMs === undefined ? {} : { flowEveryMs: options.flowEveryMs }),
-      ...(options.watchHeartbeatMs === undefined ? {} : { watchHeartbeatMs: options.watchHeartbeatMs }),
-      ...(options.loopRelaunchMs === undefined ? {} : { loopRelaunchMs: options.loopRelaunchMs }),
-      ...(options.platform === undefined ? {} : { platform: options.platform }),
-      ...(options.fenceAvailable === undefined ? {} : { fenceAvailable: options.fenceAvailable }),
-      ...(options.flowFetch === undefined ? {} : { flowFetch: options.flowFetch }),
-      ...(options.integrationIo === undefined ? {} : { integrationIo: options.integrationIo }),
-      ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
-      ...(options.leadSeams === undefined ? {} : { leadSeams: options.leadSeams }),
-      ...(options.waitSleep === undefined ? {} : { waitSleep: options.waitSleep }),
-      ...(options.releaseIo === undefined ? {} : { releaseIo: options.releaseIo }),
-      ...(options.installBin === undefined ? {} : { installBin: options.installBin }),
-      ...(options.onboardSeams === undefined ? {} : { onboardSeams: options.onboardSeams }),
-      ...(options.upSeams === undefined ? {} : { upSeams: options.upSeams }),
-      ...(options.laptopSeams === undefined ? {} : { laptopSeams: options.laptopSeams }),
-      ...(options.easySeams === undefined ? {} : { easySeams: options.easySeams }),
-      ...(options.upRole === undefined ? {} : { upRole: options.upRole }),
-      ...(options.folderLook === undefined ? {} : { folderLook: options.folderLook }),
       ...(upNeedsOneProcess(options) ? { upOneProcess: true } : {}),
       ...(activeRemote() === null ? {} : { principal: activeRemote()! }),
     });
@@ -1449,7 +1422,7 @@ export async function runOperateAs(
   // The task a `task add` filed is only known once it runs; the final history line names it.
   let filed: string | null = null;
   const run: RemoteRun = Object.freeze({ account: principal.account, scope: proved.scope, tokenName: proved.tokenName, source, secret: remoteSecret(), allows,
-    lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...(opts.files ?? {}) }) });
+    lens: remoteLensOf(store, scope, allows), noteTask: (taskId: string) => { filed = taskId; }, files: Object.freeze({ ...opts.files }) });
   record("requested", project.repo, project.taskId, null);
   let code: number;
   try {
@@ -1472,18 +1445,20 @@ function remoteFile(remote: RemoteRun, path: string): string {
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
 const LEAD_COMMANDS: ReadonlySet<string> = new Set(["task", "assignment", "status", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
-type Context = {
-  /** Injected by tests: how the console looks at project folders off its thread. */
-  folderLook?: FolderLookOptions;
+/** The injected seams (OperateOptions) every command reads as they were given. */
+const SEAMS = [
+  "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
+  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
+  "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "leadSeams", "waitSleep", "releaseIo", "installBin",
+  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook",
+] as const;
+type Seam = typeof SEAMS[number];
+
+type Context = Pick<OperateOptions, Seam> & {
   /** A remote run's person (runOperateAs): every credential check resolves to them. Absent for every local command. */
   principal?: RemoteRun;
   /** The lead token this command runs under: it signs in as its owner. */
   leadToken?: string;
-  desktopIdentity?: string;
-  /** A desktop service directory is state, never an implicitly enrolled project. */
-  inferProjectFromCwd?: boolean;
-  /** Exact additions approved by the native project picker, independent of the enrollment registry. */
-  additionalProjectRepos?: () => readonly string[];
   store: Store;
   write: Write;
   json: boolean;
@@ -1494,60 +1469,14 @@ type Context = {
   evidenceRoot: string;
   /** The directory holding the database — where credential files live. */
   databaseFile: string;
-  /** Where `storage` looks for leftover test temp folders; default the temp folder and /tmp. */
-  tempRoots?: readonly string[];
   /** The long-lived service's token: only a pass carrying it may start the automatic storage sweep. */
   sweepOwner?: object;
   telegramTokenFile: string;
-  agentRunner?: CommandRunner;
-  gitRunner?: CommandRunner;
-  telegramTransport?: TelegramTransport;
-  telegramEnv?: Record<string, string | undefined>;
-  /** Injected by tests: what `publish` runs for git and gh. */
-  publishExec?: PublishExec;
-  leadSeams?: LeadCliSeams;
-  /** Injected by tests: the external-dispatch gh surface. */
-  dispatchAdapter?: DispatchAdapter;
-  /** Injected by tests: how flow triggers reach GitHub (gh) and Linear (fetch), and where their secrets live. */
-  flowTriggerIo?: Partial<TriggerIo>;
-  /** Injected by tests: how flow check and update steps run commands and reach GitHub and Linear. */
-  flowStepIo?: Partial<StepIo>;
-  /** Injected by tests: how often a worker's flow passes run beside its builds (default FLOW_EVERY_MS). */
-  flowEveryMs?: number;
-  /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
-  watchHeartbeatMs?: number;
-  /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
-  loopRelaunchMs?: number;
-  /** Injected by tests: the operating system this runs on (default process.platform). */
-  platform?: NodeJS.Platform;
-  /** Injected by tests: whether this machine has an OS fence for checks (default: probed). */
-  fenceAvailable?: () => boolean;
-  /** Injected by tests: how `flows import` fetches a flow file's address. */
-  flowFetch?: FetchLike;
-  integrationIo?: Partial<IntegrationIo>;
-  /**
-   * The stop fence (Codex M5-M8 audit, IV-1): set by the watch when a
-   * signal lands. A pass that sees true admits NOTHING more — no schedule
-   * fires, no claim, no run, no spawn. The in-flight build finishes under
-   * its own bounds (or the grace kill); admission is what stops.
-   */
-  shouldStop?: () => boolean;
   /** A failed recovery pass pauses new admissions without stopping an owned build. */
   shouldPauseAdmission?: () => boolean;
-  /** Test seam for task wait; production uses a timer. */
-  waitSleep?: (milliseconds: number) => Promise<void>;
-  releaseIo?: ReleaseIo;
-  installBin?: string;
-  onboardSeams?: OnboardSeams;
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number };
-  /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
-  laptopSeams?: LaptopSeams;
-  easySeams?: EasyCommandSeams;
-  /** This process is one role of a `toolroll up`, started by it (never from the command line). */
-  upRole?: UpRoleHost;
   /** In-memory seams a child process can't receive: `up` runs its console and worker in this one process. */
   upOneProcess?: boolean;
-  /** Test seam: this computer's tailnet names (production asks `tailscale status`). */
+  /** Test seam: this computer's tailnet names (production reads them in tailnet.ts). */
   tailnetNames?: () => Promise<readonly string[]>;
 };
 
@@ -1631,236 +1560,8 @@ async function dispatch(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
-  switch (command) {
-    case "status":
-      return statusCommand(positional, flags, context);
-    // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
-    case "release":
-      return releaseApproveCommand(positional, flags, context);
-    case "evals":
-      return evalsCommand(positional, flags, context);
-    case "ready":
-      return readyCommand(flags, context);
-    case "task":
-      return taskCommand(positional, flags, context);
-    case "ledger":
-      return ledgerCommand(positional, flags, context);
-    case "audit":
-      return auditCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), ...(context.principal === undefined ? {} : { principal: context.principal }) });
-    case "spend":
-      return spendCommand(flags, context);
-    case "budget":
-      return budgetCommand(positional, flags, context);
-    case "retention":
-      return retentionCommand(positional, flags, context);
-    case "notifications":
-      return notificationsCommand(positional, flags, context);
-    case "lead":
-      return leadCommand(positional, flags, context);
-    case "backup":
-      return backupCommand(positional, flags, context);
-    case "export":
-      return exportCommand(positional, flags, context);
-    case "policy":
-      return policyCommand(positional, flags, context);
-    case "storage":
-      return storageCommand(positional, flags, context);
-    case "integrations":
-      return integrationsCommand(positional, flags, context);
-    case "review":
-      return reviewSwitchCommand(positional, flags, context);
-    case "monitoring": {
-      // Where the audit stream and traces go, and how each destination is doing. Settings → Monitoring changes it.
-      const settings = readMonitoring(dirname(context.databaseFile));
-      const head = context.store.ledgerHeadId();
-      // Origins only: an address's path or query may carry a key.
-      const destinations = [
-        ...(settings.webhook === null ? [] : [{ sink: "webhook", to: origin(settings.webhook.url), address: settings.webhook.url }]),
-        ...(settings.folder === null ? [] : [{ sink: "folder", to: settings.folder.path, address: settings.folder.path }]),
-        ...(settings.traces === null ? [] : [{ sink: "traces", to: origin(settings.traces.endpoint), address: settings.traces.endpoint }]),
-      ].map(one => ({ ...one, status: context.store.monitoringStatus(one.sink).find(row => row.target === targetOf(one.address)) ?? null }));
-      return succeed(context.write, context.json, "monitoring", { destinations, ledgerHead: head }, () => destinations.length === 0 ? ["Monitoring is off. Settings → Monitoring sets it up."] :
-        destinations.map(one => `${one.sink.padEnd(8)} ${one.to} — ${one.status === null ? "starting" : one.status.failures > 0 ? `failing: ${one.status.lastError ?? "?"}` : `sent through #${one.status.through}${one.sink === "traces" ? "" : ` (${Math.max(0, head - one.status.through)} to go)`}`}`));
-    }
-    case "check-progress":
-      return checkProgressCommand(positional, context);
-    case "project":
-      if (positional[0] === "rules") return projectRulesCommand(positional, flags, context);
-      if (positional[0] === "delete") return projectDeleteCommand(positional, flags, context);
-      if (positional[0] === "concurrency") return projectConcurrencyCommand(positional, flags, context);
-      if (positional[0] === "network") return projectNetworkCommand(positional, flags, context);
-      if (positional[0] === "fallback") return projectFallbackCommand(positional, flags, context);
-      if (positional[0] === "writes") return projectWritesCommand(positional, flags, context);
-      if (positional[0] === "check-access") return projectCheckAccessCommand(positional, flags, context);
-      if (positional[0] === "sandbox") return projectSandboxCommand(positional, flags, context);
-      if (positional[0] === "flexible") return projectFlexibleCommand(positional, flags, context);
-      if (positional[0] === "checks") return projectChecksCommand(positional, flags, context);
-      if (positional[0] === "demo") return projectDemoCommand(positional, flags, context);
-      if (positional[0] === "live-view") return projectLiveViewCommand(positional, flags, context);
-      return runProjectCommand(positional, flags, context);
-    case "request":
-      return requestCommand(positional, flags, context);
-    case "assignment":
-      // The person's own lead (its lead token) claims as the lead; coordinator credentials keep their own path.
-      if (positional[0] === "claim" && currentActor()?.lead === true && !flags.has("token-env") && !flags.has("token-file")) return leadClaimCommand(positional, flags, context);
-      return runAssignmentCommand(positional, flags, context);
-    case "knowledge": {
-      if (positional[0] !== "apply") return runKnowledgeCommand(positional, flags, { ...context, now: context.clock() });
-      if (positional.length !== 1) return fail(context.write, context.json, "knowledge apply", "usage", "knowledge apply takes no query.", EXIT.usage);
-      // A person's password, never the lead's token: the lead may not carry knowledge forward.
-      const acting = currentActor()?.lead === true ? null : await askCredentials(flags, context);
-      const repo = text(flags, "repo");
-      const lead = acting !== null && parseLeadToken(acting.token) !== null;
-      const verified = acting === null || lead ? null : authenticateApprover(context.store, acting.name, acting.token, repo === undefined ? null : resolve(repo));
-      return runKnowledgeApply(flags, { ...context, now: context.clock(), actor: verified !== null && verified.ok ? acting!.name : null });
-    }
-    case "map":
-      return mapCommand(positional, flags, context);
-    case "models": {
-      // A local owner's lowering act (models turn-off / dismiss, through the terminal UI) asks for no credential: the
-      // rule door re-checks the owner and its exact act itself.
-      const localOnly = currentLocalOwner() !== null && !flags.has("as") && !flags.has("token") && ["turn-off", "dismiss", "suggestions", "stop"].includes(positional[0] ?? "");
-      const acting = localOnly ? null : await askCredentials(flags, context);
-      // The credential generation the proof is checked against, read BEFORE it (as `config set` does): a rotation in
-      // between makes the rule door refuse, never borrow the new generation.
-      const provedGeneration = acting === null ? -1 : context.store.accountOf(acting.name)?.generation ?? -1;
-      const verified = acting === null ? null : authenticateApprover(context.store, acting.name, acting.token);
-      const proof = verified !== null && verified.ok ? { actor: acting!.name, generation: provedGeneration, method: verified.method } : null;
-      return runModelsCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: proof?.actor ?? null, proof });
-    }
-    case "memory": {
-      // The remembered local login (or --as/--token) names the person; reads
-      // and writes both record who asked. Writes are a person's: never the lead's token or chain (like knowledge apply).
-      if (memoryWriteVerb(positional) && currentActor()?.lead === true) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
-      const acting = await askCredentials(flags, context);
-      if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
-      // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
-      const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
-      const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
-      return runMemoryCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: who?.name ?? null, repos: who?.repos ?? [], configDir: dirname(context.databaseFile), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }) });
-    }
-    case "card":
-      return cardCommand(positional, flags, context);
-    case "flaky":
-      return flakyCommand(positional, flags, context);
-    case "finding":
-      return findingCommand(positional, flags, followThroughContext(context, flags));
-    case "captures":
-      return capturesCommand(positional, followThroughContext(context, flags));
-    case "claim":
-      return claimCommand(positional, flags, context);
-    case "heartbeat":
-      return leaseCommand("heartbeat", positional, flags, context);
-    case "worker":
-      if (positional[0] === "release") return leaseCommand("release", positional.slice(1), flags, context);
-      return fail(context.write, context.json, "worker", "usage", "`toolroll worker release <lease>` returns a lease.", EXIT.usage);
-    case "reap":
-      return reapCommand(context);
-    case "runner":
-      return runnerCommand(positional, flags, context);
-    case "approver":
-      return approverCommand(positional, flags, context);
-    case "coordinator":
-      return coordinatorCommand(positional, flags, context);
-    case "build":
-      return buildCommand(positional, flags, context);
-    case "tick":
-      return tickCommand(flags, context);
-    case "reconcile":
-      return reconcileCommand(flags, context);
-    case "run":
-      return runCommand(positional, flags, context);
-    case "cap":
-      return capCommand(positional, flags, context);
-    case "gaps":
-      return gapsCommand(flags, context);
-    case "outbox":
-      return outboxCommand(positional, flags, context);
-    case "peek":
-      return peekCommand(positional, flags, context);
-    case "brief":
-      if (["history", "local", "since", "latest-watch"].some(flag => flags.has(flag))) return briefCommand(flags, context);
-      return runAssignmentCommand(["brief"], flags, { ...context, commandName: "brief" });
-    case "decide":
-      return decideCommand(positional, flags, context);
-    case "incident":
-      return incidentCommand(positional, flags, context);
-    case "flows":
-      return flowsCommand(positional, flags, context);
-    case "thread":
-      return threadCommand(positional, flags, context);
-    case "config":
-      if (positional[0] === "unconfined-agents") return unconfinedAgentsCommand(positional, flags, context);
-      return configCommand(positional, flags, context);
-    case "chat":
-      return chatCommand(flags, context);
-    case "proposals":
-      return proposalsCommand(positional, flags, context);
-    case "mode":
-      return modeCommand(positional, flags, context);
-    case "chat-approval":
-      return chatApprovalCommand(positional, flags, context);
-    case "people":
-      return peopleCommand(positional, flags, context);
-    case "tokens":
-      return runTokensCommand(positional, flags, {
-        store: context.store, write: context.write, json: context.json, clock: context.clock,
-        caller: activeRemote() !== null ? "remote" : currentActor()?.lead === true || context.leadToken !== undefined ? "lead" : "local",
-        rememberedName: readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name ?? null,
-        interactive, ask, askHidden, readStdin: readBoundedStdin,
-      });
-    case "keys":
-      return keysCommand(positional, flags, context);
-    case "agents":
-      return agentsCommand(positional, flags, context);
-    case "setup":
-      return setupCommand(positional, flags, context);
-    case "verify":
-      return verifyCommand(positional, flags, context);
-    case "intake":
-      return intakeCommand(positional, flags, context);
-    case "providers":
-      if (positional[0] === "resume") return resumeProviderCommand(positional.slice(1), flags, context);
-      return providersCommand(flags, context);
-    case "template":
-      return templateCommand(positional, flags, context);
-    case "webhook":
-      return webhookCommand(positional, flags, context);
-    case "sync":
-      return syncCommand(flags, context);
-    case "serve":
-      return gitTooOld(command, context) ?? serveCommand(flags, context);
-    case "watch":
-      return gitTooOld(command, context) ?? watchCommand(flags, context);
-    case "up":
-      return gitTooOld(command, context) ?? upCommand(flags, context);
-    case "onboard":
-      return onboardCommand(flags, context);
-    case "daemon":
-      return daemonCommand(positional, flags, context);
-    case "background":
-      return backgroundCommand(positional, flags, context);
-    case "stop":
-      return stopCommand(positional, flags, context);
-    case "open":
-      return openCommand(positional, flags, context);
-    case "welcome":
-      return welcomeCommand(positional, flags, context);
-    case "password":
-      return passwordCommand(positional, flags, context);
-    case "bridge":
-      return bridgeCommand(positional, flags, context);
-    case "publish":
-      return publishCommand(positional, flags, context);
-    case "enroll":
-      return enrollCommand(positional, flags, context);
-    case "grants":
-      return grantsCommand(context);
-    case "revoke":
-      return revokeCommand(positional, flags, context);
-    default:
-      return fail(context.write, context.json, command, "usage", `unknown command \`${command}\``, EXIT.usage);
-  }
+  const handler = Object.prototype.hasOwnProperty.call(COMMANDS, command) ? COMMANDS[command as DispatchedCommand] : undefined;
+  return handler === undefined ? fail(context.write, context.json, command, "usage", `unknown command \`${command}\``, EXIT.usage) : handler(positional, flags, context);
 }
 
 
@@ -3127,7 +2828,20 @@ async function tickCommand(
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: resolution.problem });
       continue;
     }
-    const spec = resolution.spec;
+    const explicitWorkerChoice =
+      (wantsPlan && (planLeg !== null ? (planLeg.chosen === "override" || planLeg.chosen === "pinned") : (ref.planProvider !== null || planProvider !== undefined || planModel !== undefined || providerFlag !== undefined || model !== undefined))) ||
+      (!wantsPlan && (sealedBuildLeg !== null || resolution.source === "pinned" || resolution.source === "flag"));
+    const routedDecision = explicitWorkerChoice
+      ? null
+      : routeWorkerModel(store, {
+          taskKind: ref.sizing?.size === "small" ? (wantsPlan ? "single-file-edit" : "simple-fix") : "multi-file-build",
+          provider: resolution.spec.provider,
+          fallbackModel: resolution.spec.model,
+          now: clock(),
+        });
+    const spec = routedDecision !== null && routedDecision.steppedDown
+      ? { provider: resolution.spec.provider, model: routedDecision.model }
+      : resolution.spec;
     // THE AUTH MODE, strictly, before any claim or row (atomic authority
     // closure): a present mode file for the provider this pass would spend
     // as that says neither word is a stated problem — the same reader the
@@ -3198,7 +2912,7 @@ async function tickCommand(
     if (!wantsPlan && !wantsScout) {
       const ruleHeld = ruleHoldOf(store, id);
       if (ruleHeld !== null) {
-        holdRuleOff(store, ref.id, id, ruleHeld.model, clock());
+        holdRuleOff(store, ref.id, ruleHeld.model, clock());
         dispatched.push({ id, outcome: "skipped", reason: "rule-switched-off", detail: `${id}: results for ${ruleHeld.model} dropped after this was approved — approve it again or re-file it` });
         continue;
       }
@@ -3287,6 +3001,13 @@ async function tickCommand(
       continue;
     }
 
+    // PLANE-ENFORCED QUIET (release-quiet.ts): a build or research waits while a release check runs on this Mac — before
+    // the day's start is reserved below, so waiting spends nothing. The claim refuses the same fact in its transaction.
+    if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
+      dispatched.push({ id, outcome: "skipped", reason: "release-check", detail: RELEASE_CHECK_WAIT });
+      continue;
+    }
+
     // THE DAILY RAIL (modes chain D4): a live mode's run cap reserves at
     // admission — atomic, so two watch loops cannot both slip under it.
     // An ordinary/planner start reserves ONE here. No mode = no-op.
@@ -3311,9 +3032,6 @@ async function tickCommand(
       // the provider's own (an API-key Claude isn't stopped by a subscription login seen signed out).
       ...(fallback !== null ? { authMode: fallback.entry.authMode } : brokenMode.ok && (brokenMode.mode === "api-key" || brokenMode.mode === "subscription") ? { authMode: brokenMode.mode } : {}),
       ...(text(flags, "incarnation") === undefined ? {} : { incarnation: text(flags, "incarnation") as string }),
-      ...(text(flags, "max-open-decisions") === undefined
-        ? {}
-        : { maxOpenDecisions: Number(text(flags, "max-open-decisions")) }),
     });
     if (claimed.ok) untakenTrial = null;
     if (!claimed.ok) {
@@ -3362,7 +3080,7 @@ async function tickCommand(
       // that cannot be read, is a refusal in words here: nothing trims a
       // criterion silently, and nothing plans against half a contract.
       const answers = store
-        .answeredDecisionsFor(id, 6)
+        .answeredDecisionsFor(id)
         .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
       const sourced = plannerSourceOf(store, context.evidenceRoot, id, answers);
       if (!sourced.ok) {
@@ -4629,7 +4347,7 @@ async function decideCommand(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "decide", verified, "answering takes `--as <you> --token <t>` — who decided is recorded, not asserted", String(id));
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const note = text(flags, "note");
   const answered = store.answerDecision(
@@ -4752,6 +4470,8 @@ export async function startConsole(options: {
   const bound = server.address();
   const port = typeof bound === "object" && bound !== null ? bound.port : options.port;
   const shown = options.host === "0.0.0.0" || options.host === "::" ? "localhost" : options.host;
+  // The page renderer loads now, not on the first page someone opens (workspace-ssr.ts).
+  setImmediate(warmWorkspaceRenderer);
   // A rehearsal starts nothing beside the console: it is a copy of someone's database, and every loop below acts on the
   // world (sends, backs up, probes sign-ins, looks for updates, reads project folders).
   if (rehearsal) return { server, port, url: `http://${shown}:${port}/` };
@@ -4894,7 +4614,7 @@ async function requeueTask(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "task requeue", verified, "requeueing takes `--as <you> --token <t>` — who overrode the stall is recorded, not asserted", id);
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const result = store.requeueTask(id, asWho, clock());
   if (!result.ok) {
@@ -5071,7 +4791,7 @@ async function incidentCommand(
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
   if (acting === null || !verified?.ok) return refuseApprover(context, "incident resolve", verified, "resolving takes `--as <you> --token <t>` — who looked is recorded, not asserted", String(id));
-  const { name: asWho, token } = acting;
+  const { name: asWho } = acting;
 
   const resolved = store.resolveIncident(id, asWho, clock());
   if (!resolved) return fail(write, json, "incident resolve", "unknown-or-resolved", `no unresolved incident ${id}`, EXIT.refused);
@@ -5473,7 +5193,7 @@ async function keysCommand(
       return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
     }
   } else {
-    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (\`toolroll keys set gemini < key.txt\` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
+    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
     const chunks: Buffer[] = [];
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
     value = Buffer.concat(chunks).toString("utf8");
@@ -6845,7 +6565,7 @@ async function daemonCommand(
     if (located === null) return fail(write, json, "daemon install", "no-bin", "`toolroll` is not on the PATH the service would use — run `toolroll link` first, or pass --bin <absolute path>", EXIT.refused);
 
     const watchFlags: string[] = [];
-    for (const name of ["pool", "model", "repair-model", "provider", "plan-model", "plan-provider", "max", "turns", "tick-every", "bridge-every", "reconcile-every", "max-open-decisions", "containment"]) {
+    for (const name of ["pool", "model", "repair-model", "provider", "plan-model", "plan-provider", "max", "turns", "tick-every", "bridge-every", "reconcile-every", "containment"]) {
       const value = text(flags, name);
       if (value !== undefined) watchFlags.push(`--${name}`, value);
     }
@@ -7029,7 +6749,7 @@ function startTelegramFollower(args: {
   signal: AbortSignal;
   progress: (line: string) => void;
   label: string;
-  died: { prefix: string; then: string };
+  died: { prefix: string; next: string };
   owner?: string;
 }): Promise<FollowReport | null> | null {
   const { context, progress, label } = args;
@@ -7066,7 +6786,7 @@ function startTelegramFollower(args: {
       );
     },
   }).catch(error => {
-    progress(`${args.died.prefix}the telegram follower died — ${describe(error)}; ${args.died.then}`);
+    progress(`${args.died.prefix}the telegram follower died — ${describe(error)}; ${args.died.next}`);
     return null;
   });
 }
@@ -7270,7 +6990,7 @@ async function runWatchLoop(args: {
   const serviceBridge = args.serviceBridge === true;
   const follower: Promise<FollowReport | null> | null = serviceBridge
     ? null
-    : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", then: "taps wait for the next watch" } });
+    : startTelegramFollower({ context, publicUrl: text(flags, "public-url"), signal: followController.signal, progress, label: "watch: bridge", died: { prefix: "watch: ", next: "taps wait for the next watch" } });
 
   const slackFollower = superviseChatFollower("Slack", followController.signal, progress, () => followSlack({store,dir:dirname(context.databaseFile),signal:followController.signal,
     readProjects:telegramReadProjects(context),evidenceRoot:context.evidenceRoot,
@@ -7367,9 +7087,7 @@ async function runWatchLoop(args: {
       }
       if (!stopping() && store.openedPublications().length > 0) {
         try {
-          const checks = await observeChecks(store, {
-            ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-          });
+          const checks = await observeChecks(store, context.publishExec === undefined ? {} : { exec: context.publishExec });
           if (checks.failing > 0) progress(`watch: CI is red on ${checks.failing} published PR(s) — the outbox has it`);
           const followed = await followPullRequests(store, checks.seen, {
             evidenceRoot: context.evidenceRoot,
@@ -7399,6 +7117,12 @@ async function runWatchLoop(args: {
       if (batched > 0) progress(`watch: settled ${batched} batch-checked result(s)`);
       // A held release a person let go on resumes by itself, in the background of this pass (release-next.ts).
       if (context.agentRunner === undefined) void resumeHeldReleases(store, dirname(context.databaseFile), context.clock());
+      // A release whose coordinator died at a stop it may run again by itself is continued from its journal, by the
+      // same command a person would type, at most every minute (release-resume.ts).
+      if (context.agentRunner === undefined && context.databaseFile !== ":memory:") {
+        void sweepOrphanedReleases(store, context.databaseFile, dirname(context.databaseFile), context.clock())
+          .then(resumed => { for (const one of resumed) progress(`watch: ${basename(one.file, ".json")}: continued the release by itself — ${one.why}`); });
+      }
       // A result whose verdict went missing asks for its one automatic recheck (check-only.ts).
       requestMissingRechecks(store, context.evidenceRoot, context.clock());
       // A failed check that was parked takes its next step once its task is free again (check-repair.ts).
@@ -7772,15 +7496,7 @@ async function watchCommand(
   if (!auth.ok) return fail(write, json, "watch", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
   const repo = repoFrom(flags);
 
-  // The envelope contract holds for long commands too (Codex M5-M8 audit,
-  // C-1): in --json mode every progress line goes to stderr, and stdout
-  // receives exactly the final envelope.
-  const progress = (line: string): void => {
-    // v99: with TOOLROLL_LOG_FORMAT=json, each line is one JSON event on stderr for a log shipper.
-    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
-    if (json) process.stderr.write(`${line}\n`);
-    else write(line);
-  };
+  const progress = longCommandProgress(write, json);
 
   // The historical signal shell, wrapped around the extracted loop: first
   // signal stops admission and starts the grace clock; the second — or the
@@ -7805,8 +7521,7 @@ async function watchCommand(
     wakeHubFor(context.store, read => briefly(context.store, read)).poke();
     graceTimer = setTimeout(hardStop, stopGraceMs);
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const dropSignals = onStopSignals(stop);
 
   const startedAt = Date.now();
   let result: WatchLoopResult;
@@ -7826,8 +7541,7 @@ async function watchCommand(
     });
   } finally {
     if (graceTimer !== undefined) clearTimeout(graceTimer);
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    dropSignals();
   }
 
   if (!result.ok) {
@@ -8190,12 +7904,7 @@ async function upCommand(
     return fail(write, json, "up", "usage", "--laptop serves this computer only: leave out --host, --allow-host and --public-url", EXIT.usage);
   }
 
-  const progress = (line: string): void => {
-    // v99: with TOOLROLL_LOG_FORMAT=json, each line is one JSON event on stderr for a log shipper.
-    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
-    if (json) process.stderr.write(`${line}\n`);
-    else write(line);
-  };
+  const progress = longCommandProgress(write, json);
 
   // 2. Load the machine's durable project registry. Repositories and the
   // folders they may be added from are installation state, not arguments a
@@ -8475,8 +8184,7 @@ async function upCommand(
     consoleRole?.send({ type: "stopping" });
     workerRole?.stop();
   };
-  process.on("SIGINT", stop);
-  process.on("SIGTERM", stop);
+  const dropStopSignals = onStopSignals(stop);
   // The process that started `up` gone (its service supervisor killed, or the IPC parent that ran it): nobody is left to
   // forward a stop, so `up` stops itself — it drains, retires its runner and ends instead of running on as an orphan.
   let parentGone = false;
@@ -8494,8 +8202,7 @@ async function upCommand(
   const labelled = split && (json || flags.has("verbose") || !(context.upSeams?.terminal ?? process.stdout.isTTY === true));
   const roleLine = (role: UpRoleName) => (line: string): void => progress(labelled ? `[${role}] ${line}` : line);
   const dropSignals = (): void => {
-    process.removeListener("SIGINT", stop);
-    process.removeListener("SIGTERM", stop);
+    dropStopSignals();
     process.removeListener("disconnect", onDisconnect);
     if (parentWatch !== undefined) clearInterval(parentWatch);
   };
@@ -8631,6 +8338,11 @@ async function upCommand(
     login: { account: approverPlan2.passwordFile === null ? approverPlan2.approver : loginAccount(approverPlan2.passwordFile) ?? approverPlan2.approver, file: approverPlan2.passwordFile },
   });
   recordUpConsoleUrl(dirname(context.databaseFile), url, clock());
+  let firstRunDetection: FirstRunDetection | null = null;
+  if (fatal === null && !stopping && store.firstSuccessAt(clock()) === null && !store.isDemo()) {
+    firstRunDetection = await (context.upSeams?.detectFirstRun ?? (() => detectFirstRunAgents({ env: context.upSeams?.env ?? process.env, home: context.upSeams?.home ?? homedir() })))().catch(() => null);
+    if (firstRunDetection !== null) autoSelectFirstRunDefault(store, firstRunDetection, clock());
+  }
   if (fatal === null && !stopping) {
     if (json) {
       write(
@@ -8645,6 +8357,7 @@ async function upCommand(
           approverVerified: approverPlan2.verified,
           ...(approverPlan2.passwordFile === null ? {} : { passwordFile: approverPlan2.passwordFile }),
           handoff: upHandoff,
+          ...(firstRunDetection === null ? {} : { detectedAgents: { recommendedDefault: firstRunDetection.recommendedDefault, readinessSummary: firstRunDetection.readinessSummary, ready: firstRunDetection.readyAgents.map(one => one.id) } }),
         }),
       );
     } else if (!terminal) {
@@ -8716,6 +8429,10 @@ async function upCommand(
       }
       if (showCommand !== null) write(`Your password: run \`${showCommand}\``);
       if (!opened) write("Ctrl-C stops it.");
+      if (firstRunDetection !== null) {
+        write("");
+        for (const line of formatFirstRunAgentsTable(firstRunDetection)) write(line);
+      }
     }
   }
   // A bounded run (--for) counts from readiness, so a slow start never eats the window it asked for.
@@ -8921,9 +8638,7 @@ async function bridgeCommand(
   // in-flight long poll is aborted, not waited out.
   if (flags.has("follow")) {
     const controller = new AbortController();
-    const stop = () => controller.abort();
-    process.on("SIGINT", stop);
-    process.on("SIGTERM", stop);
+    const dropSignals = onStopSignals(() => controller.abort());
     const runFor = text(flags, "for");
     const timer = runFor === undefined ? null : setTimeout(() => controller.abort(), Number(runFor));
     timer?.unref?.();
@@ -8959,8 +8674,7 @@ async function bridgeCommand(
     } finally {
       if (timer !== null) clearTimeout(timer);
       if (fence !== null) clearInterval(fence);
-      process.removeListener("SIGINT", stop);
-      process.removeListener("SIGTERM", stop);
+      dropSignals();
     }
   }
 
@@ -9109,7 +8823,7 @@ async function publishCommand(
     // A standing grant to push is a credential act, as turning pull requests on is.
     const verified = acting === null ? null : credentialApprover(store, acting.name, acting.token);
     if (acting === null || !verified?.ok) return refuseApprover(context, "publish grant", verified, "granting takes --as <you> --token <your password> — pushing your repos is a person's yes", acting?.name);
-    const { name: asWho, token } = acting;
+    const { name: asWho } = acting;
 
     store.savePublicationGrant({ ...spec, grantedBy: asWho }, clock());
     return succeed(write, json, "publish grant", { granted: true, grant: spec }, () => [
@@ -9123,7 +8837,7 @@ async function publishCommand(
     const acting = await askCredentials(flags, context);
     const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
     if (acting === null || !verified?.ok) return refuseApprover(context, "publish revoke", verified, "`--as <you> --token <your password>`", acting?.name);
-    const { name: asWho, token } = acting;
+    const { name: asWho } = acting;
     const revoked = store.revokePublicationGrant(repo, asWho, clock());
     return succeed(write, json, "publish revoke", { revoked }, () => [
       revoked
@@ -10283,9 +9997,7 @@ async function capCommand(
     for (const key of only) {
       if (parseCapabilityKey(key) === null) return fail(write, json, "cap probe", "usage", `\`${key}\` is not a capability key — say kind:name`, EXIT.usage);
     }
-    const outcomes = await probeRepo(store, repo, `operator@${hostname()}`, clock(), {
-      ...(only.length === 0 ? {} : { only: new Set(only) }),
-    });
+    const outcomes = await probeRepo(store, repo, `operator@${hostname()}`, clock(), only.length === 0 ? {} : { only: new Set(only) });
     if (outcomes.length === 0) return fail(write, json, "cap probe", "empty", `nothing to probe for ${repo}`, EXIT.refused);
 
     const unverified = outcomes.filter(one => one.status !== "verified");
@@ -12148,13 +11860,9 @@ async function runCommand(
  */
 async function projectRulesCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project rules";
-  const allowed = new Set(["repo", "not-requester", "protect", "protect-paths", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project rules option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 1 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project rules --repo <project path> [--not-requester on|off] [--protect none|project] [--protect-paths \"infra/**,migrations/**\"].", EXIT.usage);
   // The projects Settings shows: those with work, and those registered (enrolled) with none yet.
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: false });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["not-requester", "protect", "protect-paths"], most: 1, usage: "Use project rules --repo <project path> [--not-requester on|off] [--protect none|project] [--protect-paths \"infra/**,migrations/**\"].", match: { listed: false, canonical: false } });
+  if (typeof repo === "number") return repo;
   const current = context.store.approvalRules(repo);
   const changing = ["not-requester", "protect", "protect-paths"].some(name => flags.has(name));
   if (!changing) {
@@ -12187,13 +11895,9 @@ async function projectRulesCommand(positional: readonly string[], flags: Map<str
  */
 async function projectNetworkCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project network";
-  const allowed = new Set(["repo", "allow", "remove", "open", "allowlist", "local", "request", "why", "by", "wait", "timeout", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project network option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const local = flags.get("local");
-  if (positional.length > 1 || repoFlag === undefined || (flags.has("open") && flags.has("allowlist")) || (local !== undefined && local !== "any" && local !== "none")) return fail(context.write, context.json, command, "usage", "Use project network --repo <project path> [--allow host,…] [--remove host,…] [--open | --allowlist] [--local any|none] [--request <why>].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["allow", "remove", "open", "allowlist", "local", "request", "why", "by", "wait", "timeout"], most: 1, usage: "Use project network --repo <project path> [--allow host,…] [--remove host,…] [--open | --allowlist] [--local any|none] [--request <why>].", invalid: (flags.has("open") && flags.has("allowlist")) || (local !== undefined && local !== "any" && local !== "none"), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const current = context.store.projectNetwork(repo);
   const words = (one: ProjectNetwork): string[] => [
     `${repo}: ${one.mode === "open" ? "builds may reach any host" : `builds reach their agent's provider, the package registries the project uses${one.hosts.length === 0 ? "" : `, and ${one.hosts.join(", ")}`}`}.`,
@@ -12259,13 +11963,9 @@ async function projectNetworkCommand(positional: readonly string[], flags: Map<s
  */
 async function projectWritesCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project writes";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project writes option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  const wanted = positional[1];
-  if (positional.length > 2 || repoFlag === undefined || (wanted !== undefined && !isWritesMode(wanted))) return fail(context.write, context.json, command, "usage", "Use project writes --repo <project path> [workspace | anywhere].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const wanted = positional[1] as WritesMode | undefined; // checked just below, before it is read
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project writes --repo <project path> [workspace | anywhere].", invalid: (wanted !== undefined && !isWritesMode(wanted)), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (one: WritesMode): string[] => [`${repo}: builds write ${writesWords(one)}.`];
   const current = context.store.projectWrites(repo);
   if (wanted === undefined) return succeed(context.write, context.json, command, { repo, writes: current }, () => words(current));
@@ -12302,12 +12002,8 @@ async function unconfinedAgentsCommand(positional: readonly string[], flags: Map
 /** `project concurrency [<n>] --repo <p>`: how many of a project's tasks build at once. Changing it is an approver's act. */
 async function projectConcurrencyCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project concurrency";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project concurrency option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 2 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project concurrency [<n>] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project concurrency [<n>] --repo <project path>.", match: { listed: false, canonical: true } });
+  if (typeof repo === "number") return repo;
   const workers = context.store.listRunners().filter(one => one.retiredAt === null && one.repos.includes(repo));
   const capacity = workers.length === 0 ? null : Math.max(...workers.map(one => one.capacity));
   const words = (n: number): string =>
@@ -12335,13 +12031,9 @@ async function projectConcurrencyCommand(positional: readonly string[], flags: M
  * finish close together (batch-checks.ts). Off by default; changing it is an approver's act, in the ledger. */
 async function projectChecksCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project checks";
-  const allowed = new Set(["repo", "batch", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project checks option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const wanted = flags.get("batch");
-  if (positional.length > 1 || repoFlag === undefined || (wanted !== undefined && wanted !== "on" && wanted !== "off")) return fail(context.write, context.json, command, "usage", "Use project checks [--batch on|off] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["batch"], most: 1, usage: "Use project checks [--batch on|off] --repo <project path>.", invalid: (wanted !== undefined && wanted !== "on" && wanted !== "off"), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const level = projectCheckLevel(context.store, repo).level;
   const words = (on: boolean): string[] => [
     `${repo}: batch checks are ${on ? "on" : "off"}. ${on ? BATCH_HINT : "Each result runs its own full check."}`,
@@ -12366,12 +12058,8 @@ async function projectChecksCommand(positional: readonly string[], flags: Map<st
  * screenshot. Changing it is an approver's act. */
 async function projectDemoCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project demo";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project demo option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 2 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project demo [<url>|off] --repo <project path>.", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: false, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project demo [<url>|off] --repo <project path>.", match: { listed: false, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (url: string | null): string => url === null ? `${repo}: no demo; scouts screenshot public pages only.` : `${repo}: scouts may also screenshot ${url}.`;
   const given = positional[1];
   if (given === undefined) {
@@ -13147,13 +12835,9 @@ export function ownValueFlags(command: string, argv: readonly string[]): Readonl
  */
 async function projectCheckAccessCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project check-access";
-  const allowed = new Set(["repo", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project check-access option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  const wanted = positional[1];
-  if (positional.length > 2 || repoFlag === undefined || (wanted !== undefined && !isCheckAccess(wanted))) return fail(context.write, context.json, command, "usage", "Use project check-access --repo <project path> [sandboxed | sign-ins | unsandboxed].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const wanted = positional[1] as CheckAccess | undefined; // checked just below, before it is read
+  const repo = await projectAsked(context, flags, positional, command, { own: [], most: 2, usage: "Use project check-access --repo <project path> [sandboxed | sign-ins | unsandboxed].", invalid: (wanted !== undefined && !isCheckAccess(wanted)), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const current = context.store.projectCheckAccess(repo);
   const platform = context.platform ?? process.platform;
   // How it actually runs here: with no OS fence and unconfined running allowed, without a sandbox whatever is saved; on
@@ -13202,12 +12886,8 @@ async function projectCheckAccessCommand(positional: readonly string[], flags: M
  */
 async function projectSandboxCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project sandbox";
-  const allowed = new Set(["repo", "read-deny", "mach", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project sandbox option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
-  if (positional.length > 1 || repoFlag === undefined) return fail(context.write, context.json, command, "usage", "Use project sandbox --repo <project path> [--read-deny <paths>] [--mach <services>] (comma-separated; empty clears).", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["read-deny", "mach"], most: 1, usage: "Use project sandbox --repo <project path> [--read-deny <paths>] [--mach <services>] (comma-separated; empty clears).", match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (one: ProjectSandbox): string[] => [`${repo}: ${readDenyWords(one.readDeny)}`,
     ...(one.machLookup.length === 0 ? [] : [`macOS services also allowed: ${one.machLookup.join(", ")}`])];
   const current = context.store.projectSandbox(repo);
@@ -13776,8 +13456,30 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     if (relaunchAbort.signal.aborted) done();
     else relaunchAbort.signal.addEventListener("abort", done, { once: true });
   });
+  // Self-healing, item 8 (builder-notice.ts): when each project's builder stopped, for the outbox's one word on it —
+  // "restarted automatically" only once the replacement holds its lease, "still restarting" when it takes 3 minutes.
+  const stoppedAt = new Map<string, Date>();
+  const stillTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const noticed = (write: () => unknown): void => { try { briefly(store, write); } catch { /* advisory: a busy database skips a notice */ } };
+  const builderBack = (repo: string, relaunching: boolean): void => {
+    const at = stoppedAt.get(repo);
+    stoppedAt.delete(repo);
+    const timer = stillTimers.get(repo);
+    if (timer !== undefined) clearTimeout(timer);
+    stillTimers.delete(repo);
+    if (relaunching && at !== undefined) noticed(() => noteRestarted(store, { repo, stoppedAt: at, now: clock() }));
+    // A stop an earlier worker left "still restarting" is closed by whichever start holds the lease now.
+    else noticed(() => closeStillRestarting(store, repo, clock()));
+  };
   const scheduleRelaunch = (repo: string, detail: string): void => {
     if (relaunches.has(repo) || stopping) return;
+    if (!stoppedAt.has(repo)) {
+      const at = clock();
+      stoppedAt.set(repo, at);
+      const timer = setTimeout(() => { if (!stopping && stoppedAt.get(repo) === at) noticed(() => noteStillRestarting(store, { repo, stoppedAt: at, now: clock() })); }, STILL_RESTARTING_AFTER_MS);
+      timer.unref?.();
+      stillTimers.set(repo, timer);
+    }
     const attempt = relaunchAttempts.get(repo) ?? 0;
     relaunchAttempts.set(repo, attempt + 1);
     const delay = relaunchDelayMs(attempt, context.loopRelaunchMs);
@@ -13874,6 +13576,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
         if (bind) progress(`${prefix(repo)}builder connected — queued work can start`);
         // Said only once the replacement holds its lease: recovery succeeded, not merely began.
         if (relaunching) progress(`${prefix(repo)}builder restarted automatically — queued work can start`);
+        builderBack(repo, relaunching);
       },
     }).then(
       result => ({ repo, result }),
@@ -13947,7 +13650,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     while (!stopping && !telegramController.signal.aborted) {
       const follower = startTelegramFollower({
         context, publicUrl: config.publicUrl ?? undefined, signal: telegramController.signal, progress, label: "telegram:",
-        died: { prefix: "", then: "starting it again" }, owner: `service-${randomUUID()}`,
+        died: { prefix: "", next: "starting it again" }, owner: `service-${randomUUID()}`,
       });
       if (follower !== null) await follower;
       // Without a token (or on a fenced network) look again shortly; the fence line is said once.
@@ -14141,8 +13844,8 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   await stopped;
   if (readinessTimer !== undefined) clearInterval(readinessTimer);
   await registrySupervisor;
-  await Promise.all([...relaunches.values()]);
-  await Promise.all([...loopResults.values()]);
+  await Promise.all(relaunches.values());
+  await Promise.all(loopResults.values());
   await stopLiveBackups?.();
   // The follower was aborted with the stop. A send or a chat turn it is still finishing keeps its own durable record;
   // the service does not wait past this for it.
@@ -15139,14 +14842,10 @@ function followThroughContext(context: Context, flags: Map<string, string | true
  */
 async function projectFallbackCommand(positional: readonly string[], flags: Map<string, string | true>, context: Parameters<typeof taskCommand>[2]): Promise<number> {
   const command = "project fallback";
-  const allowed = new Set(["repo", "agents", "clear", "allow-paid", "no-paid", "as", "token", "token-file", "token-env", "db", "json"]);
-  for (const name of flags.keys()) if (!allowed.has(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a project fallback option.`, EXIT.usage);
-  const repoFlag = text(flags, "repo");
   const agents = text(flags, "agents");
   const clearing = flags.has("clear"), allowing = flags.has("allow-paid"), withdrawing = flags.has("no-paid");
-  if (positional.length > 1 || repoFlag === undefined || (clearing && agents !== undefined) || (allowing && withdrawing)) return fail(context.write, context.json, command, "usage", "Use project fallback --repo <project path> [--agents provider:model:plan|api-key,…] [--clear] [--allow-paid|--no-paid].", EXIT.usage);
-  const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
-  if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+  const repo = await projectAsked(context, flags, positional, command, { own: ["agents", "clear", "allow-paid", "no-paid"], most: 1, usage: "Use project fallback --repo <project path> [--agents provider:model:plan|api-key,…] [--clear] [--allow-paid|--no-paid].", invalid: (clearing && agents !== undefined) || (allowing && withdrawing), match: { listed: true, canonical: true } });
+  if (typeof repo === "number") return repo;
   const words = (): string[] => {
     const setting = fallbackSettingOf(context.store, repo);
     if (setting === null) return [`${repo}: no fallback agents. A task stops when its agent runs out of its plan.`];
@@ -15434,7 +15133,7 @@ async function localPlanCommand(positional: readonly string[], flags: Map<string
   const command = "task plan";
   if (flags.has("provider") || flags.has("model")) {
     const passwordSet = store.accountOf(currentLocalOwner()?.account ?? "")?.passwordSet === true;
-    return fail(write, json, command, "local-owner", `Choosing which agent plans needs your password. ${passwordSet ? "Sign in with your password to do this." : "Set a password first: run \`toolroll password set\`."}`, EXIT.refused);
+    return fail(write, json, command, "local-owner", `Choosing which agent plans needs your password. ${passwordSet ? "Sign in with your password to do this." : "Set a password first: run `toolroll password set`."}`, EXIT.refused);
   }
   for (const name of flags.keys()) if (!["json", "db", "digest", "incident"].includes(name)) return fail(write, json, command, "usage", `--${name} is not a ${command} option.`, EXIT.usage);
   const id = positional[0], digest = flags.get("digest"), incident = flags.get("incident");
@@ -16518,4 +16217,148 @@ async function superviseChatFollower(name: string, signal: AbortSignal, progress
  * reconcile envelope keeps the reason, not the error object). */
 function busyFailure(error: unknown): boolean {
   return isDatabaseBusy(error) || /\b(database[- ](is )?(locked|busy)|SQLITE_BUSY)\b/i.test(describe(error));
+}
+
+// ---- the command table: every operate verb (operate-commands.ts) and the handler it runs ----
+
+type Handler = (positional: readonly string[], flags: Map<string, string | true>, context: Context) => number | Promise<number>;
+/** `mcp` and `restore` answer before any database opens (runOperateLocal); every other verb runs here. */
+type DispatchedCommand = Exclude<OperateCommand, "mcp" | "restore">;
+const flagsOnly = (run: (flags: Map<string, string | true>, context: Context) => number | Promise<number>): Handler => (_positional, flags, context) => run(flags, context);
+/** `serve`, `watch` and `up` refuse first when this machine's Git is too old for them. */
+const needsGit = (command: string, run: (flags: Map<string, string | true>, context: Context) => Promise<number>): Handler => (_positional, flags, context) => gitTooOld(command, context) ?? run(flags, context);
+const PROJECT_COMMANDS: Record<string, Handler> = {
+  rules: projectRulesCommand, delete: projectDeleteCommand, concurrency: projectConcurrencyCommand, network: projectNetworkCommand, fallback: projectFallbackCommand,
+  writes: projectWritesCommand, "check-access": projectCheckAccessCommand, sandbox: projectSandboxCommand, flexible: projectFlexibleCommand, checks: projectChecksCommand,
+  demo: projectDemoCommand, "live-view": projectLiveViewCommand,
+};
+
+export const COMMANDS: Record<DispatchedCommand, Handler> = {
+  status: statusCommand,
+  // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
+  release: releaseApproveCommand,
+  evals: evalsCommand, ready: flagsOnly(readyCommand), task: taskCommand, ledger: ledgerCommand,
+  audit: (positional, flags, context) => auditCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), ...(context.principal === undefined ? {} : { principal: context.principal }) }),
+  spend: flagsOnly(spendCommand), budget: budgetCommand, retention: retentionCommand, notifications: notificationsCommand, lead: leadCommand, backup: backupCommand,
+  export: exportCommand, policy: policyCommand, storage: storageCommand, integrations: integrationsCommand, review: reviewSwitchCommand, monitoring: monitoringCommand,
+  "check-progress": (positional, _flags, context) => checkProgressCommand(positional, context),
+  project: (positional, flags, context) => (Object.prototype.hasOwnProperty.call(PROJECT_COMMANDS, positional[0] ?? "") ? PROJECT_COMMANDS[positional[0]!]! : runProjectCommand)(positional, flags, context),
+  request: requestCommand,
+  // The person's own lead (its lead token) claims as the lead; coordinator credentials keep their own path.
+  assignment: (positional, flags, context) => positional[0] === "claim" && currentActor()?.lead === true && !flags.has("token-env") && !flags.has("token-file")
+    ? leadClaimCommand(positional, flags, context) : runAssignmentCommand(positional, flags, context),
+  knowledge: knowledgeCommand, map: mapCommand, models: modelsCommand, memory: memoryCommand, card: cardCommand, flaky: flakyCommand,
+  finding: (positional, flags, context) => findingCommand(positional, flags, followThroughContext(context, flags)),
+  captures: (positional, flags, context) => capturesCommand(positional, followThroughContext(context, flags)),
+  claim: claimCommand,
+  heartbeat: (positional, flags, context) => leaseCommand("heartbeat", positional, flags, context),
+  worker: (positional, flags, context) => positional[0] === "release" ? leaseCommand("release", positional.slice(1), flags, context)
+    : fail(context.write, context.json, "worker", "usage", "`toolroll worker release <lease>` returns a lease.", EXIT.usage),
+  reap: (_positional, _flags, context) => reapCommand(context),
+  runner: runnerCommand, approver: approverCommand, coordinator: coordinatorCommand, build: buildCommand, tick: flagsOnly(tickCommand),
+  reconcile: flagsOnly(reconcileCommand), run: runCommand, cap: capCommand, gaps: flagsOnly(gapsCommand), outbox: outboxCommand, peek: peekCommand,
+  brief: (_positional, flags, context) => ["history", "local", "since", "latest-watch"].some(flag => flags.has(flag)) ? briefCommand(flags, context)
+    : runAssignmentCommand(["brief"], flags, { ...context, commandName: "brief" }),
+  decide: decideCommand, incident: incidentCommand, flows: flowsCommand, thread: threadCommand,
+  config: (positional, flags, context) => positional[0] === "unconfined-agents" ? unconfinedAgentsCommand(positional, flags, context) : configCommand(positional, flags, context),
+  chat: flagsOnly(chatCommand), proposals: proposalsCommand, mode: modeCommand, "chat-approval": chatApprovalCommand, people: peopleCommand,
+  tokens: (positional, flags, context) => runTokensCommand(positional, flags, {
+    store: context.store, write: context.write, json: context.json, clock: context.clock,
+    caller: activeRemote() !== null ? "remote" : currentActor()?.lead === true || context.leadToken !== undefined ? "lead" : "local",
+    rememberedName: readLoginFile(savedLoginFile(dirname(context.databaseFile)))?.name ?? null,
+    interactive, ask, askHidden, readStdin: readBoundedStdin,
+  }),
+  keys: keysCommand, agents: agentsCommand, setup: setupCommand, verify: verifyCommand, intake: intakeCommand,
+  providers: (positional, flags, context) => positional[0] === "resume" ? resumeProviderCommand(positional.slice(1), flags, context) : providersCommand(flags, context),
+  template: templateCommand, webhook: webhookCommand, sync: flagsOnly(syncCommand),
+  serve: needsGit("serve", serveCommand), watch: needsGit("watch", watchCommand), up: needsGit("up", upCommand),
+  onboard: flagsOnly(onboardCommand), daemon: daemonCommand, background: backgroundCommand, stop: stopCommand, open: openCommand, welcome: welcomeCommand,
+  password: passwordCommand, bridge: bridgeCommand, publish: publishCommand, enroll: enrollCommand, grants: (_positional, _flags, context) => grantsCommand(context),
+  revoke: revokeCommand,
+};
+
+/** Where the audit stream and traces go, and how each destination is doing. Settings → Monitoring changes it. */
+function monitoringCommand(_positional: readonly string[], _flags: Map<string, string | true>, context: Context): number {
+  // Where the audit stream and traces go, and how each destination is doing. Settings → Monitoring changes it.
+  const settings = readMonitoring(dirname(context.databaseFile));
+  const head = context.store.ledgerHeadId();
+  // Origins only: an address's path or query may carry a key.
+  const destinations = [
+    ...(settings.webhook === null ? [] : [{ sink: "webhook", to: origin(settings.webhook.url), address: settings.webhook.url }]),
+    ...(settings.folder === null ? [] : [{ sink: "folder", to: settings.folder.path, address: settings.folder.path }]),
+    ...(settings.traces === null ? [] : [{ sink: "traces", to: origin(settings.traces.endpoint), address: settings.traces.endpoint }]),
+  ].map(one => ({ ...one, status: context.store.monitoringStatus(one.sink).find(row => row.target === targetOf(one.address)) ?? null }));
+  return succeed(context.write, context.json, "monitoring", { destinations, ledgerHead: head }, () => destinations.length === 0 ? ["Monitoring is off. Settings → Monitoring sets it up."] :
+    destinations.map(one => `${one.sink.padEnd(8)} ${one.to} — ${one.status === null ? "starting" : one.status.failures > 0 ? `failing: ${one.status.lastError ?? "?"}` : `sent through #${one.status.through}${one.sink === "traces" ? "" : ` (${Math.max(0, head - one.status.through)} to go)`}`}`));
+}
+
+async function knowledgeCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  if (positional[0] !== "apply") return runKnowledgeCommand(positional, flags, { ...context, now: context.clock() });
+  if (positional.length !== 1) return fail(context.write, context.json, "knowledge apply", "usage", "knowledge apply takes no query.", EXIT.usage);
+  // A person's password, never the lead's token: the lead may not carry knowledge forward.
+  const acting = currentActor()?.lead === true ? null : await askCredentials(flags, context);
+  const repo = text(flags, "repo");
+  const lead = acting !== null && parseLeadToken(acting.token) !== null;
+  const verified = acting === null || lead ? null : authenticateApprover(context.store, acting.name, acting.token, repo === undefined ? null : resolve(repo));
+  return runKnowledgeApply(flags, { ...context, now: context.clock(), actor: verified !== null && verified.ok ? acting!.name : null });
+}
+
+async function modelsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  // A local owner's lowering act (models turn-off / dismiss, through the terminal UI) asks for no credential: the
+  // rule door re-checks the owner and its exact act itself.
+  const localOnly = currentLocalOwner() !== null && !flags.has("as") && !flags.has("token") && ["turn-off", "dismiss", "suggestions", "stop"].includes(positional[0] ?? "");
+  const acting = localOnly ? null : await askCredentials(flags, context);
+  // The credential generation the proof is checked against, read BEFORE it (as `config set` does): a rotation in
+  // between makes the rule door refuse, never borrow the new generation.
+  const provedGeneration = acting === null ? -1 : context.store.accountOf(acting.name)?.generation ?? -1;
+  const verified = acting === null ? null : authenticateApprover(context.store, acting.name, acting.token);
+  const proof = verified !== null && verified.ok ? { actor: acting!.name, generation: provedGeneration, method: verified.method } : null;
+  return runModelsCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: proof?.actor ?? null, proof });
+}
+
+async function memoryCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  // The remembered local login (or --as/--token) names the person; reads
+  // and writes both record who asked. Writes are a person's: never the lead's token or chain (like knowledge apply).
+  if (memoryWriteVerb(positional) && currentActor()?.lead === true) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  const acting = await askCredentials(flags, context);
+  if (memoryWriteVerb(positional) && acting !== null && parseLeadToken(acting.token) !== null) return fail(context.write, context.json, `memory ${positional[0]}`, "unauthenticated", MEMORY_WRITE_REFUSAL, EXIT.refused);
+  // The laptop's local owner: only the rows LOCAL_ALLOW names reach here, and each writer checks the exact act.
+  const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
+  const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
+  return runMemoryCommand(positional, flags, { store: context.store, write: context.write, json: context.json, now: context.clock(), actor: who?.name ?? null, repos: who?.repos ?? [], configDir: dirname(context.databaseFile), ...(context.evidenceRoot === undefined ? {} : { evidenceRoot: context.evidenceRoot }) });
+}
+
+/** Only the seams given: an absent one stays absent, never undefined. */
+function injectedSeams(options: OperateOptions): Pick<OperateOptions, Seam> {
+  const seams: Record<string, unknown> = {};
+  for (const key of SEAMS) if (options[key] !== undefined) seams[key] = options[key];
+  return seams as Pick<OperateOptions, Seam>;
+}
+
+/** A \`project <setting> --repo <p>\` command's opening: only its own flags (beside --repo, the credential flags, --db and
+ * --json), at most \`most\` words and a well-formed ask, then a project Toolroll knows. The project, or the refusal's exit. */
+async function projectAsked(context: Context, flags: Map<string, string | true>, positional: readonly string[], command: string,
+  ask: { own: readonly string[]; most: number; usage: string; invalid?: boolean; match: { listed: boolean; canonical: boolean } }): Promise<string | number> {
+  for (const name of flags.keys()) if (!["repo", ...ask.own, "as", "token", "token-file", "token-env", "db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a ${command} option.`, EXIT.usage);
+  const repoFlag = text(flags, "repo");
+  if (positional.length > ask.most || repoFlag === undefined || ask.invalid === true) return fail(context.write, context.json, command, "usage", ask.usage, EXIT.usage);
+  return await knownProject(context, repoFlag, ask.match) ?? fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
+}
+
+/** SIGINT and SIGTERM both call \`stop\`; the answer takes both handlers back. */
+function onStopSignals(stop: () => void): () => void {
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  return () => { process.removeListener("SIGINT", stop); process.removeListener("SIGTERM", stop); };
+}
+
+/** A long command's progress lines (watch, up): the envelope contract holds for them too (Codex M5-M8 audit, C-1) — in
+ * --json mode every line goes to stderr and stdout receives exactly the final envelope; with TOOLROLL_LOG_FORMAT=json
+ * (v99) each line is one JSON event on stderr for a log shipper. */
+function longCommandProgress(write: Write, json: boolean): (line: string) => void {
+  return line => {
+    if (envValue(process.env, "LOG_FORMAT") === "json") return logEvent(/\b(fail|failed|died|stopped|error|red)\b/i.test(line) ? "warn" : "info", "worker", { message: line });
+    if (json) process.stderr.write(`${line}\n`);
+    else write(line);
+  };
 }

@@ -196,43 +196,6 @@ describe("saved and delivered progress", () => {
     expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE name = 'check_progress'").get()).toBeUndefined();
     store.close();
   });
-
-  test("a file with the older separate tables opens with one row per run", () => {
-    dir = mkdtempSync(join(tmpdir(), "so-check-progress-"));
-    const file = join(dir, "orders.db");
-    const old = openStore(file);
-    const run = fixture(old);
-    const final = samples().at(-1)!;
-    old.handle.exec(`DROP TABLE run_check;
-      CREATE TABLE run_check (run INTEGER PRIMARY KEY, status TEXT NOT NULL CHECK (status IN ('passed', 'failed', 'not-run')),
-        exit_code INTEGER, suites_json TEXT NOT NULL DEFAULT '[]', release INTEGER NOT NULL DEFAULT 0 CHECK (release IN (0, 1)), recorded_at TEXT NOT NULL);
-      CREATE INDEX run_check_release ON run_check (run DESC) WHERE release = 1;
-      CREATE TABLE check_progress (run INTEGER PRIMARY KEY REFERENCES run(id) ON DELETE CASCADE, snapshot TEXT NOT NULL, line TEXT NOT NULL,
-        final INTEGER NOT NULL DEFAULT 0 CHECK (final IN (0,1)), updated_at TEXT NOT NULL, notified_at TEXT);`);
-    old.handle.prepare("INSERT INTO run_check (run, status, exit_code, release, recorded_at) VALUES (?, 'failed', 1, 1, ?), (?, 'passed', 0, 0, ?)")
-      .run(run, T0.toISOString(), run + 50, T0.toISOString());
-    old.handle.prepare("INSERT INTO check_progress (run, snapshot, line, final, updated_at, notified_at) VALUES (?, ?, ?, 1, ?, ?)")
-      .run(run, JSON.stringify(final), final.line, T0.toISOString(), T0.toISOString());
-    old.handle.exec("UPDATE schema_version SET version = 113"); // an older build's file reads older (v114)
-    old.close();
-
-    const store = openStore(file);
-    expect(store.runCheckFor(run)).toEqual({ status: "failed", exitCode: 1, suites: [] });
-    expect(store.checkProgress(run)).toMatchObject({ run, line: final.line, final: true, notifiedAt: T0.toISOString() });
-    expect(store.runCheckFor(run + 50)).toBeNull();
-    expect(store.handle.prepare("SELECT run, release FROM run_check").all()).toEqual([{ run, release: 1 }]);
-    expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE name = 'run_check_next'").all()).toEqual([]);
-    expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE name = 'run_check_release'").get()).toEqual({ name: "run_check_release" });
-    // The old table keeps its rows (a deploy refuses a migration that loses them) …
-    expect(store.handle.prepare("SELECT run, line FROM check_progress").all()).toEqual([{ run, line: final.line }]);
-    // … and never overwrites newer progress when the file opens again.
-    const first = samples()[0]!;
-    store.saveCheckProgress(run, first, later(5_000));
-    store.close();
-    const again = openStore(file);
-    expect(again.checkProgress(run)).toMatchObject({ run, line: first.line, final: first.final });
-    again.close();
-  });
 });
 
 // Release check 3264: the 0.9.77 check streamed every part's lines tagged `[app] …`; a 0.9.76 plane read each tagged

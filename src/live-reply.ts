@@ -86,7 +86,7 @@ const SECRET_STARTS: readonly RegExp[] = [
 ];
 
 /** Could the end of this text be the start of a password or key? Then nothing of it shows yet. */
-export function secretMayStart(text: string): boolean {
+function secretMayStart(text: string): boolean {
   const lastLine = text.replace(/\r\n?/g, "\n").split("\n").at(-1) ?? "";
   return SECRET_STARTS.some(pattern => pattern.test(lastLine));
 }

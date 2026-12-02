@@ -273,7 +273,7 @@ try {
 const METRICS = ["clicks", "typed", "loads", "ceremonyLoads"];
 if (flag("--write-ceilings") && failures.length === 0) {
   const kept = existsSync(CEILINGS_FILE) ? JSON.parse(readFileSync(CEILINGS_FILE, "utf8")) : {};
-  const flows = { ...(kept.flows ?? {}) };
+  const flows = { ...kept.flows };
   for (const [name, one] of Object.entries(report.flows)) flows[name] = Object.fromEntries(METRICS.map(key => [key, one[key]]));
   const lines = Object.entries(flows).map(([name, one]) => `    ${JSON.stringify(name)}: ${JSON.stringify(one)}`);
   writeFileSync(CEILINGS_FILE, `{\n  "about": ${JSON.stringify(kept.about ?? "")},\n  "flows": {\n${lines.join(",\n")}\n  }\n}\n`);

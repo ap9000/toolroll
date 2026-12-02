@@ -29,17 +29,12 @@ import { noConfinementWords } from "./sandbox-runtime.js";
 import { SETUP_ENV_ALLOWLIST, SETUP_ENV_DENYLIST } from "./builder.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { scrubSecrets } from "./flow-secrets.js";
-import { TEXT_LIMITS } from "./text-limits.js";
 import { projectFile } from "./project-file.js";
 
-export { projectFile };
 
 import { LANGUAGE_WORDS, type ScriptLanguage } from "./flows.js";
-export { LANGUAGE_WORDS, SCRIPT_LANGUAGES, type ScriptLanguage } from "./flows.js";
+export { LANGUAGE_WORDS, SCRIPT_LANGUAGES } from "./flows.js";
 const EXTENSION: Record<ScriptLanguage, string> = { shell: "sh", python: "py", node: "mjs" };
-/** A step's result on the card: what the script printed, up to what a step passes on (the end, when longer; the whole
- * is in the step's log). */
-export const CODE_OUTPUT_CHARS = TEXT_LIMITS.stageOutput;
 const LOG_CHARS = 64_000;
 
 /** How a file runs in each language: sh, Python 3, and the Node this app runs on. */
@@ -104,7 +99,7 @@ export async function runCode(run: CodeRun): Promise<CodeResult> {
     // first without breaking anything. Only our own paths are in the command; the card is only data.
     const ran = await run.shell("/bin/sh", ["-c", 'exec "$@" < "$FLOW_INPUT"', "flow-script", runtime.file, ...runtime.args], {
       cwd: run.cwd, timeoutMs: script.timeoutMinutes * 60_000, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST, processGroup: true,
-      env: { ...run.env, ...run.secrets, ...(run.launch?.env ?? {}), FLOW_INPUT: inputFile }, ...(run.launch?.fence ?? {}),
+      env: { ...run.env, ...run.secrets, ...run.launch?.env, FLOW_INPUT: inputFile }, ...run.launch?.fence,
       ...(run.beforeSpawn === undefined ? {} : { beforeSpawn: run.beforeSpawn }),
     });
     const printed = codeOutput(ran.stdout, run.secrets);

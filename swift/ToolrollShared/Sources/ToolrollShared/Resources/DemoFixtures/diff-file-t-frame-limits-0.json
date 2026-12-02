@@ -1,0 +1,26 @@
+{
+  "version": 1, "task": "t-frame-limits", "run": 38,
+  "file": {
+    "file": 0, "path": "src/companion/framing.ts", "oldPath": "src/companion/framing.ts",
+    "meta": ["diff --git a/src/companion/framing.ts b/src/companion/framing.ts"],
+    "hunks": [
+      {"header": "@@ -1,9 +1,16 @@ export const FRAME_HEADER_BYTES = 13;", "lines": [
+        {"kind": "context", "text": "export const FRAME_HEADER_BYTES = 13;", "oldLine": 1, "newLine": 1},
+        {"kind": "deletion", "text": "export const MAX_FRAME_PAYLOAD_BYTES = 65_000;", "oldLine": 2, "newLine": null},
+        {"kind": "deletion", "text": "export const MAX_LOGICAL_UNARY_RESPONSE_BYTES = 4 * 1024 * 1024;", "oldLine": 3, "newLine": null},
+        {"kind": "addition", "text": "export const MAX_FRAME_PAYLOAD_BYTES = 60_000;", "oldLine": null, "newLine": 2},
+        {"kind": "addition", "text": "/** One reply is at most 1 MiB, however many chunks carry it. */", "oldLine": null, "newLine": 3},
+        {"kind": "addition", "text": "export const MAX_LOGICAL_UNARY_RESPONSE_BYTES = 1024 * 1024;", "oldLine": null, "newLine": 4},
+        {"kind": "addition", "text": "/** Chunks wait for the phone's CREDIT; none is ever dropped. */", "oldLine": null, "newLine": 5},
+        {"kind": "addition", "text": "export const INITIAL_STREAM_CREDIT = 16;", "oldLine": null, "newLine": 6},
+        {"kind": "addition", "text": "export const UNARY_RESPONSE_DEADLINE_MS = 30_000;", "oldLine": null, "newLine": 7},
+        {"kind": "addition", "text": "", "oldLine": null, "newLine": 8},
+        {"kind": "addition", "text": "export const MAX_REQUEST_CHUNKS = 5; // 5 × 60,000 B covers the 256 KiB request ceiling", "oldLine": null, "newLine": 9},
+        {"kind": "context", "text": "", "oldLine": 4, "newLine": 10},
+        {"kind": "context", "text": "export enum FrameType {", "oldLine": 5, "newLine": 11}
+      ]}
+    ],
+    "lineCount": null
+  },
+  "linesTruncated": false
+}

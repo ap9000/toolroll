@@ -1,7 +1,7 @@
 //! Themes, density, glyphs, the settings screen, the settings file and notifications: each theme and depth drawn with
 //! its styles (a letter per style, and what each letter is), and what notifies when the work list changes.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{pairs, parse};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
@@ -15,10 +15,6 @@ use toolroll_tui::settings::{self, Column, Density, Env, FileState, Prefs, Setti
 use toolroll_tui::theme::{Depth, Glyphs, Rgb, Role, ThemeName};
 
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
 
 fn prefs(settings: Settings, depth: Depth, background: Option<Rgb>) -> Prefs {
     Prefs::new(

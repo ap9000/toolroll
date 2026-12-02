@@ -9,12 +9,12 @@
 
 import { z } from "zod";
 import { lengthIn, TEXT_LIMITS } from "../text-limits.js";
-import { limited, parseContract, type ContractResult } from "./contract.js";
+import { limited, parseContract, readJson, type ContractResult } from "./contract.js";
 
 const chat = z.object({ id: z.int(), type: z.string().optional() });
 const sender = z.object({ id: z.int(), username: z.string().optional(), first_name: z.string().optional() });
 
-export const telegramMessageSchema = z.object({
+const telegramMessageSchema = z.object({
   message_id: z.int(),
   text: z.string().optional(),
   chat: chat.optional(),
@@ -29,7 +29,7 @@ export const telegramMessageSchema = z.object({
   caption: z.string().optional(),
 });
 
-export const telegramCallbackQuerySchema = z.object({
+const telegramCallbackQuerySchema = z.object({
   id: z.string(),
   /** Read by `readTelegramButtonData`, after the sender and chat are proved. */
   data: z.string().optional(),
@@ -44,7 +44,6 @@ export const telegramUpdateSchema = z.object({
 });
 
 export type TelegramUpdate = z.infer<typeof telegramUpdateSchema>;
-export type TelegramMessage = z.infer<typeof telegramMessageSchema>;
 
 /** One update, as Telegram sent it (refused by path: `callback_query.message.chat.id: must be a number`). */
 export function readTelegramUpdate(input: unknown): ContractResult<TelegramUpdate> {
@@ -53,13 +52,7 @@ export function readTelegramUpdate(input: unknown): ContractResult<TelegramUpdat
 
 /** An inbox row's saved update: JSON first, then the schema. */
 export function parseTelegramUpdate(raw: string): ContractResult<TelegramUpdate> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return readTelegramUpdate(body);
+  return readJson(raw, readTelegramUpdate);
 }
 
 /**
@@ -67,9 +60,9 @@ export function parseTelegramUpdate(raw: string): ContractResult<TelegramUpdate>
  * flow, choice or question button; a decide token (chat-decide.ts); a task from /tasks, or back to the lead; and an
  * option of the lead's question to its owner (by index, or `x` for "Something else").
  */
-export const TELEGRAM_BUTTON_DATA = /^(?:[a-f0-9]{32}|d:[a-f0-9]{24}|pick:(?:lead|[1-9][0-9]{0,14})|ask:[1-9][0-9]{0,14}:(?:[0-3]|x))$/;
+const TELEGRAM_BUTTON_DATA = /^(?:[a-f0-9]{32}|d:[a-f0-9]{24}|pick:(?:lead|[1-9][0-9]{0,14})|ask:[1-9][0-9]{0,14}:(?:[0-3]|x))$/;
 
-export const telegramButtonDataSchema = limited("callback_data", "telegramCallbackDataBytes")
+const telegramButtonDataSchema = limited("callback_data", "telegramCallbackDataBytes")
   .regex(TELEGRAM_BUTTON_DATA, { error: "not a Toolroll button" });
 
 /** A button that calls back (the other kind opens a link). */

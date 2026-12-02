@@ -124,7 +124,7 @@ function buildRegistrationPayload(
   const authData = Buffer.concat([rpHash, Buffer.from([flags]), counter, aaguid, credLen, credIdBuf, encodeCbor(coseMap)]);
   const attObj = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([
     ["fmt", "none"],
-    ["attStmt", new Map()],
+    ["attStmt", new Map<string, never>()],
     ["authData", authData],
   ]));
   const clientDataJSON = Buffer.from(JSON.stringify({
@@ -195,10 +195,11 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       visible: (repo: string | null) => repo !== null,
       familyOf: (taskId: string) => s.taskFamilyOf(taskId, null, true),
       runVisible: () => true,
-      taskRepoOf: (taskRef: string) => s.refById(taskRef)?.repo ?? null,
+      taskRepoOf: (taskRef: number) => s.refById(taskRef)?.repo ?? null,
       workAccess: () => ({ ok: true, mode: "owner", actor: "alex" } as never),
       options: {} as never,
-      liveCeiling: () => ({ repos: new Set([REPO]), roots: new Set([REPO]) }),
+      liveCeiling: () => ({ repos: [REPO], roots: [REPO] }),
+      managedRepos: () => [REPO],
     };
   }
 
@@ -218,8 +219,10 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     });
     expect(activatePendingDevice(store, deviceId, now)).toBe("activated");
     return {
+      kind: "paired-device",
       deviceId,
       accountName,
+      workspaceId: id.id,
       recoveryGeneration: id.recoveryGeneration,
       requestFromThisComputer: false,
     };
@@ -240,7 +243,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     expect(fin.credentialId).toBe(key.credentialId);
   }
 
-  function createTaskWithScope(taskId: string, touches: string[] = ["src/auth.ts"]): { digest: string; taskRef: string } {
+  function createTaskWithScope(taskId: string, touches: string[] = ["src/auth.ts"]): { digest: string; taskRef: number } {
     store.createTask({ id: taskId, title: `Task ${taskId}` }, now);
     const ref = store.refFor("built-in", taskId);
     store.placeTask(ref.id, REPO, {}, now);
@@ -302,7 +305,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       remote: "origin",
       headPrefix: "toolroll/",
       base: "main",
-      capabilities: ["push", "pr"],
+      capabilities: ["push-branch", "open-pr"],
       selector: "ours",
       draft: false,
       grantedBy: "alex",
@@ -367,7 +370,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await enrollKey(key);
 
       const status = (await actions.passkeyStatus(principal)) as { registered: boolean; count: number; enrollmentOpen: boolean; rpId: string; windowMinutes: number; freshUntil: string | null };
-      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 15, freshUntil: null });
+      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 15, freshUntil: null,
+        // A pairing from before v193 keeps the workspace's window.
+        policy: { minutes: 15, source: "workspace", words: "Ask once every 15 minutes", choices: [0, 15, 60, 480] } });
 
       // Duplicate credentialId must be rejected even with a brand-new enrollment window.
       actions.openEnrollmentWindow("alex", principal.deviceId);
@@ -728,7 +733,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         const joined = args.join(" ");
         if (joined.includes("pr view")) {
           return {
-            ok: true,
+            timedOut: false,
+            notFound: false,
             code: 0,
             stdout: JSON.stringify({
               state: mergedOnRemote ? "MERGED" : "OPEN",
@@ -748,9 +754,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
             .get("t-ship-1", MERGE_PROVED_ACTION) as { outcome: string } | undefined;
           proofExistedWhenGhMergeRan = row?.outcome === "passkey";
           mergedOnRemote = true;
-          return { ok: true, code: 0, stdout: "", stderr: "" };
+          return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" };
         }
-        return { ok: true, code: 0, stdout: "", stderr: "" };
+        return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" };
       };
       const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec });
 
@@ -1184,13 +1190,13 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       let merged = false;
       const publishExec: PublishExec = async (_cmd, args) => {
         const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merged = true; return { ok: true, code: 0, stdout: "", stderr: "" }; }
-        if (joined.includes("pr view") && merged) return { ok: false, code: 1, stdout: "", stderr: "network down" };
+        if (joined.includes("pr merge")) { merged = true; return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
+        if (joined.includes("pr view") && merged) return { timedOut: false, notFound: false, code: 1, stdout: "", stderr: "network down" };
         if (joined.includes("pr view")) {
-          return { ok: true, code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: headSha, baseRefName: "main", url: "https://github.com/ap9000/toolroll/pull/42",
+          return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: headSha, baseRefName: "main", url: "https://github.com/ap9000/toolroll/pull/42",
             mergeCommit: null, statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
         }
-        return { ok: true, code: 0, stdout: "", stderr: "" };
+        return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" };
       };
       const shipActions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec });
       const shipCh = (await shipActions.approvalChallenge(principal, { verb: "ship", runId: shipRun })) as { challenge: string };
@@ -1308,7 +1314,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
           .rejects.toMatchObject({ code: "passkey_step_up_required" });
         await expect(actions.taskAccept(principal, { task: "t-unlock-protected", runId, receiptDigest, publish: true, idempotencyKey: randomUUID(), useFreshSession: true }))
           .rejects.toMatchObject({ code: "passkey_step_up_required" });
-        const landCh = (await actions.approvalChallenge(principal, { verb: "land", task: "t-unlock-protected" }).catch(() => ({ freshApproved: false }))) as { freshApproved: boolean };
+        const landCh = (await Promise.resolve(actions.approvalChallenge(principal, { verb: "land", task: "t-unlock-protected" })).catch(() => ({ freshApproved: false }))) as { freshApproved: boolean };
         expect(landCh.freshApproved).toBe(false);
       });
 
@@ -1350,8 +1356,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     const userHandle = () => derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
     const gh = (headSha: string, merges: string[]): PublishExec => async (_cmd, args) => {
       const joined = args.join(" ");
-      if (joined.includes("pr merge")) { merges.push(joined); return { ok: true, code: 0, stdout: "", stderr: "" }; }
-      return { ok: true, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: "main",
+      if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
+      return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: "main",
         url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
         statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
     };
@@ -1404,7 +1410,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(ch.terms).toMatchObject({ kind: "merge", title: "Merge pull request #42", pr: 42, head: headSha, method: "squash", base: "main",
         lines: ["Squash-merges PR #42 into main and deletes its branch."] });
       // The project's merge method changes after the phone read it: the signed method is no longer the one that would run.
-      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push", "pr"],
+      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"],
         selector: "ours", draft: false, grantedBy: "alex", merge: true, mergeMethod: "merge", mergeDeleteBranch: false }, now);
       await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
         .rejects.toMatchObject({ code: "changed" });
@@ -1448,8 +1454,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const merges: string[] = [];
       const exec: PublishExec = async (_cmd, args) => {
         const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merges.push(joined); return { ok: true, code: 0, stdout: "", stderr: "" }; }
-        return { ok: true, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: base,
+        if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
+        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: base,
           url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
       };
@@ -1482,8 +1488,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       let merged = false;
       const exec: PublishExec = async (_cmd, args) => {
         const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merged = true; return { ok: true, code: 0, stdout: "", stderr: "" }; }
-        return { ok: true, code: 0, stdout: JSON.stringify({ state: merged ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: merged ? "release" : "main",
+        if (joined.includes("pr merge")) { merged = true; return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
+        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merged ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: merged ? "release" : "main",
           url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merged ? { oid: "c".repeat(40) } : null,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
       };
@@ -1502,7 +1508,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const { runId, headSha } = seedReviewableResult("t-fin-off");
       seedPullRequest("t-fin-off", runId, headSha);
       const calls: string[] = [];
-      const exec: PublishExec = async (_cmd, args) => { calls.push(args.join(" ")); return { ok: true, code: 0, stdout: "{}", stderr: "" }; };
+      const exec: PublishExec = async (_cmd, args) => { calls.push(args.join(" ")); return { timedOut: false, notFound: false, code: 0, stdout: "{}", stderr: "" }; };
       const off = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
       await expect(off.approvalChallenge(principal, { verb: "ship", runId })).rejects.toMatchObject({ code: "refused", message: PHONE_MERGE_OFF });
       await expect(off.taskShip(principal, { runId, challenge: "x", idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, "x", userHandle()) }))
@@ -1520,8 +1526,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const merges: string[] = [];
       const exec: PublishExec = async (_cmd, args) => {
         const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merges.push(joined); return { ok: true, code: 0, stdout: "", stderr: "" }; }
-        return { ok: true, code: 0, stdout: JSON.stringify({ state: view.state, isDraft: false, headRefOid: view.head, baseRefName: view.base,
+        if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
+        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: view.state, isDraft: false, headRefOid: view.head, baseRefName: view.base,
           url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: view.state === "MERGED" ? { oid: "d".repeat(40) } : null,
           statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
       };
@@ -1710,10 +1716,10 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const other = pairDevice(DEVICE_2, "alex");
       actions.openEnrollmentWindow("alex", null);
       expect(await status(other)).toMatchObject({ enrollmentOpen: true });
-      openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);
+      const setup = openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1)!;
       expect(await status(other)).toMatchObject({ enrollmentOpen: false });
       expect(await status(principal)).toMatchObject({ enrollmentOpen: true });
-      closePasskeySetup(service(), "alex");
+      closePasskeySetup(service(), "alex", setup.windowId);
       expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
       // The window's own span: it ends after 5 minutes.
       openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);

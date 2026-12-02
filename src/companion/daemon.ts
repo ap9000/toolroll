@@ -20,8 +20,12 @@
 
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import type { Store } from "../store.js";
+import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
+import type { CompanionBrowserHandlers } from "./browser.js";
+import type { CompanionPushHandlers } from "./push.js";
 import {
   buildPairingPrologue,
   buildSessionPrologue,
@@ -54,6 +58,7 @@ import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp, signRelayToken } fro
 import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
+import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
   deletePendingDevice,
@@ -76,11 +81,11 @@ import {
 
 export const PAIRING_TTL_MS = 5 * 60 * 1000;
 /** From a phone socket opening to its message 1. */
-export const DAEMON_HANDSHAKE_DEADLINE_MS = 5_000;
+const DAEMON_HANDSHAKE_DEADLINE_MS = 5_000;
 /** From message 2 to the pairing phone's `pair.ready`. */
-export const PAIR_READY_DEADLINE_MS = 10_000;
+const PAIR_READY_DEADLINE_MS = 10_000;
 /** From message 2 to the session phone's first transport message (device.hello). A refused phone waits the same. */
-export const HELLO_DEADLINE_MS = 10_000;
+const HELLO_DEADLINE_MS = 10_000;
 /** Every message 2 payload (pair and session, every status) is padded to exactly this many plaintext bytes. */
 export const MSG2_PLAINTEXT_BYTES = 160;
 /** How long a finished pairing is kept for Settings to read its outcome. */
@@ -88,9 +93,9 @@ export const PAIRING_TERMINAL_KEEP_MS = 60_000;
 /** Phone connections one relay link may carry at once (the relays allow 4; a link past this is misbehaving). */
 export const MAX_PEERS_PER_RELAY_LINK = 8;
 /** Message 1 replay cache: how long an ephemeral key is remembered, and how many (per pairing or device id, total). */
-export const MSG1_REPLAY_WINDOW_MS = 15 * 60 * 1000;
-export const MSG1_REPLAY_PER_ID = 64;
-export const MSG1_REPLAY_TOTAL = 4096;
+const MSG1_REPLAY_WINDOW_MS = 15 * 60 * 1000;
+const MSG1_REPLAY_PER_ID = 64;
+const MSG1_REPLAY_TOTAL = 4096;
 
 /** The relay's id grammar for pairing and device ids (protocol §3.3). */
 const PEER_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -122,19 +127,21 @@ export interface PairedDevicePrincipal {
 }
 
 /** Explicit static Gate 1 Read-Only RPC allowlist (modeled on REMOTE_TUI_READ_ROUTES). */
-export const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
+const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "device.hello",
   "work.rows",
   "task.steps",
   "task.diff",
   "task.approval.read",
+  "agents.live",
+  "run.diff",
   "run.window.read",
   "run.watch.subscribe",
   "device.self.revoke",
 ]);
 
 /** Explicit static Gate 2 Passkey Approval RPC allowlist (ADR 0005). */
-export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
+const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "passkey.status",
   "passkey.lock",
   "passkey.unlock",
@@ -145,28 +152,85 @@ export const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "task.accept",
   "task.land",
   "task.ship",
+  "task.resume",
+  "passkey.policy",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
  * wires chat handlers. Read, send (always queued, as the lead's own work) and watch; no card is confirmed here. */
-export const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
+const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
+  "chat.card.confirm",
+  "chat.card.dismiss",
   "chat.watch.subscribe",
 ]);
 
-/** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
-export const CHAT_FEATURE = "chat.v1";
+/** Lead chat attachments (ADR 0006, Slice 2): answered only while the chat handlers carry `attachments` (this Mac keeps
+ * them), and device.hello then lists CHAT_ATTACH_FEATURE. Uploads are resumable and checked on the Mac before they can
+ * be sent; a read goes through a row the account may see now. */
+const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
+  "chat.upload.begin",
+  "chat.upload.part",
+  "chat.upload.finish",
+  "chat.upload.cancel",
+  "chat.attachment.read",
+]);
 
-/** Explicit static Canvas read allowlist (mobile Canvas, step 1; companion/canvas.ts): answered only while the read
- * handlers carry `canvas`, and device.hello then lists CANVAS_FEATURE. Read only: no pin, request or capture is written. */
+/** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
+const CHAT_FEATURE = "chat.v1";
+const CHAT_ATTACH_FEATURE = "chat.attach.v1";
+const CHAT_CARDS_FEATURE = "chat.cards.v1";
+
+/** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
+ * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
 export const CANVAS_FEATURE = "canvas.v1";
+export const CANVAS_WRITE_FEATURE = "canvas.v2";
 export const PAIRED_DEVICE_CANVAS_ROUTES = new Set<string>([
   "canvas.projects",
   "canvas.list",
   "canvas.screen.thumb",
   "canvas.screen.image",
   "canvas.pins",
+  "canvas.pin.create",
+  "canvas.pin.task",
+  "canvas.pin.status",
+  "canvas.capture.start",
+  "canvas.capture.status",
+]);
+
+/** Starting work and sending a result back from the iPhone (companion/work.ts): approvers' Gate 1 acts that end at a
+ * person's approval (a filing or a revision waits for its plan's yes on the passkey verbs). Answered only while the
+ * console wires work handlers; device.hello then lists WORK_FEATURE. Nothing here approves, accepts, lands or ships. */
+export const WORK_FEATURE = "work.v1";
+const WORK_V2_FEATURE = "work.v2";
+export const BROWSER_FEATURE = "browser.v1";
+export const PUSH_REGISTER_FEATURE = "push.register.v1";
+const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
+  "push.register.v1",
+]);
+const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
+  "browser.profiles",
+  "browser.open",
+  "browser.frame",
+  "browser.input",
+  "browser.takeover",
+  "browser.credentials",
+  "browser.credential.fill",
+]);
+export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
+  "task.projects",
+  "task.link.read",
+  "task.create",
+  "task.revise",
+  "decision.answer",
+  "task.unhold",
+  "task.requeue",
+  "task.plan",
+  "task.steer",
+  "task.stop",
+  "task.pause",
+  "task.resume",
 ]);
 
 export interface CompanionReadHandlers {
@@ -178,6 +242,10 @@ export interface CompanionReadHandlers {
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** Running/recent fleet tiles (`agents.live`), with PeekSummary metadata. */
+  agentsLive?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  /** Live worktree diff while running, or sealed post-run diff once finished (`run.diff`). */
+  runDiff?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   runWindowRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */
@@ -209,7 +277,7 @@ export interface PairingQrPayload {
   pairConnToken?: string;
 }
 
-export type PairingStatus = "awaiting_scan" | "awaiting_ready" | "awaiting_confirm" | "confirming" | "finishing" | "paired" | "cancelled" | "expired" | "contested" | "failed";
+type PairingStatus = "awaiting_scan" | "awaiting_ready" | "awaiting_confirm" | "confirming" | "finishing" | "paired" | "cancelled" | "expired" | "contested" | "failed";
 
 /** What Settings shows of one pairing (polled every second while it's open). */
 export interface PairingView {
@@ -341,7 +409,7 @@ const MAX_PING_PAYLOAD_BYTES = 64;
 const DEADLINE_SWEEP_MS = 1_000;
 
 /** A message 2 payload padded with `pad` to exactly MSG2_PLAINTEXT_BYTES, so every outcome is the same size. */
-export function paddedMsg2(fields: Record<string, unknown>): Buffer {
+function paddedMsg2(fields: Record<string, unknown>): Buffer {
   const unpadded = Buffer.byteLength(JSON.stringify({ ...fields, pad: "" }), "utf8");
   if (unpadded > MSG2_PLAINTEXT_BYTES) throw new Error("message 2 payload exceeds its padded size");
   return Buffer.from(JSON.stringify({ ...fields, pad: "0".repeat(MSG2_PLAINTEXT_BYTES - unpadded) }), "utf8");
@@ -397,6 +465,12 @@ export interface CompanionDaemonOptions {
   actions?: CompanionActionHandlers;
   /** Lead chat (ADR 0006): PAIRED_DEVICE_CHAT_ROUTES answer only when these are given. */
   chat?: CompanionChatHandlers;
+  /** New task and send-back from the phone (companion/work.ts): PAIRED_DEVICE_WORK_ROUTES answer only when given. */
+  work?: CompanionWorkHandlers;
+  /** Shared browser control & remote takeover (ADR 0007): PAIRED_DEVICE_BROWSER_ROUTES answer only when given. */
+  browser?: CompanionBrowserHandlers;
+  /** APNs alert & Live Activity push token registration (`push.register.v1`). */
+  push?: CompanionPushHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -415,7 +489,14 @@ export interface CompanionDaemonOptions {
   consoleUrl?: () => string | null;
   /** Test seam: the per-connection pacing budget on hosted links. */
   pacingPerConnection?: { ratePerMin: number; burst: number };
+  /** How long a phone may be gone (no authenticated session) before its approvals window is ended (default 2 minutes). */
+  leaveLockGraceMs?: number;
+  /** Test seam: schedules `fn` after `ms`; returns a cancel. Default: an unref'd setTimeout. */
+  schedule?: (fn: () => void, ms: number) => () => void;
 }
+
+/** A phone gone this long (killed, crashed, out of reach) has its approvals window ended on this Mac (ADR 0005). */
+export const LEAVE_LOCK_GRACE_MS = 2 * 60_000;
 
 export class CompanionDaemonEngine {
   readonly hostKeys: CompanionHostKeys;
@@ -423,6 +504,9 @@ export class CompanionDaemonEngine {
   private readonly handlers: CompanionReadHandlers;
   readonly actions: CompanionActionHandlers | null;
   private readonly chat: CompanionChatHandlers | null;
+  private readonly work: CompanionWorkHandlers | null;
+  private readonly browser: CompanionBrowserHandlers | null;
+  private readonly push: CompanionPushHandlers | null;
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -439,12 +523,19 @@ export class CompanionDaemonEngine {
   /** The ways a phone can reach this Mac right now (the QR's and every hello's `paths`), set by the service. */
   private pathsOf: () => CompanionPath[] = () => [];
   private sweepTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly leaveLockGraceMs: number;
+  private readonly schedule: (fn: () => void, ms: number) => () => void;
+  /** Phones whose last session closed, by device: the cancel of the timer that ends their approvals window. */
+  private readonly leaveLocks = new Map<string, () => void>();
 
   constructor(opts: CompanionDaemonOptions) {
     this.store = opts.store;
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
+    this.work = opts.work ?? null;
+    this.browser = opts.browser ?? null;
+    this.push = opts.push ?? null;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -454,6 +545,8 @@ export class CompanionDaemonEngine {
     this.nowMs = opts.nowMs ?? (() => Date.now());
     this.consoleUrl = opts.consoleUrl ?? (() => null);
     this.pacingPerConnection = opts.pacingPerConnection ?? PACING_PER_CONNECTION;
+    this.leaveLockGraceMs = opts.leaveLockGraceMs ?? LEAVE_LOCK_GRACE_MS;
+    this.schedule = opts.schedule ?? ((fn, ms) => { const timer = setTimeout(fn, ms); timer.unref?.(); return () => clearTimeout(timer); });
     if (opts.paths !== undefined) this.pathsOf = opts.paths;
     this.hostKeys = loadOrCreateCompanionHostKeys(this.store.handle, new Date(this.nowMs()));
   }
@@ -586,6 +679,9 @@ export class CompanionDaemonEngine {
       accountGeneration: p.accountGeneration,
       createdAt: new Date(now).toISOString(),
     });
+    // A new pairing starts with the default approvals setting (v193: ask once, then an hour), chosen on the Mac by the
+    // person who confirmed it; the phone's setup screen may keep it, tighten it, or loosen it with a passkey.
+    setPhoneApprovalPolicy(this.store, { deviceId, minutes: DEFAULT_PHONE_APPROVAL_WINDOW, by: p.accountName, via: "pairing", now: new Date(now) });
 
     let admissionError: string | null = null;
     try {
@@ -727,6 +823,8 @@ export class CompanionDaemonEngine {
     for (const p of this.pairings.values()) {
       if (!TERMINAL.has(p.status) && p.status !== "finishing") this.endPairing(p, "failed", "Phone access restarted. Pair again.");
     }
+    for (const cancel of this.leaveLocks.values()) cancel();
+    this.leaveLocks.clear();
     if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
   }
@@ -1258,6 +1356,9 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      // Back within the grace: its approvals window stands (a network blip, the app switching paths).
+      this.leaveLocks.get(principal.deviceId)?.();
+      this.leaveLocks.delete(principal.deviceId);
       // One live session per phone: an older one (another path, a socket the phone gave up on) is closed.
       for (const other of [...this.peers.values()]) {
         if (other !== peer && other.state === "authenticated" && other.principal?.deviceId === principal.deviceId) this.dropPeer(other, "superseded");
@@ -1267,9 +1368,12 @@ export class CompanionDaemonEngine {
 
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
-    const isChat = this.chat !== null && PAIRED_DEVICE_CHAT_ROUTES.has(method);
+    const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas) {
+    const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
+    const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
+    const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
+    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isWork && !isBrowser && !isPush) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1339,64 +1443,44 @@ export class CompanionDaemonEngine {
             : hello;
           break;
         }
-        case "work.rows":
-          result = await this.handlers.workRows(principal, params);
-          break;
-        case "task.steps":
-          result = await this.handlers.taskSteps(principal, params);
-          break;
-        case "task.diff":
-          result = await this.handlers.taskDiff(principal, params);
-          break;
-        case "task.approval.read":
-          result = await this.handlers.taskApprovalRead(principal, params);
-          break;
-        case "run.window.read":
-          result = await this.handlers.runWindowRead(principal, params);
-          break;
-        case "passkey.status":
-          result = await this.actions!.passkeyStatus(principal);
-          break;
-        case "passkey.lock":
-          result = await this.actions!.passkeyLock(principal);
-          break;
-        case "passkey.unlock":
-          result = await this.actions!.passkeyUnlock(principal, params);
-          break;
-        case "passkey.register.begin":
-          result = await this.actions!.passkeyRegisterBegin(principal, params);
-          break;
-        case "passkey.register.finish":
-          result = await this.actions!.passkeyRegisterFinish(principal, params);
-          break;
-        case "approval.challenge":
-          result = await this.actions!.approvalChallenge(principal, params);
-          break;
-        case "task.approve":
-          result = await this.actions!.taskApprove(principal, params);
-          break;
-        case "task.accept":
-          result = await this.actions!.taskAccept(principal, params);
-          break;
-        case "task.land":
-          result = await this.actions!.taskLand(principal, params);
-          break;
-        case "task.ship":
-          result = await this.actions!.taskShip(principal, params);
-          break;
-        case "chat.read":
-          result = await this.chat!.chatRead(principal, params);
-          break;
-        case "chat.send":
-          result = await this.chat!.chatSend(principal, params);
-          break;
-        default:
-          if (this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method)) {
-            result = await this.handlers.canvas.call(principal, method, params);
-            break;
+        default: {
+          const r = this.handlers, a = this.actions!, c = this.chat!, p = principal;
+          const calls: Record<string, () => unknown> = {
+            "work.rows": () => r.workRows(p, params), "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
+            "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
+            "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
+            "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
+            "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
+            "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
+            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "task.accept": () => a.taskAccept(p, params),
+            "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
+            "task.resume": () => {
+              const isPauseResume = this.work !== null
+                && typeof params["run"] === "number"
+                && params["runId"] === undefined
+                && params["challenge"] === undefined
+                && params["assertion"] === undefined
+                && params["useFreshSession"] === undefined;
+              if (isPauseResume || this.actions === null) return this.work!.call(p, "task.resume", params);
+              return a.taskResume(p, params);
+            },
+            "passkey.policy": () => a.passkeyPolicy(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
+            "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
+            "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
+          };
+          const call = calls[method]
+            ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
+              : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
+                : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
+                  : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params) : null);
+          if (call === null) {
+            this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
+            return;
           }
-          this.sendRpcError(peer, streamId, "route_not_allowed", "Not allowed");
-          return;
+          result = await call();
+        }
       }
       this.sendRpcResult(peer, streamId, result);
     } catch (err) {
@@ -1415,7 +1499,14 @@ export class CompanionDaemonEngine {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
+    if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
+    if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
+    if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
+    if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
+    if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
+    if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
+    if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }
@@ -1640,8 +1731,27 @@ export class CompanionDaemonEngine {
     peer.link.close(peer.connId, reason, code);
   }
 
+  /**
+   * A phone's last authenticated session closed. The app locks its approvals when it leaves, but an app that was killed
+   * or crashed never sends that lock: if the phone isn't back (authenticated again) within the grace, its approvals
+   * window on this Mac ends (ADR 0005). A reconnect within the grace keeps it.
+   */
+  private armLeaveLock(deviceId: string): void {
+    const stillHere = [...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId);
+    if (stillHere) return;
+    this.leaveLocks.get(deviceId)?.();
+    const cancel = this.schedule(() => {
+      if (this.leaveLocks.get(deviceId) !== cancel) return;
+      this.leaveLocks.delete(deviceId);
+      if ([...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId)) return;
+      try { clearPasskeyLeases(this.store, undefined, deviceId); } catch { /* the store closed: its windows went with it */ }
+    }, this.leaveLockGraceMs);
+    this.leaveLocks.set(deviceId, cancel);
+  }
+
   private cleanupPeerLocal(peer: ActivePeerConn): void {
     if (this.peers.get(peer.key) !== peer) return;
+    const leaving = peer.state === "authenticated" ? peer.principal?.deviceId ?? null : null;
     this.clearTimer(peer);
     if (peer.pacingTimer !== null) clearTimeout(peer.pacingTimer);
     peer.pacingTimer = null;
@@ -1654,6 +1764,7 @@ export class CompanionDaemonEngine {
     peer.session = null;
     peer.pairProof = null;
     this.peers.delete(peer.key);
+    if (leaving !== null) this.armLeaveLock(leaving);
     // The attached phone left before it was given its keys: the pairing can't be confirmed any more.
     for (const p of this.pairings.values()) {
       if (p.attachedKey !== peer.key) continue;

@@ -27,7 +27,9 @@ import { teamChatAuthorization, subscriptionTeamChatProvider, type TeamChatProvi
 import { readProjectAccess } from "./project-access.js";
 import { TeamLeads } from './team-leads.js';
 import { fileTaskProposal } from "./proposal.js";
-import { machineActing, proposeGuarded } from "./scope.js";
+import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
+import { ACCEPT_PROVED_ACTION } from "./assignment.js";
+import { renewPasskeyLease, verifyPasskeyLease } from "./companion/passkey-gate.js";
 import { isTaskSize, PHASES, specWords } from "./phase-routing.js";
 import { isProviderId } from "./provider.js";
 import type { Phase, ProviderId } from "./provider.js";
@@ -51,7 +53,7 @@ export type DoorOutcome =
   | { ok: true; kind: ProposalKind; said: string; taskId: string | null; href?: string; awaiting?: true; already?: true }
   | { ok: false; kind: ProposalKind | null; reason: DoorRefusal; said: string };
 
-export type DoorRefusal =
+type DoorRefusal =
   | "standing"
   | "not-yours"
   | "ceiling-changed"
@@ -69,6 +71,8 @@ export type DoorRefusal =
   | "already-answered"
   | "expired"
   | "outside-ceiling"
+  /** A phone's card that also needs its approvals unlocked (a steer Resume): the card stays pending. */
+  | "needs-unlock"
   | "refused";
 
 export type DoorOptions = {
@@ -88,6 +92,8 @@ export type DoorOptions = {
   person?: boolean;
   /** A linked chat's own binding: which chat the yes came from, for the ledger. */
   binding?: number;
+  /** A paired iPhone's device id (ADR 0006 Slice 3): verified for solo seat standing inside the confirm transaction. */
+  deviceId?: string;
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5), set only by confirmTypedStart: the one new way past
    * the "confirm this" gate, for `task_start` alone. It is not `confirm`, mints no review and changes no `via`. */
   typedStart?: { provider: string; event: string };
@@ -106,7 +112,7 @@ export type DoorOptions = {
 };
 
 /** A coordinator proposal lives seven days (§9); the door refuses an older one whatever the sweep did (v3 review, finding 3). */
-export const COORDINATOR_PROPOSAL_TTL_MS = 7 * 24 * 3_600_000;
+const COORDINATOR_PROPOSAL_TTL_MS = 7 * 24 * 3_600_000;
 
 function payloadString(payload: Record<string, unknown>, key: string): string | null {
   const value = payload[key];
@@ -160,7 +166,7 @@ function recordInTaskChat(store: Store, who: VerifiedApprover, proposal: NonNull
 }
 
 /** The plain reasons a card shows instead of its controls; the door refuses with the same words. */
-export const PROPOSAL_CONTRIBUTOR_REASON = "An authorized contributor can act on this proposal.";
+const PROPOSAL_CONTRIBUTOR_REASON = "An authorized contributor can act on this proposal.";
 export const PROPOSAL_CHAT_REASON = "Enable chat in this conversation before acting on a proposal.";
 export const PROPOSAL_WAIT_REASON = "Available when the current reply finishes.";
 
@@ -195,93 +201,134 @@ export function proposalActGate(store: Store, who: { name: string; generation: n
   return live === undefined ? { ok: true } : { ok: false, reason: "turn-running", said: PROPOSAL_WAIT_REASON };
 }
 
-export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date, options: DoorOptions): DoorOutcome {
-  if (!isVerifiedApprover(who)) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
+const standingRefusal = () => ({ ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." }) as const;
+
+function emitTeamProposalChanged(store: Store, shared: Record<string, unknown> | undefined, actor: string, now: Date) {
+  if (shared) store.handle.prepare("INSERT INTO team_event(lead,conversation,kind,actor,created_at) VALUES(?,?,?,?,?)").run(shared["lead"], shared["id"], "proposal-changed", actor, now.toISOString());
+}
+
+function ownedLeadProposal(store: Store, who: VerifiedApprover, proposalId: number) {
+  const proposal = store.getLeadProposal(proposalId);
+  if (proposal === null) return null;
+  const thread = store.getLeadThread(proposal.thread);
+  const shared = thread === null ? undefined : store.handle.prepare("SELECT id,lead FROM team_conversation WHERE thread=?").get(thread.id);
+  if (thread === null || (shared ? !store.canUseTeamMateThread(who.name, who.generation, thread.id) : thread.approver !== who.name)) return null;
+  return { proposal, thread, shared };
+}
+
+function withDeferredSignals<T>(fn: (defer: (signal: () => void) => void) => T): T {
   const signals: (() => void)[] = [];
-  const defer = options.deferSignal ?? ((signal: () => void) => signals.push(signal));
-  const result = store.transact(() => {
-    if (!reproveApprover(store, who).ok) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." } as const;
-    const proposal = store.getLeadProposal(proposalId);
-    if (proposal === null) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" } as const;
-    const thread = store.getLeadThread(proposal.thread);
-    const shared = thread !== null && store.handle.prepare("SELECT id,lead FROM team_conversation WHERE thread=?").get(thread.id);
-    if (thread === null || (shared ? !store.canUseTeamMateThread(who.name, who.generation, thread.id) : thread.approver !== who.name)) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" } as const;
-    // The card's own gate: chat enabled for this thread and no live turn in it.
-    const gate = proposalActGate(store, who, thread.id, now, options.chatProvider);
-    if (!gate.ok) return { ok: false, kind: proposal.kind, reason: gate.reason, said: gate.said } as const;
-    const session = (shared ? store.teamMateSession(who.name, thread.id) : store.activeLeadSession(who.name))!;
-    if (proposal.ceilingDigest !== who.ceilingDigest || session.ceilingDigest !== who.ceilingDigest) {
-      return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed since this was drafted, so it can't be confirmed. Ask for it again." } as const;
-    }
-    const turn = store.getLeadTurn(proposal.turn);
-    if (!leadTurnKeepsProposals(turn) || proposal.state === "drafting") {
-      return { ok: false, kind: proposal.kind, reason: "turn-not-answered", said: "this proposal's turn did not finish — it cannot be confirmed" } as const;
-    }
-    if (proposal.kind === "cancel") {
-      return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
-    }
-    if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
-    // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays
-    // pending for the person's own tap on the Mac.
-    if (options.via === "phone") {
-      const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
-      if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
-    }
-    // A typed yes opens nothing but a Start card's own gate (checked with the action below): any other kind refuses.
-    if (options.typedStart !== undefined && proposal.kind !== "action") return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
-    if (proposal.kind === "action") {
-      if (proposal.state !== "pending") return {ok:false,kind:proposal.kind,reason:"not-pending",said:"This proposal was already acted on."} as const;
-      const action = sharedActionPayload(proposal.payload);
-      if (action === null) return { ok: false, kind: proposal.kind, reason: "refused", said: "This action is incomplete." } as const;
-      // `toolroll chat` keeps refusing approvals; a Start card names the terminal's own fast start. Before the CAS: the card
-      // stays pending for the person's own tap elsewhere.
-      if (options.via === "cli" && action.operation === "task_start") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: startFromTerminalWords(store, action) } as const;
-      // C5: a typed yes stands in for the challenge's tap only on a Start card, on Telegram, for a person, terms whole on the
-      // card, and only while the message's unsettled record names this proposal. Any other use refuses, before the CAS.
-      const typed = typedStartOpens(store, proposal.id, action, { via: options.via, ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }), authority: localDoor(options) ? "local-owner" : "full" });
-      if (options.typedStart !== undefined && !typed) return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
-      // A paired iPhone never stands in for a chat app's explicit yes/cancel challenge.
-      const challenged = options.via !== "web" && options.via !== "cli" && options.via !== "phone" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
-      if (sharedActionNeedsReview(action) && !challenged && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
-    }
-    // Easy-start C1, before the CAS: a local owner confirms only a kind it may (LOCAL_OWNER_PROPOSALS) and, for an
-    // operation kind, only an operation that is one of its acts. The card stays pending for a full session.
-    const localAct = localDoor(options) ? proposalLocalAct(proposal.kind, proposal.kind === "action" ? sharedActionPayload(proposal.payload)?.operation : proposal.payload["operation"]) : null;
-    if (localDoor(options) && localAct === null) return { ok: false, kind: proposal.kind, reason: "refused", said: localDoorWords(store, who.name) } as const;
-    // An irreversible answer takes the explicit field BEFORE the CAS: a
-    // missing confirmation leaves the card pending, not refused.
-    const needsConfirm = proposal.kind === "answer" && proposal.payload["reversible"] === false && options.confirm !== true;
-    if (needsConfirm) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "an irreversible choice must be confirmed explicitly" } as const;
-    if (!store.casLeadProposal(proposalId, "pending", "confirming", who.name, null, now)) {
-      return { ok: false, kind: proposal.kind, reason: "not-pending", said: "this proposal was already acted on" } as const;
-    }
-    // Both executors run as the card's own act: the prover answers "local-owner" only for it.
-    const execute = <T,>(body: () => T): T => localAct === null ? body() : withLocalAct(localAct, body);
-    const outcome: DoorOutcome = proposal.kind === "action"
-      ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, {via:options.via, ...(options.person === undefined ? {} : { person: options.person }), ...(options.binding === undefined ? {} : { binding: options.binding }), authority: localAct === null ? "full" : "local-owner", ...(options.evidenceRoot===undefined?{}:{root:options.evidenceRoot}), ...(options.actionReview===undefined?{}:{review:options.actionReview}), ...(options.confirm===undefined?{}:{confirm:options.confirm}), ...(options.typedStart===undefined?{}:{typedStart:options.typedStart})})), kind: proposal.kind }
-      : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, { ...options, deferSignal: defer }));
-    if (!outcome.ok && outcome.reason === "needs-confirm") {
-      store.casLeadProposal(proposalId, "confirming", "pending", null, null, now);
-      return outcome;
-    }
-    // A first yes on protected work is kept, and the card stays pending for the second approver.
-    if (outcome.ok && outcome.awaiting === true) {
-      store.casLeadProposal(proposalId, "confirming", "pending", null, null, now);
-      if (shared) store.handle.prepare('INSERT INTO team_event(lead,conversation,kind,actor,created_at) VALUES(?,?,?,?,?)').run(shared['lead'],shared['id'],'proposal-changed',who.name,now.toISOString());
-      return outcome;
-    }
-    // The recorded outcome names the surface that confirmed — the audit a
-    // card shows on every other surface afterwards.
-    store.casLeadProposal(proposalId, "confirming", outcome.ok ? "confirmed" : "refused", who.name, { ...outcome, via: options.via }, now);
-    if (outcome.ok && !shared) recordInTaskChat(store, who, proposal, outcome, options.via, now);
-    if(shared){
-      if(outcome.ok&&outcome.kind==='task'&&outcome.taskId) new TeamLeads(store,()=>store.handle.prepare('SELECT project FROM team_lead_project WHERE lead=?').all(shared['lead']).map(row=>String(row['project']))).recordTaskOwner(outcome.taskId,String(shared['lead']),String(shared['id']),{name:who.name,generation:who.generation},now);
-      store.handle.prepare('INSERT INTO team_event(lead,conversation,kind,actor,created_at) VALUES(?,?,?,?,?)').run(shared['lead'],shared['id'],'proposal-changed',who.name,now.toISOString());
-    }
-    return outcome;
-  });
+  const result = fn(signal => signals.push(signal));
   for (const signal of signals) signal();
   return result;
+}
+
+function localActFor(store: Store, who: VerifiedApprover, proposal: Pick<LeadProposal, "kind" | "payload">, options: Pick<DoorOptions, "authority">):
+  { ok: true; act: import("./local-owner.js").LocalOwnerAct | null } | { ok: false; outcome: DoorOutcome } {
+  if (!localDoor(options)) return { ok: true, act: null };
+  const op = proposal.kind === "action" ? sharedActionPayload(proposal.payload)?.operation : proposal.payload["operation"];
+  const act = proposalLocalAct(proposal.kind, op);
+  return act === null ? { ok: false, outcome: { ok: false, kind: proposal.kind, reason: "refused", said: localDoorWords(store, who.name) } } : { ok: true, act };
+}
+
+function runProposalBody(
+  store: Store,
+  who: VerifiedApprover,
+  proposal: NonNullable<ReturnType<Store["getLeadProposal"]>>,
+  now: Date,
+  localAct: import("./local-owner.js").LocalOwnerAct | null,
+  sharedOpts: SharedActionOptions,
+  legacyOpts: DoorOptions & { allowMode?: boolean; deferSignal: NonNullable<import("./task-control.js").StopRequest["deferSignal"]> },
+): DoorOutcome {
+  const execute = <T,>(body: () => T): T => localAct === null ? body() : withLocalAct(localAct, body);
+  return proposal.kind === "action"
+    ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, sharedOpts)), kind: proposal.kind }
+    : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, legacyOpts));
+}
+
+export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date, options: DoorOptions): DoorOutcome {
+  if (!isVerifiedApprover(who)) return standingRefusal();
+  return withDeferredSignals(ownDefer => {
+    const defer = options.deferSignal ?? ownDefer;
+    return store.transact(() => {
+      if (!reproveApprover(store, who).ok) return standingRefusal();
+      const own = ownedLeadProposal(store, who, proposalId);
+      if (own === null) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" } as const;
+      const { proposal, thread, shared } = own;
+      // The card's own gate: chat enabled for this thread and no live turn in it.
+      const gate = proposalActGate(store, who, thread.id, now, options.chatProvider);
+      if (!gate.ok) return { ok: false, kind: proposal.kind, reason: gate.reason, said: gate.said } as const;
+      const session = (shared ? store.teamMateSession(who.name, thread.id) : store.activeLeadSession(who.name))!;
+      if (proposal.ceilingDigest !== who.ceilingDigest || session.ceilingDigest !== who.ceilingDigest) {
+        return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed since this was drafted, so it can't be confirmed. Ask for it again." } as const;
+      }
+      const turn = store.getLeadTurn(proposal.turn);
+      if (!leadTurnKeepsProposals(turn) || proposal.state === "drafting") {
+        return { ok: false, kind: proposal.kind, reason: "turn-not-answered", said: "this proposal's turn did not finish — it cannot be confirmed" } as const;
+      }
+      if (proposal.kind === "cancel") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
+      if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
+      // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays pending.
+      if (options.via === "phone") {
+        const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
+        if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
+        const seat = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
+        if (seat !== null) return { ok: false, kind: proposal.kind, reason: "standing", said: seat } as const;
+        const target = typeof proposal.payload["task"] === "string" ? store.lookupRef(proposal.payload["task"]) : null;
+        const locked = phoneUnlockRefusal(store, proposal.kind, proposal.payload, who, options.deviceId, target?.repo ?? null, now);
+        if (locked !== null) return { ok: false, kind: proposal.kind, reason: "needs-unlock", said: locked } as const;
+      }
+      // A typed yes opens nothing but a Start card's own gate (checked with the action below): any other kind refuses.
+      if (options.typedStart !== undefined && proposal.kind !== "action") return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
+      if (proposal.kind === "action") {
+        if (proposal.state !== "pending") return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." } as const;
+        const action = sharedActionPayload(proposal.payload);
+        if (action === null) return { ok: false, kind: proposal.kind, reason: "refused", said: "This action is incomplete." } as const;
+        if (options.via === "cli" && action.operation === "task_start") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: startFromTerminalWords(store, action) } as const;
+        const typed = typedStartOpens(store, proposal.id, action, { via: options.via, ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }), authority: localDoor(options) ? "local-owner" : "full" });
+        if (options.typedStart !== undefined && !typed) return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
+        const challenged = options.via !== "web" && options.via !== "cli" && options.via !== "phone" && ((options.confirm === true && sharedActionAllowsChallenge(action, options.via)) || typed);
+        if (sharedActionNeedsReview(action) && !challenged && (options.via !== "web" || options.actionReview === undefined || options.confirm !== true)) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Review this action in the secure confirmation screen." } as const;
+      }
+      // Easy-start C1, before the CAS: a local owner confirms only allowlisted kinds/operations.
+      const local = localActFor(store, who, proposal, options);
+      if (!local.ok) return local.outcome;
+      // An irreversible answer takes the explicit field BEFORE the CAS: a missing confirmation leaves the card pending, not refused.
+      if (proposal.kind === "answer" && proposal.payload["reversible"] === false && options.confirm !== true) {
+        return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "an irreversible choice must be confirmed explicitly" } as const;
+      }
+      if (!store.casLeadProposal(proposalId, "pending", "confirming", who.name, null, now)) {
+        return { ok: false, kind: proposal.kind, reason: "not-pending", said: "this proposal was already acted on" } as const;
+      }
+      const outcome = runProposalBody(store, who, proposal, now, local.act, {
+        via: options.via, authority: local.act === null ? "full" : "local-owner",
+        ...(options.person === undefined ? {} : { person: options.person }),
+        ...(options.binding === undefined ? {} : { binding: options.binding }),
+        ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }),
+        ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
+        ...(options.actionReview === undefined ? {} : { review: options.actionReview }),
+        ...(options.confirm === undefined ? {} : { confirm: options.confirm }),
+        ...(options.typedStart === undefined ? {} : { typedStart: options.typedStart }),
+      }, { ...options, deferSignal: defer });
+      if (!outcome.ok && outcome.reason === "needs-confirm") {
+        store.casLeadProposal(proposalId, "confirming", "pending", null, null, now);
+        return outcome;
+      }
+      // A first yes on protected work is kept, and the card stays pending for the second approver.
+      if (outcome.ok && outcome.awaiting === true) {
+        store.casLeadProposal(proposalId, "confirming", "pending", null, null, now);
+        emitTeamProposalChanged(store, shared || undefined, who.name, now);
+        return outcome;
+      }
+      store.casLeadProposal(proposalId, "confirming", outcome.ok ? "confirmed" : "refused", who.name, { ...outcome, via: options.via }, now);
+      if (outcome.ok && !shared) recordInTaskChat(store, who, proposal, outcome, options.via, now);
+      if (shared) {
+        if (outcome.ok && outcome.kind === "task" && outcome.taskId) new TeamLeads(store, () => store.handle.prepare("SELECT project FROM team_lead_project WHERE lead=?").all(shared["lead"]).map(row => String(row["project"]))).recordTaskOwner(outcome.taskId, String(shared["lead"]), String(shared["id"]), { name: who.name, generation: who.generation }, now);
+        emitTeamProposalChanged(store, shared, who.name, now);
+      }
+      return outcome;
+    });
+  });
 }
 
 /**
@@ -321,11 +368,9 @@ export function executeLocalInstantProposal(
   now: Date,
   options: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver },
 ): DoorOutcome {
-  if (!isVerifiedApprover(who)) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
-  const signals: (() => void)[] = [];
-  const defer = (signal: () => void) => signals.push(signal);
-  const result = store.transact(() => {
-    if (!reproveApprover(store, who).ok) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." } as const;
+  if (!isVerifiedApprover(who)) return standingRefusal();
+  return withDeferredSignals(defer => store.transact(() => {
+    if (!reproveApprover(store, who).ok) return standingRefusal();
     const proposal = store.getLeadProposal(proposalId);
     if (proposal === null || proposal.state !== "drafting") return { ok: false, kind: proposal?.kind ?? null, reason: "not-pending", said: "That proposal is not ready." } as const;
     const thread = store.getLeadThread(proposal.thread);
@@ -335,39 +380,21 @@ export function executeLocalInstantProposal(
     if (!isSafeInstantLocalProposal(proposal.kind, proposal.payload)) {
       return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "This action still requires your confirmation." } as const;
     }
-    const localAct = localDoor(options)
-      ? proposalLocalAct(proposal.kind, proposal.kind === "action" ? sharedActionPayload(proposal.payload)?.operation : proposal.payload["operation"])
-      : null;
-    if (localDoor(options) && localAct === null) {
-      return { ok: false, kind: proposal.kind, reason: "refused", said: localDoorWords(store, who.name) } as const;
-    }
-    const execute = <T,>(body: () => T): T => localAct === null ? body() : withLocalAct(localAct, body);
-    const outcome: DoorOutcome = proposal.kind === "action"
-      ? {
-          ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, {
-            via: "web",
-            person: true,
-            authority: localAct === null ? "full" : "local-owner",
-            ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
-          })),
-          kind: proposal.kind,
-        }
-      : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, {
-          authority: options.authority,
-          via: "web",
-          person: true,
-          allowMode: false,
-          ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }),
-          ...(options.chatProvider === undefined ? {} : { chatProvider: options.chatProvider }),
-          deferSignal: defer,
-        }));
+    const local = localActFor(store, who, proposal, options);
+    if (!local.ok) return local.outcome;
+    const outcome = runProposalBody(store, who, proposal, now, local.act, {
+      via: "web", person: true, authority: local.act === null ? "full" : "local-owner",
+      ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
+    }, {
+      authority: options.authority, via: "web", person: true, allowMode: false, deferSignal: defer,
+      ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }),
+      ...(options.chatProvider === undefined ? {} : { chatProvider: options.chatProvider }),
+    });
     if (!outcome.ok) return outcome;
     store.casLeadProposal(proposalId, "drafting", "confirmed", who.name, { ...outcome, via: "web", instant: true }, now);
     recordInTaskChat(store, who, proposal, outcome, "web", now);
     return outcome;
-  });
-  for (const signal of signals) signal();
-  return result;
+  }));
 }
 
 /** The operator declines the lead's card: `pending → dismissed`. */
@@ -375,15 +402,13 @@ export function dismissLeadProposal(store: Store, who: VerifiedApprover, proposa
   if (!isVerifiedApprover(who)) return false;
   return store.transact(() => {
     if (!reproveApprover(store, who).ok) return false;
-    const proposal = store.getLeadProposal(proposalId);
-    const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
-    const shared=thread&&store.handle.prepare('SELECT id,lead FROM team_conversation WHERE thread=?').get(thread.id);
-    if (proposal === null || thread === null || (shared ? !store.canUseTeamMateThread(who.name, who.generation, thread.id) : thread.approver !== who.name)) return false;
-    const changed=store.casLeadProposal(proposalId, "pending", "dismissed", who.name, null, now);
+    const own = ownedLeadProposal(store, who, proposalId);
+    if (own === null) return false;
+    const changed = store.casLeadProposal(proposalId, "pending", "dismissed", who.name, null, now);
     // A dismissed Start card's preview can't be used again (one-step-chat.md C1): consumed in the same transaction.
-    const start = changed && proposal.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+    const start = changed && own.proposal.kind === "action" ? sharedActionPayload(own.proposal.payload) : null;
     if (start?.operation === "task_start" && typeof start.request["preview"] === "string") consumeChatStartPreview(store, start.request["preview"], now);
-    if(changed&&shared)store.handle.prepare('INSERT INTO team_event(lead,conversation,kind,actor,created_at) VALUES(?,?,?,?,?)').run(shared['lead'],shared['id'],'proposal-changed',who.name,now.toISOString());
+    if (changed) emitTeamProposalChanged(store, own.shared || undefined, who.name, now);
     return changed;
   });
 }
@@ -396,36 +421,32 @@ export function dismissLeadProposal(store: Store, who: VerifiedApprover, proposa
  * involved — nothing here spends.
  */
 export function confirmCoordinatorProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date, options: DoorOptions): DoorOutcome {
-  if (!isVerifiedApprover(who)) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
-  const signals: (() => void)[] = [];
+  if (!isVerifiedApprover(who)) return standingRefusal();
   // Easy-start C1: a coordinator's proposal is never a local owner's to confirm (work a coordinator files needs a password).
   if (localDoor(options)) return { ok: false, kind: null, reason: "refused", said: localDoorWords(store, who.name) };
-  const result = store.transact(() => {
-    if (!reproveApprover(store, who).ok) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." } as const;
+  return withDeferredSignals(defer => store.transact(() => {
+    if (!reproveApprover(store, who).ok) return standingRefusal();
     const proposal = store.getCoordinatorProposal(proposalId);
     if (proposal === null || !who.repos.includes(proposal.repo)) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal in your projects" } as const;
     if (Date.parse(proposal.createdAt) + COORDINATOR_PROPOSAL_TTL_MS <= now.getTime()) {
       store.casCoordinatorProposal(proposalId, "pending", "expired", null, null, now);
       return { ok: false, kind: proposal.kind, reason: "expired", said: "this proposal is older than seven days — it expired" } as const;
     }
-    if (proposal.kind === "cancel") {
-      return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
-    }
+    if (proposal.kind === "cancel") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Cancel from the task page." } as const;
     if (options.via === "phone") {
       const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
       if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
     }
-    const needsConfirm = proposal.kind === "answer" && proposal.payload["reversible"] === false && options.confirm !== true;
-    if (needsConfirm) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "an irreversible choice must be confirmed explicitly" } as const;
+    if (proposal.kind === "answer" && proposal.payload["reversible"] === false && options.confirm !== true) {
+      return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "an irreversible choice must be confirmed explicitly" } as const;
+    }
     if (!store.casCoordinatorProposal(proposalId, "pending", "confirming", who.name, null, now)) {
       return { ok: false, kind: proposal.kind, reason: "not-pending", said: "this proposal was already acted on" } as const;
     }
-    const outcome = executeProposal(store, who, proposal.kind, proposal.payload, now, { ...options, scopeAuthor: "coordinator", deferSignal: signal => signals.push(signal) });
+    const outcome = executeProposal(store, who, proposal.kind, proposal.payload, now, { ...options, scopeAuthor: "coordinator", deferSignal: defer });
     store.casCoordinatorProposal(proposalId, "confirming", outcome.ok ? "confirmed" : "refused", who.name, { ...outcome }, now);
     return outcome;
-  });
-  for (const signal of signals) signal();
-  return result;
+  }));
 }
 
 export function dismissCoordinatorProposal(store: Store, who: VerifiedApprover, proposalId: number, now: Date): boolean {
@@ -438,11 +459,232 @@ export function dismissCoordinatorProposal(store: Store, who: VerifiedApprover, 
   });
 }
 
+type ExecBase = {
+  store: Store;
+  actor: VerifiedApprover;
+  kind: ProposalKind;
+  payload: Record<string, unknown>;
+  now: Date;
+  options: DoorOptions & { scopeAuthor?: "mate" | "coordinator"; allowMode?: boolean; deferSignal: NonNullable<import("./task-control.js").StopRequest["deferSignal"]> };
+  admitted: (repo: string | null) => boolean;
+  refuse: (reason: DoorRefusal, said: string) => DoorOutcome;
+};
+type TaskExec = ExecBase & { taskId: string; ref: NonNullable<ReturnType<Store["lookupRef"]>> };
+
+function placeUnchanged(store: Store, taskId: string, payload: Record<string, unknown>): boolean {
+  const here = store.queuePosition(taskId);
+  const sawPosition = payloadNumber(payload, "position");
+  const sawColumn = payload["column"];
+  return here !== null && here.position === sawPosition && (here.column ?? null) === (typeof sawColumn === "string" ? sawColumn : null);
+}
+
+function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, refuse }: TaskExec): DoorOutcome {
+  const taskName = payloadString(payload, "taskTitle") ?? taskId;
+  const mode = payload["mode"];
+  if (mode === "resume") {
+    if (options.via === "phone") {
+      const locked = phoneUnlockRefusal(store, kind, payload, actor, options.deviceId, ref.repo, now);
+      if (locked !== null) return refuse("needs-unlock", locked);
+    }
+    const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request");
+    if (sawRun === null || request === null) return refuse("refused", "this proposal is missing what it saw");
+    const asked = store.requestResume({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request }, now);
+    if (asked.ok && options.via === "phone" && options.deviceId !== undefined) {
+      const deviceId = options.deviceId;
+      options.deferSignal(() => renewPasskeyLease(store, { deviceId, accountName: actor.name, now }));
+    }
+    if (!asked.ok) {
+      return refuse(asked.reason === "stale" || asked.reason === "not-paused" ? "stale" : "refused",
+        asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.reason === "not-paused" ? "that build isn't paused any more — look again" : asked.detail);
+    }
+    return { ok: true, kind, said: `Resuming ${taskName} where it stopped.`, taskId };
+  }
+  if (mode === "pause" || mode === "pause-and-steer") {
+    const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request"), note = payloadString(payload, "note");
+    if (sawRun === null || request === null || (mode === "pause-and-steer" && note === null)) return refuse("refused", "this proposal is missing what it saw");
+    const asked = store.requestPause({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string } : {}) }, now);
+    if (!asked.ok) return refuse(asked.reason === "stale" ? "stale" : "refused", asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.detail);
+    return { ok: true, kind, said: mode === "pause" ? `Pausing ${taskName}. Its next note continues it.` : `Pausing ${taskName}, then sending your note.`, taskId };
+  }
+  const note = payloadString(payload, "note");
+  if (note === null) return refuse("refused", "this proposal carries no guidance");
+  const question = payloadNumber(payload, "question");
+  if (question !== null) {
+    const asked = agentQuestion(store, question);
+    if (asked === null || asked.taskRef !== ref.id) return refuse("stale", "that question is not on this task");
+    const answered = answerAgentQuestion(store, { question, answer: note, author: actor.name, at: now, file: (task, text) => store.fileSteerNote(task, verifiedAuthor(actor.name), text, now) });
+    if (!answered.ok) {
+      return answered.reason === "invalid-answer" || answered.reason === "not-saved"
+        ? refuse("refused", answered.problem ?? "that reply could not be saved")
+        : refuse("stale", "the agent's question already closed or its attempt ended — look again");
+    }
+    return { ok: true, kind, said: `Reply sent to the agent working on ${taskName}.`, taskId };
+  }
+  const filed = store.fileSteerNote(taskId, verifiedAuthor(actor.name), note, now);
+  if (!filed.ok) {
+    const said = filed.reason === "task-finished" ? "this task is finished — guidance has no next attempt to reach" : filed.reason === "invalid-note" ? (filed.problem ?? "that guidance could not be saved") : "no such task";
+    return refuse("refused", said);
+  }
+  const steered = store.lookupRef(taskId);
+  const live = steered !== null && store.steeringLiveBuild(steered.id, now) !== null;
+  const liveInput = steered !== null && store.liveInputRun(steered.id, now) !== null;
+  return { ok: true, kind, said: `Guidance saved for ${taskName}. ${steerDestinationWords(live, liveInput)}`, taskId };
+}
+
+function executeRepair({ store, actor, kind, payload, now, taskId, admitted, refuse }: TaskExec): DoorOutcome {
+  const blocker = payloadString(payload, "blocker"), operation = payloadString(payload, "operation"), sawBlockerState = payloadString(payload, "sawBlockerState");
+  const taskName = payloadString(payload, "taskTitle") ?? taskId, blockerName = payloadString(payload, "blockerTitle") ?? blocker ?? "that task";
+  if (blocker === null || !store.blockers(taskId).includes(blocker)) return refuse("stale", "this task no longer waits for that work — look again");
+  const blockerTask = store.getTask(blocker);
+  if (blockerTask === null || blockerTask.state !== sawBlockerState || (blockerTask.state !== "failed" && blockerTask.state !== "cancelled")) {
+    return refuse("stale", "the task it was waiting for changed since this was proposed — look again");
+  }
+  if (operation === "retry") {
+    const blockerRef = store.lookupRef(blocker);
+    if (blockerTask.state !== "failed" || blockerRef === null || !admitted(blockerRef.repo)) return refuse("stale", "that failed task cannot be tried again from this conversation");
+    const retried = store.requeueTask(blocker, actor.name, now);
+    return retried.ok ? { ok: true, kind, said: `${blockerName} was queued again; ${taskName} will follow when it finishes`, taskId } : refuseFromReason(kind, retried.reason);
+  }
+  if (operation === "unlink") {
+    return store.removeEdge(taskId, blocker).ok ? { ok: true, kind, said: `${taskName} can now continue without ${blockerName}`, taskId } : refuse("stale", "this task no longer waits for that work — look again");
+  }
+  if (operation === "replace") {
+    const replacement = payloadString(payload, "replacement"), replacementName = payloadString(payload, "replacementTitle") ?? replacement ?? "the selected task";
+    const replacementRef = replacement === null ? null : store.lookupRef(replacement), replacementTask = replacement === null ? null : store.getTask(replacement);
+    if (replacement === null || replacementRef === null || !admitted(replacementRef.repo) || replacementTask === null || (replacementTask.state !== "queued" && replacementTask.state !== "running")) {
+      return refuse("stale", "the selected task is no longer unfinished work in your projects — look again");
+    }
+    const replaced = store.replaceEdge(taskId, blocker, replacement);
+    return replaced.ok ? { ok: true, kind, said: `${taskName} will now wait for ${replacementName} instead of ${blockerName}`, taskId } : refuse("stale", `this task could not wait for the selected work — ${replaced.reason}`);
+  }
+  return refuse("refused", "this request does not say how the waiting task should continue");
+}
+
+const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutcome>> = {
+  task: ({ store, actor, kind, payload, now, admitted, refuse }) => {
+    const repo = payloadString(payload, "repo"), title = payloadString(payload, "title"), goal = payloadString(payload, "goal"), planning = payloadPlanning(payload);
+    if (!admitted(repo) || title === null || goal === null) return refuse("outside-ceiling", "that project is not one of yours");
+    if (planning === null) return refuse("refused", "that proposal carries an invalid planning choice");
+    const filed = fileTaskProposal(store, {
+      title, repo: repo as string, goal, outOfScope: payloadString(payload, "not"), touches: payloadStrings(payload, "touches"), acceptance: payload["acceptance"],
+      ...(payload["report"] === true ? { deliverable: "report" as const } : {}), planning, filedVia: "mate", filedBy: { name: actor.name, kind: "person" as const }, proposedVia: "mate", admittedRepos: [...actor.repos],
+    }, now);
+    if (!filed.ok) return refuse("refused", `not filed: ${filed.message}`);
+    if (isCheckLevel(payload["checks"])) setTaskCheckLevel(store, filed.id, payload["checks"], actor.name, now);
+    return { ok: true, kind, said: filed.planning ? `filed ${filed.id} — the planner is reading the project before you approve anything` : `Filed ${filed.id}. Approve its plan to start work.`, taskId: filed.id };
+  },
+  answer: ({ store, actor, kind, payload, now, options, admitted, refuse }) => {
+    const decisionId = payloadNumber(payload, "decision"), option = payloadString(payload, "option");
+    const decision = decisionId === null ? null : store.getDecision(decisionId);
+    if (decision === null || option === null) return refuse("unknown-decision", "no such decision");
+    const run = store.getRun(decision.run), ref = run === null ? null : store.refById(run.taskRef);
+    if (ref === null || !admitted(ref.repo)) return refuse("unknown-decision", "no such decision in your projects");
+    const chosen = decision.options.find(one => one.id === option);
+    if (chosen === undefined) return refuse("stale", "that option no longer exists on the decision");
+    if (decision.supersededReason !== null) return refuse("stale", closedQuestionWords(decision.supersededReason));
+    if (decision.state === "answered") return refuse("already-answered", "already answered — somebody got there first");
+    if (decision.state !== "open" || (decision.deadline !== null && Date.parse(decision.deadline) <= now.getTime())) {
+      return refuse("stale", "this decision is no longer open — answer it on its own page if you still mean to");
+    }
+    if (!chosen.reversible && options.confirm !== true) return refuse("needs-confirm", "an irreversible choice must be confirmed explicitly");
+    if (options.via === "phone" && !chosen.reversible) return refuse("not-confirmable", PHONE_NOT_CONFIRMABLE);
+    if (options.via === "phone" && !PHONE_CARDS_LIVE) return refuse("not-confirmable", PHONE_CARDS_LATER);
+    const answered = store.answerDecision({ id: decision.id, choice: chosen.id, by: actor.name, via: options.via }, now);
+    if (!answered.ok || answered.duplicate === true) {
+      return !answered.ok && answered.reason !== "already-answered" ? refuse("refused", `not answered: ${answered.reason}`) : refuse("already-answered", "already answered — somebody got there first");
+    }
+    return { ok: true, kind, said: `decision #${decision.id} answered: ${chosen.label}`, taskId: ref.externalId };
+  },
+};
+
+const TASK_EXECUTORS: Partial<Record<ProposalKind, (ctx: TaskExec) => DoorOutcome>> = {
+  task_action: ({ store, actor, kind, payload, now, options, refuse }) => {
+    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: doorPerson(options), ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }), ...(options.deviceId === undefined ? {} : { deviceId: options.deviceId }) });
+    return result.ok ? { ok: true, kind, taskId: result.taskId, said: result.said } : refuse("stale", result.message);
+  },
+  next: ({ store, kind, payload, now, taskId, refuse }) => {
+    const sawRevision = payloadNumber(payload, "queueRevision");
+    if (sawRevision === null || sawRevision !== store.queueRevision() || !placeUnchanged(store, taskId, payload)) return refuse("stale", "the queue moved since this was proposed — look again");
+    const moved = store.moveTaskNext(taskId, now);
+    return moved.ok ? { ok: true, kind, said: `${taskId} moved to the front of its column`, taskId } : refuseFromReason(kind, moved.reason);
+  },
+  reserve: ({ store, kind, payload, now, taskId, refuse }) => {
+    const sawRevision = payloadNumber(payload, "queueRevision"), worker = payload["worker"];
+    if (sawRevision === null || (worker !== null && typeof worker !== "string")) return refuse("stale", "this proposal is missing what it saw");
+    if (!placeUnchanged(store, taskId, payload)) return refuse("stale", "the queue moved since this was proposed — look again");
+    const moved = store.moveTask({ taskId, toRunner: worker as string | null, beforeTaskId: null, queueRevision: sawRevision }, now);
+    return moved.ok ? { ok: true, kind, said: worker === null ? `${taskId} released to the shared queue` : `${taskId} reserved for ${worker as string}`, taskId } : refuseFromReason(kind, moved.reason);
+  },
+  hold: ({ store, kind, payload, now, ref, taskId, refuse }) => {
+    const reason = payloadString(payload, "reason");
+    if (reason === null) return refuse("refused", "this proposal carries no reason");
+    const standing = store.activeHolds(ref.id, now).find(one => one.ownerKind === "operator") ?? null;
+    const sawHold = payload["sawHold"];
+    if ((standing?.id ?? null) !== (typeof sawHold === "number" ? sawHold : null)) return refuse("stale", "the hold on this task changed since this was proposed — look again");
+    store.hold(ref.id, reason, null, now);
+    return { ok: true, kind, said: `${taskId} held: ${reason}`, taskId };
+  },
+  unhold: ({ store, kind, payload, now, ref, taskId, refuse }) => {
+    const holdId = payloadNumber(payload, "holdId");
+    const standing = store.activeHolds(ref.id, now).find(one => one.ownerKind === "operator") ?? null;
+    if (standing === null || standing.id !== holdId) return refuse("stale", "that hold is no longer the one standing — look again");
+    store.unhold(ref.id);
+    return { ok: true, kind, said: `${taskId} released from its hold`, taskId };
+  },
+  steer: executeSteer,
+  repair: executeRepair,
+  agents: ({ store, actor, kind, payload, now, ref, taskId, refuse }) => {
+    // Re-proves standing, digest CAS, live claim, and configured pair inside store.editTaskRoute.
+    const phase = payload["phase"], clear = payload["clear"] === true, provider = payloadString(payload, "provider"), model = payloadString(payload, "model");
+    const size = payload["size"], risky = payload["risky"];
+    if (size !== undefined && (!isTaskSize(size) || typeof risky !== "boolean")) return refuse("refused", "this proposal carries an unknown size");
+    if (phase !== undefined && (typeof phase !== "string" || !PHASES.includes(phase as Phase))) return refuse("refused", "this proposal names an unknown role");
+    if (phase === undefined && size === undefined) return refuse("refused", "this proposal changes nothing about the agents");
+    let override: { phase: Phase; provider: ProviderId; model: string } | { phase: Phase; clear: true } | undefined;
+    if (typeof phase === "string") {
+      if (clear) override = { phase: phase as Phase, clear: true };
+      else {
+        if (provider === null || model === null || !isProviderId(provider)) return refuse("refused", "this proposal names no exact agent");
+        override = { phase: phase as Phase, provider, model };
+      }
+    }
+    const edited = store.editTaskRoute(ref.id, {
+      by: actor.name,
+      authenticate: () => { const s = reproveApprover(store, actor); return s.ok ? { ok: true } : { ok: false, reason: `your approver standing changed (${s.reason}) — sign in again` }; },
+      ...(isTaskSize(size) && typeof risky === "boolean" ? { size: { size, risky } } : {}),
+      ...(override === undefined ? {} : { override }),
+      expectDigest: payloadString(payload, "sawDigest"),
+      configured: true,
+    }, now);
+    if (!edited.ok) {
+      if (edited.reason === "not-configured") return refuse("stale", `${specWords({ provider: provider as string, model: model as string })} is no longer one of the configured agents for that role — look again`);
+      if (edited.reason === "changed") return refuse("stale", "the scope was rewritten since this was proposed — look again");
+      if (edited.reason === "live-claim") return refuse("claimed", "this task is being built right now");
+      if (edited.reason === "unauthenticated") return refuse("standing", edited.detail);
+      if (edited.reason === "no-task") return refuse("unknown-task", "no such task");
+      return refuse("refused", edited.detail);
+    }
+    const routed = taskId === null ? null : store.getScope(taskId);
+    if (routed !== null && taskId !== null) store.recordScopeAuthor(taskId, routed.digest, actor.name, now);
+    const taskName = payloadString(payload, "taskTitle") ?? taskId;
+    const roleWord = typeof phase === "string" ? ({ plan: "planner", build: "builder", repair: "repair", review: "reviewer" } as Record<string, string>)[phase] ?? phase : null;
+    const changed = [
+      ...(isTaskSize(size) ? [`it is now a ${size}${risky === true ? ", risky" : ""} change`] : []),
+      ...(roleWord === null ? [] : clear ? [`the ${roleWord} choice was cleared — the recommendation stands again`] : [`the ${roleWord} is now ${specWords({ provider: provider as string, model: model as string })}`]),
+    ];
+    return { ok: true, kind, said: `Agents changed for ${taskName}: ${changed.join("; ")}${edited.staled ? " — the earlier approval no longer covers this task; approve it again" : ""}${edited.replanned ? " — a new plan was requested" : ""}`, taskId };
+  },
+  scope: ({ store, actor, kind, payload, now, options, ref, taskId, refuse }) => {
+    const goal = payloadString(payload, "goal");
+    if (goal === null) return refuse("refused", "this proposal carries no goal");
+    const proposed = proposeGuarded(store, { taskId, author: actor.name, goal, outOfScope: payloadString(payload, "not"), touches: payloadStrings(payload, "touches"), acceptance: payload["acceptance"], sawDigest: payloadString(payload, "sawDigest"), taskRef: ref.id, proposedVia: options.scopeAuthor ?? "mate", now });
+    return proposed.ok ? { ok: true, kind, said: `${taskId}'s plan changed. Approve it on the task page.`, taskId } : refuseFromReason(kind, proposed.reason);
+  },
+};
+
 /**
- * The shared executor: one kind, one payload, the operator's own act
- * through the primitive that owns it. Module-private (v3 review, finding
- * 1): only the two doors above reach it, and it re-proves the brand and
- * the standing itself — a structural caller executes nothing.
+ * The shared executor: one kind, one payload, the operator's own act through the primitive that owns it.
+ * Module-private: only the doors above reach it, and it re-proves brand and standing itself.
  */
 function executeProposal(
   store: Store,
@@ -453,100 +695,25 @@ function executeProposal(
   options: DoorOptions & { scopeAuthor?: "mate" | "coordinator"; allowMode?: boolean; deferSignal: NonNullable<import("./task-control.js").StopRequest["deferSignal"]> },
 ): DoorOutcome {
   if (!isVerifiedApprover(actor) || !reproveApprover(store, actor).ok) return { ok: false, kind, reason: "standing", said: "Your sign-in changed. Sign in again." };
-  // The iPhone app, again at the shared executor (both doors reach it): the allowlist and the person's flags.
   if (options.via === "phone") {
     const refusal = phoneDoorRefusal(kind, payload, options);
     if (refusal !== null) return { ok: false, kind, reason: "not-confirmable", said: refusal };
   }
-  // A chat app's yes on a solo install stands only from the owner's own paired chat identity: read here, inside the
-  // confirmation's transaction (both doors reach this). A chat road with no binding names no identity, and refuses.
   if (options.via !== "web" && options.via !== "cli") {
-    const solo = soloChatSeatRefusal(store, { provider: options.via, binding: options.binding, approver: actor.name });
+    const solo = soloChatSeatRefusal(store, { provider: options.via, binding: options.binding, deviceId: options.deviceId, approver: actor.name });
     if (solo !== null) return { ok: false, kind, reason: "standing", said: solo };
   }
-  const taskId = payloadString(payload, "task");
   const admitted = (repo: string | null): boolean => repo !== null && actor.repos.includes(repo);
   const refuse = (reason: DoorRefusal, said: string): DoorOutcome => ({ ok: false, kind, reason, said });
-
-  if (kind === "task") {
-    const repo = payloadString(payload, "repo");
-    const title = payloadString(payload, "title");
-    const goal = payloadString(payload, "goal");
-    const planning = payloadPlanning(payload);
-    if (!admitted(repo) || title === null || goal === null) return refuse("outside-ceiling", "that project is not one of yours");
-    if (planning === null) return refuse("refused", "that proposal carries an invalid planning choice");
-    const filed = fileTaskProposal(
-      store,
-      {
-        title,
-        repo: repo as string,
-        goal,
-        outOfScope: payloadString(payload, "not"),
-        touches: payloadStrings(payload, "touches"),
-        acceptance: payload["acceptance"],
-        ...(payload["report"] === true ? { deliverable: "report" as const } : {}),
-        planning,
-        filedVia: "mate", filedBy: { name: actor.name, kind: "person" as const },
-        proposedVia: "mate",
-        admittedRepos: [...actor.repos],
-      },
-      now,
-    );
-    if (!filed.ok) return refuse("refused", `not filed: ${filed.message}`);
-    const checks = payload["checks"];
-    if (isCheckLevel(checks)) setTaskCheckLevel(store, filed.id, checks, actor.name, now);
-    return {
-      ok: true,
-      kind,
-      said: filed.planning
-        ? `filed ${filed.id} — the planner is reading the project before you approve anything`
-        : `Filed ${filed.id}. Approve its plan to start work.`,
-      taskId: filed.id,
-    };
-  }
-
-  if (kind === "answer") {
-    const decisionId = payloadNumber(payload, "decision");
-    const option = payloadString(payload, "option");
-    const decision = decisionId === null ? null : store.getDecision(decisionId);
-    if (decision === null || option === null) return refuse("unknown-decision", "no such decision");
-    const run = store.getRun(decision.run);
-    const ref = run === null ? null : store.refById(run.taskRef);
-    if (ref === null || !admitted(ref.repo)) return refuse("unknown-decision", "no such decision in your projects");
-    const chosen = decision.options.find(one => one.id === option);
-    if (chosen === undefined) return refuse("stale", "that option no longer exists on the decision");
-    // The proposal contract is "open": a decision past its deadline — swept
-    // or not — is not answered through a card (v3 review, finding 7).
-    if (decision.supersededReason !== null) return refuse("stale", closedQuestionWords(decision.supersededReason));
-    if (decision.state === "answered") return refuse("already-answered", "already answered — somebody got there first");
-    if (decision.state !== "open" || (decision.deadline !== null && Date.parse(decision.deadline) <= now.getTime())) {
-      return refuse("stale", "this decision is no longer open — answer it on its own page if you still mean to");
-    }
-    if (!chosen.reversible && options.confirm !== true) return refuse("needs-confirm", "an irreversible choice must be confirmed explicitly");
-    // A phone answers only a reversible choice, decided from the live decision (and, until its record can name the
-    // phone, not at all: phoneDoorRefusal already refused above).
-    if (options.via === "phone") return refuse("not-confirmable", chosen.reversible ? PHONE_CARDS_LATER : PHONE_NOT_CONFIRMABLE);
-    const answered = store.answerDecision({ id: decision.id, choice: chosen.id, by: actor.name, via: options.via }, now);
-    // The same choice landed first from somewhere else: the decision keeps
-    // its first answerer, and this card did not answer it (finding 5).
-    if (!answered.ok || answered.duplicate === true) {
-      return !answered.ok && answered.reason !== "already-answered"
-        ? refuse("refused", `not answered: ${answered.reason}`)
-        : refuse("already-answered", "already answered — somebody got there first");
-    }
-    return { ok: true, kind, said: `decision #${decision.id} answered: ${chosen.label}`, taskId: ref.externalId };
-  }
-
+  const base: ExecBase = { store, actor, kind, payload, now, options, admitted, refuse };
+  const direct = DIRECT_EXECUTORS[kind];
+  if (direct !== undefined) return direct(base);
+  const taskExec = TASK_EXECUTORS[kind];
+  if (kind !== "review" && taskExec === undefined) return refuse("not-confirmable", "this kind of proposal has no door");
+  const taskId = payloadString(payload, "task");
   if (taskId === null) return refuse("unknown-task", "no such task");
   const ref = store.lookupRef(taskId);
   if (ref === null || !admitted(ref.repo)) return refuse("unknown-task", "no such task in your projects");
-  if (kind === "task_action") {
-    // A person's own surface (the console, the paired phone) honours the
-    // operator's own automatic-approval mode; the CLI keeps its ceremony.
-    const result = applyChatTaskAction(store, actor, payload, now, options.via !== "cli", { deferSignal: options.deferSignal, via: options.via, person: doorPerson(options), ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }), ...(options.binding === undefined ? {} : { binding: options.binding }) });
-    return result.ok ? { ok: true, kind, taskId: result.taskId, said: result.said } : refuse("stale", result.message);
-  }
-
   if (kind === "review") {
     if (options.evidenceRoot === undefined) return refuse("refused", "The saved result is not available on this connection.");
     const request = payload as unknown as ReviewRequest;
@@ -557,258 +724,7 @@ function executeProposal(
     const result = applyChatReview(store, actor, options.evidenceRoot, request, now, allowMode, machineActing() ? "lead" : "person");
     return result.ok ? { ok: true, kind, taskId: result.taskId, said: result.said } : refuse("stale", result.message);
   }
-
-  // The place the proposer saw must be the place the task holds now
-  // (round-2 ruling 10; round-3 ruling 6): the revision alone misses a
-  // neighbour leaving the queue by a state change.
-  const placeUnchanged = (): boolean => {
-    const here = store.queuePosition(taskId);
-    const sawPosition = payloadNumber(payload, "position");
-    const sawColumn = payload["column"];
-    return here !== null && here.position === sawPosition && (here.column ?? null) === (typeof sawColumn === "string" ? sawColumn : null);
-  };
-
-  if (kind === "next") {
-    const sawRevision = payloadNumber(payload, "queueRevision");
-    if (sawRevision === null || sawRevision !== store.queueRevision() || !placeUnchanged()) return refuse("stale", "the queue moved since this was proposed — look again");
-    const moved = store.moveTaskNext(taskId, now);
-    if (!moved.ok) return refuseFromReason(kind, moved.reason);
-    return { ok: true, kind, said: `${taskId} moved to the front of its column`, taskId };
-  }
-
-  if (kind === "reserve") {
-    const sawRevision = payloadNumber(payload, "queueRevision");
-    const worker = payload["worker"];
-    if (sawRevision === null || (worker !== null && typeof worker !== "string")) return refuse("stale", "this proposal is missing what it saw");
-    if (!placeUnchanged()) return refuse("stale", "the queue moved since this was proposed — look again");
-    const moved = store.moveTask({ taskId, toRunner: worker as string | null, beforeTaskId: null, queueRevision: sawRevision }, now);
-    if (!moved.ok) return refuseFromReason(kind, moved.reason);
-    return { ok: true, kind, said: worker === null ? `${taskId} released to the shared queue` : `${taskId} reserved for ${worker as string}`, taskId };
-  }
-
-  if (kind === "hold") {
-    const reason = payloadString(payload, "reason");
-    if (reason === null) return refuse("refused", "this proposal carries no reason");
-    const standing = store.activeHolds(ref.id, now).find(one => one.ownerKind === "operator") ?? null;
-    const sawHold = payload["sawHold"];
-    if ((standing?.id ?? null) !== (typeof sawHold === "number" ? sawHold : null)) {
-      return refuse("stale", "the hold on this task changed since this was proposed — look again");
-    }
-    store.hold(ref.id, reason, null, now);
-    return { ok: true, kind, said: `${taskId} held: ${reason}`, taskId };
-  }
-
-  if (kind === "unhold") {
-    const holdId = payloadNumber(payload, "holdId");
-    const standing = store.activeHolds(ref.id, now).find(one => one.ownerKind === "operator") ?? null;
-    if (standing === null || standing.id !== holdId) return refuse("stale", "that hold is no longer the one standing — look again");
-    store.unhold(ref.id);
-    return { ok: true, kind, said: `${taskId} released from its hold`, taskId };
-  }
-
-  if (kind === "steer" && payload["mode"] === "resume") {
-    // Resume (live steering): the paused build the proposal saw, under the request id it was drafted with; no note.
-    const sawRun = payloadNumber(payload, "sawRun");
-    const request = payloadString(payload, "request");
-    if (sawRun === null || request === null) return refuse("refused", "this proposal is missing what it saw");
-    const asked = store.requestResume({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: "chat", requestId: request }, now);
-    if (!asked.ok) {
-      return refuse(asked.reason === "stale" || asked.reason === "not-paused" ? "stale" : "refused",
-        asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.reason === "not-paused" ? "that build isn't paused any more — look again" : asked.detail);
-    }
-    const taskName = payloadString(payload, "taskTitle") ?? taskId;
-    return { ok: true, kind, said: `Resuming ${taskName} where it stopped.`, taskId };
-  }
-
-  if (kind === "steer" && (payload["mode"] === "pause" || payload["mode"] === "pause-and-steer")) {
-    // Pause, or Pause and steer (live steering): the build the proposal saw, under the request id it was drafted with.
-    const mode = payload["mode"];
-    const sawRun = payloadNumber(payload, "sawRun");
-    const request = payloadString(payload, "request");
-    const note = payloadString(payload, "note");
-    if (sawRun === null || request === null || (mode === "pause-and-steer" && note === null)) return refuse("refused", "this proposal is missing what it saw");
-    const asked = store.requestPause({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string } : {}) }, now);
-    if (!asked.ok) return refuse(asked.reason === "stale" ? "stale" : "refused", asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.detail);
-    const taskName = payloadString(payload, "taskTitle") ?? taskId;
-    return { ok: true, kind, said: mode === "pause" ? `Pausing ${taskName}. Its next note continues it.` : `Pausing ${taskName}, then sending your note.`, taskId };
-  }
-
-  if (kind === "steer") {
-    const note = payloadString(payload, "note");
-    if (note === null) return refuse("refused", "this proposal carries no guidance");
-    // A reply to the running agent's own question: the same door the Agents board's Reply uses, closing exactly that key.
-    const question = payloadNumber(payload, "question");
-    if (question !== null) {
-      const asked = agentQuestion(store, question);
-      if (asked === null || asked.taskRef !== ref.id) return refuse("stale", "that question is not on this task");
-      const answered = answerAgentQuestion(store, { question, answer: note, author: actor.name, at: now,
-        file: (task, text) => store.fileSteerNote(task, verifiedAuthor(actor.name), text, now) });
-      if (!answered.ok) {
-        return answered.reason === "invalid-answer" || answered.reason === "not-saved"
-          ? refuse("refused", answered.problem ?? "that reply could not be saved")
-          : refuse("stale", "the agent's question already closed or its attempt ended — look again");
-      }
-      return { ok: true, kind, said: `Reply sent to the agent working on ${payloadString(payload, "taskTitle") ?? taskId}.`, taskId };
-    }
-    const filed = store.fileSteerNote(taskId, verifiedAuthor(actor.name), note, now);
-    if (!filed.ok) {
-      const said =
-        filed.reason === "task-finished"
-          ? "this task is finished — guidance has no next attempt to reach"
-          : filed.reason === "invalid-note"
-            ? (filed.problem ?? "that guidance could not be saved")
-            : "no such task";
-      return refuse("refused", said);
-    }
-    const taskName = payloadString(payload, "taskTitle") ?? taskId;
-    const steered = store.lookupRef(taskId);
-    const live = steered !== null && store.steeringLiveBuild(steered.id, now) !== null;
-    const liveInput = steered !== null && store.liveInputRun(steered.id, now) !== null;
-    return { ok: true, kind, said: `Guidance saved for ${taskName}. ${steerDestinationWords(live, liveInput)}`, taskId };
-  }
-
-  if (kind === "repair") {
-    const blocker = payloadString(payload, "blocker");
-    const operation = payloadString(payload, "operation");
-    const sawBlockerState = payloadString(payload, "sawBlockerState");
-    const taskName = payloadString(payload, "taskTitle") ?? taskId;
-    const blockerName = payloadString(payload, "blockerTitle") ?? blocker ?? "that task";
-    if (blocker === null || !store.blockers(taskId).includes(blocker)) {
-      return refuse("stale", "this task no longer waits for that work — look again");
-    }
-    const blockerTask = store.getTask(blocker);
-    if (
-      blockerTask === null ||
-      blockerTask.state !== sawBlockerState ||
-      (blockerTask.state !== "failed" && blockerTask.state !== "cancelled")
-    ) {
-      return refuse("stale", "the task it was waiting for changed since this was proposed — look again");
-    }
-    if (operation === "retry") {
-      const blockerRef = store.lookupRef(blocker);
-      if (blockerTask.state !== "failed" || blockerRef === null || !admitted(blockerRef.repo)) {
-        return refuse("stale", "that failed task cannot be tried again from this conversation");
-      }
-      const retried = store.requeueTask(blocker, actor.name, now);
-      if (!retried.ok) return refuseFromReason(kind, retried.reason);
-      return { ok: true, kind, said: `${blockerName} was queued again; ${taskName} will follow when it finishes`, taskId };
-    }
-    if (operation === "unlink") {
-      const removed = store.removeEdge(taskId, blocker);
-      if (!removed.ok) return refuse("stale", "this task no longer waits for that work — look again");
-      return { ok: true, kind, said: `${taskName} can now continue without ${blockerName}`, taskId };
-    }
-    if (operation === "replace") {
-      const replacement = payloadString(payload, "replacement");
-      const replacementName = payloadString(payload, "replacementTitle") ?? replacement ?? "the selected task";
-      const replacementRef = replacement === null ? null : store.lookupRef(replacement);
-      const replacementTask = replacement === null ? null : store.getTask(replacement);
-      if (
-        replacement === null ||
-        replacementRef === null ||
-        !admitted(replacementRef.repo) ||
-        replacementTask === null ||
-        (replacementTask.state !== "queued" && replacementTask.state !== "running")
-      ) {
-        return refuse("stale", "the selected task is no longer unfinished work in your projects — look again");
-      }
-      const replaced = store.replaceEdge(taskId, blocker, replacement);
-      if (!replaced.ok) return refuse("stale", `this task could not wait for the selected work — ${replaced.reason}`);
-      return { ok: true, kind, said: `${taskName} will now wait for ${replacementName} instead of ${blockerName}`, taskId };
-    }
-    return refuse("refused", "this request does not say how the waiting task should continue");
-  }
-
-  if (kind === "agents") {
-    // THE AGENTS CHANGE (v48): the operator's own act through the ONE
-    // authenticated route-edit transaction — the same door the task page
-    // uses. Re-proved here, inside it: the actor's standing (the edit's
-    // own authenticate hook), the digest the card was drafted against
-    // (CAS — a scope rewritten meanwhile refuses), a live claim (refused
-    // inside the store), and — for an agent — that the
-    // pair is STILL one of the configured, role-valid choices right now.
-    // Nothing the lead wrote becomes authority: only a configured pair,
-    // recorded under the operator's name, ever reaches the route.
-    const phase = payload["phase"];
-    const clear = payload["clear"] === true;
-    const provider = payloadString(payload, "provider");
-    const model = payloadString(payload, "model");
-    const size = payload["size"];
-    const risky = payload["risky"];
-    if (size !== undefined && (!isTaskSize(size) || typeof risky !== "boolean")) return refuse("refused", "this proposal carries an unknown size");
-    if (phase !== undefined && (typeof phase !== "string" || !PHASES.includes(phase as Phase))) return refuse("refused", "this proposal names an unknown role");
-    if (phase === undefined && size === undefined) return refuse("refused", "this proposal changes nothing about the agents");
-    let override: { phase: Phase; provider: ProviderId; model: string } | { phase: Phase; clear: true } | undefined;
-    if (typeof phase === "string") {
-      if (clear) {
-        override = { phase: phase as Phase, clear: true };
-      } else {
-        if (provider === null || model === null || !isProviderId(provider)) return refuse("refused", "this proposal names no exact agent");
-        override = { phase: phase as Phase, provider, model };
-      }
-    }
-    const edited = store.editTaskRoute(
-      ref.id,
-      {
-        by: actor.name,
-        authenticate: () => {
-          const standing = reproveApprover(store, actor);
-          return standing.ok ? { ok: true } : { ok: false, reason: `your approver standing changed (${standing.reason}) — sign in again` };
-        },
-        ...(isTaskSize(size) && typeof risky === "boolean" ? { size: { size, risky } } : {}),
-        ...(override === undefined ? {} : { override }),
-        expectDigest: payloadString(payload, "sawDigest"),
-        // The pair is re-proved against the role's configured choices
-        // INSIDE the edit transaction — a card drafted against an earlier
-        // configuration mutates nothing.
-        configured: true,
-      },
-      now,
-    );
-    if (!edited.ok) {
-      if (edited.reason === "not-configured") return refuse("stale", `${specWords({ provider: provider as string, model: model as string })} is no longer one of the configured agents for that role — look again`);
-      if (edited.reason === "changed") return refuse("stale", "the scope was rewritten since this was proposed — look again");
-      if (edited.reason === "live-claim") return refuse("claimed", "this task is being built right now");
-      if (edited.reason === "unauthenticated") return refuse("standing", edited.detail);
-      if (edited.reason === "no-task") return refuse("unknown-task", "no such task");
-      return refuse("refused", edited.detail);
-    }
-    // v102: changing how a task runs is authoring it — the requester rule then refuses this person too.
-    const routed = taskId === null ? null : store.getScope(taskId);
-    if (routed !== null && taskId !== null) store.recordScopeAuthor(taskId, routed.digest, actor.name, now);
-    const taskName = payloadString(payload, "taskTitle") ?? taskId;
-    const roleWord = typeof phase === "string" ? ({ plan: "planner", build: "builder", repair: "repair", review: "reviewer" } as Record<string, string>)[phase] ?? phase : null;
-    const changed = [
-      ...(isTaskSize(size) ? [`it is now a ${size}${risky === true ? ", risky" : ""} change`] : []),
-      ...(roleWord === null ? [] : clear ? [`the ${roleWord} choice was cleared — the recommendation stands again`] : [`the ${roleWord} is now ${specWords({ provider: provider as string, model: model as string })}`]),
-    ];
-    return {
-      ok: true,
-      kind,
-      said: `Agents changed for ${taskName}: ${changed.join("; ")}${edited.staled ? " — the earlier approval no longer covers this task; approve it again" : ""}${edited.replanned ? " — a new plan was requested" : ""}`,
-      taskId,
-    };
-  }
-
-  if (kind === "scope") {
-    const goal = payloadString(payload, "goal");
-    if (goal === null) return refuse("refused", "this proposal carries no goal");
-    const proposed = proposeGuarded(store, {
-      taskId, author: actor.name,
-      goal,
-      outOfScope: payloadString(payload, "not"),
-      touches: payloadStrings(payload, "touches"),
-      acceptance: payload["acceptance"],
-      sawDigest: payloadString(payload, "sawDigest"),
-      taskRef: ref.id,
-      proposedVia: options.scopeAuthor ?? "mate",
-      now,
-    });
-    if (!proposed.ok) return refuseFromReason(kind, proposed.reason);
-    return { ok: true, kind, said: `${taskId}'s plan changed. Approve it on the task page.`, taskId };
-  }
-
-  return refuse("not-confirmable", "this kind of proposal has no door");
+  return taskExec!({ ...base, taskId, ref });
 }
 
 function refuseFromReason(kind: ProposalKind, reason: string): DoorOutcome {
@@ -885,8 +801,24 @@ export function phoneConfirmable(kind: ProposalKind, payload: Record<string, unk
     const action = sharedActionPayload(payload);
     return action !== null && phoneSharedActionAllowed(action);
   }
+  // Steering, by its known modes only (Codex Wave 2 #1): a note, a pause, or a Resume — which also needs the phone's
+  // approvals unlocked, checked at the door (phoneUnlockRefusal) before the card is used up.
+  if (kind === "steer") return payload["mode"] === undefined || (typeof payload["mode"] === "string" && PHONE_STEER_MODES.has(payload["mode"]));
   return true;
 }
+
+/** The steering modes a paired iPhone may confirm. */
+const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-steer", "resume"]);
+
+/** Cards a phone confirms only while its approvals are unlocked (owner decision, 2026-11-29): a steer Resume lets a
+ * paused build go on. Read with the phone's own setting and re-proved standing; null when it may go on. */
+function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
+  if (!(kind === "steer" && payload["mode"] === "resume")) return null;
+  if (deviceId === undefined) return PHONE_UNLOCK_WORDS;
+  const leased = verifyPasskeyLease(store, { accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
+  return leased.ok ? null : PHONE_UNLOCK_WORDS;
+}
+const PHONE_UNLOCK_WORDS = "Unlock approvals with your passkey, then tap again.";
 
 /** Why a paired iPhone may not confirm this card now, or null. A phone never carries a person's flags (`person`,
  * `typedStart`), nor `confirm` except on a reversible answer; and until the cards ship (Slice 3) every card waits for
@@ -903,4 +835,107 @@ export function phoneDoorRefusal(kind: ProposalKind, payload: Record<string, unk
 export function doorPerson(options: Pick<DoorOptions, "via" | "person">): boolean {
   if (options.via === "web") return options.person === true;
   return options.via !== "cli" && options.via !== "phone";
+}
+
+// ---- Slice 3: what a card's button does on the iPhone app, and settling a card a passkey verb already did ------------
+
+/**
+ * What a pending card offers on the iPhone app, derived here from the saved proposal (never from what the phone sends):
+ * - `tap`: an allowlisted card (phoneConfirmable), confirmed through confirmLeadProposal with `via: "phone"`;
+ * - `approve`, `accept`, `resume`: an approval, run only by the passkey verbs (`task.approve`, `task.accept`,
+ *   `task.resume`) bound to the card's own task and the exact terms saved on it — a plan's digest; a result's run and
+ *   receipt; a stopped attempt. The card settles once a proof for exactly that binding exists (provedCardOf);
+ * - `mac`: everything else, on the Mac.
+ * Null for a card that isn't pending.
+ */
+export type PhoneCardAct =
+  | { kind: "tap" }
+  | { kind: "approve"; task: string; digest: string }
+  | { kind: "accept"; task: string; runId: number; receiptDigest: string }
+  | { kind: "resume"; task: string; runId: number }
+  | { kind: "mac" };
+
+export function phoneCardActOf(proposal: Pick<LeadProposal, "kind" | "payload" | "state">): PhoneCardAct | null {
+  if (proposal.state !== "pending") return null;
+  const payload = proposal.payload;
+  if (proposal.kind === "task_action" && payload["operation"] === "resume") {
+    const task = payloadString(payload, "task"), run = payloadNumber(payload, "run");
+    return task !== null && run !== null ? { kind: "resume", task, runId: run } : { kind: "mac" };
+  }
+  if (proposal.kind === "action") {
+    const action = sharedActionPayload(payload);
+    if (action === null) return { kind: "mac" };
+    const task = typeof action.state["task"] === "string" ? action.state["task"] : null;
+    if (action.operation === "scope_approve") {
+      const digest = (action.state["scope"] as { digest?: unknown } | null | undefined)?.digest;
+      return task !== null && typeof digest === "string" && digest !== "" ? { kind: "approve", task, digest } : { kind: "mac" };
+    }
+    if (action.operation === "result_accept") {
+      const run = (action.state["run"] as { id?: unknown } | null | undefined)?.id, receipt = action.state["receipt"];
+      return task !== null && typeof run === "number" && typeof receipt === "string" && receipt !== "" ? { kind: "accept", task, runId: run, receiptDigest: receipt } : { kind: "mac" };
+    }
+    if (action.operation === "task_resume") {
+      const run = action.request["run"];
+      return task !== null && typeof run === "number" ? { kind: "resume", task, runId: run } : { kind: "mac" };
+    }
+  }
+  return phoneConfirmable(proposal.kind, payload) ? { kind: "tap" } : { kind: "mac" };
+}
+
+/**
+ * Whether a passkey verb already did exactly what an approval card asked: a proof row for the card's own task and its
+ * exact binding — `approval proved` for that plan digest while the scope stands approved at it (a second approver's
+ * kept vote is not an approval), `accept proved` for that receipt, or that very stop lifted. Never a similar task, an
+ * older proof, or another digest. The words say what happened, or null when nothing did.
+ */
+export function provedCardOf(store: Store, act: PhoneCardAct): string | null {
+  const proofs = (task: string, action: string) => store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ?").all(task, action)
+    .map(row => proofDetailOf(row["detail"])?.digest ?? null);
+  if (act.kind === "approve") {
+    // The card's plan must still be the task's plan, approved now (Codex final #5): a rewrite keeps the old approval
+    // fields, so an approval of an earlier digest is never this card's.
+    const scope = store.getScope(act.task);
+    return scope !== null && scope.digest === act.digest && scope.approvedDigest === act.digest && approvalOf(scope).approved
+      && proofs(act.task, APPROVAL_PROOF).includes(act.digest) ? "Approved." : null;
+  }
+  if (act.kind === "accept") return proofs(act.task, ACCEPT_PROVED_ACTION).includes(act.receiptDigest) ? "Accepted." : null;
+  if (act.kind === "resume") {
+    const ref = store.lookupRef(act.task), stop = store.stopOf(act.runId);
+    return ref !== null && stop !== null && stop.taskRef === ref.id && stop.resumedAt !== null ? "Stop lifted." : null;
+  }
+  return null;
+}
+
+/**
+ * Settle an approval card whose act a passkey verb already did (provedCardOf), so the console and every surface read it
+ * as done: `pending → confirmed`, recorded as the iPhone app's, in one transaction with the approver's standing and the
+ * thread's ownership re-proved. Authorizes nothing: without the exact proof it refuses and the card stays pending.
+ */
+/** An approval card whose plan was rewritten since it was drafted: its terms are no longer the task's. */
+export const CARD_SUPERSEDED = "Superseded — the plan changed.";
+export function phoneCardSuperseded(store: Store, act: PhoneCardAct): boolean {
+  if (act.kind !== "approve") return false;
+  const scope = store.getScope(act.task);
+  return scope === null || scope.digest !== act.digest;
+}
+
+export function settleProvedCard(store: Store, who: VerifiedApprover, proposalId: number, now: Date): DoorOutcome {
+  if (!isVerifiedApprover(who)) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
+  return store.transact((): DoorOutcome => {
+    if (!reproveApprover(store, who).ok) return { ok: false, kind: null, reason: "standing", said: "Your sign-in changed. Sign in again." };
+    const proposal = store.getLeadProposal(proposalId);
+    const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
+    if (proposal === null || thread === null || thread.approver !== who.name) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" };
+    const act = phoneCardActOf(proposal);
+    if (act === null) return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." };
+    if (act.kind !== "approve" && act.kind !== "accept" && act.kind !== "resume") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: PHONE_NOT_CONFIRMABLE };
+    if (phoneCardSuperseded(store, act)) return { ok: false, kind: proposal.kind, reason: "stale", said: CARD_SUPERSEDED };
+    const said = provedCardOf(store, act);
+    if (said === null) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Confirm this with your passkey first." };
+    const outcome = { ok: true as const, kind: proposal.kind, said, taskId: act.task };
+    if (!store.casLeadProposal(proposalId, "pending", "confirmed", who.name, { ...outcome, via: "phone", proved: "passkey" }, now)) {
+      return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." };
+    }
+    return outcome;
+  });
 }

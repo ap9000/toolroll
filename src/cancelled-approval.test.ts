@@ -4,11 +4,13 @@
  * task was cancelled elsewhere approves nothing, the CLI says why, and a task reopened afterwards carries no seal
  * from its cancelled time. The primitive checks and writes in one transaction of its own. Isolated stores only.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Server } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, APPROVAL_PROOF, propose } from "./scope.js";
 import { taskCancelled } from "./task-archive.js";
@@ -81,17 +83,17 @@ describe("the store's doors", () => {
     const inside: boolean[] = [];
     const wake = store.bumpWake.bind(store);
     // bumpWake runs after the seal's UPDATE: what it sees is what the checks and the write ran in.
-    store.bumpWake = () => { inside.push(store.handle.isTransaction); wake(); };
-    expect(store.handle.isTransaction).toBe(false);
+    store.bumpWake = () => { inside.push((store.handle as DatabaseSync).isTransaction); wake(); };
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     expect(store.sealScopeApproval("bare", "mode standard", LATER, {}, { kind: "mode", modeDigest: "m" })).toBe(true);
     expect(inside).toEqual([true]);
-    expect(store.handle.isTransaction).toBe(false);
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     // And it is all or nothing: a seal that fails after its UPDATE keeps nothing.
     seed("whole");
     store.bumpWake = () => { throw new Error("stopped after the write"); };
     expect(() => store.sealScopeApproval("whole", "mode standard", LATER, {}, { kind: "mode", modeDigest: "m" })).toThrow("stopped after the write");
     expect(store.getScope("whole")).toMatchObject({ approvedAt: null, approvedBy: null, approvedDigest: null });
-    expect(store.handle.isTransaction).toBe(false);
+    expect((store.handle as DatabaseSync).isTransaction).toBe(false);
     // Inside a savepoint a caller opened with no transaction around it, it joins that one (it opens no second
     // transaction), and the caller backing out takes the seal with it.
     store.bumpWake = wake;
@@ -114,10 +116,7 @@ describe("the console and the CLI", () => {
     password = added.token;
     for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", new Date());
     server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", configDir: dir });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     await new Promise<void>(done => server.close(() => done()));
@@ -128,7 +127,7 @@ describe("the console and the CLI", () => {
   test("an approval page left open while the task is cancelled elsewhere: its form, sent whole and unchanged, approves nothing", async () => {
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" });
     const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${base}/tasks`, { headers: { cookie } })).text())![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${base}/tasks`, { headers: { cookie } })).text())![1]!;
     const post = (path: string, fields: Record<string, string>) =>
       fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, ...fields }) });
     store.createTask({ id: "t-stale", title: "t-stale" }, new Date());

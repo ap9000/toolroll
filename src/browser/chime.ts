@@ -23,7 +23,7 @@ export const CHIME_MEMORY_MS = 30 * 86_400_000;
 /** What this tab shows now: whether it is visible, and the task page or agent it has open. */
 export type Showing = { visible: boolean; task: string | null; run: number | null };
 
-export function asksOf(states: readonly BrowserProjectState[]): BrowserAsk[] {
+function asksOf(states: readonly BrowserProjectState[]): BrowserAsk[] {
   return states.flatMap(one => one.asks);
 }
 
@@ -55,7 +55,7 @@ function heardBefore(ask: BrowserAsk, kept: Memory): boolean {
 }
 
 /** A tone, made here (no file to fetch): two short notes. */
-export function playChime(): void {
+function playChime(): void {
   try {
     const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (Context === undefined) return;

@@ -11,7 +11,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BrowserHomeRow, BrowserTasksView, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
+import type { BrowserHomeRow, BrowserPlanSheet, BrowserTasksView, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
 import { forgetPendingActs, WorkView } from "./views/work-view.js";
 import { FormToken } from "./ui/index.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
@@ -20,16 +20,23 @@ import { SELECTION_SETTLE_MS } from "./views/home-approval.js";
 
 const DIGEST = (n: number) => n.toString(16).padStart(32, "0");
 const NONCE = "ab".repeat(16);
-const SHEET = '<article class="plan-sheet" data-plan-sheet><p class="plan-sheet-lead">Dedupe the listings.</p></article>';
+const sheetOf = (lead: string): BrowserPlanSheet => ({
+  digest: DIGEST(1), deliverable: "branch", lead, approachRest: "", coordinator: null, reportNote: false,
+  originNote: null, revisionLead: null, revising: false, unparsedDocument: null, goalShown: null, briefShown: null,
+  revisionCard: null, release: null, steps: [], doneWhen: { criteria: [], extraProof: [] },
+  before: { amendment: null, summaryWarnings: [], revisionNotes: [], revisionChanges: [], warnings: [], riskyRows: [], risks: [], dependencies: [], contractNote: null },
+  mayDo: { decisions: [], whyModel: null, usualSummary: "", usual: [], versionShort: DIGEST(1).slice(0, 8), record: null },
+});
+const SHEET = sheetOf("Dedupe the listings.");
 
 type Approve = NonNullable<BrowserTaskView["approve"]>;
 const approveOf = (id: string, over: Partial<Approve> = {}, fields: Record<string, string> = {}): Approve => ({
   action: `/t/${id}/approve`, fields: { nonce: "unminted", digest: DIGEST(1), ...fields }, label: "Approve", heading: "Plan ready",
   text: "Approving starts the build.", kind: "standard", facts: { passwordless: true, remembered: false }, rememberedUntil: null,
-  planHtml: `${SHEET}<details id="plan-editor"><textarea name="goal"></textarea></details>`, sheetHtml: SHEET, ...over });
+  sheet: SHEET, editor: null, ...over });
 const workspaceOf = (id: string, approve: Approve | null, over: Partial<BrowserWorkspace> = {}, view: Partial<BrowserTaskView> = {}): BrowserWorkspace => ({
   version: 1, path: `/t/${id}`, title: id, user: "alex", csrf: "csrf-1", sensitive: false, refreshUrl: `/t/${id}`, crewTruncated: false,
-  catchUpHtml: "", controlsHtml: "", notices: [], pageHtml: null, navigation: [], projects: [], crew: [], focus: null, result: null, receipt: null,
+  catchUp: null, controls: null, notices: [], navigation: [], projects: [], crew: [], focus: null, result: null, receipt: null,
   conversation: null, view: { kind: "task", id, approve, ...view }, ...over } as unknown as BrowserWorkspace);
 
 const row = (id: string): BrowserHomeRow => ({ id, title: `Task ${id}`, href: `/t/${id}`, project: "shop", age: "4h ago", state: "needs", ask: "approve", reason: null,
@@ -100,7 +107,7 @@ test("a one-click plan: the plan under the title, the terms line, one ink Approv
   expect(reads()).toHaveLength(1);
   expect(reads()[0]!.url).toBe("/t/a?format=workspace");
   expect(reads()[0]!.headers["x-toolroll-read"]).toBe("prefetch");
-  expect(pane().querySelector("[data-plan-sheet]")?.textContent).toBe("Dedupe the listings.");
+  expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent).toBe("Dedupe the listings.");
   // Only the sheet: never the task page's editor.
   expect(pane().querySelector("textarea, input, select, form")).toBeNull();
   expect(pane().querySelector("[data-home-terms]")?.textContent).toBe("Approving starts the build. No password needed: Passwordless is on for your account.");
@@ -114,8 +121,7 @@ test("a one-click plan: the plan under the title, the terms line, one ink Approv
 test("a password ask, a plan with a form control, a password page and an unread task each show the link that loads the task page as a document", async () => {
   const cases: [string, (id: string, call: Call) => Response, boolean][] = [
     ["password", id => json(workspaceOf(id, approveOf(id, { facts: { passwordless: false, remembered: false } }))), true],
-    ["form control", id => json(workspaceOf(id, approveOf(id, { sheetHtml: `${SHEET}<form action="/x"><button>Go</button></form>` }))), false],
-    ["no sheet", id => json(workspaceOf(id, approveOf(id, { sheetHtml: undefined }))), false],
+    ["no sheet", id => json(workspaceOf(id, approveOf(id, { sheet: null }))), false],
     ["sensitive", id => json(workspaceOf(id, approveOf(id), { sensitive: true })), true],
     ["prefetch refused (204)", () => new Response(null, { status: 204 }), false],
     ["error", () => new Response("no", { status: 500 }), false],
@@ -180,13 +186,13 @@ test("a rebuild named by the snapshot rides the post", async () => {
 
 test("a digest that moved by the press posts nothing: the plan is drawn again, the line says so, and Approve waits", async () => {
   answer = call => call.method === "POST" ? json({ outcome: "approved", words: "Approved." })
-    : json(workspaceOf("a", call.headers["x-toolroll-read"] ? approveOf("a") : approveOf("a", { sheetHtml: SHEET.replace("Dedupe", "Rewrite") }, { nonce: NONCE, digest: DIGEST(2) })));
+    : json(workspaceOf("a", call.headers["x-toolroll-read"] ? approveOf("a") : approveOf("a", { sheet: sheetOf("Rewrite the listings.") }, { nonce: NONCE, digest: DIGEST(2) })));
   await mount(homeOf(["a"]));
   await settle();
   await press();
   expect(posts()).toHaveLength(0);
   expect(pane().querySelector("[data-home-changed]")?.textContent).toBe("The plan changed. Read it again.");
-  expect(pane().querySelector("[data-plan-sheet]")?.textContent).toBe("Rewrite the listings.");
+  expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent).toBe("Rewrite the listings.");
   // Held after the redraw: a press now does nothing at all.
   await act(async () => { approveButton()!.click(); });
   await wait(0);
@@ -214,15 +220,15 @@ test("a password ask found at the press posts nothing and turns into the link", 
 test("a late selection response is dropped: the pane shows the row selected now", async () => {
   let releaseA: (response: Response) => void = () => undefined;
   answer = call => call.url.startsWith("/t/a") ? new Promise<Response>(done => { releaseA = done; })
-    : json(workspaceOf("b", approveOf("b", { sheetHtml: SHEET.replace("Dedupe", "Second") })));
+    : json(workspaceOf("b", approveOf("b", { sheet: sheetOf("Second the listings.") })));
   await mount(homeOf(["a", "b"]));
   await wait(SELECTION_SETTLE_MS + 10);
   await act(async () => document.querySelector<HTMLAnchorElement>('[data-row="b"]')!.click());
   await settle();
-  expect(pane().querySelector("[data-plan-sheet]")?.textContent).toBe("Second the listings.");
+  expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent).toBe("Second the listings.");
   await act(async () => { releaseA(json(workspaceOf("a", approveOf("a")))); });
   await wait(0);
-  expect(pane().querySelector("[data-plan-sheet]")?.textContent).toBe("Second the listings.");
+  expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent).toBe("Second the listings.");
   expect(pane().querySelector("[data-home-changes]")?.getAttribute("href")).toBe("/chat?task=b");
 });
 
@@ -365,8 +371,8 @@ test("an answer that lands after the selection moved touches nothing in the pane
     answer = call => {
       if (call.method === "POST") return new Promise<Response>(done => { release = done; });
       const id = call.url.split("?")[0]!.slice(3);
-      const sheet = id === "b" ? SHEET.replace("Dedupe", "Second") : SHEET;
-      return json(workspaceOf(id, approveOf(id, { sheetHtml: sheet }, call.headers["x-toolroll-read"] === "prefetch" ? {} : { nonce: NONCE })));
+      const sheet = id === "b" ? sheetOf("Second the listings.") : SHEET;
+      return json(workspaceOf(id, approveOf(id, { sheet }, call.headers["x-toolroll-read"] === "prefetch" ? {} : { nonce: NONCE })));
     };
     let nudges = 0;
     const nudged = () => { nudges += 1; };
@@ -379,14 +385,14 @@ test("an answer that lands after the selection moved touches nothing in the pane
     // The person moves to B while A's answer is on its way.
     await act(async () => document.querySelector<HTMLAnchorElement>('[data-row="b"]')!.click());
     await settle();
-    expect(pane().querySelector("[data-plan-sheet]")?.textContent, name).toBe("Second the listings.");
+    expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent, name).toBe("Second the listings.");
     const readsBefore = reads().length;
     await act(async () => { release(respond()); });
     await wait(0); await wait(0);
     // B's pane is B's: its title, its plan, its own Approve ready, nothing said, nothing read for A, no page loaded.
     expect(selectedRow(), name).toBe("b");
     expect(pane().querySelector(".so-open-t")?.textContent, name).toBe("Task b");
-    expect(pane().querySelector("[data-plan-sheet]")?.textContent, name).toBe("Second the listings.");
+    expect(pane().querySelector("[data-plan-sheet] .plan-sheet-lead")?.textContent, name).toBe("Second the listings.");
     expect(pane().querySelector("[data-home-said]"), name).toBeNull();
     expect(pane().querySelector("[data-home-changed]"), name).toBeNull();
     // What became of A is said above the list, against A (criterion 4), never in B's pane.

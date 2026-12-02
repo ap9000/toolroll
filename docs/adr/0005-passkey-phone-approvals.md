@@ -44,6 +44,7 @@ Prompting for a passkey on every routine approval makes triage tiring, so routin
 - **What always needs a live assertion (never a lease):** `Land`, `Ship`, publishing (`Accept + Open PR`), protected scopes and protected results, release scopes, exception accepts, and second-approver votes. "Protected" is decided from the scope or result itself, independently of whether separation of duties is already satisfied (two approvals in, or a second person supplied, does not make protected work routine).
 - **Where the lease lives:** in memory on the Mac daemon only, owned by the passkey gate (`src/companion/passkey-gate.ts`), keyed to `(deviceId, accountName, credentialId, accountGeneration, recoveryGeneration)` for a fixed span from the verified ceremony time (never extended by use). The domain gates look the lease up themselves; a caller cannot hand in its own "fresh" proof.
 - **When it ends:** at its fixed expiry, and immediately on `passkey.lock` (*Lock approvals now* on the phone, or the app going to the background), passkey revocation, any change to the window on the Mac, device removal, password change, backup restore, or daemon restart. Leases are never written to disk.
+- **A phone that leaves without locking:** an app that is killed or crashes never sends its leave-time `passkey.lock`. Two nets cover it. On the Mac, when a phone's last authenticated session closes and it hasn't reconnected (said hello again) within 2 minutes (`LEAVE_LOCK_GRACE_MS`, `src/companion/daemon.ts`), its window ends; a reconnect within the grace (a network blip, a path change) keeps it. On the phone, every launch owes each Mac a lock, sent at first contact, and nothing that could ride a window (approve, accept, resume, unhold, an irreversible answer, a card that needs unlocking) goes until the Mac confirms that lock (`ok && locked`); if it can't be confirmed after a bounded retry, the act asks for a live passkey instead.
 - **The phone may only tighten:** *Always ask on this iPhone* makes the app request a live assertion for every approval (`forceFresh: true`), whatever the Mac allows. The phone can never widen the window.
 - **Audit:** proof rows record `outcome: "passkey-fresh"` with `provedAt` (the time of the live assertion that started the lease) and the summary *"Passkey session window"*, so a reader can tell a leased approval from a live one.
 
@@ -55,6 +56,25 @@ With the phone setting *Unlock approvals when I open Toolroll* (default on), ope
 - With the window set to `Every approval [0]` on the Mac, an unlock is refused (viewing only); every approval asks.
 - The lease never covers `Land`, `Ship`, publishing, protected work, release, exceptions or second-approver votes.
 - Sending the app to the background locks it (`passkey.lock`).
+
+### Each phone's own setting (v193, owner decisions 2026-11-29)
+
+Each paired phone has its own approvals setting, kept on the Mac (`phone_approval_policy`) so the phone can't extend it:
+*Ask every time*, or ask once and then stay unlocked for 15 minutes, 1 hour or 8 hours.
+- **Choosing it.** A new pairing starts at 1 hour, written by the Mac's confirm. The phone shows the choice once after
+  its passkey is set up, and Settings → Phone shows and changes it on both the phone and the Mac.
+- **Changing it.** Asking more often needs nothing. Asking less often takes a live passkey bound to exactly the new
+  setting on the phone (`passkey.policy`, challenge kind `policy`), or the password typed now on the Mac. Asking less often
+  includes a longer window, and an older pairing's fixed window made renewable, even at the same minutes. Any change ends
+  the phone's open window. The ledger records both policies ("fixed 15 min → renewable 60 min").
+- **Older pairings.** A pairing from before v193 has no setting and keeps the workspace window above. The upgrade
+  loosens nothing.
+- **How the window behaves.** It opens for the shorter of what the passkey signed (an unlock may ask for less) and the
+  setting. With a setting of its own, the window is renewed by each act that rode it, and only once that act committed
+  (checking it is read-only). Renewal never goes past twice its span from the live passkey that opened it, nor past 12
+  hours. It still ends on lock, leaving the app, revocation, restore and restart. Resume (`task.resume`), an unhold, a steer Resume and an
+  irreversible answer may ride it, re-proved inside each write. A live resume opens it. Land, ship, publishing,
+  protected work, release and exceptions still always ask, as above.
 
 ### "Passkey required for approvals" policy
 

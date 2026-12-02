@@ -264,7 +264,7 @@ describe("toolroll doctor on Linux", () => {
     if ("error" in planned) throw new Error(planned.error);
     mkdirSync(join(home, ".config", "systemd", "user"), { recursive: true });
     writeFileSync(planned.unitPath, planned.unitContent);
-    const { run } = supervisor((file, args) => args[1] === "show-environment" ? { code: 0, stdout: "LANG=C\n" } : args[1] === "is-active" ? { code: 0, stdout: "active\n" } : args[1] === "show" ? { code: 0, stdout: `MainPID=${PID_GONE}\n` } : undefined);
+    const { run } = supervisor((_file, args) => args[1] === "show-environment" ? { code: 0, stdout: "LANG=C\n" } : args[1] === "is-active" ? { code: 0, stdout: "active\n" } : args[1] === "show" ? { code: 0, stdout: `MainPID=${PID_GONE}\n` } : undefined);
     const report = await auditServiceEnvironment({ platform: "linux", home, uid: 1000, run, procRoot: join(home, "no-proc"), env: {} });
     expect(report).toMatchObject({ ok: false, findings: [], unreadable: [{ where: `${planned.label}'s running process (pid ${PID_GONE})`, problem: `its environment (/proc/${PID_GONE}/environ) couldn't be read (ENOENT)`,
       steps: [`Run \`tr '\\0' '\\n' < /proc/${PID_GONE}/environ | cut -d= -f1\` yourself and check no name is a key, token or password.`] }] });
@@ -306,7 +306,7 @@ describe("doctor remediation never reflects service argument values", () => {
       ? `<plist><dict><key>ProgramArguments</key><array>${args.map(arg => `<string>${arg}</string>`).join("")}</array></dict></plist>`
       : `[Service]\nExecStart=${args.join(" ")}\n`);
     const before = snapshot(home);
-    const { run, calls } = supervisor((file, args) => args[0] === "getenv" || args[1] === "show-environment" ? { code: 0, stdout: "" } : undefined);
+    const { run, calls } = supervisor((_file, args) => args[0] === "getenv" || args[1] === "show-environment" ? { code: 0, stdout: "" } : undefined);
     for (const mode of [[], ["--json"]]) {
       const output: string[] = [];
       expect(await runDoctorCommand(mode, line => output.push(line), { platform, home, run, env: {} })).toBe(1);
@@ -328,7 +328,7 @@ describe("doctor remediation never reflects service argument values", () => {
     const secret = marker("binary-token");
     writeFileSync(join(dir, "com.toolroll.watch.shop.plist"), Buffer.from("YnBsaXN0MDDRAQJfEBRFbnZpcm9ubWVudFZhcmlhYmxlc9EDBF8QD1NZTlRIRVRJQ19UT0tFTl8QLGRvY3Rvci1iaW5hcnktdG9rZW4tNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmCAsiJTcAAAAAAAABAQAAAAAAAAAFAAAAAAAAAAAAAAAAAAAAZg==", "base64"));
     const before = snapshot(home);
-    const { run } = supervisor((file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
+    const { run } = supervisor((_file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
     for (const mode of [[], ["--json"]]) {
       const output: string[] = [];
       expect(await runDoctorCommand(mode, line => output.push(line), { platform: "darwin", home, run, env: {} })).toBe(1);
@@ -349,7 +349,7 @@ describe("macOS process environment boundaries", () => {
     { plain: "", full: `TOKEN=${marker("empty-command")}`, expected: { ok: false } },
     { plain: "node watch", full: `node watcher TOKEN=${marker("partial-command")}`, expected: { ok: false } },
   ])("preserves values or refuses ambiguous output: $expected.ok ($plain)", async ({ plain, full, expected }) => {
-    const { run } = supervisor((file, args) => ({ code: 0, stdout: `${args[0] === "-ww" ? plain : full}\n` }));
+    const { run } = supervisor((_file, args) => ({ code: 0, stdout: `${args[0] === "-ww" ? plain : full}\n` }));
     const result = await processCredentialNames(42, { platform: "darwin", run });
     expect(result).toMatchObject(expected);
     expect(JSON.stringify(result)).not.toContain("ghp_");
@@ -365,7 +365,7 @@ describe("macOS process environment boundaries", () => {
       register(store, { name: "builder-1", host: "test", repos: [repo], now });
       store.acquireWatchLease("builder-1", repo, "inc-a", 60_000, new Date(now.getTime() - 120_000));
     } finally { store.close(); }
-    const { run } = supervisor((file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : args[0] === "print" ? { code: 113, stdout: "" } : undefined);
+    const { run } = supervisor((_file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : args[0] === "print" ? { code: 113, stdout: "" } : undefined);
     const lines: string[] = [];
     await runDoctorCommand([], line => lines.push(line), { platform: "darwin", home, run, env: {}, databaseFile: file, agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null });
     expect(lines).toContain("Builder: shop's builder stopped; Toolroll is restarting it.");
@@ -376,6 +376,51 @@ describe("macOS process environment boundaries", () => {
     const none: string[] = [];
     await runDoctorCommand(["--json"], line => none.push(line), { platform: "darwin", home, run, env: {}, databaseFile: join(home, "missing.db"), agentProblems: async () => [], gitFloorProblem: null, processIdentityProblem: null });
     expect((JSON.parse(none[0]!) as { builders?: unknown }).builders).toBeUndefined();
+  });
+
+  test("doctor prints crisp detected-agents readiness table and emits firstRunAgents in JSON", async () => {
+    const { detectFirstRunAgents } = await import("./first-run-detect.js");
+    const mockDetect = () =>
+      detectFirstRunAgents({
+        home,
+        env: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "test-key" },
+        resolveBinary: binary => (binary === "claude" || binary === "codex" ? `/opt/homebrew/bin/${binary}` : null),
+        filePresent: () => false,
+        readDir: () => [],
+        probe: async () => ({ code: 1, stdout: "Not logged in\n", stderr: "", timedOut: false, notFound: false }),
+      });
+    const { run } = supervisor((_file, args) => args[0] === "getenv" ? { code: 0, stdout: "" } : undefined);
+    const lines: string[] = [];
+    await runDoctorCommand([], line => lines.push(line), {
+      platform: "darwin",
+      home,
+      run,
+      env: {},
+      databaseFile: join(home, "missing.db"),
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      detectFirstRun: mockDetect,
+    });
+    expect(lines).toContain("Agents: 1 agent ready (Claude Code) — pick a repo to start.");
+    expect(lines).toContain("  ✓ Claude Code (ready, default)");
+    expect(lines).toContain("  ○ Codex (run: codex login)");
+
+    const jsonLines: string[] = [];
+    await runDoctorCommand(["--json"], line => jsonLines.push(line), {
+      platform: "darwin",
+      home,
+      run,
+      env: {},
+      databaseFile: join(home, "missing.db"),
+      agentProblems: async () => [],
+      gitFloorProblem: null,
+      processIdentityProblem: null,
+      detectFirstRun: mockDetect,
+    });
+    const parsed = JSON.parse(jsonLines[0]!) as { firstRunAgents?: { recommendedDefault: string | null; readinessSummary: string } };
+    expect(parsed.firstRunAgents?.recommendedDefault).toBe("claude");
+    expect(parsed.firstRunAgents?.readinessSummary).toBe("1 agent ready (Claude Code) — pick a repo to start.");
   });
 
 });

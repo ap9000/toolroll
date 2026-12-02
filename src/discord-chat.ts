@@ -569,7 +569,7 @@ export async function deliverDiscordPart(
 /** The lead's words as Discord carries them, already rendered: one embed description (cut to its 4 096), empty
  * content, its buttons (none on a live message) and never a ping. Every field is sent on every edit: Discord keeps
  * what an edit leaves out, and inherits no allowed_mentions. */
-export function discordVoicePayload(rendered: string, buttons: Record<string, unknown>[] = []): Record<string, unknown> {
+function discordVoicePayload(rendered: string, buttons: Record<string, unknown>[] = []): Record<string, unknown> {
   return {
     content: "",
     embeds: [{ description: rendered.slice(0, 4096), color: 0x297b70 }],

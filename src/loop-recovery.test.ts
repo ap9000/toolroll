@@ -5,7 +5,7 @@
 import { describe, expect, test, beforeEach } from "vitest";
 import { openStore, type Store } from "./store.js";
 import { drainRunnerIfCurrent, register, removeRunnerRepoAuthed, retireRunnerIfCurrent } from "./runner.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { recordBuilderWish } from "./builder-restart.js";
 import { LOOP_RELAUNCH_MAX_MS, loopEndRecovery, relaunchAdmission, relaunchDelayMs, type LoopEnd } from "./loop-recovery.js";
 

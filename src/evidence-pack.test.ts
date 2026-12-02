@@ -5,6 +5,7 @@
  * printable page and as JSON; only for people who can see the task; and in
  * bulk for a date range.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,6 +26,7 @@ const passwords: Record<string, string> = {};
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-evidence-pack-"));
+  // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
   file = join(dir, "orders.db");
   store = openStore(file);
   const now = new Date();
@@ -41,10 +43,7 @@ beforeEach(async () => {
   expect(store.setAccountProjects("kim", [OTHER], "alex", now)).toEqual({ ok: true });
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", now);
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -58,7 +57,7 @@ const signIn = async (name: string) => {
 };
 const get = (cookie: string, path: string) => fetch(`${base}${path}`, { headers: { cookie }, redirect: "manual" });
 const page = async (cookie: string, path: string) => (await get(cookie, path)).text();
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = (cookie: string, path: string, fields: Record<string, string>) =>
   fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
 
@@ -142,8 +141,8 @@ test("the task page's Record section and the printable page show the same facts,
   const html = await page(alex, `/t/${id}/evidence?print=1`);
   expect(html).toContain(`data-evidence-pack="${id}"`);
   expect(html).toContain('data-evidence-chain="ok"');
-  expect(html).toContain("<dt>Approval rules</dt><dd>Requester can&#39;t approve<details");
-  expect(html).toContain("alex: no rules → requester can&#39;t approve");
+  expect(html).toMatch(/Approval rules<\/dt><dd[^>]*>Requester can(?:'|&#x27;|&#39;)t approve<details/);
+  expect(html).toMatch(/alex: no rules → requester can(?:'|&#x27;|&#39;)t approve/);
   expect(html).toMatch(/Approved<\/dt><dd>sam · /);
   expect(html).toContain("infra/keys/current.pem");
   expect(html).toContain("$0.4200");
@@ -223,7 +222,7 @@ test("the command line writes a task's pack as JSON or a printable page", async 
   store.close();
   let lines: string[] = [];
   const write = (line: string) => { lines.push(line); };
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("task", argv, write, { databaseFile: file, evidenceRoot: join(dir, "evidence") }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("task", argv, write, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   const json = await run(["evidence", id]);
   expect(json.code).toBe(0);
   expect((JSON.parse(json.out) as EvidencePack).versions[0]!.scope!.approved!.by).toBe("sam");

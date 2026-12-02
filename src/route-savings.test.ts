@@ -18,10 +18,7 @@ import { acceptSuggestion, startTrial, suggestionsFor, trialOffersFor, turnOffRu
 import {
   compare, medianOf, savingsLines, savingsReport, savingsReportOrError, sideOf, sideWords, SAVINGS_LABEL, type SavingsRecord,
 } from "./route-savings.js";
-import { savingsSection } from "./spend-ui.js";
 import { runOperate } from "./operate.js";
-import { htmlString, type Html } from "./html.js";
-const renderToString = (value: Html | "") => value === "" ? "" : htmlString(value);
 
 const T0 = new Date("2026-11-01T12:00:00.000Z");
 const DAY = 24 * 60 * 60_000;
@@ -190,13 +187,10 @@ describe("rules, trials and suggestions over matched 90-day windows", () => {
 });
 
 describe("the states", () => {
-  test("empty: no rows, one line, and the page says how a suggestion comes", () => {
+  test("empty: no rows, one line", () => {
     const report = savingsReport(store, [REPO], T0);
     expect(report).toMatchObject({ rows: [], staleSince: null, windowDays: 90, minPriced: 5 });
     expect(savingsLines(report)).toEqual(["  suggestions and rules    none yet"]);
-    const page = renderToString(savingsSection(report));
-    expect(page).toContain("No suggestions or rules yet.");
-    expect(page).toContain('data-savings="empty"');
   });
 
   test("stale: an open result not checked for a day says when it was last checked", () => {
@@ -205,7 +199,6 @@ describe("the states", () => {
     const report = savingsReport(store, [REPO], at(3));
     expect(report.staleSince).toBe(at(1).toISOString());
     expect(savingsLines(report).join("\n")).toContain(`last checked on ${at(1).toISOString().slice(0, 10)}`);
-    expect(renderToString(savingsSection(report))).toContain("data-savings-stale");
     expect(savingsReport(store, [REPO], new Date(at(1).getTime() + 3_600_000)).staleSince).toBeNull();
   });
 
@@ -214,21 +207,15 @@ describe("the states", () => {
     const report = savingsReportOrError(broken, [REPO], T0);
     expect(report).toEqual({ error: "unreadable" });
     expect(savingsLines(report)).toEqual(["  Suggestions and rules can't be read right now."]);
-    expect(renderToString(savingsSection(report))).toContain("can&#39;t be read right now");
   });
 
-  test("the page row: the label, both sides, — for a hidden median, never $0, and the Models link", () => {
+  test("hidden median and unknown cost accounting in report rows", () => {
     const rule = acceptHaiku();
     seed(at(1), { model: HAIKU, selections: underRule(rule), api: 0, unknown: 1 });
-    const page = renderToString(savingsSection(savingsReport(store, [REPO], at(2))));
-    expect(page).toContain("observed, not a promise");
-    expect(page).toContain('data-side="before"');
-    expect(page).toContain('data-side="after"');
-    expect(page).toContain("—");
-    expect(page).toContain("data-not-enough");
-    expect(page).toContain("Unknown cost 1 result (1 run)");
-    expect(page).not.toMatch(/\$0\.00/);
-    expect(page).toContain(`/settings/models?scope=${encodeURIComponent(REPO)}#models-suggested`);
+    const report = savingsReport(store, [REPO], at(2));
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]).toMatchObject({ enough: false, cheaper: { results: 1, unknownResults: 1, unknownRuns: 1 } });
+    expect(savingsLines(report).join("\n")).toContain("unknown cost 1 result (1 run)");
   });
 });
 

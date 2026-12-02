@@ -428,7 +428,7 @@ describe("the provider gate", () => {
     let leases = 0;
     const gate = openGate({ dir: at, env, owner, everyMs: 1, sessions: () => others + leases, alive: pid => pid !== DEAD_RUNNER, log });
     // Our running turns are sessions too, as pgrep would count them.
-    return { ...gate, hold: <T>(label: string, body: (seen: { waitedMs: number }) => Promise<T>) => gate.hold(label, async seen => { leases++; try { return await body(seen); } finally { leases--; } }) };
+    return { ...gate, hold: <T>(label: string, body: (seen: { waitedMs: number }) => Promise<T>) => gate.hold(label, async (seen: { waitedMs: number }) => { leases++; try { return await body(seen); } finally { leases--; } }) };
   };
 
   test("the cap: 4 by default, or TOOLROLL_CHECK_PROVIDERS, a whole number 1 or more", () => {
@@ -499,9 +499,9 @@ describe("release check speed without weakening checks", () => {
       expect(needsUpgrade([path]), path).toBe(true);
     expect(needsUpgrade(["package.json", "src/browser/app.tsx"], false, ["package.json"])).toBe(false);
     expect(needsUpgrade(["package.json"])).toBe(true);
-    for (const path of ["src/chat-migration.ts", "src/contracts/chat-tables.ts", "src/storage.ts", "src/spend.ts", "src/retention.ts", "src/action-ledger.ts", "src/coding-workspace.ts", "src/ledger-chain.ts", "src/policy.ts", "src/toolroll-update.ts", "src/desktop-update.ts", "src/new-module.ts", "scripts/suite-lifecycle.mjs", "scripts/upgrade-path.mjs"])
+    for (const path of ["src/chat-migration.ts", "src/contracts/chat-tables.ts", "src/storage.ts", "src/spend.ts", "src/retention.ts", "src/action-ledger.ts", "src/coding-workspace.ts", "src/ledger-chain.ts", "src/policy.ts", "src/toolroll-update.ts", "src/update-primitives.ts", "src/new-module.ts", "scripts/suite-lifecycle.mjs", "scripts/upgrade-path.mjs"])
       expect(needsUpgrade([path]), path).toBe(true);
-    expect(needsUpgrade(["docs/TESTING.md", "src/browser/app.tsx", "src/server/console.css", "src/store.test.ts", "test/fixture.ts", "scripts/app-e2e.mjs"])).toBe(false);
+    expect(needsUpgrade(["docs/TESTING.md", "src/browser/app.tsx", "src/design/kit.css", "src/store.test.ts", "test/fixture.ts", "scripts/app-e2e.mjs"])).toBe(false);
     expect(needsUpgrade([])).toBe(false);
     expect(needsUpgrade(null)).toBe(true);
     expect(needsUpgrade([], true)).toBe(true);
@@ -557,6 +557,10 @@ describe("release check speed without weakening checks", () => {
     const unpublished = tags.map(tag => tag.replace(/^v/, "")).filter(version => version !== "0.9.7");
     expect(selectedVersions(tags, 107, schema, { published: unpublished })).toEqual(["0.5.0", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6"]);
     expect(() => selectedVersions(tags, 999, schema)).toThrow("No release tag");
+    // A baseline newer than every release (the candidate rebased it): the oldest release at the floor stands in.
+    expect(selectedVersions(tags, 999, schema, { floorVersion: 108 })).toEqual(["0.5.0", "0.9.1", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"]);
+    expect(selectedVersions(tags, 999, schema, { floorVersion: 120 })).toEqual(["0.5.0", "0.9.0", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7"]);
+    expect(() => selectedVersions(tags, 999, schema, { floorVersion: 998 })).toThrow("or floor schema v998");
     expect(upgradeLanes("8", 4)).toBe(3);
     expect(upgradeLanes("8", 1)).toBe(1);
     expect(() => upgradeLanes("0", 4)).toThrow();
@@ -592,8 +596,8 @@ describe("release check speed without weakening checks", () => {
     };
     const git = (...args: string[]) => args[0] === "status" ? "" : sha;
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(true);
-    expect(requests[0].at(-1)).toContain(`head_sha=${sha}`);
-    expect(requests[1].at(-1)).toContain("/runs/7/attempts/2/jobs");
+    expect(requests[0]!.at(-1)).toContain(`head_sha=${sha}`);
+    expect(requests[1]!.at(-1)).toContain("/runs/7/attempts/2/jobs");
     run.event = "pull_request";
     expect(passedCandidateCI({ git, exec, workflow }).passed).toBe(false);
     run.event = "push";
@@ -605,7 +609,7 @@ describe("release check speed without weakening checks", () => {
 
   test("CI reuse keeps native macOS tests including sandbox and browser coverage", () => {
     const files = macUnitFiles(resolve(import.meta.dirname));
-    for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts", "desktop-update.recovery.slow.test.ts"])
+    for (const file of ["agent-fence.slow.test.ts", "boot-identity.test.ts", "scout-browser.test.ts"])
       expect(files).toContain(resolve(import.meta.dirname, file));
   });
 

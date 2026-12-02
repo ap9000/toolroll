@@ -48,19 +48,19 @@ export function liveCheckOf(file: string): LiveCheck {
 }
 
 /** Tables whose every write is bookkeeping, never restore content: left out of the marker whole. */
-export const LIVE_ONLY_TABLES: readonly string[] = Object.freeze(["live_backup", "service_lifecycle", "latency_timeline", "agent_view", "run_efficiency"]);
+const LIVE_ONLY_TABLES: readonly string[] = Object.freeze(["live_backup", "service_lifecycle", "latency_timeline", "agent_view", "run_efficiency"]);
 
 /** Columns rewritten in place as liveness (heartbeats, lease expiries, watch ticks, sign-in times): left out of the
  * per-column lengths, so a beat never calls for a copy. The same columns workspace-revision.ts calls quiet and the
  * deploy's comparison calls liveness (scripts/deploy-phases.mjs LIVENESS_ROWS). */
-export const LIVENESS_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+const LIVENESS_COLUMNS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   runner: ["heartbeat_at"], claim: ["heartbeat_at", "expires_at"], watch_lease: ["heartbeat_at", "expires_at"], watch_episode: ["ticks"],
   provider_readiness: ["observed_at"], web_session: ["last_seen"], backup_lease: ["holder", "held_until"],
 });
 
 /** Tables the workspace revision never moves for, read row for row, less their liveness columns. sqlite_sequence
  * leaves out the LIVE_ONLY tables' counters. */
-export const EXACT_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
+const EXACT_TABLES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   schema_version: [], service_cursor: [], wake: [], sqlite_sequence: [],
   notification_delivery: [], push_delivery: [], chat_message_ref: [], team_read: [], team_request: [],
   // A chat worker's lease and rate-limit wait are liveness; its poll cursor is not.

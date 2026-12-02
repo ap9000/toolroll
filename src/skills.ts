@@ -33,8 +33,8 @@ const LEGACY_MANAGED_MARK = "managed by standing-orders — edits outside the ma
 /** Frontmatter a skill of ours starts with, under either name. */
 const OWN_HEADERS = ["---\nname: toolroll\n", "---\nname: standing-orders\n"];
 const ownHeader = (content: string) => OWN_HEADERS.some(header => content.startsWith(header));
-export const CONTEXT_BEGIN = "<!-- standing-orders:begin -->";
-export const CONTEXT_END = "<!-- standing-orders:end -->";
+const CONTEXT_BEGIN = "<!-- standing-orders:begin -->";
+const CONTEXT_END = "<!-- standing-orders:end -->";
 
 /** The skill, complete. The description is the routing contract. The body
  * is the binary-served `operating` guide (guides.ts) — ONE source, so the
@@ -177,7 +177,7 @@ export const CLAUDE_CODE_GUIDES = ["console", "operating", "runner", "release"] 
 /** The thin user-level skill `toolroll onboard` writes (agent-onboard.ts). */
 export const OPERATOR_SKILL_MARK = "<!-- toolroll:operator-skill:v1";
 
-export type ClaudeCodeSkillFile = {
+type ClaudeCodeSkillFile = {
   name: string;
   path: string;
   action: "create" | "replace" | "refuse-foreign";

@@ -33,22 +33,22 @@ import type { Runner } from "./worktree.js";
 import type { StandingFiring } from "./flow-schedule.js";
 
 /** How long a nightly may be missing before its flow says so. */
-export const NIGHTLY_MISSED_MS = 26 * 60 * 60_000;
-export const NIGHTLY_STEM = "nightly";
-export type MainCheck = NonNullable<StandingOrder["check"]>;
+const NIGHTLY_MISSED_MS = 26 * 60 * 60_000;
+const NIGHTLY_STEM = "nightly";
+type MainCheck = NonNullable<StandingOrder["check"]>;
 
 /** What every nightly firing files: fixed here, never read from the trigger's settings. */
 export const NIGHTLY_GOAL = "Run the full release check on main's head.";
-export const NIGHTLY_NOT = "Changing anything: this is a check only.";
-export const NIGHTLY_ACCEPTANCE = Object.freeze([{ id: "c1", statement: "The full release check passes on main", how: null, evidence: ["check" as const] }]);
+const NIGHTLY_NOT = "Changing anything: this is a check only.";
+const NIGHTLY_ACCEPTANCE = Object.freeze([{ id: "c1", statement: "The full release check passes on main", how: null, evidence: ["check" as const] }]);
 /** The ledger act that records a person's approval of a nightly check, keyed by its trigger. */
-export const NIGHTLY_APPROVED = "nightly check approved";
+const NIGHTLY_APPROVED = "nightly check approved";
 /** The ledger act that records a person turning GitHub's nightly into release debt for a project (nightly-github.ts). */
 export const GITHUB_NIGHTLY_ON = "github nightly debt on";
 
 /** The digest a person's approval of the nightly signs: the trigger, the project, the schedule, the check-only terms
  * and the fixed words each firing files. */
-export function nightlyDigestOf(trigger: number, repo: string, schedule: string, check: MainCheck): string {
+function nightlyDigestOf(trigger: number, repo: string, schedule: string, check: MainCheck): string {
   return createHash("sha256").update(`nightly-check:${JSON.stringify({ trigger, repo, schedule, check, goal: NIGHTLY_GOAL, not: NIGHTLY_NOT, acceptance: NIGHTLY_ACCEPTANCE })}`).digest("hex").slice(0, 32);
 }
 
@@ -57,7 +57,7 @@ export function nightlyDigestOf(trigger: number, repo: string, schedule: string,
  * the newest ledger row for this trigger. The trigger's own settings never stand in for it — anyone who can edit them
  * could write one.
  */
-export function nightlyApprovalOf(store: Store, trigger: number): { digest: string; by: string; proof: string; at: string } | null {
+function nightlyApprovalOf(store: Store, trigger: number): { digest: string; by: string; proof: string; at: string } | null {
   for (const row of store.handle.prepare("SELECT outcome, detail FROM action_ledger WHERE action = ? ORDER BY id DESC LIMIT 20").all(NIGHTLY_APPROVED)) {
     try {
       const read = JSON.parse(String(row["detail"])) as Record<string, unknown>;
@@ -71,8 +71,8 @@ export function nightlyApprovalOf(store: Store, trigger: number): { digest: stri
 
 /** How often the watch loop reads each recorded remote's main again, and how old a read may be when a nightly fires
  * or debt is cleared against it (review round 2: one window, two refreshes wide, for both decisions). */
-export const TRUSTED_MAIN_REFRESH_MS = 30 * 60_000;
-export const TRUSTED_MAIN_FIRE_MS = 60 * 60_000;
+const TRUSTED_MAIN_REFRESH_MS = 30 * 60_000;
+const TRUSTED_MAIN_FIRE_MS = 60 * 60_000;
 export const TRUSTED_MAIN_CLEAR_MS = TRUSTED_MAIN_FIRE_MS;
 
 /**
@@ -188,7 +188,7 @@ export const isNightlyTask = (store: Store, taskId: string): boolean => store.ha
 
 /** Every item a failed check failed: each failed identity, each failed group or version, and the whole part for a
  * part that couldn't say which items (it stopped, never reported, or crashed). No report: every part. */
-export function failedItems(report: CheckReport | null): string[] {
+function failedItems(report: CheckReport | null): string[] {
   if (report === null) return [partIdentity("all")];
   const items = new Set(failedIdentities(report));
   for (const part of report.parts) {
@@ -219,7 +219,7 @@ export function failureSummary(items: readonly string[]): string {
  * reported passed by name — missing, skipped, or a passing part around it never clears it. A part-level item clears
  * when that whole part ran and passed.
  */
-export function coversItem(report: CheckReport, item: string): boolean {
+function coversItem(report: CheckReport, item: string): boolean {
   const part = (name: string) => report.parts.find(one => one.part === name);
   const passedPart = (name: string) => { const one = part(name); return one !== undefined && one.ran && one.code === 0; };
   const unit = /^unit:(.+?)::(.+)$/s.exec(item);

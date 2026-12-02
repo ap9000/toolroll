@@ -28,13 +28,13 @@
  * rather than probable.
  */
 
+import { STRUCTURED_REPAIR_ATTEMPTS } from "./structured-output.js";
 import { randomUUID } from "node:crypto";
 import { INFRASTRUCTURE_TERMINALS } from "./route-store.js";
 import { RUN_REASON_WORDS } from "./needs-you.js";
 import { authenticate, drainOf } from "./runner.js";
 import { pauseForAuth } from "./provider-auth.js";
 import {
-  DEFAULT_MAX_OPEN_DECISIONS,
   missingCapability,
   scopeApprovedForDispatch,
   taskReadinessBlocker,
@@ -78,6 +78,7 @@ import type { AuthorityChangeField } from "./plan.js";
 import type { ParsedReport } from "./scout-report.js";
 import { moveOnIfExhausted } from "./fallback.js";
 import { moveTask } from "./task-moves.js";
+import { quietHolds, RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
 
 
 export type Claim = {
@@ -378,13 +379,13 @@ function latest(db: Store["handle"], taskRef: number): Record<string, unknown> |
  */
 export type NotReady = {
   ok: false;
-  reason: "not-ready" | "capability" | "attention-budget" | "capacity" | "quota" | "provider-unavailable";
+  reason: "not-ready" | "capability" | "capacity" | "quota" | "provider-unavailable" | "release-check";
   message: string;
 };
 
 /** DESIGN §8 gate 6: above this many open decisions, stop dispatching the parkers.
  * `missingCapability` remains re-exported for callers of the old claim seam. */
-export { DEFAULT_MAX_OPEN_DECISIONS, missingCapability } from "./dispatch.js";
+export { missingCapability } from "./dispatch.js";
 
 /**
  * Take the task, if it is free *and still worth taking*.
@@ -420,7 +421,6 @@ export function acquireIfReady(
   runner: string,
   options: AcquireOptions & {
     repo?: string;
-    maxOpenDecisions?: number;
     /** The provider this dispatch resolved to — the quota key. */
     provider?: string;
     /** The model this dispatch would run — the quota scope. */
@@ -523,30 +523,11 @@ export function acquireIfReady(
         message: `${readiness.provider} is reported unavailable on ${runner} (${readiness.reason}; observed ${readiness.observedAt}) — nothing substitutes for a routed provider`,
       };
     }
-    // The attention budget (§8, gate 6), proved where every other readiness
-    // fact is proved. A phone with thirty open questions answers none of
-    // them; above the budget, tasks with a *measured* habit of parking step
-    // aside so the night keeps building what builds. First-time parkers pass
-    // — a rate nobody measured is not a rate.
-    const budget = options.maxOpenDecisions ?? DEFAULT_MAX_OPEN_DECISIONS;
-    if (store.countUnanswered() >= budget) {
-      // A planner exists to generate questions; above the budget it is
-      // refused outright — no zero-rate first-timer pass (finding 2).
-      if (role === "planner") {
-        return {
-          ok: false as const,
-          reason: "attention-budget" as const,
-          message: `${store.countUnanswered()} decisions already wait — a planner would only add more; answer some first`,
-        };
-      }
-      const rate = store.refForId(taskRef)?.parkRate ?? 0;
-      if (rate > 0) {
-        return {
-          ok: false as const,
-          reason: "attention-budget" as const,
-          message: `${store.countUnanswered()} decisions already wait and this task parks ${Math.round(rate * 100)}% of its attempts — answer some before it may add more`,
-        };
-      }
+    // PLANE-ENFORCED QUIET (release-quiet.ts), in the same write transaction as the take: while a release check runs on
+    // this plane, no new build or research claim starts beside it; the check's own task is never held.
+    if (quietHolds(role)) {
+      const checking = runningReleaseCheck(store, options.now, taskRef);
+      if (checking !== null) return { ok: false as const, reason: "release-check" as const, message: `${RELEASE_CHECK_WAIT} (run ${checking.run}); it starts by itself when the check ends` };
     }
     const taken = acquireLocked(store, taskRef, runner, options, "refuse");
     // The half-open probe slot is consumed only WITH the claim it admits —
@@ -898,7 +879,7 @@ function plannerRepairChild(store: Store, root: Run, repairRunId: number | null)
   }
 
   let cursor = accepted;
-  for (let edge = 1; edge <= 2; edge += 1) {
+  for (let edge = 1; edge <= STRUCTURED_REPAIR_ATTEMPTS; edge += 1) {
     if (cursor.parentRun === root.id) return accepted;
     const parent = cursor.parentRun === null ? null : store.getRun(cursor.parentRun);
     if (
@@ -1071,8 +1052,8 @@ export type FailureClass =
   | "commit-failure"
   | "unknown";
 
-/** 1m, 2m, 4m, 8m, 16m — doubling, capped. Indexed by strikes-1. */
-const BACKOFF_MS = [60_000, 120_000, 240_000, 480_000, 960_000];
+/** 1m, then 2m: indexed by strikes-1; the third strike stalls (MAX_STRIKES), so no later wait is ever read. */
+const BACKOFF_MS = [60_000, 120_000];
 export const MAX_STRIKES = 3;
 
 export type FailureDisposition =
@@ -1213,7 +1194,7 @@ export function interruptIfStopped(
  * dirty forever, so it is an immediate incident naming the checkout.
  */
 function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureDisposition {
-  const { runId, taskId, failureClass, message, now } = args;
+  const { runId, taskId, failureClass, now } = args;
 
   const run = openAttempt(store, leaseId, runId, "a failure", "builder");
   const stopped = interruptIfStopped(store, { leaseId, runId, taskId, now });
@@ -1379,10 +1360,8 @@ function oneLine(text: string, cap: number): string {
 /** The live claim on a task, if there is one. */
 export const MAX_PLAN_STRIKES = 3;
 
-/** Backoff for planner retries: shorter than the builder's — a planner that
- * cannot start is usually a transient, and nothing downstream is waiting on
- * a workspace. */
-const PLAN_BACKOFF_MS = [60_000, 2 * 60_000, 4 * 60_000] as const;
+/** Backoff for planner retries: the builder's 1m then 2m (the third strike stalls here too). */
+const PLAN_BACKOFF_MS = BACKOFF_MS;
 
 export type PlanFinalize =
   | { ok: true; changes: number; amendment: string | null }
@@ -1463,7 +1442,7 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
   if (args.source !== undefined) {
     const current = plannerContractOf(store, taskId);
     const currentDigest = current.ok ? plannerSourceDigest(current.contract) : null;
-    const currentAnswers = store.answeredDecisionsFor(taskId, PLANNER_SOURCE_LIMITS.answers + 1).map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
+    const currentAnswers = store.answeredDecisionsFor(taskId).map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
     if (currentDigest !== args.source.sourceDigest || canonicalContractJson(currentAnswers) !== canonicalContractJson(args.source.answers)) {
       const detail = current.ok
         ? describeSourceDrift(args.source, current.contract)

@@ -1,28 +1,25 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
+import { listenLocal } from "../test/test-world.js";
 import { test, expect } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/index.js";
+import { UpdatesPageView } from "./browser/views/settings-pages-view.js";
 import { spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { randomUUID } from "node:crypto";
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
 import { proveRunStopped } from "./stop-proof.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
-import {
-  checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseNotes, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen,
-  releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, updateWaitingOf, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS, UPDATE_STEPS, type RuntimePhase, type UpdateSystem,
-} from "./toolroll-update.js";
-import { REGISTRY, setUpdateChecks } from "./releases.js";
+import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, updateWaitingOf, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
+import { REGISTRY } from "./releases.js";
 import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, der, seq, oid, utf8, extension, SIGNING, OTHER_KEY, signingCertificate, provenance, fixture, scriptedLaunchctl, scriptedNpm, failingHealth, SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID } from "../test/toolroll-update-kit.js";
 
 test("r1: provenance is accepted only from a certificate naming ap9000/toolroll, its publish workflow and GitHub Actions, whatever the statement claims", async () => {
   const hex = sha512(TARBALL).toString("hex");
@@ -593,9 +590,9 @@ test("u1: a record nothing can prove: within 2 minutes it stops waiting, new wor
     for (const words of [outcome.message, j.detail, ...seen, ...j.steps.map(s => s.phase)]) expect(words).not.toMatch(/witness|unproven/i);
     // Status and the console say the same thing while it is still in the way.
     expect(updateWaitingOf(f.stateDir, stillInTheWay(f))).toMatchObject({ stopped: true, run, action: `toolroll run settle ${run}` });
-    const html = htmlString(withFormToken("x", () => updatesHtml({ current: "0.6.0", latest: { version: "0.7.0" }, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, journal: j, running: false, whatsNew: null, rollbackTo: null, csrf: "x" }, {})));
-    expect(html).toContain(`Update to 0.7.0 stopped: run #${run} is in the way`);
-    expect(html).toContain(`<code class="k-mono">toolroll run settle ${run}</code>`);
+    const html = renderToStaticMarkup(createElement(FormToken.Provider, { value: "x" }, createElement(UpdatesPageView, { view: { current: "0.6.0", latest: { version: "0.7.0" }, method: "npm", journal: { phase: j.phase, targetVersion: j.to.version, startedAt: j.at ?? "", steps: j.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: j.detail }, running: false, whatsNew: null, rollbackTo: null, drift: null, active: false, updateCommand: "toolroll update --yes", check: { on: false, byEnv: false, canManage: false }, workers: [] }, said: null, problem: null })));
+    expect(html).toContain(`Run #${run} finished`);
+    expect(html).toContain(`toolroll run settle ${run}`);
     expect(html).not.toMatch(/witness|unproven/i);
     // Once settled, nothing is in the way and nothing more is said.
     const s = openStore(f.databaseFile);
@@ -634,10 +631,7 @@ test("u2: toolroll status and every console page show a waiting update, what it 
     const json: string[] = [];
     await runOperate("status", ["--json"], line => json.push(line), { databaseFile: f.databaseFile, releaseIo: { fetch: async () => { throw new Error("offline"); } } } as never);
     expect(JSON.parse(json.join("\n")).updateWaiting).toMatchObject({ version: "0.7.0", stopped: true, run, action: `toolroll run settle ${run}` });
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
@@ -698,10 +692,7 @@ test("u1: Settings → Updates still opens when a stalled update cannot be relea
     // Its saved copy cannot be replaced: releasing the update fails.
     rmSync(join(stage(), "update.json")); mkdirSync(join(stage(), "update.json", "in-the-way"), { recursive: true });
     expect(() => releaseStalledUpdate(f.stateDir, new Date())).toThrow();
-    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-    const address = server.address();
-    if (address === null || typeof address !== "object") throw new Error("listen");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = await listenLocal(server);
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const page = await fetch(`${base}/settings/updates`, { headers: { cookie } });

@@ -1,0 +1,80 @@
+/**
+ * The workspace drawn on the server (scripts/browser-build.mjs bundles this for Node as dist/ssr-workspace.js): the
+ * same React tree the browser renders (app.tsx WorkspaceApp), as markup the document carries, so a first visit paints
+ * the page before any script has arrived; the browser then hydrates it (app.tsx). Rendered per request from that
+ * request's own workspace and env and nothing else: no module state carries one render into the next (ssr.test.ts).
+ */
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
+import type { BrowserFocusTask, BrowserStepUp, BrowserWorkspace } from "../browser-workspace.js";
+import { WorkspaceApp } from "./app.js";
+import { provideParts } from "./lazy-views.js";
+import { withRenderEnv, type RenderEnv } from "./render-env.js";
+import { FormToken, LocalStepUpContext, Passwordless, StepUpContext } from "./ui/post-form.js";
+import { FocusTaskCard } from "./ui/task-parts.js";
+import { ViewHost } from "./views/index.js";
+import * as views from "./views/bundle.js";
+import * as task from "./views/task-view.js";
+import * as settings from "./views/settings-view.js";
+import * as flows from "./views/flows-extra-view.js";
+import * as pages from "./views/pages-bundle.js";
+import * as flow from "./views/flow-view.js";
+import * as result from "./views/result-view.js";
+import * as agentsLive from "./views/agents-live-view.js";
+import * as teamChat from "./team-chat.js";
+import * as chat from "./chat-parts.js";
+
+// The split parts are all in this one bundle: a view renders at once, never through a fallback.
+provideParts({ views, task, settings, flows, pages, flow, result, "agents-live": agentsLive, "team-chat": teamChat, chat });
+
+/** The workspace's markup, as the browser's first render of the same workspace and env draws it. */
+export function renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string {
+  const markup = withRenderEnv(env, () => renderToString(<WorkspaceApp initial={workspace} />));
+  // A part that threw is left for the browser to draw (React marks its boundary `<!--$!-->`): that would be an empty
+  // space swapped for content once the page hydrates, so the whole page goes without a server render instead.
+  if (markup.includes("<!--$!-->")) throw new Error("renderWorkspace: a part of the page failed to render on the server");
+  return markup;
+}
+
+/** Render a standalone view to static HTML for non-workspace callers (e.g. Bearer HTML reads / SSR). */
+export function renderViewMarkup(
+  view: NonNullable<BrowserWorkspace["view"]>,
+  csrf: string,
+  env: RenderEnv,
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): string {
+  return withRenderEnv(env, () => renderToStaticMarkup(
+    <FormToken.Provider value={csrf}>
+      <Passwordless.Provider value={options?.passwordless === true}>
+        <StepUpContext.Provider value={options?.stepUp}>
+          <LocalStepUpContext.Provider value={options?.localStepUp}>
+            <ViewHost view={view} csrf={csrf} />
+          </LocalStepUpContext.Provider>
+        </StepUpContext.Provider>
+      </Passwordless.Provider>
+    </FormToken.Provider>,
+  ));
+}
+
+/** Render a standalone focused-task live region (`#task-chat-live`) via React SSR. */
+export function renderFocusTaskMarkup(
+  focus: BrowserFocusTask,
+  csrf: string,
+  env: RenderEnv,
+  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+): string {
+  return withRenderEnv(env, () => renderToStaticMarkup(
+    <FormToken.Provider value={csrf}>
+      <Passwordless.Provider value={options?.passwordless === true}>
+        <StepUpContext.Provider value={options?.stepUp}>
+          <LocalStepUpContext.Provider value={options?.localStepUp}>
+            <FocusTaskCard focus={focus} />
+          </LocalStepUpContext.Provider>
+        </StepUpContext.Provider>
+      </Passwordless.Provider>
+    </FormToken.Provider>,
+  ));
+}
+
+// The server's own static pages (src/server/one-time-secret.ts) draw with this bundle's React: the package has none.
+export { createElement } from "react";
+export { renderToStaticMarkup };

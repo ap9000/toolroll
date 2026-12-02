@@ -10,31 +10,28 @@ import { finishGoogleConsent,GOOGLE_CALLBACK } from "../google-mail.js";
 import { kitInstalled,kitOf } from "../kits.js";
 import { CONNECT_CALLBACK,connectionsOf,finishConnect,localConnectOf,oneClickOf } from "../mcp-connect.js";
 import { learningView } from "../project-learning.js";
-import { memoryUseOf } from "../memory-use.js";
-import { afterwardsWords, lessonNoteOf, noteAfterwards } from "../lesson-notes.js";
+import { lessonNoteOf } from "../lesson-notes.js";
 import { decideTidy, disabledLessons, listTidy, proposeTidy, restoreDecision, restoreLesson, restoreReference, undoableMerges, unmergeDecisions } from "../memory-tidy.js";
 import { skillTestResult } from "../project-skills.js";
 import { discoverTools,projectToolsOf } from "../project-tools.js";
 import { lookProjectMcp } from "../folder-look.js";
 import { publishingOf } from '../pull-request-flow.js';
-import { skillTestFeedbackHtml } from "../skills-ui.js";
 import { labelOf, nameOf } from "../subagent-admin.js";
 import { grantTool } from "../subagent-tools.js";
-import { learningHtml } from "../workspace-ui.js";
 import { adapterPolicy } from "./route-policy.js";
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { INSTALLATION_SCOPE } from "../agentconfig.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
-import { rulesSummary } from "../approval-rules-ui.js";
+import { rulesSummary } from "../approval-policy.js";
 import { installMethod } from "../install-method.js";
 import { logEvent } from "../log.js";
 import { modeTermsFromJson } from "../modes.js";
 import { envValue } from "../names.js";
 import { REMOTE_MESSAGES } from "../operate-remote.js";
 import {
-canonicalProject,
 projectName
 } from "../project.js";
 import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,type ProviderId } from "../provider.js";
@@ -43,155 +40,182 @@ import {
 authenticateAccount
 } from "../scope.js";
 import { budgetLabel,monthOf } from "../spend.js";
+import { limitNeedsYou } from "../settings-shared.js";
 import { PACKAGE_VERSION } from "../version.js";
+import type {
+  ChatAppViewData,
+  KnowledgeViewData,
+  LearningViewData,
+  ProviderKeyRow,
+  SettingsBlockItem,
+  SettingsFieldSpec,
+  SettingsBrowserView,
+  SettingsSectionBlock,
+  SkillLibraryViewData,
+  ProjectSkillCard,
+  ProjectSkillsData,
+  SkillCardData,
+  SpendViewData,
+} from "../browser/views/settings-types.js";
 import type { HandlerContext } from './handler-context.js';
 import { handlersOf } from './handler-registry.js';
 import type { ServerRuntime } from './runtime.js';
-import { refuse,relativeAge,screen,when } from "./chrome.js";
+import { relativeAge, when } from "./chrome-helpers.js";
+import { oneTimeChangeDocScreen, oneTimeChatPairScreen, oneTimeSigningSecretScreen, settingsViewScreen } from "./one-time-secret.js";
+import { refuse } from "./refuse.js";
 import { requestContext } from "./request-context.js";
-import { btn,empty,infoLine,settingsSection,settingsShell } from "./kit.js";
-import { shortPathOf } from "./render-projects.js";
-import { approvalGroup,flagsOf,needsByGroup,projectPicker,GROUP_PATHS,groupTitle,modeCeremonyHtml,modePageHtml,passwordlessHtml,HUB_ANCHOR_SCRIPT,pushScriptOf,settingsGroupPage,settingsNeeds,settingsSubPage,type SettingsFacts,type SettingsGroup } from "../settings-groups-ui.js";
+import {
+  BACKUP_EVERY_HOURS,
+  GROUP_PATHS,
+  groupTitle,
+  LIVE_EVERY,
+  loopbackAddress,
+  MAX_KEEP,
+  settingsWorkers,
+  shortPathOf,
+  telegramDeliveryWords,
+  telegramTrouble,
+  notificationProjects,
+  limitsView,
+  type LeadFormFacts,
+  type LimitEdit,
+  type LimitRowView,
+  type ProjectSettingsView,
+  type RoleView,
+  type SettingsFacts,
+  type SettingsGroup,
+  type SuggestedView,
+} from "../settings-data.js";
 import { routePrincipalOf } from "./route-policy.js";
-import { areaBody,askedSection,changeDocument,generalBody,generalSections,resolveSettingsProject,type SectionBase,type SectionImpls,type SectionPerson } from "./settings-sections.js";
+import { askedSection, changeDocumentData, generalSections, renderAreaData, resolveSettingsProject, type SectionBase, type SectionImpls, type SectionPerson } from "./settings-sections.js";
 import { computersSections,RUNNER_REGISTER,type ComputersSubject } from "./settings-computers.js";
 import { computersOf } from "./agents-computers.js";
 import { buildersFor } from "../dispatch.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 import { retiredRedirect } from "./retired-routes.js";
 import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere } from "./http.js";
-import { html, htmlString, joinHtml, postForm, type Html, reauth } from "../html.js";
+import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
 import { DEFAULT_ACCENT,normalHex } from "../accent-colors.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
-import { approvalRulesHtml, releaseApprovalHtml } from "../approval-rules-ui.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
-import { flexibleAvailable, flexibleSetting, setFlexibleSetting } from "../flexible-available.js";
-import { flexibleSignInStatus, recheckFlexibleSignIn, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInCheckWords, tidyFlexibleSignIns } from "../flexible-sign-in.js";
+import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleSettingsView, flexibleTermsWords, isFlexibleLevel, lowerFlexible, setFlexibleSetting, turnFlexibleOff } from "../agent-thread/guards.js";
+import { entryMovesOnWords, entryWords } from "../fallback.js";
+import { sandboxRuntimeWords } from "../sandbox-runtime.js";
+import { flexibleSignInStatus, recheckFlexibleSignIn, removeFlexibleSignIn, saveFlexibleSignIn, setupTokenFromPaste, signInCheckWords, tidyFlexibleSignIns } from "../agent-thread/sign-in.js";
 import { passwordFreeOwner } from "../task-outcome-cli.js";
 import { realpathSync } from "node:fs";
-import { enableFlexible, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleSettingsView, isFlexibleLevel, lowerFlexible, turnFlexibleOff } from "../flexible.js";
-import { backupHtml } from "../backup-ui.js";
-import { BACKUP_EVERY_HOURS,backupFolderOf,backupNow,checkBackupFolder,databaseTag,defaultBackupFolder,MAX_KEEP } from "../backup.js";
-import { projectBatchChecks,setProjectBatchChecks } from '../batch-policy.js';
+import { BACKUP_EVERY_HOURS as _BACKUP_EVERY_HOURS, backupFolderOf,backupNow,checkBackupFolder,databaseTag,defaultBackupFolder } from "../backup.js";
+import { BATCH_HINT, projectBatchChecks,setProjectBatchChecks } from '../batch-policy.js';
 import { fastStartOn,setFastStart } from '../fast-start.js';
 import { ALL_PROJECTS as CHAT_APPROVAL_ALL,chatApprovalWords,setChatApproval } from "../chat-approval.js";
 import { ChatState } from "../chat-delivery-state.js";
-import { checkSettingsHtml } from '../check-levels-ui.js';
-import { CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel,suggestQuickCommand } from '../check-levels.js';
-import { checkoutPlan,cleanCheckouts,discardCheckout,previewDigest,type CheckoutPlan } from "../checkout-cleanup.js";
+import { CHECK_LEVELS, CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS,isCheckLevel,liveQuickCommand,projectCheckLevel,quickVerifyKey,setProjectCheckLevel,suggestQuickCommand, type CheckLevel } from '../check-levels.js';
+import { checkoutPlan,cleanCheckouts,discardCheckout,previewDigest,whyWords, type CheckoutItem, type CheckoutPlan } from "../checkout-cleanup.js";
 import { approveSetup,previewSetup,type SetupInputs } from "../control-setup.js";
-import { connectionHtml,connectionWords,controlSetupHtml,setupPreviewHtml } from "../control-ui.js";
+import { connectionWords } from "../provider-connection.js";
 import { hasDisguisedText } from '../decision.js';
 import { checkDiscordCredentials,clearDiscordCredentials,DiscordError,loadDiscordCredentials,saveDiscordCredentials } from "../discord-api.js";
-import { discordSettingsHtml } from "../discord-settings.js";
-import { dataExportHtml } from "../export-ui.js";
 import { buildExport,exportZip } from "../export.js";
 import { firstResultWords } from "../first-run.js";
 import { readEmailSettings,saveEmailSettings,sendingAccount,sendThroughServer } from "../flow-actions.js";
 import { starterOf,switchOnStarter } from "../flow-starters.js";
 import { disconnectGoogle,googleConnected,googleConsent,readGoogleMail,saveGoogleClient } from "../google-mail.js";
-import { integrationsHtml } from "../integrations-ui.js";
+import { STATE_WORDS, secretsNote, type Integration, type IntegrationGroup, type SecretsKept } from "../integrations.js";
 import { setYouiyouxIntake } from "../youiyoux-intake.js";
 import { clearProviderKey, keyStatus, plausibleKey, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, saveProviderKey, setAuthMode, SUBSCRIPTION_CAPABLE, verdictWords, verifyProviderKey } from "../keys.js";
-import { cleanUpHtml,decisionsHtml,framedSection,knowledgeHtml,MEMORY_INTRO,memorySearchHtml,proposalsHtml,referenceRestoreHtml,restoreHtml } from "../knowledge-ui.js";
-import { aboutYouOf,checkAboutYou,saveAboutYou } from "../lead-about.js";
+import { NOTE_SURFACE } from "../lesson-notes.js";
+import { checkAboutYou,saveAboutYou } from "../lead-about.js";
 import { cancelCommitment,conditionWords,openCommitments } from '../lead-commitments.js';
-import { checkLeadIdentity,leadIdentityOf } from "../lead-identity.js";
-import { modelName as leadModelName,quickLeadModel } from "../lead-route.js";
+import { leadIdentityOf } from '../lead-identity.js';
+import { aboutYouOf } from '../lead-about.js';
+import { modelName as leadModelName, quickLeadModel } from '../lead-route.js';
+import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { startConnect } from "../mcp-connect.js";
-import { decideProposal,defaultTidyAnalyzer,listProposals,memoryStatus } from "../memory-pass.js";
+import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
 import { checkModels,isNewModel,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
-import { modelsHtml,modelsScript,type RoleView,type SuggestedView } from "../models-ui.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
 import { RISKY_MEANS,SIZE_MEANS,SIZING_CLAUDE_MODEL } from "../task-sizing.js";
 import { CHAT_APPROVE_ALL,CHECK_REPAIR_LIMIT,MODE_MAX_DAYS,modeDigestOf,modeTermsJson,modeWords,presetTerms,type ModeName,type ModeTerms } from "../modes.js";
-import { monitoringChange,readMonitoring,saveMonitoring } from "../monitoring-settings.js";
-import { monitoringHtml,signingSecretHtml } from "../monitoring-ui.js";
-import { openRouterPickerScript } from "../openrouter-models.js";
-import { policyHtml } from "../policy-ui.js";
-import { checkPolicy,chosenProviders,parseList,policyParts } from "../policy.js";
+import { monitoringChange,readMonitoring,saveMonitoring, type MonitoringSettings } from "../monitoring-settings.js";
+import { targetOf } from "../monitoring.js";
+import type { LedgerEntry } from "../action-ledger.js";
+import { checkPolicy,chosenProviders, LEVEL_HINTS as POLICY_LEVEL_HINTS, LEVEL_NAMES as POLICY_LEVEL_NAMES, parseList, PERMISSION_LEVELS, POLICY_PROVIDERS, policyParts, PROVIDER_NAMES, type SavedPolicy } from "../policy.js";
 import { parseProjectConcurrency,saveProjectConcurrency } from "../project-concurrency.js";
 import { MAX_NETWORK_HOSTS, normalizeHost } from "../egress.js";
 import { isWritesMode } from "../writes-mode.js";
-import { isCheckAccess, signInsUnavailableWords, widerThan } from "../check-access.js";
+import { isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan } from "../check-access.js";
 import { LOCAL_MODE_CONFINES, localModeOn } from "../local-owner.js";
 import { policyInForce, setAdvancedPreference, type AdvancedDoor } from "../advanced.js";
 import { advancedShownNow } from "../advanced-view.js";
 import { parseMachLookup, parseReadDeny } from "../project-sandbox.js";
-import { projectDeleteConfirmHtml,projectSettingsHtml,type ProjectSettingsView } from "../project-delete-ui.js";
 import { endHoldout,setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
 import { deleteProject,holdingsWords,PROJECT_RECOVERY_DELETE_MESSAGE } from "../project-delete.js";
-import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView,type KnowledgeDraft } from "../project-knowledge.js";
+import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, type KnowledgeDraft } from "../project-knowledge.js";
 import { changeLearning } from "../project-learning.js";
-import { listDecisions,recordDecision,retireDecision,searchMemory } from "../project-memory.js";
-import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile } from "../project-skills.js";
-import { changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, importGithubSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates } from "../skill-library.js";
+import { listDecisions,recordDecision,retireDecision } from "../project-memory.js";
+import type { SavedSkill } from "../contracts/project-skills.js";
+import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile,type SkillsView } from "../project-skills.js";
+import { changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, importGithubSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
 import { LOCAL_SKILL_TOOLS, LOCAL_TOOL_LABELS, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool } from "../skill-local-sync.js";
-import { skillLibrarySectionHtml } from "../skills-ui.js";
 import { signedIn } from "../oauth-run-token.js";
 import { addToolTo,catalogTool,localAppOf,removeToolFrom,setToolSecret,splitCommandLine,testToolOf,toolSecretStorage,type ToolSpec } from "../project-tools.js";
 import { liftAuthPause } from "../provider-auth.js";
-import { isProviderId,PROVIDER_IDS,validateSpec,validModelId } from "../provider.js";
-import { checkPublishing,MERGE_METHODS,saveMergeSettings,savePublishing,type MergeMethod } from '../pull-request-flow.js';
-import { pullRequestSettingsHtml } from '../pull-request-ui.js';
+import { isProviderId,PROVIDER_IDS } from "../provider.js";
+import { checkPublishing,MERGE_METHODS,saveMergeSettings,savePublishing,type MergeMethod, type Publishing } from '../pull-request-flow.js';
 import { isQualityMode } from "../quality.js";
 import { setUpdateChecks } from "../releases.js";
 import { removeRepos,updateRepos } from "../repos.js";
-import { repositoryContextHtml } from '../repository-context-ui.js';
 import { repositoryContext,repositoryContextRead } from '../repository-context.js';
 import { parseLimit,PER_DAY_MAX as REQUEST_BUDGET_PER_DAY_MAX,PER_MINUTE_MAX as REQUEST_BUDGET_PER_MINUTE_MAX,setLimitOverride,type LimitOverride } from "../request-budget.js";
-import { retentionHtml } from "../retention-ui.js";
-import { lastSweepAt,parsePeriod,periodChoices,RETENTION_KINDS,retentionPlan,type RetentionKind } from "../retention.js";
+import { countWords as retentionCountWords, lastSweepAt,parsePeriod,periodChoices,periodLabel,RETENTION_KINDS,retentionPlan,type RetentionCount, type RetentionKind, type RetentionPeriods } from "../retention.js";
 import { addProjectInstructions,ASSISTANTS,detectPreparation,modelChoices,previewProjectInstructions } from "../setup-guide.js";
-import { skillsHtml,skillsScript } from "../skills-ui.js";
 import { checkSlackCredentials,clearSlackCredentials,loadSlackCredentials,saveSlackCredentials,SLACK_MANIFEST,SlackError } from "../slack-api.js";
-import { slackSettingsHtml } from "../slack-settings.js";
 import { ACK_REFUSED_META } from "../chat-live.js";
-import { spendHtml,spendScript,type LimitEdit,type LimitRowView } from "../spend-ui.js";
-import { approvalFactsNow } from "./kit.js";
+import { approvalFactsNow } from "./screen.js";
 import { spendReport,spendReportCsv,spendRows } from "../spend-report.js";
-import { savingsReportOrError } from "../route-savings.js";
-import { limitsView } from "../limits-ui.js";
+import { notEnoughWords, pricesWords, savingsReportOrError, sideWords } from "../route-savings.js";
 import { notePlanLimitsViewed } from "../plan-limits-demand.js";
 import { budgetStates,monthNamed,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
 import { removeSsoSettings,saveSsoSettings,SSO_CALLBACK,ssoChangeWords } from "../sso-settings.js";
-import { ssoSettingsHtml } from "../sso-ui.js";
-import { lastSweep,saveSweep,storageSweepOff } from "../storage-sweep.js";
-import { sweepSchedule } from "../storage-sweep-schedule.js";
-import { storageHtml } from "../storage-ui.js";
-import { landedSummary } from "../landed-cleanup.js";
-import { bytesWords,parseCleanup,parseIdle } from "../storage.js";
+import type { OidcSettings } from "../oidc.js";
+import { lastSweep,saveSweep,storageSweepOff, sweepDetails, sweepWords as storageSweepWords, type SweepRecord } from "../storage-sweep.js";
+import { sweepSchedule, sweepScheduleWords, type SweepSchedule } from "../storage-sweep-schedule.js";
+import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
+import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type ResultScreenshots,type Store } from "../store.js";
+import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
-import { LIVE_EVERY } from "../backup-ui.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
-import { teamsSettingsHtml } from "../teams-settings.js";
-import { telegramSettingsHtml } from "../telegram-settings.js";
-import { hashPairingCode,loadBotToken,mintPairingCode,PAIRING_TTL_MS,redactToken,saveBotToken,TOKEN_ENV } from "../telegram.js";
-import { newerThan,updatesHtml,updatesScript,updateStepsHtml } from "../toolroll-update-ui.js";
-import { abandonRuntimeUpdate,commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,prepareRuntimeUpdate,requestRuntimeUpdateCancel,runningWorkWords,runtimeUpdateStatus,runtimeUpdateTerminal,type When } from "../toolroll-update.js";
-import { TOOLS_PROJECT_SCRIPT,toolsHtml,toolsProjectPicker } from "../tools-ui.js";
-import { effectivePrimary,isMessagingChannel,savePrimary } from "../webhooks.js";
+import { TEAMS_MESSAGES_PATH } from "../teams.js";
+import { UNSENT_REPLY_MS, hashPairingCode,loadBotToken,mintPairingCode,PAIRING_TTL_MS,redactToken,saveBotToken,TOKEN_ENV } from "../telegram.js";
+import { abandonRuntimeUpdate,commandRuntime,consoleDriftWords,currentRuntime,launchRuntimeUpdate,markWhatsNewSeen,newerThan,prepareRuntimeUpdate,requestRuntimeUpdateCancel,runningWorkWords,runtimeUpdateStatus,runtimeUpdateTerminal,STEP_WORDS,UPDATE_STEPS,updateWaitingOf,type RuntimeUpdateJournal,type UpdateStep,type When } from "../toolroll-update.js";
+import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../webhooks.js";
 import type { EdgeContext } from './handler-context.js';
-import { personChip,ROLE_TITLES } from "./chrome.js";
 import { chatReturnWithSaid,goOutside } from "./http.js";
-import { leadSettingsHtml,notificationProjects,SETTINGS_AUTOSAVE_SCRIPT,settingsWorkers,telegramDeliveryWords,telegramTrouble,type LeadFormFacts } from "./render-settings.js";
 import { loginHelpOf } from "./login-help.js";
 import { proposeNetworkChanges } from "../route-change.js";
 
 /** The five operations of each chat app's settings (Slack, Teams, Discord). */
 type ChatAppAction = "connect" | "pair" | "unpair" | "disconnect" | "alerts";
 export function createSettingsHandlers(runtime: ServerRuntime) {
-  const { identities, store, providerHome, managedRepos, consoleProjects, sendScreen, chromeFor, connectionCheck, connectionKnown, lastChecks, checkRelease, clock, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, restricted, options, integrations, consoleOrigin, evidenceRoot, storagePool, visible, ssoSettings, checkLocalAgents, chatKeyFor, chatCatalog, chatCatalogKnown, leadWords, agentSignInCommand, settingsUpdates, phoneSetup, authenticateApprover, authenticateCredential, deletedRepos, projectOf, providerFor, admissionList, toolHome, connectVisits, mintApprovalNonce, consumeApprovalNonce, googleVisits } = runtime;
+  const { identities, store, providerHome, managedRepos, consoleProjects, sendScreen, chromeFor, connectionCheck, connectionKnown, lastChecks, checkRelease, clock, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, restricted, options, integrations, consoleOrigin, evidenceRoot, storagePool, visible, ssoSettings, checkLocalAgents, chatKeyFor, chatCatalogKnown, leadWords, agentSignInCommand, settingsUpdates, phoneSetup, authenticateApprover, authenticateCredential, deletedRepos, projectOf, providerFor, admissionList, toolHome, connectVisits, mintApprovalNonce, consumeApprovalNonce, googleVisits } = runtime;
+
+  /** A Settings page drawn from section blocks (settings-form.tsx SettingsSectionBlockView): its notices from the address
+   * unless given, and Back to its group's page unless it is a group's page itself (`back: null`). */
+  type AreaPage = { group: Extract<SettingsBrowserView, { kind: "settings-area" }>["group"]; heading?: string; lead: string; back?: null; said?: string | null; problem?: string | null; jump?: Extract<SettingsBrowserView, { kind: "settings-area" }>["jump"]; askedSection?: string | null; sections: SettingsSectionBlock[] };
+  const areaScreen = (ctx: HandlerContext, title: string, page: AreaPage, chrome: "settings" | "projects" = "settings", sensitive = true) => sendScreen(ctx.response, 200, settingsViewScreen(title, {
+    kind: "settings-area", group: page.group, title: page.heading ?? title, lead: page.lead, ...(page.back === null ? {} : { back: `/settings/${page.group}` }),
+    said: page.said !== undefined ? page.said : ctx.url.searchParams.get("said"), problem: page.problem !== undefined ? page.problem : ctx.url.searchParams.get("problem"),
+    jump: page.jump ?? [], askedSection: page.askedSection ?? null, sections: page.sections,
+  }, { chrome: chromeFor(ctx.project, chrome), sensitive }));
 
   // What agent work cost, by month: API dollars, plan usage and unknown cost apart (spend-report.ts), with this
   // month's limits first. An instance operator's page. A limit opens its form in place (?edit=<scope:key>) and saves
@@ -236,13 +260,33 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // A person looking at plan limits: the limits loop keeps them fresh for the next ten minutes (plan-limits-demand.ts).
     notePlanLimitsViewed(store, now);
     const windows = limitsView(store.providerLimits(), [], { project: projectName, subagent: id => subagentNames.get(id) ?? `Subagent ${id}` }, now);
+    // Suggestions and rules (results-routing slice 4): read-only, for every project this console shows, with each row's
+    // words drawn here (route-savings.ts), where its figures are read.
+    const savingsRead = savingsReportOrError(store, consoleProjects(), now);
+    const savings = savingsRead === null || "error" in savingsRead ? savingsRead : { ...savingsRead, rows: savingsRead.rows.map(row => ({ ...row,
+      sides: { configured: sideWords(row.configured), cheaper: sideWords(row.cheaper) }, notEnough: notEnoughWords(row), pricesLine: pricesWords(row) })) };
+    // Each saved limit's row, named as a person reads it: the one Settings flags (Needs you) first, then the other saved
+    // limits, then Everything and each project with none yet.
+    const savedRows: LimitRowView[] = budgets.map(budget => ({ target: `${budget.scope}:${budget.key}`, budget, spentMicrousd: budget.spentMicrousd,
+      label: budget.scope === "installation" ? "Everything" : budget.scope === "project" ? projectName(budget.key)
+        : budgetLabel(budget, budget.scope === "subagent" ? subagentNames.get(Number(budget.key)) ?? `Subagent ${budget.key}` : undefined).replace(/'s$/, "") }));
+    const limitRows = [...savedRows.filter(one => limitNeedsYou(one.budget!)), ...savedRows.filter(one => !limitNeedsYou(one.budget!)), ...unlimited];
     const view = { month: month.name, previous: shift(-1), next: month.name === current.name ? null : shift(1), current: current.name, report: spendReport(rows),
-      budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(),
-      // Suggestions and rules (results-routing slice 4): read-only, for every project this console shows.
-      savings: savingsReportOrError(store, consoleProjects(), now) };
+      budgets, unlimited, targets, windows, subagentNames, edit, facts: approvalFactsNow(), savings, limitRows };
     // A refusal for the open form shows in the form; anything else under the limits' heading.
     const said = { said: url.searchParams.get("said"), problem: edit === null ? url.searchParams.get("problem") : null };
-    return sendScreen(response, 200, screen("Spend", spendHtml(view, said), { chrome: chromeFor(null, "spend"), functional: { script: spendScript() } }));
+    const spendData: SpendViewData = {
+      ...view,
+      repo: null,
+      subagentNames: [...subagentNames.entries()],
+    };
+    return sendScreen(response, 200, settingsViewScreen("Spend", {
+      kind: "settings-spend",
+      view: spendData,
+      projects: consoleProjects().map(repo => ({ repo, name: projectName(repo) })),
+      said: said.said,
+      problem: said.problem,
+    }, { chrome: chromeFor(null, "spend"), sensitive: true }));
   }
   async function modePage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;
@@ -251,11 +295,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     const live = store.activeMode(project, now);
     const liveTerms = live === null ? null : modeTermsFromJson(live.termsJson);
-    return sendScreen(response, 200, screen("Operating mode", modePageHtml({
-      project, name: projectName(project), maxDays: MODE_MAX_DAYS, approver: who.role === "approver", hasMergeGrant: store.hasMergeCapableGrant(project, now),
-      said: url.searchParams.get("said"), problem: url.searchParams.get("problem"),
-      live: live === null || liveTerms === null ? null : { name: live.name, signedBy: live.signedBy, until: when(live.absoluteExpiry), words: modeWords(liveTerms) },
-    }), { chrome: chromeFor(project, "mode") }));
+    return sendScreen(response, 200, settingsViewScreen("Operating mode", {
+      kind: "settings-mode",
+      view: {
+        project, name: projectName(project), maxDays: MODE_MAX_DAYS, approver: who.role === "approver", hasMergeGrant: store.hasMergeCapableGrant(project, now),
+        said: url.searchParams.get("said"), problem: url.searchParams.get("problem"),
+        live: live === null || liveTerms === null ? null : { name: live.name, signedBy: live.signedBy, until: when(live.absoluteExpiry), words: modeWords(liveTerms) },
+      },
+    }, { chrome: chromeFor(project, "mode") }));
   }
   const controlPage = (view: "setup" | "connection") => async (ctx: HandlerContext): Promise<void> => {
     const { url, who, response, project } = ctx;
@@ -263,36 +310,62 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const saved = store.phaseConfig(project, "build");
     const asked = url.searchParams.get("provider") ?? saved?.provider ?? "claude";
     if (!isProviderId(asked)) return refuse(response, who, 400, "Choose a known provider.", "/control");
-    const task = url.searchParams.get("task") ?? "";
     // The last sign-in check: Check again posts (docs/plans/get-side-effects.md).
     const connection = connectionKnown(asked);
     if (view === "connection") {
       const command = asked === "claude" ? "claude auth login" : asked === "codex" ? "codex login" : asked === "gemini" ? "gemini" : null;
-      return sendScreen(response, 200, screen(`${ASSISTANTS[asked].name} connection`, html`<h1>${ASSISTANTS[asked].name} ${connection?.state === "connected" ? "is connected" : "connection"}</h1>\
-${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On the computer running Toolroll, sign in with:</p><pre class="recap">${command}</pre>`}\
-<p><a href="/settings/agents#providers">Manage API keys and how each agent is paid</a></p><input type="hidden" name="resume-task" value="${task}">`, { chrome: chromeFor(project, "settings") }));
+      return sendScreen(response, 200, settingsViewScreen(`${ASSISTANTS[asked].name} connection`, {
+        kind: "settings-control",
+        sub: "connection",
+        connection: {
+          repo: project,
+          providers: [{
+            id: asked,
+            name: ASSISTANTS[asked].name,
+            status: connection?.state ?? "unchecked",
+            detail: connection ? connectionWords(connection) : "Not checked yet",
+          }],
+          runners: [],
+          summary: command === null
+            ? `${ASSISTANTS[asked].name} ${connection?.state === "connected" ? "is connected" : "connection"}`
+            : `${ASSISTANTS[asked].name} ${connection?.state === "connected" ? "is connected" : "connection"} · Sign in on this computer with: ${command}`,
+        },
+      }, { chrome: chromeFor(project, "settings") }));
     }
     const setup = store.liveWorktreeSetup(project);
     const preparation = detectPreparation(project);
-    // The saved live catalog when it has models for this provider; the
-    // built-in short list otherwise.
     const live = asked === "openrouter" ? [] : modelOptions(store, asked, clock(), providerHome).map(({ value, label }) => ({ value, label }));
     const configured = saved?.provider === asked ? saved.model : null;
     const models = live.length === 0 ? modelChoices(asked, configured, providerHome)
       : configured && !live.some(one => one.value === configured) ? [{ value: configured, label: `${configured} — current choice` }, ...live] : live;
     const instructions = previewProjectInstructions(project);
-    // The model list as last loaded; Refresh models posts, and the background checks keep it current.
-    const catalog = asked === "openrouter" ? modelCatalog.known(readProviderKey("openrouter", providerHome)) ?? { ok: false as const, problem: "The model list has not loaded yet." } : null;
-    // With nothing saved, setup preselects what the installation builds routine tasks with, else "Sized by job"'s
-    // routine builder (Sonnet 5.5) for Claude: an exact id, never a floating name.
     const installationBuild = store.phaseConfig(INSTALLATION_SCOPE, "build");
     const routineDefault = PRESETS[DEFAULT_PRESET].rows["build"] ?? "";
     const preselected = installationBuild?.provider === asked && installationBuild.model !== null && models.some(one => one.value === installationBuild.model) ? installationBuild.model
       : asked === "claude" && models.some(one => one.value === routineDefault) ? routineDefault : models[0]?.value ?? "";
     const inputs: SetupInputs = { provider: asked, model: saved?.provider === asked ? saved.model ?? "" : preselected, command: setup?.command ?? (saved === null ? preparation?.command ?? "" : ""), seconds: String((setup?.timeoutMs ?? 300_000) / 1000) };
-    return sendScreen(response, 200, screen("Project setup", controlSetupHtml({ repo: project, csrf: who.via === "cookie" ? who.session.csrf : "", provider: asked, inputs, models, connection, catalog, task, preparation,
-      instructions: instructions.ok ? { installed: instructions.installed } : { installed: false, message: instructions.message } }),
-      { chrome: chromeFor(project, "settings"), ...(catalog === null ? {} : { functional: { script: openRouterPickerScript() } }) }));
+    const activeMode = store.activeMode(project, clock());
+    return sendScreen(response, 200, settingsViewScreen("Project setup", {
+      kind: "settings-control",
+      sub: "setup",
+      setup: {
+        repo: project,
+        repoName: projectName(project),
+        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+        provider: asked,
+        providers: PROVIDER_IDS.map(id => [id, ASSISTANTS[id]?.name ?? id] as const),
+        connectionState: connection?.state ?? "unchecked",
+        connectionDetail: connection ? connectionWords(connection) : "Not checked yet",
+        model: inputs.model,
+        command: inputs.command,
+        seconds: inputs.seconds,
+        mode: activeMode?.name ?? "locked",
+        modeWords: activeMode ? `${activeMode.name} until ${when(activeMode.absoluteExpiry)}` : "Locked",
+        instructionsInstalled: instructions.ok ? instructions.installed : false,
+        instructionsNote: instructions.ok ? null : instructions.message,
+        runners: [],
+      },
+    }, { chrome: chromeFor(project, "settings") }));
   };
   // Settings → Projects → Pull requests → Check setup: git and GitHub, for one project, by an approver who may turn it on.
   async function pullRequestsCheck(ctx: HandlerContext): Promise<void> {
@@ -337,12 +410,26 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
   async function modelsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const now = clock();
-    // The page shows the last check and when it ran (docs/plans/get-side-effects.md): Check now, or the watch loop's
-    // automatic checks, fetch the lists and may queue a notice; opening the page never does.
-    // Only an instance operator changes models (docs/plans/spend-dashboard.md D4); a preset or a switch is previewed
-    // here, read-only, and applied by its own password-checked POST.
     const view = modelsView(who.via === "cookie" && store.isInstanceOperator(who.name), who.via === "cookie" ? who.session.csrf : "", now, url.searchParams.get("said"), url.searchParams.get("problem"), url.searchParams);
-    return sendScreen(response, 200, screen("Models", modelsHtml({ ...view, facts: approvalFactsNow() }), { chrome: chromeFor(project, "settings"), functional: { script: modelsScript() } }));
+    const providerKeys: ProviderKeyRow[] = PROVIDER_IDS.filter(isKeyedProvider).map(provider => {
+      const key = keyStatus(provider, providerHome), connection = connectionKnown(provider) ?? undefined;
+      const mode = readAuthMode(provider, providerHome) === "api-key" ? "api-key" as const : "subscription" as const;
+      const name = ASSISTANTS[provider]?.name ?? provider;
+      const statusTone = connection?.state === "connected" || connection?.state === "key-works" || key.set ? "ok" as const : connection?.state === "key-refused" ? "bad" as const : "neutral" as const;
+      const statusWords = connection ? connectionWords(connection) : key.set ? "API key saved" : "Not set up";
+      return { provider, name, mode, subscriptionCapable: SUBSCRIPTION_CAPABLE[provider], statusTone, statusWords, detail: `${mode} · ${PROVIDER_KEY_ENV[provider]}`, keyStored: key.set, envName: PROVIDER_KEY_ENV[provider] };
+    });
+    return sendScreen(response, 200, settingsViewScreen("Models", {
+      kind: "settings-models",
+      view: { ...view, facts: approvalFactsNow() },
+      projects: consoleProjects().map(repo => ({ repo, name: projectName(repo) })),
+      repo: view.scope.value,
+      providerKeys,
+      openrouter: null,
+      advancedOn: advancedShownNow(),
+      said: view.said,
+      problem: view.problem,
+    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
   async function skillsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
@@ -357,20 +444,19 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     const kit = kitOf(url.searchParams.get("kit") ?? "")?.id ?? null, wanted = (oneClickOf(url.searchParams.get("connect") ?? "") ?? localConnectOf(url.searchParams.get("connect") ?? ""))?.id ?? null;
-    // Choosing a project opens it at once (keeping a kit's Connect), so every form below acts on the project shown.
-    const selector = toolsProjectPicker(projects, chosen, { ...(kit === null ? {} : { kit }), ...(wanted === null ? {} : { connect: wanted }) });
-    let content: Html = html`<p>Add a project to give its builds tools.</p>`;
-    if (chosen) {
-      try {
-        const approver = who.role === "approver" && who.via === "cookie";
-        // What Codex had configured at the last background check (docs/plans/get-side-effects.md): the page starts no codex.
-        const view = toolsViewOf(chosen, approver ? lastChecks.known<unknown[] | null>(`codex-tools:${chosen}`)?.value ?? null : null, kit, wanted);
-        if (approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one).filter(c => c.state === "open").map(c => c.id) }));
-        content = (toolsHtml(view, who.via === "cookie" ? who.session.csrf : "", approver,
-          { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }));
-      } catch { content = html`<p class="problem" role="alert">Tools are unavailable. Reload to retry.</p>`; }
-    }
-    return sendScreen(response, 200, screen("Tools", settingsSubPage("agents", "Tools", html`${selector}${content}`), { chrome: chromeFor(chosen || project, "settings"), functional: { script: SETTINGS_AUTOSAVE_SCRIPT + TOOLS_PROJECT_SCRIPT } }));
+    const approver = who.role === "approver" && who.via === "cookie";
+    const view = chosen
+      ? toolsViewOf(chosen, approver ? lastChecks.known<unknown[] | null>(`codex-tools:${chosen}`)?.value ?? null : null, kit, wanted)
+      : { repo: "", project: "No project", connections: [], kit, wanted, tools: [], catalog: [], found: [] };
+    if (chosen && approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one).filter(c => c.state === "open").map(c => c.id) }));
+    return sendScreen(response, 200, settingsViewScreen("Tools", {
+      kind: "settings-tools",
+      view,
+      projects: projects.map(repo => ({ repo, name: projectName(repo) })),
+      canManage: approver,
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(chosen || project, "settings"), sensitive: true }));
   }
   // Settings → Project: what Toolroll holds for a project; an instance operator deletes it here.
   async function projectPage(ctx: HandlerContext): Promise<void> {
@@ -379,12 +465,59 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     const asked = url.searchParams.get("repo");
     const chosen = asked ?? (project != null && projects.includes(project) ? project : projects[0] ?? "");
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
-    const selector = projectPicker("/settings/project", projects.map(repo => ({ repo, name: projectName(repo) })), chosen);
-    const notice = { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") };
-    const content = chosen === "" ? html`${notice.said ? infoLine(notice.said) : ""}${empty({ title: "No projects yet.", action: btn("Add a project", { sm: true, href: "/projects" }) })}` : (projectSettingsHtml({ ...projectViewOf(chosen, who), remoteUrl: store.projectRemote(chosen), codeMap: codeMapView(chosen, who, ctx.now),
-      // Flexible (flexible.ts): nothing while this build doesn't offer it; otherwise its standing and the terms an approver would sign.
-      flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }) }, notice));
-    return sendScreen(response, 200, screen("Project", settingsSubPage("projects", "Project", html`${selector}${content}`), { chrome: chromeFor(chosen || null, "settings") }));
+    const view = chosen === ""
+      ? { repo: "", name: "Projects", holdings: { tasks: 0, runs: 0, chats: 0, artifacts: 0 } as unknown as ProjectSettingsView["holdings"], running: [], canDelete: false }
+      : {
+          ...projectViewOf(chosen, who),
+          remoteUrl: store.projectRemote(chosen),
+          codeMap: codeMapView(chosen, who, ctx.now),
+          flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }),
+        };
+    const net = "network" in view ? view.network : undefined;
+    const networkRequest = net === undefined
+      ? null
+      : {
+          repo: chosen,
+          canChange: net.canChange,
+          hosts: net.setting.hosts,
+          mode: net.setting.mode,
+          loopback: net.setting.loopback,
+          pending: (net.requests ?? []).map(one => ({
+            id: one.id,
+            repo: one.repo,
+            requester: one.requester,
+            why: one.why,
+            digest: one.digest,
+            words: one.words,
+            termsJson: JSON.stringify({ id: one.id, repo: one.repo, change: one.change, before: one.before, after: one.after, digest: one.digest, words: one.words }),
+          })),
+        };
+    const flex = "flexible" in view ? view.flexible : undefined;
+    const flexibleSummary = flex === undefined ? null : {
+      termsLines: flex.standing.state === "on"
+        ? flexibleTermsWords(flex.standing.terms)
+        : "terms" in flex.proposal ? flexibleTermsWords(flex.proposal.terms) : [],
+      lapseWords: flex.standing.state === "lapsed" ? FLEXIBLE_LAPSE_WORDS[flex.standing.reason] : null,
+    };
+    const fallbackLines = ("fallback" in view ? view.fallback?.setting?.entries ?? [] : []).map(one => `${entryWords(one)}. ${entryMovesOnWords(one)}.`);
+    return sendScreen(response, 200, settingsViewScreen("Project", {
+      kind: "settings-project",
+      mode: "main",
+      view,
+      projects: projects.map(repo => ({ repo, name: projectName(repo) })),
+      networkRequest,
+      canRemove: view.canDelete,
+      advancedOn: advancedShownNow(),
+      sandboxEngineWords: sandboxRuntimeWords(),
+      fallbackLines,
+      flexibleSummary,
+      missingSignInHosts:
+        "checkAccess" in view && view.checkAccess?.setting === "sign-ins" && net !== undefined
+          ? signInHostsMissing(net.setting)
+          : [],
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(chosen || null, "settings"), sensitive: true }));
   }
   /** The project's code map section: the switch, and the holdout while new builds are still being enrolled. */
   function codeMapView(repo: string, who: HandlerContext["who"], now: Date): NonNullable<ProjectSettingsView["codeMap"]> {
@@ -418,34 +551,42 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     const release = chosen === "" ? null : releaseApprovalSetting(store, chosen);
     const notice = { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") };
     const csrf = who.via === "cookie" ? who.session.csrf : "";
-    // Settings → Advanced off: the Releases section goes unless releases approve themselves here (its state and its off switch stay).
     const releases = chosen !== "" && (advancedShownNow() || release!.auto);
-    const rules = chosen === "" ? html`` : html`${approvalRulesHtml({ repo: chosen, name: projectName(chosen), rules: store.approvalRules(chosen), canChange: who.via === "cookie" && store.isInstanceOperator(who.name), approvers }, notice)}${!releases ? "" :
-      releaseApprovalHtml({ repo: chosen, auto: release!.auto, setBy: release!.setBy, at: release!.at, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) })}`;
-    // The installation-wide defaults are not a project-limited account's to see or set.
     const limited = restricted();
     const permission = store.permissionDefault(), quality = store.qualityDefault();
     const changed = (at: string | null, by: string | null) => at === null ? null : `Changed ${when(at)}${by === null ? "" : ` by ${by}`}`;
     const live = chosen === "" ? null : store.activeMode(chosen, now);
-    const page = approvalGroup({
-      facts: { said: null, problem: null,
+    const rulesView = chosen === ""
+      ? { repo: "", name: "", rules: { notRequester: false, protectProject: false, protectedPaths: [], updatedBy: null, updatedAt: null }, canChange: false, approvers: 0, summary: "" }
+      : (() => { const rules = store.approvalRules(chosen); return { repo: chosen, name: projectName(chosen), rules, canChange: who.via === "cookie" && store.isInstanceOperator(who.name), approvers, summary: rulesSummary(rules) }; })();
+    const releaseView = !releases || release === null ? null : { repo: chosen, auto: release.auto, setBy: release.setBy, at: release.at, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) };
+    return sendScreen(response, 200, settingsViewScreen("Approvals and safety", {
+      kind: "settings-approval",
+      facts: {
+        said: null,
+        problem: null,
         permission: limited ? null : { mode: permission.mode, canManage: who.role === "approver" && csrf !== "", changed: changed(permission.updatedAt, permission.updatedBy) },
-        quality: limited ? null : { mode: quality.mode, canManage: who.role === "approver" && csrf !== "", changed: changed(quality.updatedAt, quality.updatedBy) } },
-      flags: {}, projects: projects.map(repo => ({ repo, name: projectName(repo) })), chosen, rules,
-      // Settings → Advanced: the Operating mode link stays while any project this person can see runs under a mode.
-      advanced: { on: advancedShownNow(), modeActive: projects.some(repo => { try { return store.activeMode(repo, now) !== null; } catch { return true; } }), policy: policyInForce(store) },
+        quality: limited ? null : { mode: quality.mode, canManage: who.role === "approver" && csrf !== "", changed: changed(quality.updatedAt, quality.updatedBy) },
+      },
+      projects: projects.map(repo => ({ repo, name: projectName(repo) })),
+      chosen,
+      rules: rulesView,
+      release: releaseView,
       mode: chosen === "" ? "Open a project to sign one" : live === null ? `${projectName(chosen)}: locked, approvals stay with people` : `${projectName(chosen)}: ${live.name} until ${when(live.absoluteExpiry)}`,
-    });
-    return sendScreen(response, 200, screen("Approvals and safety", page, { chrome: chromeFor(chosen || project, "settings") }));
+      advanced: { on: advancedShownNow(), modeActive: projects.some(repo => { try { return store.activeMode(repo, now) !== null; } catch { return true; } }), policy: policyInForce(store) },
+      said: notice.said,
+      problem: notice.problem,
+    }, { chrome: chromeFor(chosen || project, "settings"), sensitive: true }));
   }
   // Sprint 8: Settings → Policy, the organisation policy and its history. Anyone signed in reads it; an instance operator changes it.
   async function policyPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const repos = consoleProjects();
     const toolNames = [...new Set(repos.flatMap(repo => store.projectTools(repo).map(one => one.name)))].sort();
-    const view = { policy: store.orgPolicy(), history: store.policyHistory(50), canChange: who.via === "cookie" && store.isInstanceOperator(who.name), toolNames };
-    return sendScreen(response, 200, screen("Policy", settingsSubPage("approval", "Policy", html`${(policyHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    const policy = store.orgPolicy();
+    const canChange = who.via === "cookie" && store.isInstanceOperator(who.name);
+    const history = store.policyHistory(50);
+    return areaScreen(ctx, "Policy", { group: "approval", lead: "Limits no task can go past, whatever its mode or approver.", sections: buildPolicySections(policy, history, canChange, toolNames) });
   }
   // Settings → Flows: the starter flows live under New flow → Starter flows now. This address (and a task's "Do this
   // every time…", ?starter=) lands there with the project, the starter asked about and how a switch went.
@@ -461,21 +602,22 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
   }
   // Settings → Integrations: which integrations work. The list is the last checks; a render never waits on one.
   async function integrationsPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
+    const { response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An installation approver sees integrations.", "/settings");
     const list = integrations.list();
-    return sendScreen(response, 200, screen("Integrations", settingsSubPage("system", "Integrations", html`${(integrationsHtml(list, who.session.csrf, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), checking: integrations.checking, secrets: toolSecretStorage() }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    return areaScreen(ctx, "Integrations", { group: "system", lead: "Which connected services work.", sections: buildIntegrationsSections(list, integrations.checking, toolSecretStorage()) }, "settings", false);
   }
   // v104: Settings → Monitoring, where the audit stream and traces go. An instance operator's page.
   async function monitoringPage(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, project } = ctx;
+    const { request, response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An instance operator sets up monitoring.", "/settings");
-    const view = { settings: readMonitoring(options.configDir), status: store.monitoringStatus(), head: store.ledgerHeadId(), origin: consoleOrigin(request.headers.host) };
-    return sendScreen(response, 200, screen("Monitoring", settingsSubPage("system", "Monitoring", html`${(monitoringHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    const m = readMonitoring(options.configDir);
+    const statusList = store.monitoringStatus();
+    const head = store.ledgerHeadId();
+    const origin = consoleOrigin(request.headers.host);
+    return areaScreen(ctx, "Monitoring", { group: "system", lead: "Send the audit stream and traces to your own systems.", sections: buildMonitoringSections(m, statusList, head, origin) });
   }
   // Settings → Updates: the installed version, three ways to update, the update's steps live, then What's new. An instance operator's page.
   async function updatesPage(ctx: HandlerContext): Promise<void> {
@@ -485,119 +627,181 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator updates Toolroll.", "/settings");
     // A stalled update is released by the background pass, never by opening this page (docs/plans/get-side-effects.md).
     const status = runtimeUpdateStatus(dirname(databaseFile));
-    if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsHtml(status.journal, status.running) : html`<div id="update-live" data-done="1"></div>`);
+    if (url.searchParams.get("fragment") === "steps") return respond(response, 200, "text/html; charset=utf-8", status.journal ? updateStepsFragment(status.journal, status.running) : html`<div id="update-live" data-done="1"></div>`);
     const active = status.journal !== null && !runtimeUpdateTerminal(status.journal.phase);
+    const journal = status.journal === null ? null : { phase: status.journal.phase, targetVersion: status.journal.to.version, startedAt: status.journal.at ?? "",
+      steps: status.journal.steps.map(s => ({ name: s.phase, state: "done" as const, detail: s.at })), error: status.journal.error ?? status.journal.detail ?? null };
+    if (url.searchParams.get("format") === "status") {
+      return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({
+        done: !active,
+        running: status.running,
+        journal,
+      }));
+    }
     const current = options.updates?.current ?? PACKAGE_VERSION;
-    // The last answer npm gave (the background checks ask while update checks are on; Check now asks once).
     const checksOff = updateChecksOff(process.env, options.configDir ?? dirname(databaseFile)).off;
     const known = lastChecks.known<{ version: string } | { problem: string }>("release")?.value ?? null;
     const method = options.updates?.method ?? installMethod();
-    const view = { current, latest: active ? { version: current } : known ?? (checksOff ? { off: true as const } : { pending: true as const }), method, journal: status.journal, running: status.running, whatsNew: status.whatsNew, rollbackTo: status.lastUpdate?.to === current ? status.lastUpdate.from : null, csrf: who.session.csrf,
-      drift: runtimeDriftHere(current, method) };
-    return sendScreen(response, 200, screen("Updates", settingsSubPage("system", "Updates", html`${(updatesHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings"), ...(active ? { functional: { script: updatesScript(), fetches: true } } : {}) }));
+    const driftStr = runtimeDriftHere(current, method);
+    const latest = active ? { version: current } : known ?? (checksOff ? { off: true as const } : { pending: true as const });
+    const newerVersion = "version" in latest && latest.version !== current ? latest.version : null;
+    const waiting = updateWaitingOf(dirname(databaseFile), run => store.stopQuiescenceProblem(run) !== null);
+    return sendScreen(response, 200, settingsViewScreen("Updates", {
+      kind: "settings-updates",
+      view: {
+        current,
+        latest,
+        method: method.kind,
+        updateCommand: "",
+        check: { on: !checksOff, canManage: true, byEnv: checksOff },
+        workers: [],
+        journal,
+        running: status.running,
+        whatsNew: status.whatsNew,
+        rollbackTo: status.lastUpdate?.to === current ? status.lastUpdate.from : null,
+        drift: driftStr === null ? null : { installed: newerVersion ?? current, running: current, message: driftStr },
+        active,
+        waiting: waiting === null ? null : { words: waiting.words, short: waiting.short },
+      },
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
   // v105: Settings → Retention, how long each kind of data is kept. An instance operator's page.
   async function retentionPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
-    const who = browserCaller(ctx.who);
-    const view = { periods: store.retentionPeriods(), chosen: Object.keys(store.retentionChosen()) as RetentionKind[], next: retentionPlan(store, evidenceRoot, now).counts, lastSweep: lastSweepAt(store), csrf: who.session.csrf };
-    return sendScreen(response, 200, screen("Retention", settingsSubPage("system", "Retention", html`${(retentionHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    const { now } = ctx;
+    browserCaller(ctx.who);
+    const periods = store.retentionPeriods();
+    const chosen = Object.keys(store.retentionChosen()) as RetentionKind[];
+    const plan = retentionPlan(store, evidenceRoot, now);
+    const lastSweep = lastSweepAt(store);
+    return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }
   // Settings → Storage: what task checkouts use, cleaning up now (the preview behind the password), and when a
   // finished task's clean checkout goes by itself. An instance operator's page.
   async function storagePage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
+    const { response, now } = ctx;
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after storage.", "/settings");
-    // The last measurement (docs/plans/get-side-effects.md): the background checks measure the checkouts, and so do
-    // Check now and every clean-up; opening the page runs no du or git.
     const measured = lastChecks.known<CheckoutPlan>("storage");
-    const check = postForm("/settings/storage/check", btn("Check now", { sm: true, type: "submit" }));
     if (measured === null) {
-      return sendScreen(response, 200, screen("Storage", settingsSubPage("system", "Storage", settingsSection({ id: "storage", title: "Task folders not measured yet", lead: "Toolroll measures the task folders in the background. Check now measures them at once.", body: check })),
-        { chrome: chromeFor(project, "settings") }));
+      return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", said: null, problem: null, sections: [{
+          id: "storage",
+          title: "Task folders not measured yet",
+          lead: "Toolroll measures the task folders in the background. Check now measures them at once.",
+          items: [{ type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true }, fields: [] } }],
+        }] }, "settings", false);
     }
     const plan = { ...measured.value, cleanup: store.checkoutCleanup(), idle: checkoutIdle(store) };
     const sweep = { last: lastSweep(store), off: storageSweepOff(), schedule: sweepSchedule(store, now) };
-    return sendScreen(response, 200, screen("Storage", settingsSubPage("system", "Storage", html`${(storageHtml({ plan, csrf: who.session.csrf, sweep, landed: landedSummary(store), measured: html`<div class="k-acts"><span class="k-note">Measured ${new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}</span>${check}</div>` }, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    const measuredTime = new Date(measured.at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+    return areaScreen(ctx, "Storage", { group: "system", lead: "Task folders on this computer, and cleaning them up.", sections: buildStorageSections(plan, sweep, landedSummary(store), measuredTime) });
   }
-  // Settings → Projects → Pull requests: one project's setup. Off, the checks run on open, so the page says
-  // exactly what turning on would do, or what to fix first.
+  // Settings → Projects → Pull requests: one project's setup.
   async function pullRequestsPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const known = [...new Set([...managedRepos(), ...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
     const repo = projectForPage(ctx, "/settings/pull-requests", "Pull requests", known);
     if (repo === null || who.via !== "cookie") return;
     const publishing = publishingOf(store, repo);
     const canChange = who.role === "approver" && !store.isDemo();
-    // The last setup check for this project (Check setup posts); opening the page asks git and GitHub nothing.
     const check = publishing.on || !canChange ? null : lastChecks.known<Awaited<ReturnType<typeof checkPublishing>>>(`publishing:${repo}`)?.value ?? "unchecked";
-    const body = (pullRequestSettingsHtml({ repo, name: projectName(repo), csrf: who.session.csrf, canChange, publishing, check,
-      said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }));
-    return sendScreen(response, 200, screen("Pull requests", settingsSubPage("projects", "Pull requests", html`${body}`), { chrome: chromeFor(project, "projects") }));
+    return areaScreen(ctx, "Pull requests", { group: "projects", lead: `How finished work in ${projectName(repo)} reaches GitHub.`, sections: buildPullRequestsSections(repo, projectName(repo), canChange, publishing, check) }, "projects");
   }
   // Settings → Projects → Checks: how much checks after each build, and the quick command beside the full one.
   async function checksPage(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
+    const { who } = ctx;
     const known = [...new Set([...managedRepos(), ...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
     const repo = projectForPage(ctx, "/settings/checks", "Checks", known);
     if (repo === null || who.via !== "cookie") return;
     const quick = liveQuickCommand(store, repo);
-    const body = (checkSettingsHtml({ repo, name: projectName(repo), csrf: who.session.csrf, canChange: who.role === "approver" && !store.isDemo(),
-      level: projectCheckLevel(store, repo).level, full: store.liveVerifyCommand(repo), quick, suggestion: quick === null ? suggestQuickCommand(repo) : null,
-      review: (({ on, source }) => ({ on, source }))(store.reviewSwitch(repo, clock())), batch: { on: projectBatchChecks(store, repo).on }, fast: { on: fastStartOn(store, repo) },
-      said: url.searchParams.get("said"), problem: url.searchParams.get("problem"),
-      // Words only: a password-free local owner is told the command line asks for a password first.
-      needsPassword: who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true }));
-    return sendScreen(response, 200, screen("Checks", settingsSubPage("projects", "Checks", html`${body}`), { chrome: chromeFor(project, "projects") }));
+    const canChange = who.role === "approver" && !store.isDemo();
+    const level = projectCheckLevel(store, repo).level;
+    const full = store.liveVerifyCommand(repo);
+    const suggestion = quick === null ? suggestQuickCommand(repo) : null;
+    const review = store.reviewSwitch(repo, clock());
+    const batch = projectBatchChecks(store, repo).on;
+    const fast = fastStartOn(store, repo);
+    const needsPassword = who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet !== true;
+    return areaScreen(ctx, "Checks", { group: "projects", lead: `What runs after each build in ${projectName(repo)}.`, sections: buildChecksSections(repo, canChange, level, full, quick, suggestion, review.on, batch, fast, needsPassword) }, "projects");
   }
   // Sprint 8: Settings → Backups, how the last backup went and the schedule. An instance operator's page.
   async function backupsPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, now, project } = ctx;
+    const { response, now } = ctx;
     const who = browserCaller(ctx.who);
     const databaseFile = store.databaseFile();
     if (databaseFile === null) return refuse(response, who, 403, "An instance operator looks after backups.", "/settings");
     const settings = store.backupSettings();
     const live = liveBackupState(store);
-    const view = { settings, folder: backupFolderOf(settings, databaseFile), defaultFolder: defaultBackupFolder(databaseFile), runs: store.backupRuns(20), csrf: who.session.csrf, now,
-      live: { state: live, folder: liveFolderOf(live.settings, databaseFile), defaultFolder: defaultLiveFolder(databaseFile),
-        // The newest copy in the folder, quick-checked ones included (only fully checked ones are the recorded latest).
-        newest: liveCopies(liveFolderOf(live.settings, databaseFile), databaseTag(databaseFile))[0] ?? null } };
-    return sendScreen(response, 200, screen("Backups", settingsSubPage("system", "Backups", html`${(backupHtml(view, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    const folder = backupFolderOf(settings, databaseFile);
+    const runs = store.backupRuns(20);
+    const liveFolder = liveFolderOf(live.settings, databaseFile);
+    const newest = liveCopies(liveFolder, databaseTag(databaseFile))[0] ?? null;
+    return areaScreen(ctx, "Backups", { group: "system", lead: "When and where the database is copied.", sections: buildBackupSections(settings, folder, defaultBackupFolder(databaseFile), runs, live, liveFolder, newest?.name ?? null, now) });
   }
   // v105: Settings → Data, where an instance operator downloads everything. The download is a POST with the password.
   async function dataPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
     browserCaller(ctx.who);
-    return sendScreen(response, 200, screen("Data", settingsSubPage("system", "Data export", html`${(dataExportHtml({ problem: url.searchParams.get("problem") }))}`),
-      { chrome: chromeFor(project, "settings") }));
+    return areaScreen(ctx, "Data", { group: "system", heading: "Data export", lead: "Everything except secrets, as one download.", said: null, sections: [{
+        id: "data-export",
+        title: "Download data export",
+        items: [
+          { type: "note", text: "Includes projects, tasks, decisions, and settings as JSON. API keys, passwords, and tokens are excluded." },
+          {
+            type: "form",
+            form: {
+              id: "data-export-form",
+              proof: "data",
+              action: "/settings/data",
+              download: true,
+              native: true,
+              save: { label: "Download export" },
+              confirm: "Download data export",
+              fields: [],
+            },
+          },
+        ],
+      }] });
   }
   // v100: Settings → Sign-in, the identity provider people sign in with. An instance operator's page.
   async function signInPage(ctx: HandlerContext): Promise<void> {
-    const { url, request, response, project } = ctx;
+    const { request, response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An instance operator sets up sign-in.", "/settings");
     const origin = consoleOrigin(request.headers.host);
     const projects = consoleProjects().map(path => ({ path, name: projectName(path) }));
     const settings = ssoSettings();
-    const body = ssoSettingsHtml({ settings, redirect: origin === null ? null : `${origin}${SSO_CALLBACK}`, projects, linked: settings !== null && store.ssoIdentitiesOf(who.name).some(one => one.issuer.replace(/\/+$/, "") === settings.issuer) },
-      { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") });
-    return sendScreen(response, 200, screen("Sign-in", settingsSubPage("access", "Sign-in with a provider", html`${body}`), { chrome: chromeFor(project, "settings") }));
+    const linked = settings !== null && store.ssoIdentitiesOf(who.name).some(one => one.issuer.replace(/\/+$/, "") === settings.issuer);
+    return areaScreen(ctx, "Sign-in", { group: "access", heading: "Sign-in with a provider", lead: "OpenID Connect sign-in for your team.", sections: buildSsoSections(settings, origin === null ? null : `${origin}${SSO_CALLBACK}`, projects, linked) });
   }
-  /** Passwordless (docs/plans/passwordless.md): the switch, and the trade in plain words. */
+  /** Passwordless (docs/plans/passwordless.md): lowest-friction one-click approvals by default on solo installs, with opt-in extra password confirmation whenever wanted. */
   async function passwordlessPage(ctx: HandlerContext): Promise<void> {
-    const { url, response, project } = ctx;
+    const { url } = ctx;
     browserCaller(ctx.who);
     const setting = passwordlessSetting(store);
     const said = url.searchParams.get("said"), problem = url.searchParams.get("problem");
     const since = setting.at === null ? null : `${setting.on ? "on" : "off"} since ${new Date(setting.at).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}, by ${setting.setBy ?? "someone"}`;
-    // On as it works now: set on, or a solo install its owner never turned off (install-mode.ts sessionStandsIn).
-    return sendScreen(response, 200, screen("Passwordless", passwordlessHtml({ on: sessionStandsIn(store), since, trade: PASSWORDLESS_TRADE, stillAsks: PASSWORDLESS_STILL_ASKS, others: PASSWORDLESS_OTHERS, said, problem }), { chrome: chromeFor(project, "settings") }));
+    const on = sessionStandsIn(store);
+    const solo = soloNow(store);
+    return areaScreen(ctx, "Passwordless", { group: "access", heading: "Approval confirmation", lead: on
+      ? "One-click approvals are active (the default on solo installs). Turn on extra password confirmation below whenever you want a second check."
+      : "Extra password confirmation is on: routine approvals ask for your password again.", said, problem, sections: [{
+        id: "passwordless",
+        title: on ? "One-click approvals (lowest friction)" : "Extra password confirmation is on",
+        ...(since === null ? (solo && on ? { state: " · default on this solo install" } : {}) : { state: ` · ${since}` }),
+        lead: on
+          ? "Your active browser session approves plans, merges, settings, budgets and terminals in one click, with no inline password prompt on cards. Turn on extra security below if you want approvals to ask for your password each time."
+          : "Every routine approval, merge, setting and terminal asks for your password again (a typed password stays remembered on this computer for 15 minutes for standard approvals). Switch back below for one-click approvals.",
+        items: [
+          { type: "bullets", title: "Always asks for your password", items: PASSWORDLESS_STILL_ASKS },
+          { type: "note", text: PASSWORDLESS_TRADE },
+          { type: "note", text: PASSWORDLESS_OTHERS },
+          on
+            ? { type: "form", form: { action: "/settings/passwordless", hidden: { action: "off" }, save: { label: "Require password on approvals" }, fields: [] } }
+            : { type: "form", form: { id: "passwordless-form", proof: "passwordless-on", action: "/settings/passwordless", hidden: { action: "on" }, save: { label: "Use one-click approvals" }, confirm: "Use one-click approvals", fields: [] } },
+        ],
+      }] });
   }
   async function passwordlessSave(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
@@ -620,47 +824,88 @@ ${connectionHtml(asked, connection, task)}${command === null ? "" : html`<p>On t
     const projects = consoleProjects();
     const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
     if (chosen && (!projects.includes(chosen) || !visible(chosen))) return refuse(response, who, 403, "That project is outside your access.", "/settings/knowledge");
-    const selector = projectPicker("/settings/knowledge", projects.map(repo => ({ repo, name: projectName(repo) })), chosen);
-    let content: Html = html`<p>Add a project to keep its knowledge here.</p>`;
+    const projectChoices = projects.map(repo => ({ repo, name: projectName(repo) }));
+    if (chosen && url.searchParams.has("version")) {
+      try {
+        const revision = Number(url.searchParams.get("version"));
+        const view = knowledgeView(store, chosen, who.name);
+        const selectedKnowledge = knowledgeVersion(store, chosen, who.name, revision);
+        return sendScreen(response, 200, settingsViewScreen("Knowledge history", {
+          kind: "settings-knowledge",
+          mode: "history",
+          projects: projectChoices,
+          history: {
+            repo: chosen,
+            repoName: projectName(chosen),
+            selected: { revision, instructions: selectedKnowledge.instructions },
+            versions: (view.history ?? []).map((h: { revision: number; at?: string; actor?: string; summary?: string }) => ({
+              revision: h.revision,
+              at: h.at ?? "",
+              actor: h.actor ?? "",
+              summary: h.summary ?? `Revision ${h.revision}`,
+            })),
+          },
+          said: null,
+          problem: null,
+        }, { chrome: chromeFor(chosen, "settings") }));
+      } catch {
+        return sendScreen(response, 200, settingsViewScreen("Knowledge", {
+          kind: "settings-knowledge",
+          mode: "result",
+          projects: projectChoices,
+          result: { title: "Knowledge", text: "That revision is unavailable.", backHref: `/settings/knowledge?repo=${encodeURIComponent(chosen)}`, backLabel: "Back to Knowledge" },
+          said: null,
+          problem: null,
+        }, { chrome: chromeFor(chosen, "settings") }));
+      }
+    }
+    let viewData: KnowledgeViewData | undefined;
+    let errMsg: string | null = null;
     if (chosen) {
       try {
-        const csrf = who.via === 'cookie' ? who.session.csrf : '';
-        const view = knowledgeView(store,chosen,who.name);
-        if (url.searchParams.has('version')) {
-          const revision=Number(url.searchParams.get('version'));
-          const previous=knowledgeVersion(store,chosen,who.name,revision);
-          const restore=csrf&&who.role==='approver'&&revision!==view.revision?postForm('/settings/knowledge/change',html`<p>Replaces knowledge for future tasks. Existing runs keep their saved context.</p><button>Restore version ${revision}</button>`,{attrs:{class:'knowledge'},hidden:{repo:chosen,identity:view.identity,revision:String(view.revision),action:'restore',restore:String(revision)}}):'';
-          return sendScreen(response,200,screen('Knowledge history',settingsSubPage('agents',`Knowledge · version ${revision}`,html`<p class="k-note"><a class="k-link" href="/settings/knowledge?repo=${encodeURIComponent(chosen)}">Current knowledge</a></p>${knowledgeHtml({...view,knowledge:previous,history:[],stale:null},'',false)}${restore}${referenceRestoreHtml(chosen,revision,previous.references.filter(ref=>!view.knowledge.references.some(now=>now.id===ref.id)),!!csrf&&who.role==='approver')}`),{chrome:chromeFor(chosen,'settings')}));
-        }
-        const query = (url.searchParams.get('q') ?? '').slice(0, 1000);
-        const result = query.trim() ? repositoryContextRead({ repo: chosen, project: chosen, query, mode: url.searchParams.get('mode') === 'impact' ? 'impact' : 'search', cacheRoot: join(dirname(evidenceRoot), 'repository-context') }) : null;
-        const memoryQuery = (url.searchParams.get('memory') ?? '').slice(0, 300);
-        const hits = memoryQuery.trim() ? searchMemory(store, { actor: who.name, repos: [chosen], query: memoryQuery, limit: 20 }) : null;
-        let proposals: Html = html``;
-        try { proposals = (proposalsHtml(chosen, listProposals(store, chosen), memoryStatus(store, chosen, who.name), csrf, who.role === 'approver', who.name)); } catch { proposals = html``; }
-        const use = memoryUseOf(store, chosen);
-        const manageMemory = who.role === 'approver' && csrf !== '';
-        const retired = listDecisions(store, chosen, who.name, { status: 'all', limit: 100 }).filter(d => d.status !== 'active');
-        content = html`<p class="meta">${MEMORY_INTRO}</p>${memorySearchHtml(chosen, memoryQuery, hits)}${proposals}${cleanUpHtml(chosen, listTidy(store, chosen), manageMemory)}${(decisionsHtml(chosen, listDecisions(store, chosen, who.name, { limit: 50 }), csrf, who.role === 'approver', undefined, undefined, use, d => { const after = noteAfterwards(store, d); return after === null ? null : afterwardsWords(after); }))}\
-${repositoryContextHtml(chosen, query, result, who.role === 'approver' ? csrf : '')}${knowledgeHtml(view,csrf,who.role==='approver',undefined,undefined,use)}\
-${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(store, chosen), manageMemory)}\
-<details class="knowledge frame"><summary class="frame-head">Learned lessons</summary><div class="frame-panel">${(learningHtml(learningView(store,evidenceRoot,chosen,who.name),csrf,who.role==='approver'))}</div></details>`;
-      } catch { content = html`<p class="problem" role="alert">Project knowledge is unavailable. Reload to retry.</p>`; }
+        const query = (url.searchParams.get("q") ?? "").slice(0, 1000);
+        const mode = url.searchParams.get("mode") === "impact" ? "impact" : "search";
+        viewData = buildKnowledgeViewData(store, chosen, who.name, projectName(chosen), dirname(evidenceRoot), query, mode);
+      } catch {
+        errMsg = "Project knowledge is unavailable. Reload to retry.";
+      }
     }
-    return sendScreen(response,200,screen('Knowledge',settingsSubPage("agents", "Knowledge", html`${url.searchParams.get('saved')==='1'?html`<p role="status">Saved for future tasks.</p>`:''}${selector}${content}`),{chrome:chromeFor(chosen||project,'settings')}));
+    return sendScreen(response, 200, settingsViewScreen("Knowledge", {
+      kind: "settings-knowledge",
+      mode: viewData ? "main" : "result",
+      projects: projectChoices,
+      ...(viewData ? { view: viewData } : { result: { title: "Knowledge", text: errMsg ?? "Add a project to keep its knowledge here.", backHref: "/projects", backLabel: "Open Projects" } }),
+      errorMessage: errMsg,
+      said: url.searchParams.get("saved") === "1" ? "Saved for future tasks." : url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(chosen || project, "settings") }));
   }
   async function learningPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
     const chosen = url.searchParams.get("repo") ?? project ?? projects[0] ?? "";
     if (chosen && (!projects.includes(chosen) || !visible(chosen))) return refuse(response, who, 403, "That project is outside your access.", "/settings/learning");
-    const selector = projectPicker("/settings/learning", projects.map(repo => ({ repo, name: projectName(repo) })), chosen);
-    let content: Html = html`<p>No project is available.</p>`;
+    const projectChoices = projects.map(repo => ({ repo, name: projectName(repo) }));
+    let data: LearningViewData | null = null;
+    let errMsg: string | null = null;
     if (chosen) {
-      try { content = (learningHtml(learningView(store, evidenceRoot, chosen, who.name, Math.max(0, Number(url.searchParams.get("before")) || 0)), who.via === "cookie" ? who.session.csrf : "", who.role === "approver")); }
-      catch { content = html`<p class="problem" role="alert">Learning is unavailable. Reload to retry. Task results are unchanged.</p>`; }
+      try {
+        data = buildLearningViewData(store, evidenceRoot, chosen, who.name, projectName(chosen), Math.max(0, Number(url.searchParams.get("before")) || 0));
+      } catch {
+        errMsg = "Learning is unavailable. Reload to retry. Task results are unchanged.";
+      }
+    } else {
+      errMsg = "No project is available.";
     }
-    return sendScreen(response, 200, screen("Learning", settingsSubPage("agents", "Learning", html`${selector}${content}`), { chrome: chromeFor(chosen || project, "settings") }));
+    return sendScreen(response, 200, settingsViewScreen("Learning", {
+      kind: "settings-learning",
+      view: data,
+      projects: projectChoices,
+      errorMessage: errMsg,
+      reloadHref: `/settings/learning${chosen ? `?repo=${encodeURIComponent(chosen)}` : ""}`,
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(chosen || project, "settings") }));
   }
   // Settings → Lead (onboarding): what runs the lead in one line, and the full form under Advanced.
   async function leadPage(ctx: HandlerContext): Promise<void> {
@@ -677,42 +922,51 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       csrf: who.session.csrf,
       returnTo: "/settings/lead",
     };
+    const keyWords = facts.keyFacts.map(one => one.state === "none" ? `${one.provider}: none yet` : one.state === "environment" ? `${one.provider}: from the environment` : `${one.provider}: stored ${one.tail ?? ""}`.trim()).join(" · ");
+    const subagents = store.subagents(consoleProjects().filter(repo => store.accountCanAccess(who.name, repo))).map(one => ({
+      id: one.id,
+      name: labelOf(one),
+      role: projectName(one.repo),
+      model: "",
+      status: one.state === "paused" ? "Paused" : "Active",
+    }));
+    const modelsList = [...new Set(["default", ...(facts.liveModels ?? []).map(m => m.value), ...(facts.openrouterModels ?? []), ...(config === null ? [] : [config.model])])];
     const signedIn = runtime.localSignIn?.states.claude === "connected" ? "Claude Code" : runtime.localSignIn?.states.codex === "connected" ? "Codex" : null;
-    const promises = openCommitments(store, who.name, 50).map(one => ({ id: one.id, what: one.what, when: conditionWords(store, one.condition), until: one.expiresAt }));
-    return sendScreen(response, 200, screen("Lead", leadSettingsHtml({ config, facts, words: leadWords(), signedIn, command: agentSignInCommand(),
-      said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), saved: url.searchParams.get("saved") === "1", identity: leadIdentityOf(store, who.name), promises,
-      about: aboutYouOf(store, who.name), aboutSaved: url.searchParams.get("saved") === "about",
-      quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name), saved: url.searchParams.get("saved") === "quick" },
-      subagents: store.subagents(consoleProjects().filter(repo => store.accountCanAccess(who.name, repo))).map(one => ({ id: one.id, label: labelOf(one), project: projectName(one.repo), paused: one.state === "paused" })) }), { chrome: chromeFor(project, "settings") }));
+    return sendScreen(response, 200, settingsViewScreen("Lead", {
+      kind: "settings-lead",
+      data: {
+        facts,
+        current: config === null ? null : { provider: config.provider, model: config.model, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, dailyTurns: config.dailyTurns },
+        signedIn,
+        command: agentSignInCommand(),
+        words: leadWords(),
+        subscription: config !== null && (config.provider === "claude-subscription" || config.provider === "codex-subscription"),
+        models: modelsList,
+        modelLabels: (facts.liveModels ?? []).map(m => [m.value, m.label] as const),
+        keyWords,
+        subagents,
+        subagentMode: url.pathname === "/settings/lead/subagents",
+        promises: openCommitments(store, who.name, 50).map(one => ({ id: one.id, what: one.what, when: conditionWords(store, one.condition), until: one.expiresAt })),
+        // Name and persona, what the lead knows about this person, and quick answers (each saved line says so once).
+        identity: leadIdentityOf(store, who.name),
+        saved: url.searchParams.get("saved"),
+        about: aboutYouOf(store, who.name),
+        quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
+      },
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
-  async function telegramPage(ctx: HandlerContext): Promise<void> {
-    const { response, now, project } = ctx;
+  /** A chat app's own page (ChatAppPageView); Teams, Discord and Slack keep their settings in the config folder. */
+  const chatAppPage = (title: string, data: (ctx: HandlerContext, name: string, dir: string) => ChatAppViewData, needsDir = true) => async (ctx: HandlerContext): Promise<void> => {
     const who = browserCaller(ctx.who);
-    // Any approver pairs their OWN phone here; the bot token stays on /settings.
-    const botId = options.telegramTokenFile === undefined ? null : loadBotToken(process.env, options.telegramTokenFile)?.botId ?? null;
-    // The settings view holds no secret (a pairing code only appears in
-    // the response to Pair, which stays script-free), so it joins the
-    // workspace like every other settings page.
-    return sendScreen(response, 200, screen("Telegram", telegramSettingsHtml(store, botId, who.name, { now }), { chrome: chromeFor(project, "settings") }));
-  }
-  async function teamsPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if (!options.configDir) return refuse(response, who, 403, "An installation approver can connect Teams.", "/settings");
-    return sendScreen(response, 200, screen("Teams", teamsSettingsHtml(store, options.configDir, { who: who.name, publicUrl: options.publicUrl ?? null }), { chrome: chromeFor(project, "settings") }));
-  }
-  async function discordPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if(!options.configDir) return refuse(response,who,403,"An installation approver can connect Discord.","/settings");
-    return sendScreen(response,200,screen("Discord",discordSettingsHtml(store,options.configDir,{who:who.name}),{chrome:chromeFor(project,"settings")}));
-  }
-  async function slackPage(ctx: HandlerContext): Promise<void> {
-    const { response, project } = ctx;
-    const who = browserCaller(ctx.who);
-    if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Slack.","/settings");
-    return sendScreen(response,200,screen("Slack",slackSettingsHtml(store,options.configDir,{who:who.name}),{chrome:chromeFor(project,"settings")}));
-  }
+    if (needsDir && !options.configDir) return refuse(ctx.response, who, 403, `An installation approver can connect ${title}.`, "/settings");
+    return sendScreen(ctx.response, 200, settingsViewScreen(title, { kind: "settings-chat-app", data: data(ctx, who.name, options.configDir ?? ""), said: null, problem: null }, { chrome: chromeFor(ctx.project, "settings"), sensitive: true }));
+  };
+  const telegramPage = chatAppPage("Telegram", (ctx, name) => buildTelegramViewData(store, options.telegramTokenFile === undefined ? null : loadBotToken(process.env, options.telegramTokenFile)?.botId ?? null, name, ctx.now), false);
+  const teamsPage = chatAppPage("Teams", (_, name, dir) => buildTeamsViewData(store, dir, name, options.publicUrl ?? null));
+  const discordPage = chatAppPage("Discord", (_, name, dir) => buildDiscordViewData(store, dir, name));
+  const slackPage = chatAppPage("Slack", (_, name, dir) => buildSlackViewData(store, dir, name));
   async function slackManifest(ctx: HandlerContext): Promise<void> {
     const { who, response } = ctx;
     if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Slack.","/settings");
@@ -821,12 +1075,11 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
         : { folders: runtime.ceiling.roots.map(path => ({ path, shown: shortPathOf(path) })) },
       backup: backupFacts(lastBackup),
     };
-    const pushScript = pushScriptOf(facts);
-    const script = group === "hub" ? HUB_ANCHOR_SCRIPT : group === "alerts" && pushScript !== null ? pushScript : null;
-    return sendScreen(response, 200, screen(groupTitle(group), settingsGroupPage(group, facts), {
-      chrome: chromeFor(project, "settings"),
-      ...(script === null ? {} : { functional: { script, ...(group === "alerts" ? { fetches: true } : {}) } }),
-    }));
+    return sendScreen(response, 200, settingsViewScreen(groupTitle(group), {
+      kind: "settings-home",
+      group,
+      facts,
+    }, { chrome: chromeFor(project, "settings"), sensitive: true }));
   }
   // A person says a provider's sign-in works again: its sign-in pause
   // lifts, its tasks may start, and one short message says so.
@@ -873,7 +1126,16 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       const run=Number(body.get('run')),source=skillTestResult(store,run,who.name);
       if(!source||!visible(source.repo)||body.get('repo')!==source.repo||(['run','repo','nonce','feedback'] as const).some(k=>body.getAll(k).length!==1))return refuse(response,who,403,'That skill test is outside your access.','/settings/skills');
       try{const revision=reviseSkillTest(store,{run,actor:who.name,feedback:body.get('feedback')??'',nonce:body.get('nonce')??''},clock());return redirect(response,`/t/${encodeURIComponent(revision.id)}`);}
-      catch(error){return sendScreen(response,409,screen('Revise skill test',skillTestFeedbackHtml(source,who.session.csrf,true,error instanceof Error?error.message:'The test could not be created.',body.get('feedback')??''),{chrome:chromeFor(source.repo,'settings')}));}
+      catch(error){return sendScreen(response,409,settingsViewScreen('Revise skill test',{
+        kind:'settings-skills',
+        mode:'error',
+        repo:source.repo,
+        projectName:projectName(source.repo),
+        projects:consoleProjects().map(r=>({repo:r,name:projectName(r)})),
+        errorText:error instanceof Error?error.message:'The test could not be created.',
+        said:null,
+        problem:null,
+      },{chrome:chromeFor(source.repo,'settings')}));}
     } catch {return refuse(response,who,409,'The source test could not be verified. Open its result and try again.','/settings/skills');}
   }
   const skillsAct = (op: "import" | "change") => async (ctx: HandlerContext): Promise<void> => {
@@ -901,9 +1163,7 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       return redirect(response,`${back}&saved=1`);
     } catch(error) {
       const message=error instanceof Error?error.message:'Skills could not be saved. Try again.';
-      let content: Html=html`<p role="alert">${message}</p><a href="${back}">Reload Skills</a>`;
-      try {content=(skillsHtml(skillsView(store,repo,who.name),who.session.csrf,true,{error:message,draft:Object.fromEntries((['method','content','url','sample','sha'] as const).map(k=>[k,body.get(k)??'']))}));}catch{/* Do not display unverified packages. */}
-      return sendScreen(response,409,screen('Skills',settingsSubPage("agents", "Skills", html`${content}`),{chrome:chromeFor(repo,'settings'),functional:{script:skillsScript()}}));
+      return skillsScreen(ctx, repo, { problem: message, ...(op === "import" && body.get("method") === "paste" ? { pasteDraft: body.get("content") ?? "" } : {}) }, 409);
     }
   };
   // v105: set or remove a monthly budget. An instance operator, with a step-up; the ledger keeps before → after. The
@@ -1011,8 +1271,19 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     const back = (key: "said" | "problem", words: string, to = repo) => redirect(response, `/settings/project?${to === "" ? "" : `repo=${encodeURIComponent(to)}&`}${key}=${encodeURIComponent(words)}`);
     const view = projectViewOf(repo, who);
     if ((body.get("name") ?? "").trim() !== view.name) return back("problem", `Type ${view.name} exactly to delete it.`);
-    const confirm = (problem: string | null) => sendScreen(response, 200, screen(`Delete ${view.name}?`, settingsSubPage("projects", `Delete ${view.name}?`, html`<p class="k-note"><a class="k-link" href="/settings/project?repo=${encodeURIComponent(repo)}">Back to ${view.name}, and delete nothing</a></p>${projectDeleteConfirmHtml(view, problem)}`),
-      { chrome: chromeFor(repo, "settings"), forceSensitive: true }));
+    const confirm = (problem: string | null) => sendScreen(response, 200, settingsViewScreen(view.name, {
+      kind: "settings-project",
+      mode: "delete-confirm",
+      deleteProblem: problem,
+      view,
+      projects: known.map(r => ({ repo: r, name: projectName(r) })),
+      networkRequest: null,
+      canRemove: true,
+      advancedOn: advancedShownNow(),
+      sandboxEngineWords: sandboxRuntimeWords(),
+      said: null,
+      problem: null,
+    }, { chrome: chromeFor(repo, "settings"), sensitive: true }));
     if (view.running.includes(PROJECT_RECOVERY_DELETE_MESSAGE)) return back("problem", PROJECT_RECOVERY_DELETE_MESSAGE);
     if (view.running.length > 0) return back("problem", `Nothing was deleted: ${view.running.join(", ")}. Stop it, then try again.`);
     if (body.get("step") !== "delete") return confirm(null);
@@ -1409,7 +1680,11 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       store.recordAction({ at: now.toISOString(), actor: who.name, repo: null, taskId: null, runId: null, action: "monitoring changed", outcome: "changed", source: "policy", detail: change });
     }
     if (saved.secret !== null && after.webhook !== null) {
-      return sendScreen(response, 200, screen("Signing secret", signingSecretHtml(after.webhook.url, saved.secret), { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), forceSensitive: true }));
+      return sendScreen(response, 200, oneTimeSigningSecretScreen({
+        chrome: chromeFor(projectOf(who, request) ?? null, "settings"),
+        webhookUrl: after.webhook.url,
+        secret: saved.secret,
+      }));
     }
     return back("said", "Saved. Deliveries start within a few seconds.");
   }
@@ -1618,13 +1893,40 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     }
     return refuse(response, who, 404, "No such models action.", "/settings/models");
   };
+  /** A knowledge save that failed: the page again (or `unavailable` in its place) with the draft kept and the reason said. */
+  function knowledgeRefused(response: HandlerContext["response"], actor: string, repo: string, draft: object, error: unknown, unavailable: string): void {
+    let viewData: KnowledgeViewData | undefined;
+    try { viewData = buildKnowledgeViewData(store, repo, actor, projectName(repo), dirname(evidenceRoot)); } catch { /* unavailable */ }
+    return sendScreen(response, 409, settingsViewScreen('Knowledge', {
+      kind: 'settings-knowledge',
+      mode: viewData ? 'main' : 'result',
+      projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+      ...(viewData ? { view: viewData } : { result: { title: 'Knowledge', text: unavailable, backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to Knowledge' } }),
+      draft: Object.fromEntries(Object.entries(draft).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      errorMessage: error instanceof Error ? error.message : 'Save failed. Your draft is below.',
+      said: null,
+      problem: null,
+    }, { chrome: chromeFor(repo, 'settings') }));
+  }
   async function knowledgeRefresh(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.knowledgeRefresh);
     const repo = body.get('repo') ?? '';
     if (!visible(repo) || !store.accountCanAccess(who.name, repo) || !consoleProjects().includes(repo)) return refuse(response, who, 403, 'That project is outside your access.', '/settings/knowledge');
     const refreshed = await repositoryContext({ repo, project: repo, query: '', refresh: true, cacheRoot: join(dirname(evidenceRoot), 'repository-context') });
-    return sendScreen(response, refreshed.index.status === 'ready' ? 200 : 503, screen('Project context', settingsSubPage("agents", "Project context", html`<p>${refreshed.index.status === 'ready' ? 'Code index refreshed.' : 'The index is unavailable. Source search still works.'}</p><a class="button-link" href="/settings/knowledge?repo=${encodeURIComponent(repo)}">Open knowledge</a>`), { chrome: chromeFor(repo, 'settings') }));
+    return sendScreen(response, refreshed.index.status === 'ready' ? 200 : 503, settingsViewScreen('Project context', {
+      kind: 'settings-knowledge',
+      mode: 'result',
+      projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+      result: {
+        title: 'Project context',
+        text: refreshed.index.status === 'ready' ? 'Code index refreshed.' : 'The index is unavailable. Source search still works.',
+        backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`,
+        backLabel: 'Open knowledge',
+      },
+      said: null,
+      problem: null,
+    }, { chrome: chromeFor(repo, 'settings') }));
   }
   async function knowledgeProposal(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
@@ -1633,7 +1935,16 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     if (!visible(repo) || !consoleProjects().includes(repo)) return refuse(response, who, 403, 'That project is outside your access.', '/settings/knowledge');
     if (!['accept', 'reject'].includes(decision) || !/^[0-9]{1,12}$/.test(body.get('proposal') ?? '')) return refuse(response, who, 400, 'Choose accept or reject for one proposal.', '/settings/knowledge');
     try { decideProposal(store, { repo, actor: who.name, id: Number(body.get('proposal')), decision: decision as 'accept' | 'reject' }, now); }
-    catch (error) { return sendScreen(response, 409, screen('Knowledge', settingsSubPage("agents", "Knowledge", html`<p role="alert">${error instanceof Error ? error.message : 'That proposal could not be decided.'}</p><p><a href="/settings/knowledge?repo=${encodeURIComponent(repo)}">Back to knowledge</a></p>`), { chrome: chromeFor(repo, 'settings') })); }
+    catch (error) {
+      return sendScreen(response, 409, settingsViewScreen('Knowledge', {
+        kind: 'settings-knowledge',
+        mode: 'result',
+        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+        result: { title: 'Knowledge', text: error instanceof Error ? error.message : 'That proposal could not be decided.', backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to knowledge' },
+        said: null,
+        problem: null,
+      }, { chrome: chromeFor(repo, 'settings') }));
+    }
     return redirect(response, `/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
   /** A lesson note: a person's own words, accepted as a decision through the one proposal writer, or rejected. */
@@ -1647,7 +1958,16 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     try {
       if (lessonNoteOf(store, id) === null) throw Error('That note is unavailable.');
       decideProposal(store, { repo, actor: who.name, id, decision: decision as 'accept' | 'reject', claim: body.get('claim') ?? '' }, now);
-    } catch (error) { return sendScreen(response, 409, screen('Knowledge', settingsSubPage("agents", "Knowledge", html`<p role="alert">${error instanceof Error ? error.message : 'That note could not be decided.'}</p><p><a class="k-link" href="/settings/knowledge?repo=${encodeURIComponent(repo)}">Back to Knowledge</a></p>`), { chrome: chromeFor(repo, 'settings') })); }
+    } catch (error) {
+      return sendScreen(response, 409, settingsViewScreen('Knowledge', {
+        kind: 'settings-knowledge',
+        mode: 'result',
+        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+        result: { title: 'Knowledge', text: error instanceof Error ? error.message : 'That note could not be decided.', backHref: `/settings/knowledge?repo=${encodeURIComponent(repo)}`, backLabel: 'Back to Knowledge' },
+        said: null,
+        problem: null,
+      }, { chrome: chromeFor(repo, 'settings') }));
+    }
     return redirect(response, `/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
   /** Project memory's clean-up: a person's request, accepting or rejecting one proposal, and restores. Every writer
@@ -1673,7 +1993,16 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       else if (action === 'readopt' && said(target) !== null) restoreLesson(store, evidenceRoot, { repo, actor: who.name, id: said(target)!, proof }, now);
       else if (action === 'reference' && /^[a-f0-9]{20}$/.test(target) && said(body.get('revision') ?? '') !== null) restoreReference(store, { repo, actor: who.name, id: target, fromRevision: said(body.get('revision') ?? '')!, proof }, now);
       else return refuse(response, who, 400, 'Choose one clean-up action.', back);
-    } catch (error) { return sendScreen(response, 409, screen('Knowledge', settingsSubPage("agents", "Knowledge", html`<p role="alert">${error instanceof Error ? error.message : 'That could not be done.'}</p><p><a class="k-link" href="${back}">Back to Knowledge</a></p>`), { chrome: chromeFor(repo, 'settings') })); }
+    } catch (error) {
+      return sendScreen(response, 409, settingsViewScreen('Knowledge', {
+        kind: 'settings-knowledge',
+        mode: 'result',
+        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+        result: { title: 'Knowledge', text: error instanceof Error ? error.message : 'That could not be done.', backHref: back, backLabel: 'Back to Knowledge' },
+        said: null,
+        problem: null,
+      }, { chrome: chromeFor(repo, 'settings') }));
+    }
     return redirect(response, `${back}&saved=1`);
   }
   async function knowledgeDecision(ctx: HandlerContext): Promise<void> {
@@ -1688,9 +2017,7 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       else retireDecision(store, { repo, actor: who.name, id: Number(body.get('decision')), reason: body.get('reason') ?? '' }, now);
     } catch (error) {
       const draft = { claim: body.get('claim') ?? '', why: body.get('why') ?? '' };
-      let content: Html = html``;
-      try { content = (decisionsHtml(repo, listDecisions(store, repo, who.name, { limit: 50 }), who.session.csrf, true, draft, error instanceof Error ? error.message : 'Save failed. Your draft is below.')); } catch { content = html`<p role="alert">Project decisions are unavailable. Your unsaved draft is below.</p><pre class="knowledge">${JSON.stringify(draft, null, 2)}</pre>`; }
-      return sendScreen(response, 409, screen('Knowledge', settingsSubPage("agents", "Knowledge", html`${content}`), { chrome: chromeFor(repo, 'settings') }));
+      return knowledgeRefused(response, who.name, repo, draft, error, 'Project decisions are unavailable.');
     }
     return redirect(response, `/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
@@ -1706,9 +2033,7 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       if (action === 'apply') applySavedKnowledge(store,repo,who.name,clock());
       else changeKnowledge(store,{repo,actor:who.name,identity:body.get('identity')??'',revision:Number(body.get('revision')),action:action as 'instructions'|'save'|'remove'|'restore',draft,restore:Number(body.get('restore'))},clock());
     } catch (error) {
-      let content: Html = html`<p role="alert">Project knowledge is unavailable. Your unsaved draft is below.</p><pre class="knowledge">${JSON.stringify(draft,null,2)}</pre>`;
-      try { content=(knowledgeHtml(knowledgeView(store,repo,who.name),who.session.csrf,true,draft,error instanceof Error?error.message:'Save failed. Your draft is below.')); } catch { /* never render unverified saved context */ }
-      return sendScreen(response,409,screen('Knowledge',settingsSubPage("agents", "Knowledge", html`${content}`),{chrome:chromeFor(repo,'settings')}));
+      return knowledgeRefused(response, who.name, repo, draft, error, 'Project knowledge is unavailable.');
     }
     return redirect(response,`/settings/knowledge?repo=${encodeURIComponent(repo)}&saved=1`);
   }
@@ -1722,7 +2047,15 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     try {
       changeLearning(store, evidenceRoot, { repo, actor: who.name, identity: body.get("identity") ?? "", revision: Number(body.get("revision")), action: action as "adopt" | "disable" | "reset" | "enable" | "pause", lesson: Number(body.get("lesson")), version: Number(body.get("version")), sha: body.get("sha") ?? "" }, clock());
     } catch (error) {
-      return sendScreen(response, 409, screen("Learning", settingsSubPage("agents", "Learning", html`<section class="learning"><p class="problem" role="alert">${error instanceof Error ? error.message : "Learning could not be changed. Reload to retry."}</p><a class="button-link" href="/settings/learning?repo=${encodeURIComponent(repo)}">Reload Learning</a></section>`)));
+      return sendScreen(response, 409, settingsViewScreen("Learning", {
+        kind: "settings-learning",
+        view: null,
+        projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
+        errorMessage: error instanceof Error ? error.message : "Learning could not be changed. Reload to retry.",
+        reloadHref: `/settings/learning?repo=${encodeURIComponent(repo)}`,
+        said: null,
+        problem: null,
+      }));
     }
     return redirect(response, `/settings/learning?repo=${encodeURIComponent(repo)}`);
   }
@@ -1732,14 +2065,23 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     if (who.via !== "cookie") return refuse(response, who, 403, REMOTE_MESSAGES["step-up"]);
     const project = projectOf(who, request);
     if (project == null || body.get("repo") !== project || !visible(project)) return refuse(response, who, 409, "The selected project changed. Open project setup again.", "/control");
-    const csrf = who.via === "cookie" ? who.session.csrf : "";
     if (kind === "instructions") {
       const preview = previewProjectInstructions(project);
       if (!preview.ok) return refuse(response, who, 400, preview.message, "/control");
       const nonceKey = `project-instructions:${project}`;
       if (step === "preview") {
         const nonce = mintApprovalNonce(who.name, nonceKey, preview.fingerprint);
-        return sendScreen(response, 200, screen("Review agent instructions", settingsSubPage("projects", "Review agent instructions", html`<p>${preview.plan.skillPath}</p><pre class="recap">${preview.content}</pre>${postForm("/control/instructions-approve", html`${reauth(html`<label>Your password<input type="password" name="token" autocomplete="current-password" required></label>`)}<button>Add these instructions</button>`, { hidden: { repo: project, nonce, fingerprint: preview.fingerprint } })}`), { chrome: chromeFor(project, "settings") }));
+        return sendScreen(response, 200, settingsViewScreen("Review agent instructions", {
+          kind: "settings-control",
+          sub: "instructions-preview",
+          instructionsPreview: {
+            repo: project,
+            skillPath: preview.plan.skillPath,
+            content: preview.content,
+            fingerprint: preview.fingerprint,
+            nonce,
+          },
+        }, { chrome: chromeFor(project, "settings"), sensitive: true }));
       }
       if (who.via === "cookie" && !consumeApprovalNonce(body.get("nonce") ?? "", who.name, nonceKey, body.get("fingerprint") ?? "")) return refuse(response, who, 409, "This instruction preview expired. Review it again.", "/control");
       if (!authenticateApprover(who, body.get("token") ?? "").ok) return refuse(response, who, 403, "Your operator credential is required.", "/control");
@@ -1754,7 +2096,17 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     if (step === "preview") {
       const nonce = mintApprovalNonce(who.name, nonceKey, preview.fingerprint);
       const models = preview.models === null ? null : { label: PRESETS[DEFAULT_PRESET].label, rows: preview.models.rows.map(row => ({ role: slotWords(row.slot), model: row.after?.model ?? (row.slot.phase === "repair" ? "same as the builder" : "not set") })) };
-      return sendScreen(response, 200, screen("Approve project setup", setupPreviewHtml(inputs, { csrf, repo: project, fingerprint: preview.fingerprint, nonce }, models), { chrome: chromeFor(project, "settings") }));
+      return sendScreen(response, 200, settingsViewScreen("Approve project setup", {
+        kind: "settings-control",
+        sub: "setup-preview",
+        setupPreview: {
+          repo: project,
+          inputs,
+          fingerprint: preview.fingerprint,
+          nonce,
+          models,
+        },
+      }, { chrome: chromeFor(project, "settings"), sensitive: true }));
     }
     if (who.via === "cookie" && !consumeApprovalNonce(body.get("nonce") ?? "", who.name, nonceKey, body.get("fingerprint") ?? "")) return refuse(response, who, 409, "This setup preview expired. Review it again.", "/control");
     const approved = approveSetup(store, project, inputs, body.get("fingerprint") ?? "", who.name, body.get("token") ?? "", now);
@@ -1767,7 +2119,7 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     const body = readForm(posted, CONSOLE_FORMS.slack);
     if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Slack.","/settings");
     const dir=options.configDir, state=new ChatState(store,"slack");
-    const show=(problem:string,status=400)=>sendScreen(response,status,screen("Slack",slackSettingsHtml(store,dir,{problem,who:who.name}),{chrome:chromeFor(projectOf(who,request)??null,"settings")}));
+    const show=(problem:string,status=400)=>sendScreen(response,status,settingsViewScreen("Slack",{kind:"settings-chat-app",data:buildSlackViewData(store,dir,who.name),said:null,problem},{chrome:chromeFor(projectOf(who,request)??null,"settings"),sensitive:true}));
     if ((["password","app-token","bot-token"] as const).some(key=>body.getAll(key).length>1)) return show("Submit one value for each field.");
     const credentials=loadSlackCredentials(dir);
     if(action==="alerts") {
@@ -1799,7 +2151,15 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
       if(mine&&state.live(mine)) return show("Your Slack account is already paired. Unpair it before pairing another.",409);
       if(mine) state.revokeBinding(mine,now);
       const code=state.pairing(credentials.installation,who.name,generation,now);
-      return sendScreen(response,200,screen("Pair Slack",slackSettingsHtml(store,dir,{code,who:who.name}),{chrome:chromeFor(projectOf(who,request)??null,"settings"),forceSensitive:true}));
+      return sendScreen(response,200,oneTimeChatPairScreen({
+        chrome:chromeFor(projectOf(who,request)??null,"settings"),
+        app:"slack",
+        title:"Pair Slack",
+        code,
+        instruction:`In Slack, send /pair ${code} or message the bot: pair ${code}`,
+        backHref:"/settings/slack",
+        backLabel:"Back to Slack",
+      }));
     }
     return redirect(response,"/settings/slack");
   };
@@ -1833,15 +2193,16 @@ ${restoreHtml(chosen, retired, undoableMerges(store, chosen), disabledLessons(st
     const digest = createHash("sha256").update(JSON.stringify({ scope, ...limits })).digest("hex");
     if (step === "confirm") {
       const nonce = mintApprovalNonce(who.name, "chat-approval", digest);
-      const page = html`<h1 style="overflow-wrap:anywhere">Approve from chat in ${where}</h1>\
-${postForm("/settings/chat-approval/save", html`\
-<p>Your own taps in your paired chat approve plans and merges until you turn this off. It doesn't expire.</p>\
-<p class="recap">Limits: ${chatApprovalWords(limits)}.</p>\
-<p class="recap">Plans written for you, protected paths, two-person rules and your organisation's policy still open in Toolroll.</p>\
-<label>Your password<input type="password" name="token" autocomplete="current-password" required></label>\
-<div class="sticky-actions"><button type="submit">Turn on</button></div>`, { attrs: { class: "card approve-form" }, hidden: { nonce, digest, scope: scope === CHAT_APPROVAL_ALL ? "all" : scope, "full-access": limits.fullAccess ? "1" : "", "cap-usd": usd } })}\
-<p class="meta"><a href="/settings">Back</a></p>`;
-      return sendScreen(response, 200, screen("Approve from chat", page, { chrome: chromeFor(projectOf(who, request) ?? null, "settings") }));
+      return sendScreen(response, 200, settingsViewScreen("Approve from chat", {
+        kind: "settings-chat-approval",
+        where,
+        limitsWords: chatApprovalWords(limits),
+        scope: scope === CHAT_APPROVAL_ALL ? "all" : scope,
+        fullAccess: limits.fullAccess ? "1" : "",
+        capUsd: usd,
+        nonce,
+        digest,
+      }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     }
     if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, "chat-approval", body.get("digest") ?? "") || body.get("digest") !== digest) return refuse(response, who, 409, "That form is stale. Read the terms again.", "/settings");
     const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
@@ -1853,14 +2214,10 @@ ${postForm("/settings/chat-approval/save", html`\
     const { request, response, now, posted } = ctx;
     const who = browserCaller(ctx.who);
     const body = readForm(posted, CONSOLE_FORMS.telegramPair);
-    // The person's own pairing, under their password: a code minted for
-    // them alone, or their own chats revoked. Teammates' pairings are
-    // never touched from here.
     const botId = options.telegramTokenFile === undefined ? null : loadBotToken(process.env, options.telegramTokenFile)?.botId ?? null;
-    const show = (problem: string, status = 400) => sendScreen(response, status, screen("Telegram", telegramSettingsHtml(store, botId, who.name, { problem }), { chrome: chromeFor(projectOf(who, request) ?? null, "settings") }));
+    const show = (problem: string, status = 400) => sendScreen(response, status, settingsViewScreen("Telegram", { kind: "settings-chat-app", data: buildTelegramViewData(store, botId, who.name, now), said: null, problem }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     if (body.getAll("password").length > 1) return show("Submit one value for each field.");
     if (botId === null) return show("Connect the Telegram bot first.", 409);
-    // Pairing a phone is a credential act (a typed password, always); unpairing only closes a way in.
     if (op === "unpair" && authenticateApprover(who, body.get("password") ?? "").ok) { store.unpairTelegram(botId, who.name, now); return redirect(response, "/settings/telegram"); }
     const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
     if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
@@ -1871,7 +2228,15 @@ ${postForm("/settings/chat-approval/save", html`\
     if (store.liveTelegramBindings(botId).some(binding => binding.approver === who.name)) return show("Your phone is already paired. Unpair it before pairing another.", 409);
     const code = mintPairingCode();
     store.createTelegramPairing({ codeHash: hashPairingCode(code), approver: who.name, by: who.name, ttlMs: PAIRING_TTL_MS }, now);
-    return sendScreen(response, 200, screen("Pair Telegram", telegramSettingsHtml(store, botId, who.name, { code }), { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), forceSensitive: true }));
+    return sendScreen(response, 200, oneTimeChatPairScreen({
+      chrome: chromeFor(projectOf(who, request) ?? null, "settings"),
+      app: "telegram",
+      title: "Pair Telegram",
+      code,
+      instruction: `In Telegram, send /pair ${code} to your bot.`,
+      backHref: "/settings/telegram",
+      backLabel: "Back to Telegram",
+    }));
   };
   const teamsAct = (action: ChatAppAction) => async (ctx: HandlerContext): Promise<void> => {
     const { request, response, now, posted } = ctx;
@@ -1879,7 +2244,7 @@ ${postForm("/settings/chat-approval/save", html`\
     const body = readForm(posted, CONSOLE_FORMS.teams);
     if (!options.configDir) return refuse(response, who, 403, "An installation approver can connect Teams.", "/settings");
     const dir = options.configDir, state = new ChatState(store, "teams");
-    const show = (problem: string, status = 400) => sendScreen(response, status, screen("Teams", teamsSettingsHtml(store, dir, { problem, who: who.name, publicUrl: options.publicUrl ?? null }), { chrome: chromeFor(projectOf(who, request) ?? null, "settings") }));
+    const show = (problem: string, status = 400) => sendScreen(response, status, settingsViewScreen("Teams", { kind: "settings-chat-app", data: buildTeamsViewData(store, dir, who.name, options.publicUrl ?? null), said: null, problem }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     if ((["password", "app-id", "tenant", "secret"] as const).some(key => body.getAll(key).length > 1)) return show("Submit one value for each field.");
     const credentials = loadTeamsCredentials(dir);
     if (action === "alerts") {
@@ -1908,7 +2273,15 @@ ${postForm("/settings/chat-approval/save", html`\
       if (mine && state.live(mine)) return show("Your Teams account is already paired. Unpair it before pairing another.", 409);
       if (mine) state.revokeBinding(mine, now);
       const code = state.pairing(credentials.installation, who.name, generation, now);
-      return sendScreen(response, 200, screen("Pair Teams", teamsSettingsHtml(store, dir, { code, who: who.name, publicUrl: options.publicUrl ?? null }), { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), forceSensitive: true }));
+      return sendScreen(response, 200, oneTimeChatPairScreen({
+        chrome: chromeFor(projectOf(who, request) ?? null, "settings"),
+        app: "teams",
+        title: "Pair Teams",
+        code,
+        instruction: `In Microsoft Teams, send: pair ${code}`,
+        backHref: "/settings/teams",
+        backLabel: "Back to Teams",
+      }));
     }
     return redirect(response, "/settings/teams");
   };
@@ -1918,7 +2291,7 @@ ${postForm("/settings/chat-approval/save", html`\
     const body = readForm(posted, CONSOLE_FORMS.discord);
     if (!options.configDir) return refuse(response,who,403,"An installation approver can connect Discord.","/settings");
     const dir=options.configDir, state=new ChatState(store,"discord");
-    const show=(problem:string,status=400)=>sendScreen(response,status,screen("Discord",discordSettingsHtml(store,dir,{problem,who:who.name}),{chrome:chromeFor(projectOf(who,request)??null,"settings")}));
+    const show=(problem:string,status=400)=>sendScreen(response,status,settingsViewScreen("Discord",{kind:"settings-chat-app",data:buildDiscordViewData(store,dir,who.name),said:null,problem},{chrome:chromeFor(projectOf(who,request)??null,"settings"),sensitive:true}));
     if ((["password","bot-token"] as const).some(key=>body.getAll(key).length>1)) return show("Submit one value for each field.");
     const credentials=loadDiscordCredentials(dir);
     if(action==="alerts") {
@@ -1947,7 +2320,15 @@ ${postForm("/settings/chat-approval/save", html`\
       if(mine&&state.live(mine)) return show("Your Discord account is already paired. Unpair it before pairing another.",409);
       if(mine) state.revokeBinding(mine,now);
       const code=state.pairing(credentials.installation,who.name,generation,now);
-      return sendScreen(response,200,screen("Pair Discord",discordSettingsHtml(store,dir,{code,who:who.name}),{chrome:chromeFor(projectOf(who,request)??null,"settings"),forceSensitive:true}));
+      return sendScreen(response,200,oneTimeChatPairScreen({
+        chrome:chromeFor(projectOf(who,request)??null,"settings"),
+        app:"discord",
+        title:"Pair Discord",
+        code,
+        instruction:`In Discord, send /pair ${code} (or DM the bot: pair ${code})`,
+        backHref:"/settings/discord",
+        backLabel:"Back to Discord",
+      }));
     }
     return redirect(response,"/settings/discord");
   };
@@ -2206,8 +2587,16 @@ ${postForm("/settings/chat-approval/save", html`\
       const nonce = mintApprovalNonce(who.name, "mode-sign", `${project}:${digest}`);
       const signed = Object.fromEntries((["name", "days", "publication", "auto-approve", "plan-auto", "chat-approve", "repair-auto"] as const)
         .map(field => [field, body.get(field) ?? ""]));
-      const bodyHtml = modeCeremonyHtml({ name, project: projectName(project), words: modeWords(terms), chatApprove: signed["chat-approve"] === "1", repairAuto: signed["repair-auto"] === "1", hidden: { nonce, digest, ...signed, expiry } });
-      return sendScreen(response, 200, screen("Sign the mode", bodyHtml, { chrome: chromeFor(project, "mode") }));
+      const proof = signed["repair-auto"] === "1" ? "mode-sign-repair" as const
+        : signed["chat-approve"] === "1" ? "mode-sign-chat-approve" as const : "mode-sign" as const;
+      return sendScreen(response, 200, settingsViewScreen("Sign the mode", {
+        kind: "settings-mode-confirm",
+        modeName: name,
+        projectName: projectName(project),
+        words: modeWords(terms),
+        proof,
+        hiddenFields: { nonce, digest, ...signed, expiry },
+      }, { chrome: chromeFor(project, "mode"), sensitive: true }));
     }
 
     // /mode/sign: the fixed expiry rides the form; the digest is
@@ -3126,17 +3515,6 @@ ${postForm("/settings/chat-approval/save", html`\
       ? { failed: true, words: `Failed ${when(last.startedAt)}${last.error === null ? "" : `: ${last.error}`}` }
       : { failed: false, words: last.finishedAt === null ? "Backing up now" : `Backed up ${when(last.finishedAt)}` };
   }
-  /** The section nav's "needs you" dots, read under the same rules the overview reads them (installation facts only for
-   * a person they belong to; the bot token only then). */
-  function navFlagsFor(who: Who, now: Date): Record<string, boolean> {
-    const minimal = options.telegramTokenFile === undefined || restricted();
-    const operator = who.via === "cookie" && store.isInstanceOperator(who.name);
-    const bot = minimal ? null : loadBotToken(process.env, options.telegramTokenFile!);
-    return flagsOf(needsByGroup(settingsNeeds({
-      approver: who.role === "approver", workers: minimal ? null : settingsWorkers(store, now), backup: operator ? backupFacts(store.backupRuns(1)[0] ?? null) : null,
-      telegram: { failing: !minimal && telegramTrouble(store, bot), delivery: minimal ? null : telegramDeliveryWords(store, bot) },
-    })));
-  }
   function sectionBase(who: Who, project: string | null, now: Date): SectionBase {
     const facts = requestContext.getStore();
     const theme = facts?.theme === "light" || facts?.theme === "dark" ? facts.theme : "system";
@@ -3148,21 +3526,19 @@ ${postForm("/settings/chat-approval/save", html`\
     const { url, who, response, now, project } = ctx;
     const resolved = resolveSettingsProject(url, project, { projects: consoleProjects, canOpen: repo => visible(repo) });
     if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
-    const drawn = generalBody(sectionImplsFor(NO_SUBJECT), sectionBase(who, resolved.project, now), askedSection(url), { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") });
-    return sendScreen(response, 200, screen("General", settingsShell({ group: "general", title: "General", lead: "How Toolroll looks and behaves in this browser.", flags: navFlagsFor(who, now), body: drawn.body }),
-      { chrome: chromeFor(project, "settings") }));
+    const asked = askedSection(url);
+    const drawn = renderAreaData("general", sectionImplsFor(NO_SUBJECT), sectionBase(who, resolved.project, now), asked);
+    return areaScreen(ctx, "General", { group: "general", lead: "How Toolroll looks and behaves in this browser.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
-  // Settings → Computers (settings plan F2): connect a builder, every computer that builds and one's details. The project
-  // and the page's own keys are resolved first; each section is admitted before any of its readers runs.
   async function computersPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;
     const resolved = resolveSettingsProject(url, project, { projects: consoleProjects, canOpen: repo => visible(repo) });
     if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
     const subject = computersSubjectOf(url);
     if (!subject.ok) return refuse(response, who, subject.status, subject.message, "/settings/computers");
-    const drawn = areaBody("computers", sectionImplsFor(subject.subject), sectionBase(who, resolved.project, now), askedSection(url), { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") });
-    return sendScreen(response, 200, screen("Computers", settingsShell({ group: "computers", title: "Computers", lead: "The computers that build approved work.", flags: navFlagsFor(who, now), body: drawn.body }),
-      { chrome: chromeFor(project, "settings") }));
+    const asked = askedSection(url);
+    const drawn = renderAreaData("computers", sectionImplsFor(subject.subject), sectionBase(who, resolved.project, now), asked);
+    return areaScreen(ctx, "Computers", { group: "computers", lead: "The computers that build approved work.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
   // Settings → Advanced is General's Advanced section now: a permanent redirect (retired-routes.ts SETTINGS_RETIRED).
   async function advancedRetired(ctx: HandlerContext): Promise<void> {
@@ -3182,9 +3558,9 @@ ${postForm("/settings/chat-approval/save", html`\
       if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
       const subject = computersSubjectOf(url);
       if (!subject.ok) return refuse(response, who, subject.status, subject.message, "/settings/computers");
-      const answer = changeDocument(id, sectionImplsFor(subject.subject), sectionBase(who, resolved.project, now), url.searchParams.get("problem"));
+      const answer = changeDocumentData(id, sectionImplsFor(subject.subject), sectionBase(who, resolved.project, now), url.searchParams.get("problem"));
       if (!answer.ok) return refuse(response, who, answer.status, answer.message, "/settings");
-      return sendScreen(response, 200, screen(answer.title, answer.body, { chrome: chromeFor(project, "settings"), forceSensitive: true }));
+      return sendScreen(response, 200, oneTimeChangeDocScreen({ ...answer.doc, chrome: chromeFor(project, "settings") }));
     };
   }
   /** Toolroll's state folder (beside the database), where people's sign-ins rest. */
@@ -3280,9 +3656,13 @@ ${postForm("/settings/chat-approval/save", html`\
     const mine = known.filter(repo => visible(repo));
     if (project != null && mine.includes(project)) return project;
     if (mine.length === 1) return mine[0]!;
-    const body = mine.length === 0 ? html`<p>No projects yet. <a class="k-link" href="/projects">Add one on Projects</a>.</p>`
-      : html`<p>Pick a project.</p>${projectPicker(path, mine.map(repo => ({ repo, name: projectName(repo) })), "")}`;
-    sendScreen(response, 200, screen(title, settingsSubPage("projects", title, body), { chrome: chromeFor(project, "projects") }));
+    sendScreen(response, 200, settingsViewScreen(title, {
+      kind: "settings-project-picker",
+      title,
+      lead: mine.length === 0 ? "No projects yet. Add one on Projects." : "Pick a project.",
+      action: path,
+      projects: mine.map(repo => ({ repo, name: projectName(repo) })),
+    }, { chrome: chromeFor(project, "projects") }));
     return null;
   }
   async function skillsLibraryAct(ctx: HandlerContext): Promise<void> {
@@ -3401,36 +3781,56 @@ ${postForm("/settings/chat-approval/save", html`\
   /** The Skills page for one project, named (its picker first, even with one project, since the global library's
    * per-project controls below act on it), each skill with the one status new tasks there get. A failed bundle import
    * draws it again with the typed address kept in its field (never put in a redirect's address). */
-  function skillsScreen(ctx: HandlerContext, chosen: string, extra: { said?: string | null; problem?: string | null; bundleUrl?: string }, status: number): void {
-    const { url, who, response, project } = ctx;
+  function skillsScreen(ctx: HandlerContext, chosen: string, extra: { said?: string | null; problem?: string | null; bundleUrl?: string; pasteDraft?: string }, status: number): void {
+    const { url, response, project } = ctx;
     const projects = consoleProjects();
-    const selector = projectPicker("/settings/skills", projects.map(repo => ({ repo, name: projectName(repo) })), chosen, { evenOne: true });
-    const canManage = who.role === "approver";
-    const csrf = who.via === "cookie" ? who.session.csrf : "";
-    // This project's own choices, read once: the lower list and the global cards say the same status from them.
-    let view: ReturnType<typeof skillsView> | null = null, viewProblem: string | null = null;
-    if (chosen) { try { view = skillsView(store, chosen, who.name); } catch (error) { viewProblem = error instanceof Error ? error.message : "Skills are unavailable. Reload to retry."; } }
-    let globalContent: Html = html``;
+    let libraryData: SkillLibraryViewData;
     try {
       const libView = skillLibraryView(store, { repo: chosen || null });
-      globalContent = skillLibrarySectionHtml(libView, libView.localSync, csrf, canManage, {
-        repo: chosen,
-        said: extra.said ?? null,
-        error: extra.problem ?? null,
-        ...(view === null ? {} : { projectSelection: view.selection }),
-        ...(extra.bundleUrl === undefined ? {} : { bundleUrl: extra.bundleUrl }),
-      });
+      libraryData = buildSkillLibraryViewData(libView, chosen || null, chosen ? projectName(chosen) : null);
     } catch (error) {
-      globalContent = html`<p class="problem" role="alert">${error instanceof Error ? error.message : "Global skill library is unavailable."}</p>`;
+      return sendScreen(response, status, settingsViewScreen("Skills", {
+        kind: "settings-skills",
+        mode: "error",
+        repo: chosen || null,
+        projectName: chosen ? projectName(chosen) : null,
+        projects: projects.map(repo => ({ repo, name: projectName(repo) })),
+        errorText: error instanceof Error ? error.message : "Global skill library is unavailable.",
+        said: null,
+        problem: null,
+      }, { chrome: chromeFor(chosen || project, "settings") }));
     }
-    let content: Html = html`<p>Add a project to manage project-specific skills.</p>`;
-    if (viewProblem !== null) content = html`<p class="problem" role="alert">${viewProblem}</p>`;
-    else if (view !== null) {
-      try { const agent=resolvePhaseAgent(store,'build',chosen,{});content = (skillsHtml(view,csrf,canManage,{focus:url.searchParams.get('skill')??'',effective:effectiveSkillsForRepo(store,chosen).packages,agent:agent.ok?`Report agent: ${agent.spec.provider} · ${agent.spec.model??'default'}. Change it on the test task before approval`:'Choose a report agent on the test task before approval'})); }
-      catch(error) { content = html`<p class="problem" role="alert">${error instanceof Error?error.message:'Skills are unavailable. Reload to retry.'}</p>`; }
+    // This project's own skills (project-skills.ts): its library, each skill's one status for new tasks here, its
+    // tests and its selection history. A project that can't be read says so in its place.
+    let projectSkills: ProjectSkillsData | null = null;
+    if (chosen) {
+      try {
+        const agent = resolvePhaseAgent(store, "build", chosen, {});
+        projectSkills = projectSkillsDataOf(skillsView(store, chosen, ctx.who.name), {
+          canManage: ctx.who.role === "approver" && ctx.who.via === "cookie",
+          focus: url.searchParams.get("skill") ?? "",
+          effective: effectiveSkillsForRepo(store, chosen).packages,
+          agent: agent.ok ? `Report agent: ${agent.spec.provider} · ${agent.spec.model ?? "default"}. Change it on the test task before approval` : "Choose a report agent on the test task before approval",
+          ...(extra.pasteDraft !== undefined ? { draft: { method: "paste", content: extra.pasteDraft } } : {}),
+        });
+      } catch (error) {
+        projectSkills = { problem: error instanceof Error ? error.message : "Skills are unavailable. Reload to retry." };
+      }
     }
     const title = chosen ? `Skills for ${projectName(chosen)}` : "Skills";
-    return sendScreen(response,status,screen('Skills',settingsSubPage("agents", title, html`${url.searchParams.get('saved')==='1'?html`<p role="status">Saved.</p>`:''}${selector}${globalContent}${content}`),{chrome:chromeFor(chosen||project,'settings'),functional:{script:skillsScript()}}));
+    return sendScreen(response, status, settingsViewScreen(title, {
+      kind: "settings-skills",
+      mode: "main",
+      projectSkills,
+      repo: chosen || null,
+      projectName: chosen ? projectName(chosen) : null,
+      projects: projects.map(repo => ({ repo, name: projectName(repo) })),
+      library: libraryData,
+      ...(extra.bundleUrl !== undefined ? { bundleUrl: extra.bundleUrl } : {}),
+      ...(extra.pasteDraft !== undefined ? { pasteDraft: extra.pasteDraft } : {}),
+      said: url.searchParams.get("saved") === "1" ? "Saved." : (extra.said ?? null),
+      problem: extra.problem ?? null,
+    }, { chrome: chromeFor(chosen || project, "settings") }));
   }
   // Last in this function on purpose: the password-freshness pins count the functions above by position.
   /** The console runs as the service: the `toolroll` command on PATH running another build is drift, said with its
@@ -3452,3 +3852,1069 @@ function savedLoginOf(store: Store): string | null {
 }
 
 const waitingWords = (count: number): string => count === 0 ? "" : ` ${count === 1 ? "1 task waits" : `${count} tasks wait`} for your Approve to use it.`;
+
+const pluralize = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
+const tildeHome = (path: string): string => { const home = homedir(); return home !== "" && home !== "/" && path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path; };
+const utcWhen = (iso: string): string => iso.slice(0, 16).replace("T", " ") + " UTC";
+
+export function buildPolicySections(policy: SavedPolicy, history: readonly LedgerEntry[], canChange: boolean, toolNames: readonly string[]): SettingsSectionBlock[] {
+  const parts = policyParts(policy);
+  const changed = policy.updatedBy === null ? "" : ` · changed by ${policy.updatedBy} on ${(policy.updatedAt ?? "").slice(0, 10)}`;
+  const toolHint = toolNames.length === 0 ? "" : ` Tools here: ${toolNames.slice(0, 12).join(", ")}${toolNames.length > 12 ? "…" : ""}.`;
+  const mainItems: SettingsBlockItem[] = !canChange
+    ? [
+        { type: "facts", rows: [{ label: "Providers", value: parts.providers === "any" ? "Any" : parts.providers }, { label: "Models", value: parts.models === "any" ? "Any" : parts.models }, { label: "Tools", value: parts.tools === "any" ? "Any" : parts.tools }, { label: "Ceiling", value: parts.ceiling }] },
+        { type: "note", text: "An instance operator sets the policy." },
+      ]
+    : [{
+        type: "form",
+        form: {
+          id: "policy-form",
+          proof: "policy",
+          action: "/settings/policy",
+          gate: true,
+          save: { label: "Save policy" },
+          confirm: "Change the policy",
+          fields: [
+            { kind: "checkboxes", name: "provider", label: "Providers", hint: "Work runs only on the ticked ones. All of them allows any.", layout: "wide",
+              items: POLICY_PROVIDERS.map(one => ({ value: one, label: PROVIDER_NAMES[one], checked: policy.providers === null || policy.providers.includes(one) })) },
+            { kind: "textarea", id: "policy-models", name: "models", label: "Models", hint: "One per line; end with * to allow a family. Blank allows any.", value: (policy.models ?? []).join("\n"), rows: 3, placeholder: "Any model", mono: true, layout: "wide" },
+            { kind: "textarea", id: "policy-tools", name: "tools", label: "Project tools", hint: `One per line. Blank allows any.${toolHint}`, value: (policy.tools ?? []).join("\n"), rows: 3, placeholder: "Any tool", mono: true, layout: "wide" },
+            { kind: "radios", name: "ceiling", legend: "Permission ceiling", hint: "The most any task may be allowed to do.", current: policy.ceiling, layout: "wide",
+              items: [...PERMISSION_LEVELS].reverse().map(level => ({ value: level, label: POLICY_LEVEL_NAMES[level], text: POLICY_LEVEL_HINTS[level] })) },
+          ],
+        },
+      }];
+  const sections: SettingsSectionBlock[] = [{ id: "policy", title: "Organisation policy", state: changed, lead: "What every task may use, in every project.", items: mainItems }];
+  if (history.length > 0) {
+    sections.push({
+      id: "policy-history",
+      title: "History",
+      items: [{
+        type: "disclose",
+        label: `${history.length} ${history.length === 1 ? "change" : "changes"}`,
+        items: [{
+          type: "records",
+          records: history.map(entry => {
+            const what = entry.action.replace(/^organisation policy: /, "");
+            const [before, after] = (entry.detail ?? "").split(" → ");
+            return { title: `${what.charAt(0).toUpperCase() + what.slice(1)}: ${before ?? ""} → ${after ?? ""}`, sub: entry.actor, when: utcWhen(entry.at) };
+          }),
+        }],
+      }],
+    });
+  }
+  return sections;
+}
+
+export function buildIntegrationsSections(list: readonly Integration[], checking: boolean, secrets?: SecretsKept): SettingsSectionBlock[] {
+  const groups: readonly [IntegrationGroup, string][] = [["chat", "Chat"], ["code", "Code and issues"], ["mail", "Email"], ["tools", "MCP tools"], ["monitoring", "Monitoring"], ["agents", "Agents"]];
+  const broken = list.filter(one => one.state === "broken").length;
+  const kept = secretsNote(list, secrets);
+  const summaryItems: SettingsBlockItem[] = [];
+  if (broken > 0) summaryItems.push({ type: "notice", text: `${broken} need${broken === 1 ? "s" : ""} fixing.` });
+  else if (checking || list.some(one => !one.checked)) summaryItems.push({ type: "info", text: "Checking in the background. Refresh in a few seconds." });
+  if (kept !== null) summaryItems.push({ type: kept.problem ? "notice" : "note", text: kept.words });
+  const sections: SettingsSectionBlock[] = summaryItems.length > 0 ? [{ id: "integrations-summary", title: "Status", items: summaryItems }] : [];
+  for (const [group, title] of groups) {
+    const rows = list.filter(one => one.group === group);
+    if (rows.length === 0) continue;
+    sections.push({
+      id: `integrations-${group}`,
+      title,
+      items: [{
+        type: "records",
+        records: rows.map(one => {
+          const facts = [one.account, one.detail, one.credentials].filter(Boolean).join(" · ");
+          const seen = [one.lastSuccessAt === null ? null : `Last success ${utcWhen(one.lastSuccessAt)}`, one.usedBy.length === 0 ? null : `Used by ${one.usedBy.join(", ")}`].filter(Boolean).join(" · ");
+          const sub = [facts, seen, one.lastError ? `Last error: ${one.lastError}` : null].filter(Boolean).join(" · ");
+          const badge = !one.checked && one.state === "connected" ? "Checking" : STATE_WORDS[one.state];
+          const badgeTone = one.state === "connected" ? "ok" as const : one.state === "broken" ? "bad" as const : "neutral" as const;
+          const a = one.action;
+          const form = a.kind === "test"
+            ? { action: "/settings/integrations/test", hidden: { key: one.key }, save: { label: a.label, sm: true }, fields: [] as SettingsFieldSpec[] }
+            : a.kind === "switch"
+              ? { action: "/settings/integrations/youiyoux", hidden: { repo: a.repo, on: a.on ? "1" : "0" }, save: { label: a.label, sm: true }, fields: [] as SettingsFieldSpec[] }
+              : undefined;
+          const links = a.kind !== "test" && a.kind !== "switch" && a.href !== null
+            ? [{ label: a.label, href: a.href, variant: a.kind === "setup" ? "ghost" as const : "outline" as const }]
+            : undefined;
+          return { title: one.name, sub, badge, badgeTone, ...(form ? { form } : {}), ...(links ? { links } : {}) };
+        }),
+      }],
+    });
+  }
+  return sections;
+}
+
+function buildMonitoringSections(s: MonitoringSettings, statusList: readonly MonitoringStatus[], head: number, origin: string | null): SettingsSectionBlock[] {
+  // How a destination is doing, in one line, under its field. An empty field already says it's off; a status for another
+  // address (it just changed) says nothing about this one yet.
+  const statusOf = (sink: string, address: string | null): SettingsFieldSpec[] => {
+    if (address === null) return [];
+    const one = statusList.find(row => row.sink === sink && row.target === targetOf(address));
+    if (one === undefined || (one.lastOkAt === null && one.lastError === null)) return [{ kind: "status", sink, state: "starting", text: "Starting: the first delivery goes out within a few seconds." }];
+    if (one.failures > 0 && one.lastError !== null) {
+      return [{ kind: "status", sink, state: "failing", text: `Failing: ${one.lastError}${one.nextTryAt === null ? "" : ` · trying again ${utcWhen(one.nextTryAt)}`}` }];
+    }
+    const behind = Math.max(0, head - one.through);
+    return [{ kind: "status", sink, state: "ok", text: `${sink === "traces" ? "Sending" : `Sent through entry #${one.through}`}${one.lastOkAt === null ? "" : ` · last ${utcWhen(one.lastOkAt)}`}${behind > 0 && sink !== "traces" ? ` · ${behind} to go` : ""}` }];
+  };
+  const metrics = origin === null ? "/metrics" : `${origin}/metrics`;
+  return [
+    {
+      id: "monitoring-config",
+      title: "Audit stream and traces",
+      lead: "Every ledger entry with its seal, and each run as an OpenTelemetry span.",
+      items: [
+        {
+          type: "form",
+          form: {
+            id: "monitoring-form",
+            proof: "monitoring",
+            action: "/settings/monitoring",
+            gate: true,
+            native: true,
+            fields: [
+              { kind: "input", id: "monitoring-webhook", name: "webhook", type: "url", label: "Webhook", hint: "Blank: off.", value: s.webhook?.url ?? "", placeholder: "https://logs.example.com/toolroll" },
+              ...statusOf("webhook", s.webhook?.url ?? null),
+              ...(s.webhook !== null ? [{ kind: "switch", id: "monitoring-rotate", name: "rotate", label: "Signing secret", hint: "Make a new one. It is shown once, after Save.", switchLabel: "Make a new signing secret", on: false, value: "1", layout: "inline" } satisfies SettingsFieldSpec] : []),
+              { kind: "input", id: "monitoring-folder", name: "folder", label: "Folder", hint: "JSON Lines, a file per day. Blank: off.", value: s.folder?.path ?? "", placeholder: "/var/log/toolroll" },
+              ...statusOf("folder", s.folder?.path ?? null),
+              { kind: "input", id: "monitoring-traces", name: "traces", type: "url", label: "Collector", hint: "OTLP over HTTP. Blank: off.", value: s.traces?.endpoint ?? "", placeholder: "https://otel.example.com:4318" },
+              ...statusOf("traces", s.traces?.endpoint ?? null),
+              { kind: "input", id: "monitoring-header-name", name: "header-name", label: "Header name", hint: "Optional.", value: s.traces?.header?.name ?? "", placeholder: "x-honeycomb-team" },
+              { kind: "secret", id: "monitoring-header-value", name: "header-value", label: "Header value", hint: s.traces?.header ? "Saved. Leave blank to keep it." : null, placeholder: s.traces?.header ? "Saved; leave blank to keep" : "API key" },
+            ],
+          },
+        },
+      ],
+    },
+    {
+      id: "metrics",
+      title: "Metrics",
+      lead: `Prometheus reads ${metrics} with an instance operator's API token (/settings/sessions).`,
+      items: [{ type: "disclose", label: "Example", items: [{ type: "code", code: `curl -H "Authorization: Bearer so_…" ${metrics}` }] }],
+    },
+  ];
+}
+
+function buildRetentionSections(periods: RetentionPeriods, chosen: readonly RetentionKind[], next: readonly RetentionCount[], lastSweep: string | null): SettingsSectionBlock[] {
+  const listWords = (parts: string[]) => parts.length < 2 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+  let nextText: string;
+  if (RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) {
+    nextText = "Only settled progress updates and undeliverable old delivery records go (after 30 days); everything else is kept forever.";
+  } else {
+    const due = next.filter(one => one.count > 0);
+    if (due.length === 0) nextText = "Nothing is old enough to remove yet.";
+    else {
+      const bytes = due.reduce((sum, one) => sum + one.bytes, 0);
+      nextText = `The next daily sweep removes ${listWords(due.map(retentionCountWords))} (about ${bytesWords(bytes)}).`;
+    }
+  }
+  const last = lastSweep === null ? "" : ` Last sweep ${lastSweep.slice(0, 10)}.`;
+  return [{
+    id: "retention",
+    title: "How long data is kept",
+    lead: `${nextText}${last}`,
+    items: [
+      {
+        type: "form",
+        form: {
+          id: "retention-form",
+          proof: "retention",
+          action: "/settings/retention",
+          gate: true,
+          fields: RETENTION_KINDS.map(({ kind, label, detail }): SettingsFieldSpec => {
+            const current = periods[kind];
+            const picked = chosen.includes(kind);
+            return {
+              kind: "select",
+              id: `keep-${kind}`,
+              name: kind,
+              label,
+              hint: detail,
+              current: current === null ? "forever" : String(current),
+              items: periodChoices(kind, current).map(days => [days === null ? "forever" : String(days), periodLabel(kind, days, picked || days !== current)] as const),
+              layout: "inline",
+            };
+          }),
+        },
+      },
+      { type: "note", text: "Never removed: the action ledger, and anything a task still needs (unfinished tasks, results Ready, anything on hold)." },
+    ],
+  }];
+}
+
+export function buildStorageSections(
+  plan: CheckoutPlan & { cleanup: string; idle: string },
+  sweep: { last: SweepRecord | null; off: boolean; schedule?: SweepSchedule },
+  landed: LandedSummary,
+  measuredTime: string,
+): SettingsSectionBlock[] {
+  const previewId = (path: string) => path.replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").slice(-48) || "checkout";
+  const facts = [pluralize(plan.count, "task folder"), `${plan.waitingReview} waiting for review`, `${plan.withChanges} with uncommitted changes`].join(" · ");
+  const frees = plan.go.length === 0 ? "Nothing to clean up now." : `Cleaning up now frees about ${bytesWords(plan.freeBytes)}.`;
+  const schedNote = sweep.schedule === undefined
+    ? (sweep.off ? "Automatic sweep: off." : null)
+    : `Automatic sweep: ${sweepScheduleWords(sweep.schedule, utcWhen)}.`;
+  const lastSweepItems: SettingsBlockItem[] = sweep.last === null
+    ? [{ type: "note", text: "Not swept yet." }]
+    : (() => {
+        const who = sweep.last.source === "manual" ? `Cleaned up by ${sweep.last.actor}` : "Swept";
+        const problem = sweep.last.parts.some(one => one.failed > 0 || one.problem !== undefined);
+        const line = `${who} ${utcWhen(sweep.last.at)}. ${storageSweepWords(sweep.last.parts)}`;
+        const details = sweepDetails(sweep.last.parts);
+        return [
+          { type: problem ? "notice" : "note", text: line },
+          ...(details.length > 0 ? [{ type: "disclose", label: "Details", items: details.map(d => ({ type: "code", code: d }) as SettingsBlockItem) } satisfies SettingsBlockItem] : []),
+        ];
+      })();
+  const landedDone = landed.completed + landed.checkouts + landed.branches === 0
+    ? "No landed work cleaned up yet."
+    : `${pluralize(landed.completed, "task")} marked complete; ${pluralize(landed.checkouts, "task folder")} and ${pluralize(landed.branches, "local branch", "local branches")} removed.`;
+  const toRecord = (one: CheckoutItem) => {
+    const why = one.why === null || one.why === "has changes" ? "" : `${whyWords(one)[0]!.toUpperCase()}${whyWords(one).slice(1)}`;
+    return {
+      title: one.taskId ?? basename(one.path),
+      sub: `${tildeHome(one.path)}${why === "" ? "" : ` · ${why}`}`,
+      when: bytesWords(one.bytes),
+      ...(one.why === "has changes" ? {
+        form: {
+          id: `discard-${previewId(one.path)}`,
+          proof: "storage-discard",
+          action: "/settings/storage/discard",
+          hidden: { path: one.path },
+          save: { label: "Discard changes", variant: "danger" as const, sm: true },
+          note: "Throws away this folder and its uncommitted changes. Its branch stays.",
+          fields: [] as SettingsFieldSpec[],
+        },
+      } : {}),
+    };
+  };
+  const changed = plan.stay.filter(one => one.why === "has changes");
+  const others = plan.stay.filter(one => one.why !== "has changes");
+  const sections: SettingsSectionBlock[] = [{
+    id: "checkouts",
+    title: `Task folders use ${bytesWords(plan.totalBytes)}`,
+    lead: `Measured at ${measuredTime}.`,
+    items: [
+      { type: "note", text: facts },
+      { type: "form", form: { action: "/settings/storage/check", save: { label: "Check now", sm: true, variant: "outline" }, fields: [] } },
+      { type: "note", text: frees },
+      { type: "note", text: idleCleanupWords(plan) },
+      ...lastSweepItems,
+      ...(schedNote ? [{ type: "note", text: schedNote } satisfies SettingsBlockItem] : []),
+      {
+        type: "disclose",
+        label: "Landed work",
+        items: [
+          { type: "note", text: landedDone },
+          ...(landed.waiting.length > 0 ? [{ type: "records", records: landed.waiting.map(w => ({ title: tildeHome(w.target), sub: w.why ?? "", mono: true })) } satisfies SettingsBlockItem] : []),
+          { type: "note", text: "For work that landed before this: toolroll storage clean --landed shows what would go; add --yes to do it." },
+        ],
+      },
+    ],
+  }];
+  if (changed.length > 0) {
+    sections.push({
+      id: "uncommitted",
+      title: `Uncommitted changes (${changed.length})`,
+      lead: `${changed.length === 1 ? "This folder has" : "These folders have"} work that isn't on any branch, about ${bytesWords(changed.reduce((sum, one) => sum + one.bytes, 0))}. Toolroll never removes ${changed.length === 1 ? "it" : "them"} by itself.`,
+      items: [{ type: "records", records: changed.map(toRecord) }],
+    });
+  }
+  sections.push({
+    id: "clean-up",
+    title: "Clean up now",
+    lead: plan.go.length === 0 ? "Nothing to remove now." : `Removes ${pluralize(plan.go.length, "task folder")}, about ${bytesWords(plan.freeBytes)}. Their branches stay, so nothing committed is lost.`,
+    items: [
+      ...(plan.go.length === 0 ? [{ type: "note", text: "Nothing to remove now." } satisfies SettingsBlockItem] : [
+        { type: "records", records: plan.go.map(toRecord) } satisfies SettingsBlockItem,
+        { type: "form", form: { id: "clean-form", proof: "storage-clean", action: "/settings/storage/clean", hidden: { preview: previewDigest(plan) }, save: { label: `Remove ${pluralize(plan.go.length, "task folder")}`, variant: "danger" }, fields: [] } } satisfies SettingsBlockItem,
+      ]),
+      ...(others.length > 0 ? [{ type: "disclose", label: `Stays (${others.length})`, items: [{ type: "records", records: others.map(toRecord) }] } satisfies SettingsBlockItem] : []),
+    ],
+  });
+  sections.push({
+    id: "automatic-cleanup",
+    title: "Automatic cleanup",
+    lead: "Branches stay, so a later run, revision or retry makes a new folder. Folders with uncommitted changes, commits on no branch, or in use are kept. When a task's work is already in main, Toolroll marks it complete and removes its folder and local branches.",
+    items: [{
+      type: "form",
+      form: {
+        id: "cleanup-form",
+        proof: "storage-cleanup",
+        action: "/settings/storage",
+        gate: true,
+        fields: [
+          { kind: "select", id: "storage-cleanup", name: "cleanup", label: "Remove a finished task's clean folder", current: plan.cleanup, items: CLEANUP_CHOICES.map(one => [one.value, one.label] as const), layout: "inline" },
+          { kind: "select", id: "storage-idle", name: "idle", label: "Remove an idle task's clean folder", hint: "Even with its result waiting for review or the task unfinished. Idle means no run, no one acting on it and no open lease.", current: plan.idle, items: IDLE_CHOICES.map(one => [one.value, one.label] as const), layout: "inline" },
+        ],
+      },
+    }],
+  });
+  return sections;
+}
+
+function buildPullRequestsSections(
+  repo: string,
+  name: string,
+  canChange: boolean,
+  publishing: Publishing,
+  check: Awaited<ReturnType<typeof checkPublishing>> | "unchecked" | null,
+): SettingsSectionBlock[] {
+  const methodWords: Record<MergeMethod, string> = { squash: "Squash and merge", merge: "Merge commit", rebase: "Rebase and merge" };
+  const headSection: SettingsSectionBlock = { id: "pr-project", title: name, lead: repo, items: [] };
+  if (publishing.on) {
+    const status: SettingsSectionBlock = {
+      id: "pull-requests",
+      title: "Pull requests",
+      state: " · On",
+      lead: `${publishing.githubRepo} into ${publishing.base}`,
+      items: [{ type: "note", text: `${publishing.legacy ? "Every finished build opens a pull request (set up with publish grant)." : "Complete offers “Complete and open a pull request”."} Set up by ${publishing.grantedBy}.` }],
+    };
+    if (!canChange) return [headSection, status];
+    return [
+      headSection,
+      status,
+      {
+        id: "merging",
+        title: "Merging",
+        items: [{
+          type: "form",
+          form: {
+            id: "merging-form",
+            proof: "pull-requests",
+            action: "/settings/pull-requests",
+            gate: true,
+            hidden: { repo, act: "settings" },
+            fields: [
+              { kind: "select", id: "pr-method", name: "method", label: "Merge method", current: publishing.mergeMethod, items: (["squash", "merge", "rebase"] as const).map(m => [m, `${methodWords[m]}${m === "squash" ? " (default)" : ""}`] as const) },
+              { kind: "switch", id: "pr-when-green", name: "when-green", label: "Merge when checks pass", hint: "Off by default. When on, a pull request merges by itself once its checks pass on the completed commit. Branches are deleted after merging.", switchLabel: publishing.mergeWhenGreen ? "On" : "Off", on: publishing.mergeWhenGreen, value: "1", layout: "inline" },
+            ],
+          },
+        }],
+      },
+      {
+        id: "pr-off",
+        title: "Turn off",
+        items: [{
+          type: "disclose",
+          label: "Turn off pull requests",
+          items: [{ type: "form", form: { id: "pr-off-form", proof: "pull-requests", action: "/settings/pull-requests", hidden: { repo, act: "off" }, save: { label: "Turn off", variant: "danger" }, confirm: "Turn off pull requests", note: "Nothing more is pushed. Open pull requests stay on GitHub.", fields: [] } }],
+        }],
+      },
+    ];
+  }
+  if (check === null) return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Off", items: [{ type: "note", text: "An approver can turn on pull requests." }] }];
+  const checkForm = (label: string, variant: "primary" | "outline"): SettingsBlockItem => ({
+    type: "form",
+    form: { action: "/settings/pull-requests/check", hidden: { repo }, save: { label, variant, sm: true }, fields: [] },
+  });
+  if (check === "unchecked") {
+    return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Off", lead: "Check this project's GitHub setup to see what turning on would do.", items: [checkForm("Check setup", "primary")] }];
+  }
+  if (!check.ok) {
+    return [headSection, { id: "pull-requests", title: "Pull requests", state: " · Can’t turn on yet", items: [{ type: "notice", text: check.message }, checkForm("Check again", "outline")] }];
+  }
+  const plan = check.plan;
+  return [headSection, {
+    id: "pull-requests",
+    title: "Pull requests",
+    state: " · Ready to turn on",
+    items: [
+      {
+        type: "bullets",
+        items: [
+          `Pull requests open on ${plan.githubRepo} into ${plan.base}${plan.account === null ? "" : `, as ${plan.account}`}.`,
+          "Complete offers “Complete and open a pull request”, from the exact completed commit. A flow's Pull request zone can open one too.",
+          "Merging squashes and deletes the branch. A person merges with their password; a flow merges only when its zone says so, after a person approved the card.",
+        ],
+      },
+      {
+        type: "form",
+        form: {
+          id: "pr-on-form",
+          proof: "pull-requests-on",
+          action: "/settings/pull-requests",
+          hidden: { repo, act: "on", github: plan.githubRepo, base: plan.base },
+          save: { label: "Turn on pull requests" },
+          confirm: "Turn on pull requests",
+          fields: [],
+        },
+      },
+    ],
+  }];
+}
+
+export function buildChecksSections(
+  repo: string,
+  canChange: boolean,
+  level: CheckLevel,
+  full: VerifyCommand | null,
+  quick: VerifyCommand | null,
+  suggestion: string | null,
+  reviewOn: boolean,
+  batch: boolean,
+  fast: boolean,
+  needsPassword: boolean,
+): SettingsSectionBlock[] {
+  const shellWord = (value: string) => /^[A-Za-z0-9_./~@%+=:,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+  const cmdItems = (one: VerifyCommand): SettingsBlockItem[] => [{ type: "code", code: one.command }, { type: "note", text: `Up to ${Math.round(one.timeoutMs / 1000)}s · approved by ${one.approvedBy}` }];
+  const fallsBack = level === "quick" && quick === null;
+  const levelItems: SettingsBlockItem[] = [
+    ...(fallsBack ? [{ type: "note", text: "No quick command yet, so builds run the full check." } satisfies SettingsBlockItem] : []),
+    ...(level !== "full" && full !== null ? [{ type: "note", text: "The full check still runs when a pull request opens, and Merge waits for it." } satisfies SettingsBlockItem] : []),
+    ...(!canChange ? [] : [{
+      type: "form",
+      form: {
+        id: "check-level-form",
+        proof: "checks",
+        action: "/settings/checks",
+        gate: true,
+        hidden: { repo, act: "level" },
+        confirm: "Change checks",
+        fields: [{
+          kind: "radios",
+          name: "level",
+          legend: "After each build",
+          hint: "A task can choose its own checks when it's filed. With Quick or Off, the full check runs when a pull request opens, and Merge waits for it unless you merge anyway.",
+          current: level,
+          layout: "wide",
+          items: CHECK_LEVELS.map(one => ({ value: one, label: CHECK_LEVEL_WORDS[one], text: CHECK_LEVEL_HINTS[one] })),
+        }],
+      },
+    } satisfies SettingsBlockItem]),
+  ];
+  const quickForm = (id: string, value: string, submit: string): SettingsBlockItem => ({
+    type: "form",
+    form: {
+      id,
+      proof: "checks",
+      action: "/settings/checks",
+      hidden: { repo, act: "quick" },
+      save: { label: submit, variant: "outline" },
+      note: "Runs unattended right after every Quick build, in that build's checkout. Plain environment: no credentials.",
+      fields: [
+        { kind: "textarea", id: `${id}-command`, name: "command", label: "Command", value, rows: 2, required: true, mono: true, layout: "wide" },
+        { kind: "input", id: `${id}-timeout`, name: "timeout", type: "number", label: "Time limit", hint: "Seconds, up to 3600.", value: String(quick === null ? 180 : Math.round(quick.timeoutMs / 1000)), min: 1, max: 3600, required: true, layout: "inline" },
+      ],
+    },
+  });
+  return [
+    { id: "check-level", title: "After each build", state: ` · ${CHECK_LEVEL_WORDS[level]}`, lead: CHECK_LEVEL_HINTS[level], items: levelItems },
+    {
+      id: "small-tasks",
+      title: "Small tasks start right away",
+      state: ` · ${fast ? "On" : "Off"}`,
+      lead: "New task shows the exact terms and Build approves them, with no plan step. It takes a person, and only small, ordinary changes.",
+      items: canChange ? [{ type: "disclose", label: fast ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "small-tasks-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "small-tasks", on: fast ? "0" : "1" }, save: { label: fast ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } }] }] : [],
+    },
+    {
+      id: "batch-checks",
+      title: "Batch checks",
+      state: ` · ${batch ? "On" : "Off"}`,
+      lead: BATCH_HINT,
+      items: [
+        ...(batch && level !== "full" ? [{ type: "note", text: "Only Full checks are batched." } satisfies SettingsBlockItem] : []),
+        ...(canChange ? [{
+          type: "disclose",
+          label: batch ? "Turn off" : "Turn on",
+          items: [
+            { type: "note", text: batch ? "Each result runs its own full check again. Results already waiting are checked now." : "Results finishing within 10 minutes are merged in a temporary checkout and checked together once." },
+            { type: "form", form: { id: "batch-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "batch", on: batch ? "0" : "1" }, save: { label: batch ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } },
+          ],
+        } satisfies SettingsBlockItem] : []),
+      ],
+    },
+    {
+      id: "automatic-review",
+      title: "Automatic review",
+      state: ` · ${reviewOn ? "On" : "Off"}`,
+      lead: "One read-only review after each build passes its checks. Only high findings send it back, once.",
+      items: canChange ? [{ type: "disclose", label: reviewOn ? "Turn off" : "Turn on", items: [{ type: "form", form: { id: "review-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "review", on: reviewOn ? "0" : "1" }, save: { label: reviewOn ? "Turn off" : "Turn on", variant: "outline" }, fields: [] } }] }] : [],
+    },
+    {
+      id: "quick-check",
+      title: "Quick check",
+      state: quick === null ? " · None yet" : "",
+      ...(quick === null && canChange ? { lead: suggestion === null ? "Typecheck and the tests near the change, ideally under 2 minutes." : "Suggested from the project's scripts. Edit it before approving." } : {}),
+      items: quick === null
+        ? (canChange ? [quickForm("quick-form", suggestion ?? "", "Approve quick check")] : [])
+        : [
+            ...cmdItems(quick),
+            ...(canChange ? [
+              { type: "disclose", label: "Change quick check", items: [quickForm("quick-change-form", quick.command, "Approve change")] } satisfies SettingsBlockItem,
+              { type: "disclose", label: "Remove quick check", items: [{ type: "form", form: { id: "quick-clear-form", proof: "checks", action: "/settings/checks", hidden: { repo, act: "quick-clear" }, note: "Quick builds run the full check instead.", save: { label: "Remove", variant: "danger" }, fields: [] } }] } satisfies SettingsBlockItem,
+            ] : []),
+          ],
+    },
+    {
+      id: "full-check",
+      title: "Full check",
+      state: full === null ? " · None yet" : "",
+      items: full === null
+        ? [
+            { type: "note", text: "Set the command that tests this project from the command line, for example npm test:" },
+            { type: "code", code: `toolroll verify set --repo ${shellWord(repo)} --command "npm test"` },
+            ...(needsPassword ? [{ type: "note", text: "Setting a check needs a password. Run toolroll password set first." } satisfies SettingsBlockItem] : []),
+          ]
+        : cmdItems(full),
+    },
+  ];
+}
+
+function buildBackupSections(
+  settings: BackupSettings,
+  folder: string,
+  defaultFolder: string,
+  runs: readonly BackupRun[],
+  live: LiveBackupState,
+  liveFolder: string,
+  newestName: string | null,
+  _now: Date,
+): SettingsSectionBlock[] {
+  const everyWords = (hours: number) => hours === 1 ? "Every hour" : hours === 24 ? "Every day" : `Every ${hours} hours`;
+  const last = runs[0];
+  const good = runs.find(one => one.ok === true);
+  const nextText = !settings.enabled ? "Scheduled backups are off."
+    : good === undefined ? "The first scheduled backup runs within a minute or two of the console starting."
+    : `Next one about ${utcWhen(new Date(Date.parse(good.startedAt) + settings.everyHours * 3_600_000).toISOString())}.`;
+  const statusRecord = last === undefined
+    ? { title: "No backups yet", sub: nextText }
+    : last.ok === null
+      ? { title: "Backing up", badge: "Running", badgeTone: "neutral" as const, sub: `Started ${utcWhen(last.startedAt)}.` }
+      : last.ok === false
+        ? { title: "Last backup failed", badge: "Failed", badgeTone: "bad" as const, backupState: "failed" as const, sub: `${good === undefined ? "No backup has succeeded yet." : `Last good backup ${utcWhen(good.startedAt)}.`} ${nextText} — ${last.error ?? "no reason recorded"}` }
+        : { title: `Backed up ${utcWhen(last.startedAt)}`, backupState: "ok" as const, sub: `${last.bytes === null ? "" : `${bytesWords(last.bytes)} · `}${nextText}` };
+  const liveNote: SettingsBlockItem = !live.settings.enabled
+    ? { type: "note", text: "Continuous copy is off." }
+    : live.problem !== null
+      ? { type: "notice", text: `The continuous copy failed: ${live.problem}` }
+      : live.latest === null && newestName === null
+        ? { type: "note", text: "The first continuous copy is made within a few minutes of Toolroll starting." }
+        : { type: "note", text: `Latest continuous copy ${newestName ?? (live.latest ? utcWhen(live.latest.madeAt) : "")}. Checks every ${live.settings.everyMinutes === 1 ? "minute" : `${live.settings.everyMinutes} minutes`}.` };
+  return [
+    {
+      id: "backup-now",
+      title: "Last backup",
+      items: [
+        { type: "records", records: [{ ...statusRecord, form: { action: "/settings/backups/now", save: { label: "Back up now", sm: true }, fields: [] } }] },
+        liveNote,
+      ],
+    },
+    {
+      id: "backup-schedule",
+      title: "Schedule",
+      lead: "Only the database is copied: provider keys and sign-in files stay out.",
+      items: [{
+        type: "form",
+        form: {
+          id: "backup-form",
+          proof: "backups",
+          action: "/settings/backups",
+          gate: true,
+          fields: [
+            { kind: "select", id: "backup-every", name: "every", label: "Back up", current: settings.enabled ? String(settings.everyHours) : "off", items: [["off", "Off"], ...BACKUP_EVERY_HOURS.map(h => [String(h), everyWords(h)] as const)], layout: "inline" },
+            { kind: "input", id: "backup-keep", name: "keep", type: "number", label: "Keep the newest", hint: "How many backups to keep. Older ones are removed.", value: String(settings.keep), min: 1, max: MAX_KEEP, step: "1", required: true, layout: "inline" },
+            { kind: "input", id: "backup-folder", name: "folder", label: "Folder", hint: "Blank: the default folder.", value: settings.folder ?? "", placeholder: defaultFolder },
+            { kind: "select", id: "backup-live-every", name: "live_every", label: "Copy continuously", hint: "Between backups, a checked copy of the database whenever it changed.", current: live.settings.enabled ? String(live.settings.everyMinutes) : "off", items: [["off", "Off"], ...LIVE_EVERY.map(m => [String(m), m === 1 ? "Every minute" : `Every ${m} minutes`] as const)], layout: "inline" },
+            { kind: "input", id: "backup-live-folder", name: "live_folder", label: "Copy folder", hint: "Blank: beside the database.", value: live.settings.folder ?? "", placeholder: liveFolder },
+          ],
+        },
+      }],
+    },
+    {
+      id: "backup-history",
+      title: "Past backups",
+      state: runs.length === 0 ? "" : ` · ${runs.length}`,
+      lead: `In ${folder}.`,
+      items: runs.length === 0
+        ? [{ type: "note", text: "None yet." }]
+        : [{
+            type: "records",
+            records: runs.map(run => {
+              const how = run.trigger === "manual" ? "By hand" : "Scheduled";
+              if (run.ok === true) return { title: utcWhen(run.startedAt), badge: "Finished", badgeTone: "ok" as const, sub: `${how}${run.bytes === null ? "" : ` · ${bytesWords(run.bytes)}`}${run.file === null ? "" : ` · ${run.file.slice(run.file.lastIndexOf("/") + 1)}`}` };
+              if (run.ok === false) return { title: utcWhen(run.startedAt), badge: "Failed", badgeTone: "bad" as const, sub: `${how} · ${run.error ?? "no reason recorded"}` };
+              return { title: utcWhen(run.startedAt), badge: "Running", badgeTone: "neutral" as const, sub: how };
+            }),
+          }],
+    },
+    {
+      id: "backup-restore",
+      title: "Restore a backup",
+      lead: "Stop Toolroll, then run:",
+      items: [
+        { type: "code", code: "toolroll restore <file> --dry-run" },
+        { type: "note", text: `The dry run checks the backup and changes nothing. Run it again without --dry-run to restore. Continuous copies are in ${liveFolder}.` },
+      ],
+    },
+  ];
+}
+
+function buildSsoSections(settings: OidcSettings | null, redirectUrl: string | null, projects: ReadonlyArray<{ path: string; name: string }>, linked: boolean): SettingsSectionBlock[] {
+  const rowCount = Math.max(3, (settings?.rules.length ?? 0) + 1);
+  const ruleFields: SettingsFieldSpec[] = [];
+  for (let index = 0; index < rowCount; index++) {
+    const rule = settings?.rules[index] ?? null;
+    const chosen = rule === null ? [] : rule.projects === "all" ? ["all"] : rule.projects;
+    ruleFields.push(
+      { kind: "input", id: `sso-rule-${index}-group`, name: `group-${index}`, label: `Rule ${index + 1} group`, hint: index === 0 ? "The first rule that matches a person decides." : null, value: rule?.group ?? "", placeholder: index === 0 ? "Group, for example: engineering" : "Group" },
+      { kind: "select", id: `sso-rule-${index}-role`, name: `role-${index}`, label: `Rule ${index + 1} role`, current: rule?.role ?? "operator", items: [["operator", "Can manage and approve"], ["viewer", "Can view"]] },
+      { kind: "checkboxes", name: `projects-${index}`, label: `Rule ${index + 1} projects`, items: [{ value: "all", label: "All projects", checked: chosen.includes("all") }, ...projects.map(one => ({ value: one.path, label: one.name, checked: chosen.includes(one.path) }))] },
+    );
+  }
+  const redirectItems: SettingsBlockItem[] = redirectUrl === null
+    ? [{ type: "note", text: "Open this page from the address people use (your https address) to see the redirect address to register." }]
+    : [
+        { type: "code-line", label: "Redirect address", hint: "Register this with the provider as the sign-in redirect.", code: redirectUrl },
+        ...(loopbackAddress(redirectUrl) ? [{ type: "info", text: "This page is open on a local address, which only this computer can reach, so a provider can’t send people back to it. Open this page from the address people use (your https address) and register that one instead." } satisfies SettingsBlockItem] : []),
+      ];
+  const sections: SettingsSectionBlock[] = [{
+    id: "provider",
+    title: "Provider",
+    state: settings === null ? " · off" : ` · ${settings.label}`,
+    lead: "People sign in with your organisation’s identity provider (Okta, Microsoft Entra, Google, anything that speaks OpenID Connect), and its groups decide what they may do.",
+    items: [
+      ...redirectItems,
+      {
+        type: "form",
+        form: {
+          id: "sign-in-form",
+          proof: "sign-in",
+          action: "/settings/sign-in",
+          gate: settings !== null,
+          hidden: { action: "save" },
+          save: { label: settings === null ? "Turn on sign-in with the provider" : "Save" },
+          confirm: settings === null ? "Turn on sign-in with the provider" : "Change sign-in with the provider",
+          fields: [
+            { kind: "input", id: "sso-issuer", name: "issuer", type: "url", label: "Provider address (issuer)", value: settings?.issuer ?? "", placeholder: "https://acme.okta.com/oauth2/default", required: true },
+            { kind: "input", id: "sso-client-id", name: "client-id", label: "Client ID", value: settings?.clientId ?? "", required: true },
+            { kind: "secret", id: "sso-client-secret", name: "client-secret", label: "Client secret", hint: settings?.clientSecret ? "Saved. Leave blank to keep it." : "Leave blank for a public client." },
+            { kind: "disclose", label: "More", fields: [
+              { kind: "input", id: "sso-label", name: "label", label: "Button says “Sign in with …”", value: settings?.label ?? "", placeholder: "Okta" },
+              { kind: "input", id: "sso-scopes", name: "scopes", label: "Scopes", value: settings?.scopes ?? "openid email profile" },
+              { kind: "input", id: "sso-groups-claim", name: "groups-claim", label: "Groups claim", value: settings?.groupsClaim ?? "groups" },
+            ] },
+            { kind: "row", label: "Who may sign in", hint: "A person’s first matching group sets their role and projects, again at every sign-in. No match, no entry. Use * for everyone.", layout: "wide" },
+            ...ruleFields,
+            { kind: "radios", name: "passwords", legend: "Passwords", current: settings?.passwords === "operators" ? "operators" : "everyone", layout: "wide",
+              items: [{ value: "everyone", label: "Everyone may still use a password" }, { value: "operators", label: "Only instance operators", text: "A way in if the provider is down." }] },
+          ],
+        },
+      },
+      ...(settings === null ? [] : [{ type: "form", form: { action: "/settings/sign-in", hidden: { action: "test" }, save: { label: "Check the provider", sm: true, variant: "outline" }, fields: [] } } satisfies SettingsBlockItem]),
+    ],
+  }];
+  if (settings !== null) {
+    sections.push({
+      id: "your-account",
+      title: "Your account",
+      items: linked
+        ? [{ type: "note", text: `You sign in with ${settings.label}.` }]
+        : [{ type: "note", text: `Sign in with ${settings.label} as this account from now on.` }, { type: "actions", actions: [{ label: `Link to ${settings.label}`, href: "/login/sso?link=1", sm: true }] }],
+    });
+    sections.push({
+      id: "turn-off",
+      title: "Turn off",
+      items: [{
+        type: "form",
+        form: {
+          id: "sign-in-off",
+          proof: "sign-in",
+          action: "/settings/sign-in",
+          hidden: { action: "remove" },
+          save: { label: `Turn off sign-in with ${settings.label}`, variant: "danger" },
+          confirm: `Turn off sign-in with ${settings.label}`,
+          note: `People who signed in with ${settings.label} can’t sign in until it’s on again, unless they have a password.`,
+          fields: [],
+        },
+      }],
+    });
+  }
+  return sections;
+}
+
+function buildKnowledgeViewData(
+  store: Store,
+  repo: string,
+  actor: string,
+  repoName: string,
+  cacheRoot: string,
+  query = "",
+  mode: "search" | "impact" = "search",
+): KnowledgeViewData {
+  const view = knowledgeView(store, repo, actor);
+  const proposals = listProposals(store, repo);
+  const decisions = listDecisions(store, repo, actor, { status: "all", limit: 100 });
+  const tidy = listTidy(store, repo);
+  const retired = decisions.filter(d => d.status !== "active");
+  const merges = undoableMerges(store, repo);
+  const lessons = disabledLessons(store, repo);
+  let indexStatus = "ready";
+  let indexDetail: string | null = null;
+  let searchResult: KnowledgeViewData["searchResult"] = null;
+  if (query.trim() !== "") {
+    try {
+      const ctx = repositoryContextRead({
+        repo,
+        project: repo,
+        cacheRoot: join(cacheRoot, "repository-context"),
+        query,
+        mode,
+      });
+      indexStatus = ctx.index.status;
+      indexDetail = ctx.warnings[0] ?? (ctx.index.engine ? `Engine: ${ctx.index.engine}` : null);
+      searchResult = {
+        engine: ctx.index.engine,
+        mode: ctx.mode,
+        excerpts: ctx.excerpts.map(e => ({ file: e.file, line: e.line, symbol: e.symbol, reason: e.reason, text: e.text })),
+        relationships: ctx.relationships.map(r => ({ from: r.from, to: r.to, kind: r.kind })),
+        status: ctx.index.status,
+        head: ctx.checkout?.head ?? null,
+        warnings: ctx.warnings,
+      };
+    } catch { /* index optional */ }
+  }
+  return {
+    repo,
+    repoName,
+    identity: view.identity,
+    revision: view.revision,
+    instructions: view.knowledge.instructions,
+    entries: view.knowledge.references.map(ref => ({
+      id: ref.id,
+      title: ref.title,
+      path: ref.path ?? "",
+      content: ref.content,
+      updatedAt: ref.sourceRevision ?? "",
+    })),
+    proposals: proposals.map(p => ({
+      id: p.id,
+      kind: p.surface === NOTE_SURFACE ? "lesson-note" : "decision",
+      title: p.title,
+      claim: p.afterText,
+      why: p.rationale,
+      askedAt: p.createdAt,
+    })),
+    decisions: decisions.map(d => ({
+      id: d.id,
+      claim: d.claim,
+      why: d.why,
+      source: d.sourceKind,
+      at: d.decidedAt,
+      retiredAt: d.status === "active" ? null : d.decidedAt,
+    })),
+    tidy: {
+      proposals: tidy.map(t => ({
+        id: t.id,
+        kind: t.kind,
+        summary: t.rationale,
+        ...(t.afterText ? { claim: t.afterText } : {}),
+      })),
+      restorable: [
+        ...merges.map(m => ({ id: String(m.merge), action: "unmerge" as const, label: `Merge #${m.merge}`, detail: `Merged into #${m.successor}` })),
+        ...retired.map(d => ({ id: String(d.id), action: "restore" as const, label: d.claim, detail: `Decision #${d.id} (${d.status})` })),
+        ...lessons.map(l => ({ id: String(l.id), action: "readopt" as const, label: l.observation, detail: `Disabled lesson #${l.id}` })),
+      ],
+    },
+    indexStatus,
+    indexDetail,
+    versionsCount: view.history.length,
+    stale: view.stale === null ? null : { instructions: view.stale.knowledge.instructions, referencesCount: view.stale.knowledge.references.length },
+    searchQuery: query,
+    searchMode: mode,
+    searchResult,
+  };
+}
+
+function buildLearningViewData(store: Store, evidenceRoot: string, repo: string, actor: string, repoName: string, before: number): LearningViewData {
+  const view = learningView(store, evidenceRoot, repo, actor, before);
+  return {
+    repo,
+    repoName,
+    identity: view.identity,
+    revision: view.revision,
+    paused: !view.enabled,
+    lessons: view.lessons.map(l => ({
+      id: l.id,
+      version: l.version,
+      sha: l.sha,
+      kind: l.payload.kind,
+      title: l.payload.observation,
+      rule: l.payload.action,
+      state: l.status === "adopted" ? "active" : l.status === "disabled" ? "disabled" : "pending",
+      evidence: `${l.payload.evidence.length} ${l.payload.evidence.length === 1 ? "run" : "runs"}`,
+    })),
+  };
+}
+
+function buildChatAppViewData(
+  store: Store,
+  dir: string,
+  app: "telegram" | "teams" | "discord" | "slack",
+  title: string,
+  lead: string,
+  whoName: string,
+  now: Date,
+  config: {
+    credentials: ReturnType<typeof loadSlackCredentials> | ReturnType<typeof loadTeamsCredentials> | ReturnType<typeof loadDiscordCredentials> | { installation: string; app: string; bot: string; workspace: string } | null;
+    setupInstructions: string[];
+    setupForm: ChatAppViewData["setupForm"];
+    manifestHref?: string | null;
+    webhookUrl?: string | null;
+    webhookInstructions?: string[];
+    pairProof?: string;
+    unpairProof?: string;
+    retryForm?: ChatAppViewData["retryForm"];
+    notes?: string[];
+  },
+): ChatAppViewData {
+  const state = new ChatState(store, app);
+  const credentials = config.credentials;
+  const bindings = credentials ? state.bindings(credentials.installation).filter(one => state.live(one)) : [];
+  const binding = bindings.find(one => one.approver === whoName) ?? null;
+  const runtime = credentials ? state.runtime(credentials.installation) : null;
+  const live = runtime !== null && runtime.leaseUntil !== null && runtime.leaseUntil > now.toISOString() && runtime.connected;
+  const primary = dir === "" ? null : loadPrimary(process.env, dir);
+  return {
+    app,
+    title,
+    lead,
+    connected: Boolean(credentials !== null && live),
+    statusLine: credentials === null ? "Not connected" : live ? "Connected" : "Waiting for connection",
+    credentialsSummary: credentials ? `${credentials.workspace}${runtime?.problem ? ` · ${String(runtime.problem)}` : ""}` : null,
+    setupForm: credentials === null ? config.setupForm : null,
+    setupInstructions: credentials === null ? config.setupInstructions : [],
+    disconnectForm: credentials === null || app === "telegram" ? null : {
+      id: "disconnect-form",
+      proof: `${app}-close`,
+      action: `/settings/${app}/disconnect`,
+      save: { label: `Disconnect ${title}`, variant: "danger" },
+      confirm: `Disconnect ${title}`,
+      fields: [],
+    },
+    manifestHref: config.manifestHref ?? null,
+    webhookUrl: config.webhookUrl ?? null,
+    webhookInstructions: config.webhookInstructions ?? [],
+    paired: bindings.map(b => ({ label: b.approver, when: utcWhen(b.created) })),
+    pairForm: credentials === null || binding !== null ? null : {
+      id: "pair-form",
+      proof: config.pairProof ?? `${app}-open`,
+      action: `/settings/${app}/pair`,
+      native: true,
+      save: { label: app === "telegram" ? "Pair my phone" : "Create pairing code" },
+      confirm: app === "telegram" ? "Pair your phone with Telegram" : `Pair your ${title} account`,
+      note: app === "telegram" ? "You get a one-time code to send to the bot." : "You get a one-time message to send to the app.",
+      fields: [],
+    },
+    unpairForm: binding === null ? null : {
+      id: "unpair-form",
+      proof: config.unpairProof ?? `${app}-close`,
+      action: `/settings/${app}/unpair`,
+      save: { label: app === "telegram" ? "Unpair my phone" : "Unpair my account", variant: "danger" },
+      confirm: app === "telegram" ? "Unpair your phone from Telegram" : `Unpair your ${title} account`,
+      fields: [],
+    },
+    alertsForm: binding === null || app === "telegram" ? null : {
+      id: "alerts-form",
+      proof: `${app}-alerts`,
+      action: `/settings/${app}/alerts`,
+      save: { label: "Send task updates here", variant: "outline" },
+      note: `Task updates aren't sent to ${title} now.`,
+      fields: [],
+    },
+    isPrimary: primary === app,
+    retryForm: config.retryForm ?? null,
+    notes: config.notes ?? [],
+  };
+}
+
+function buildTelegramViewData(store: Store, botId: string | null, whoName: string, now: Date): ChatAppViewData {
+  const unsent = botId === null ? [] : store.unsentTelegramReplies(botId, whoName, new Date(now.getTime() - UNSENT_REPLY_MS));
+  return buildChatAppViewData(store, "", "telegram", "Telegram", "Pair your phone with your Telegram bot.", whoName, now, {
+    credentials: botId === null ? null : { installation: botId, app: botId, bot: botId, workspace: "Telegram" },
+    setupInstructions: ["No Telegram bot is connected yet. Save the bot token on Chat apps and alerts (/settings/alerts#telegram-token)."],
+    setupForm: null,
+    pairProof: "telegram-pair",
+    unpairProof: "telegram-unpair",
+    retryForm: unsent.length > 0 ? { action: "/settings/telegram/retry", pendingCount: unsent.length, details: unsent.map(u => u.error ?? "").filter(Boolean) } : null,
+    notes: ["Each teammate pairs their own private chat. Send /status in your private chat to check connection."],
+  });
+}
+
+function buildTeamsViewData(store: Store, dir: string, whoName: string, publicUrl: string | null): ChatAppViewData {
+  const endpoint = publicUrl ? `${publicUrl.replace(/\/$/, "")}${TEAMS_MESSAGES_PATH}` : null;
+  return buildChatAppViewData(store, dir, "teams", "Teams", "Manage projects and review results in a Teams chat.", whoName, new Date(), {
+    credentials: loadTeamsCredentials(dir),
+    setupInstructions: [
+      "Create an Azure Bot in Azure with a new single-tenant app registration and copy the App ID, Directory (tenant) ID, and client secret.",
+      `Set the messaging endpoint to ${endpoint ?? `https://your-public-address${TEAMS_MESSAGES_PATH}`}.`,
+      "Enable the Microsoft Teams channel on the bot.",
+    ],
+    setupForm: {
+      id: "connect-form",
+      proof: "teams-open",
+      action: "/settings/teams/connect",
+      save: { label: "Connect Teams" },
+      confirm: "Connect Teams",
+      note: "The secret stays on this installation. Next, pair your own Teams account.",
+      fields: [
+        { kind: "input", id: "teams-app-id", name: "app-id", label: "App (client) id", required: true },
+        { kind: "input", id: "teams-tenant", name: "tenant", label: "Directory (tenant) id", required: true },
+        { kind: "secret", id: "teams-secret", name: "secret", label: "Client secret", required: true },
+      ],
+    },
+    webhookUrl: endpoint,
+    webhookInstructions: endpoint ? ["Register this public messaging endpoint in Azure Bot Channels."] : [],
+  });
+}
+
+export function buildDiscordViewData(store: Store, dir: string, whoName: string): ChatAppViewData {
+  return buildChatAppViewData(store, dir, "discord", "Discord", "Manage projects and review results in a private Discord conversation.", whoName, new Date(), {
+    credentials: loadDiscordCredentials(dir),
+    setupInstructions: [
+      "Create an application at discord.com/developers/applications and copy its Bot token.",
+      "Keep Interactions Endpoint URL empty and privileged intents off.",
+      "Enable Guild Install with the bot scope, add it to your server, and open a DM to the bot.",
+    ],
+    setupForm: {
+      id: "connect-form",
+      proof: "discord-open",
+      action: "/settings/discord/connect",
+      save: { label: "Connect Discord" },
+      confirm: "Connect Discord",
+      note: "The token stays on this installation. Next, pair your own Discord account.",
+      fields: [{ kind: "secret", id: "discord-bot-token", name: "bot-token", label: "Bot token", required: true }],
+    },
+    notes: ["Toolroll connects out to Discord. It does not need a public webhook."],
+  });
+}
+
+export function buildSlackViewData(store: Store, dir: string, whoName: string): ChatAppViewData {
+  return buildChatAppViewData(store, dir, "slack", "Slack", "Manage projects and review results in a private Slack conversation.", whoName, new Date(), {
+    credentials: loadSlackCredentials(dir),
+    manifestHref: "/settings/slack/manifest",
+    setupInstructions: [
+      "Download the Slack app manifest, then create an app in your workspace at api.slack.com/apps using that manifest.",
+      "Under Basic Information, create an app-level token with connections:write.",
+      "Under OAuth & Permissions, install the app and copy its bot token.",
+    ],
+    setupForm: {
+      id: "connect-form",
+      proof: "slack-open",
+      action: "/settings/slack/connect",
+      save: { label: "Connect Slack" },
+      confirm: "Connect Slack",
+      note: "Tokens stay on this installation. Next, pair your own Slack account.",
+      fields: [
+        { kind: "secret", id: "slack-app-token", name: "app-token", label: "App token", placeholder: "xapp-…", required: true },
+        { kind: "secret", id: "slack-bot-token", name: "bot-token", label: "Bot token", placeholder: "xoxb-…", required: true },
+      ],
+    },
+    notes: ["Socket Mode connects out to Slack. It does not need a public webhook."],
+  });
+}
+
+/** A saved skill as the Skills page shows it: where it came from, its size, its SKILL.md and its files. */
+function skillCardOf(skill: SavedSkill): SkillCardData {
+  const bytes = skill.files.reduce((n, f) => n + Buffer.from(f.base64, "base64").length, 0);
+  const md = skill.files.find(f => f.path === "SKILL.md");
+  return {
+    name: skill.name, sha: skill.sha, description: skill.description, requirements: skill.requirements ?? null, warnings: skill.warnings,
+    source: skill.source, size: `${skill.files.length} ${skill.files.length === 1 ? "file" : "files"} · ${Math.ceil(bytes / 1024)} KB`,
+    skillMd: md === undefined ? "" : Buffer.from(md.base64, "base64").toString("utf8"), files: skill.files.map(f => f.path),
+  };
+}
+
+/** A project's own skills for the Skills page (skills-ui.ts before M3): each name's primary version (the focused one,
+ * else the selected one, else the newest) with its others, each with the one status new tasks here get. */
+export function projectSkillsDataOf(view: SkillsView, options: { canManage: boolean; focus: string; effective: readonly { name: string; sha: string }[]; agent: string; draft?: Record<string, string> }): ProjectSkillsData {
+  const reaches = new Set(options.effective.map(one => one.sha));
+  const card = (skill: SavedSkill): ProjectSkillCard => {
+    const chosen = view.selection[skill.name];
+    const enabled = chosen?.sha === skill.sha && chosen.enabled === true;
+    return {
+      ...skillCardOf(skill), enabled, replaced: chosen?.enabled === true && chosen.sha !== skill.sha, nonce: randomUUID(),
+      status: enabled ? { word: "Enabled here", tone: "done" } : chosen?.enabled === false ? { word: "Off in this project", tone: "" }
+        : reaches.has(skill.sha) ? { word: "Active from the global library", tone: "done" } : { word: "In library", tone: "" },
+    };
+  };
+  const names = [...new Set(view.library.map(one => one.name))];
+  return {
+    problem: null,
+    repo: view.repo, identity: view.identity, revision: view.revision,
+    canManage: options.canManage, focus: options.focus, agent: options.agent, draft: options.draft ?? {},
+    active: options.effective.length,
+    groups: names.map(name => {
+      const versions = view.library.filter(one => one.name === name);
+      const primary = versions.find(one => one.sha === options.focus) ?? versions.find(one => one.sha === view.selection[name]?.sha) ?? versions.at(-1)!;
+      return { name, query: `${name} ${primary.description}`, primary: card(primary), older: versions.filter(one => one !== primary).map(card) };
+    }),
+    history: view.history.map(one => ({
+      revision: one.revision, actor: one.actor, at: utcWhen(one.at), current: one.revision === view.revision,
+      enabled: one.enabled.length ? one.enabled.map(skill => `${skill.name} · ${skill.version}`).join(", ") : "No skills enabled",
+    })),
+  };
+}
+
+export function buildSkillLibraryViewData(libView: SkillLibraryView, repo: string | null, repoName: string | null): SkillLibraryViewData {
+  const optOutNames = new Set(libView.projectOptOut?.names ?? []);
+  return {
+    revision: libView.revision,
+    repo,
+    repoName,
+    projectOptedOutAll: libView.projectOptOut?.all ?? false,
+    skills: libView.skills.map(sk => ({
+      name: sk.name,
+      sha: sk.sha,
+      description: sk.description,
+      source: sk.source,
+      enabled: libView.selection[sk.name]?.enabled ?? true,
+      projectOptedOut: optOutNames.has(sk.name),
+      content: (() => { const f = sk.files.find(file => file.path === "SKILL.md"); return f ? Buffer.from(f.base64, "base64").toString("utf8") : ""; })(),
+    })),
+    bundles: libView.bundles.map(b => ({
+      id: b.id,
+      repoLabel: `${b.owner}/${b.repoName}`,
+      url: b.repoUrl,
+      pinnedCommit: b.pinnedCommit,
+      previousCommit: b.previousCommit,
+      autoUpdate: b.autoUpdate,
+      skillCount: b.skillNames.length,
+      heldUpdate: b.heldCommit ? { commit: b.heldCommit, reasons: b.heldReason ? [b.heldReason] : [] } : null,
+    })),
+    localSync: libView.localSync.map(ls => ({
+      tool: ls.tool,
+      label: ls.label,
+      enabled: ls.enabled,
+      targetDir: ls.skillsDir ?? ls.toolHome,
+      lastSynced: ls.syncedAt,
+    })),
+  };
+}
+
+function updateStepsFragment(j: RuntimeUpdateJournal, running: boolean): Html {
+  const finished = runtimeUpdateTerminal(j.phase);
+  const failed = ["restored", "refused", "needs-attention", "rolling-back"].includes(j.phase);
+  const last = UPDATE_STEPS.indexOf([...j.steps].reverse().find(s => (UPDATE_STEPS as readonly string[]).includes(s.phase))?.phase as UpdateStep);
+  const chipWords = { done: "Finished", now: "Running", failed: "Failed", waiting: "Queued" } as const;
+  const chipTone = { done: "done", now: "live", failed: "failed", waiting: "" } as const;
+  const items = UPDATE_STEPS.map((step: UpdateStep, i) => {
+    const state = j.phase === "complete" || i < last ? "done" : i > last ? "waiting" : failed ? "failed" : finished ? "waiting" : "now";
+    const detail = state === "now" && step === "draining" && j.waiting ? html`${j.waiting.on}.${j.waiting.action ? html` To have Toolroll check again, run <code class="k-mono">${j.waiting.action}</code>.` : ""}`
+      : (state === "now" && step === "draining") || (state === "failed" && j.phase === "rolling-back") ? html`${j.detail}` : "";
+    const chip = html`<span class="k-chip"${chipTone[state] ? html` data-tone="${chipTone[state]}"` : ""}>${chipWords[state]}</span>`;
+    return html`<div class="k-srow" data-step="${step}" data-state="${state}"><div class="k-srow-l"><div class="k-srow-t">${STEP_WORDS[step]}</div>${detail === "" ? "" : html`<div class="k-srow-sub">${detail}</div>`}</div><div class="k-srow-r">${chip}</div></div>`;
+  });
+  const d = new Date(j.at ?? j.startedAt);
+  const clockStr = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const title = j.phase === "scheduled" ? `Update to ${j.to.version} scheduled for ${clockStr}`
+    : j.phase === "rolling-back" ? `Restoring ${j.from.version}`
+    : j.kind === "rollback" ? `Rolling back to ${j.to.version}` : `Updating to ${j.to.version}`;
+  const stalled = !running && !finished ? html`<div class="k-notice" role="status">The updater stopped. Run <code class="k-mono">toolroll update --resume</code> to continue it.</div>` : "";
+  return html`<div id="update-live" data-phase="${j.phase}" data-done="${finished ? 1 : 0}"><p><b>${title}</b></p>${
+    j.phase === "scheduled" ? html`<p class="k-note">Running work finishes first. You can close this page.</p>` : html`<div aria-label="Update steps">${joinHtml(items)}</div>`}${stalled}</div>`;
+}

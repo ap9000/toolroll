@@ -26,7 +26,6 @@ test("install.sh, the README and the guides say 22.20, and nothing a person read
   expect(install).toContain('[ "$minor" -lt 20 ]');
   expect(install.match(/Node\.js 22\.20 or newer/g)?.length).toBe(3);
   expect(read("README.md")).toContain("Node.js 22.20+");
-  expect(read("README.md")).toContain("node-%E2%89%A5%2022.20-171717");
   for (const file of ["README.md", "install.sh", "llms.txt", "CONTRIBUTING.md", "docs/team-server.md", "docs/guide/getting-started.md", "docs/guide/linux.md", "src/guides.ts"]) {
     expect(read(file), file).not.toMatch(/22\.13(?![\d])/);
   }

@@ -2,12 +2,9 @@
 //! it runs exactly what each key runs), split layouts (and that keys reach only the focused panel), jumping to what
 //! needs you, quick new task's line, the cost line, the step strip, saved filters, resuming where you left off, our own
 //! clickable links, and a keymap warning.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{answer, code, key, parse, screen_no_amber as screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
-use ratatui::style::Color;
-use ratatui::Terminal;
 use serde_json::Value;
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
@@ -22,91 +19,13 @@ use toolroll_tui::state::Resume;
 const NOW: i64 = 1_794_657_852;
 const ORIGIN: &str = "http://127.0.0.1:4180";
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-
-/// Answer the reads an update asked for from the scenario (steps, live windows), and the reads those answers ask.
-fn answer(app: &mut App, fx: Vec<Effect>) {
-    let state = fake::scenario();
-    let mut todo = fx;
-    for _ in 0..8 {
-        let mut next = vec![];
-        for e in todo.drain(..) {
-            match e {
-                Effect::FetchSteps(task) => {
-                    if let Some(steps) = state.steps.get(&task) {
-                        next.extend(app.update(Msg::Steps(task, Ok(parse(steps.clone())))));
-                    }
-                }
-                Effect::FetchLive {
-                    run,
-                    file,
-                    cursor: None,
-                } => {
-                    let records = if file == "main" {
-                        state.live.get(&run).map(|(r, _)| r.clone())
-                    } else {
-                        state.sub.get(&run).cloned()
-                    };
-                    if let Some(records) = records {
-                        let window = serde_json::json!({ "version": 1, "session": { "kind": "run", "id": run, "task": null }, "room": format!("agent:{run}"), "live": true, "file": file,
-                            "window": { "ok": true, "records": records, "cursor": "c1", "restarted": false, "earlier": false, "quarantined": 0, "skipped": 0, "more": false } });
-                        next.extend(app.update(Msg::Live(run, file, Ok(parse(window)))));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if next.is_empty() {
-            return;
-        }
-        todo = next;
-    }
-}
-
 /// The scenario's work list read and `select` chosen, with its steps and live output.
 fn app_with(prefs: Prefs, select: &str) -> App {
-    let mut app = App::new(false, Some("/home/me/shop".into()));
-    app.prefs = prefs;
-    app.now = NOW;
-    app.origin = Some(ORIGIN.into());
-    let fx = app.update(Msg::Work(Ok(parse(fake::scenario_work()))));
-    answer(&mut app, fx);
-    if let Some(i) = app.items.iter().position(|i| i.id == select) {
-        for _ in 0..i {
-            let fx = app.key(key('j'));
-            answer(&mut app, fx);
-        }
-    }
-    app
+    common::app_with_prefs(prefs, Some(ORIGIN), select)
 }
 
 fn on(select: &str) -> App {
     app_with(Prefs::default(), select)
-}
-
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    for cell in term.backend().buffer().content() {
-        assert!(
-            !matches!(
-                cell.fg,
-                Color::Yellow | Color::LightYellow | Color::Rgb(245, 165, 36)
-            ),
-            "amber at {:?}",
-            cell.symbol()
-        );
-    }
-    term.backend().to_string()
 }
 
 /// Effects with a fresh request identity's value left out (it is new on every press, by design).
@@ -288,11 +207,11 @@ fn every_palette_action_runs_the_same_path_as_its_key() {
 #[test]
 fn split_layouts() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     assert_eq!(app.panes.layout, Layout::SideBySide);
     answer(&mut app, fx);
     insta::assert_snapshot!("split_side_by_side", screen(&mut app, 160, 34));
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     assert_eq!(app.panes.layout, Layout::Grid);
     answer(&mut app, fx);
     let pinned: Vec<String> = app.panes.watches().map(|w| w.task.clone()).collect();
@@ -308,7 +227,7 @@ fn split_layouts() {
 #[test]
 fn keys_go_only_to_the_focused_panel() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     let watched = app.panes.slots[1].clone().unwrap();
     assert_eq!(watched.task, "t-rate");
@@ -364,7 +283,7 @@ fn keys_go_only_to_the_focused_panel() {
     // A focused task with nothing building, a building one pinned beside it: stop, steer and pause are about the
     // focused task only (nothing to act on), never the pinned build.
     let mut app = on("t-done");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     assert_eq!(app.panes.slots[1].as_ref().unwrap().task, "t-live");
     for c in ['x', 's', 'p'] {
@@ -378,7 +297,7 @@ fn typing_in_a_terminal_stops_when_focus_moves() {
     use toolroll_tui::app::TermLink;
     // Take over t-done's result in the focused panel of a split.
     let mut app = on("t-done");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('t'));
     screen(&mut app, 160, 34);

@@ -20,8 +20,8 @@
   --so-field: #ececec;
   /* Field Line: the boundary that identifies a control (fields, outline buttons, switches, radio cards), 3:1 or better on paper. */
   --so-field-line: #8f8f8f;
-  --so-font-mono: "Geist Mono", ui-monospace, "SF Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
-  --so-font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --so-font-mono: "Geist Mono", "Geist Mono Fallback", ui-monospace, "SF Mono", "SFMono-Regular", "Menlo", "Consolas", monospace;
+  --so-font-sans: "Geist", "Geist Fallback", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   /* Frame Grey: the frame the sidebar sits on, and the page background of server pages. */
   --so-ground: #efefef;
   /* Live Blue: something is running right now. */

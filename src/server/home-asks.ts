@@ -7,7 +7,7 @@
 import { flowCardHref, flowDefinitionOf } from "../flow-engine.js";
 import { browserViewOf } from "../flow-browser.js";
 import type { FirstRunStep } from "../first-run.js";
-import { flowCardWaitsOn } from "../flows-ui.js";
+import { flowCardWaitsOn } from "../flow-view-data.js";
 import { releaseAskOf, releaseTaskOf } from "../release-approval.js";
 import { autoPublishHeld, PUBLISH_ALLOWED_ACTION, PUBLISH_HELD_ACTION } from "../release-auto.js";
 import type { Store } from "../store.js";

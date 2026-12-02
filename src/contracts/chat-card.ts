@@ -13,7 +13,6 @@ const heading = z.string().min(1).max(CARD_LIMITS.heading);
 const cell = z.string().max(CARD_LIMITS.cell);
 
 export const CARD_CHART_TYPES = ["bar", "pie", "line", "area"] as const;
-export type CardChartType = (typeof CARD_CHART_TYPES)[number];
 
 const textBlock = z.strictObject({ kind: z.literal("text"), text: z.string().min(1).max(CARD_LIMITS.text) });
 const dividerBlock = z.strictObject({ kind: z.literal("divider") });

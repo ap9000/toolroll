@@ -19,6 +19,10 @@
 [data-view] .so-work .so-work-list { padding: 0 0 var(--so-space-2xl); }
 [data-view] .so-work .so-work-split:not(.has-panel) .so-work-list { border-right: 0; }
 [data-view] .so-work .so-work-grp .k-grp { margin-top: var(--so-space-md); padding: 0 var(--so-space-xl); color: var(--so-muted); font-weight: 500; }
+/* Newest / Oldest first beside the views: the same height as their track. */
+[data-view] .so-work .so-work-tools > [data-needs-order] { flex: none; display: inline-flex; }
+[data-view] .so-work .so-work-tools .so-needs-order .k-sel { height: 30px; line-height: 28px; }
+[data-view] .so-work .so-needs-order-i { display: none; }
 [data-view] .so-work .so-work-row { cursor: pointer; }
 [data-view] .so-work .so-work-row[data-selected] .k-row { background: var(--so-soft); }
 [data-view] .so-work .so-work-more, [data-view] .so-work .so-tri-more { display: block; margin: 0; padding: var(--so-space-sm) var(--so-space-xl); font-size: 12.5px; color: var(--so-muted); }
@@ -75,6 +79,13 @@
   /* The phone header already says Work. */
   [data-view] .so-work .so-work-hl { display: none; }
   [data-view] .so-work .so-work-tools { width: 100%; }
+  /* On a phone the sort is the arrows alone, the tabs' height; the select lies over them unseen (the system's list). */
+  [data-view] .so-work .so-work-tools .so-needs-order-c { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 48px; height: 48px; border-radius: 9px; background: var(--so-raised); color: var(--so-ink); }
+  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order-i { display: inline-flex; pointer-events: none; }
+  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order { position: absolute; inset: 0; opacity: 0; }
+  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order::after { display: none; }
+  [data-view] .so-work .so-work-tools .so-needs-order-c .so-needs-order .k-sel { width: 100%; height: 100%; cursor: pointer; }
+  [data-view] .so-work .so-work-tools .so-needs-order-c:has(.k-sel:focus-visible) { outline: 2px solid var(--so-ring); outline-offset: 1px; }
   [data-view] .so-work .so-work-h .k-seg { flex: 1 1 auto; padding-right: var(--so-space-xl); -webkit-mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); mask-image: linear-gradient(to right, var(--so-ink) 88%, transparent); }
   [data-view] .so-work .so-work-split { display: block; flex: none; border-top: 0; }
 }

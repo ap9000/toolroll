@@ -4,34 +4,25 @@
  * where it stands with Pause and Stop, its conversation and changes, and one composer — Reply while it asks,
  * otherwise a note that steers it. The page follows the workspace and the opened agent's own room, so it updates in
  * place; forms keep what is being typed. Every act posts to the handler it always had; the server proves it again. */
-import { useContext, useEffect, useRef, useState } from "react";
+import { Suspense, useContext, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers } from "../../browser-workspace.js";
+import type { AgentLaneWindow, BrowserAgentDetail, BrowserAgentRow, BrowserAgentsView, BrowserComputer, BrowserComputers, BrowserLivePeek } from "../../browser-workspace.js";
 import { RESOURCE, type ChipTone } from "../../design/kit.js";
-import { GuardedHtml } from "../guarded-html.js";
 import {
   KActs, KButton, KChip, KComposer, KCount, KDisclose, KDoc, KDocHeader, KEmpty, KGroup, KInfoLine,
   KLinkButton, KNote, KNotice, KOverlay, KPageHeader, KPhoneHeader, KRow, KSeg, KSelect, KSlots, KTabs, KWorkConversation, usePasswordAsked,
-} from "../kit/index.js";
+} from "../ui/kit/index.js";
 import { useLiveRoom } from "../live.js";
 import { useNow, WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken, PostForm } from "../ui/index.js";
-import { LiveGrid } from "./agents-live-view.js";
+import type { ComponentType } from "react";
 import { freshDraft, loadDraft, saveDraft, type SteerDraft } from "./steer-composer.js";
-import "./agents.css";
-import { keyed, markAgentSeen, watchAgent } from "../mutation-key.js";
+import { markAgentSeen, watchAgent } from "../mutation-key.js";
 import { pageHeld } from "../navigate.js";
 
-/** "38 s", "4 min", "1 h 12 min". */
-export function elapsedWords(fromIso: string, to: number): string {
-  const seconds = Math.max(0, Math.floor((to - Date.parse(fromIso)) / 1000));
-  if (!Number.isFinite(seconds)) return "";
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
-}
+export { elapsedWords } from "./elapsed-words.js";
+import { elapsedWords } from "./elapsed-words.js";
+import { clockWords, HydrationMark, sameDay, useBrowserState, weekdayClockWords } from "../render-env.js";
 
 /** "Running 4 min", or "Ran 25 min · finished 45 min ago": how long it ran, and when it ended, each labelled. */
 export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, now: number): string {
@@ -42,13 +33,13 @@ export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, n
 
 const clock = (iso: string): string => {
   const at = Date.parse(iso);
-  return Number.isNaN(at) ? "" : new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return Number.isNaN(at) ? "" : clockWords(at);
 };
 /** A time today as its clock, an older one with its day. */
 const when = (iso: string, now: number): string => {
   const at = Date.parse(iso);
   if (Number.isNaN(at)) return "";
-  return new Date(at).toDateString() === new Date(now).toDateString() ? clock(iso) : new Date(at).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  return sameDay(at, now) ? clock(iso) : weekdayClockWords(at);
 };
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
@@ -146,7 +137,7 @@ const PHASE_WORDS: Record<string, readonly [string, string]> = {
 };
 
 function Models({ view }: { view: BrowserAgentsView }) {
-  const [open] = useState(() => typeof location !== "undefined" && location.hash === "#models");
+  const [open] = useBrowserState(() => false, () => location.hash === "#models");
   const system = view.system ?? null;
   const more = system !== null && (system.workspaces.length > 0 || system.service !== null || system.outbox > 0 || system.external.length > 0);
   return <section id="models" className="agents-sec agents-models" data-agent-phases>
@@ -208,32 +199,69 @@ function AgentsList({ view }: { view: BrowserAgentsView }) {
 // ---- one agent -----------------------------------------------------------------------------------------------------
 
 /** The changes so far while it runs: the run page's live look at its checkout, every 10 s while open. */
-function useLiveChanges(url: string | null, open: boolean): string | null {
-  const [fragment, setFragment] = useState<string | null>(null);
+function useLiveChanges(url: string | null, open: boolean): BrowserLivePeek | null {
+  const [peek, setPeek] = useState<BrowserLivePeek | null>(null);
   useEffect(() => {
+    setPeek(null);
     if (url === null || !open) return;
+    const jsonUrl = `${url}${url.includes("?") ? "&" : "?"}format=json`;
     let stopped = false, timer = 0;
     const once = async () => {
+      let keepPolling = true;
       try {
-        const answer = await fetch(url, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
-        if (answer.ok && !stopped) setFragment(await answer.text());
+        const answer = await fetch(jsonUrl, { cache: "no-store", credentials: "same-origin", redirect: "manual" });
+        if (answer.ok && !stopped) {
+          const data = await answer.json() as BrowserLivePeek;
+          setPeek(data);
+          if (data.kind === "note" && data.final) keepPolling = false;
+        }
       } catch { /* the next look */ }
-      if (!stopped) timer = window.setTimeout(() => void once(), 10_000);
+      if (!stopped && keepPolling) timer = window.setTimeout(() => void once(), 10_000);
     };
     void once();
     return () => { stopped = true; window.clearTimeout(timer); };
   }, [url, open]);
-  return fragment;
+  return peek;
+}
+
+function LiveCheckoutDiff({ peek }: { peek: BrowserLivePeek }) {
+  if (peek.kind === "note") {
+    return <p className="meta" {...(peek.final ? { "data-region-stop": "" } : {})}>{peek.message}</p>;
+  }
+  if (peek.oversized) {
+    return <div className="so-native-region">
+      <p className="meta">Best-effort look at {peek.stamp} UTC</p>
+      <p className="row">{peek.counts.changed} changed · {peek.counts.deleted} deleted · {peek.counts.added} new · {peek.counts.unchecked} unverified — too much to render live; the final diff will hold the detail</p>
+    </div>;
+  }
+  return <div className="so-native-region">
+    <p className="meta">Best-effort look at {peek.stamp} UTC — files can change mid-read</p>
+    {peek.empty && <p className="row">nothing has changed against the starting point yet</p>}
+    {peek.changed.map((row, index) => <p key={`c-${index}`} className="row mono">~ {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    {peek.deleted.map((row, index) => <p key={`d-${index}`} className="row mono">− {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    {peek.added.total > 0 && <>
+      <p className="meta">New files · {peek.added.total}</p>
+      {peek.added.rows.map((row, index) => row.collapsed
+        ? <p key={`a-${index}`} className="row mono">+ {row.label} <span className="meta">collapsed names — {plural(row.count, "file", "files")}</span></p>
+        : <p key={`a-${index}`} className="row mono">+ {row.label}</p>)}
+      {peek.added.omitted > 0 && <p className="meta">…and {peek.added.omitted} more ({peek.added.total} new files total)</p>}
+    </>}
+    {peek.unchecked.length > 0 && <>
+      <p className="meta">Not verified this look — absence above does not mean unchanged:</p>
+      {peek.unchecked.map((row, index) => <p key={`u-${index}`} className="row mono">? {row.href ? <a href={row.href}>{row.path}</a> : row.path} <span className="meta">{row.detail}</span></p>)}
+    </>}
+    {peek.partial !== null && <p className="meta">{peek.partial}</p>}
+  </div>;
 }
 
 function ChangesPane({ detail, open }: { detail: BrowserAgentDetail; open: boolean }) {
   // Its own tab: the live look at the checkout is read only while the tab is in front.
-  const fragment = useLiveChanges(detail.peek, open);
+  const peek = useLiveChanges(detail.peek, open);
   return <div data-agent-changes className="agents-changes">
     {detail.live
       ? detail.peek === null ? <KNote>Output from other computers isn't shown yet.</KNote>
-        : fragment === null ? <KNote>Looking at the checkout…</KNote>
-        : <><GuardedHtml html={fragment} className="so-native-region" /><KNote>A live look at its working copy, refreshed every 10 seconds. Not yet a result: the record is sealed when the build ends.</KNote></>
+        : peek === null ? <KNote>Looking at the checkout…</KNote>
+        : <><LiveCheckoutDiff peek={peek} /><KNote>A live look at its working copy, refreshed every 10 seconds. Not yet a result: the record is sealed when the build ends.</KNote></>
       : detail.files.length === 0 ? <KNote>No saved changes.</KNote>
       : <ul className="agents-files">
         {detail.files.map(file => <li key={file.path}><span className="k-mono" title={file.path}>{file.path}</span>
@@ -333,7 +361,7 @@ function Composer({ detail }: { detail: BrowserAgentDetail }) {
   // A steering note's draft survives a refused send (live-conversation.md §6): kept for this run in this tab with its
   // own key, so a double submit files it once. Only that draft's own successful send clears it; editing after a send
   // makes it a new draft with a new key.
-  const [draft, setDraft] = useState<SteerDraft>(() => question !== null ? freshDraft() : loadDraft(detail.runId));
+  const [draft, setDraft] = useBrowserState<SteerDraft>(() => ({ text: "", key: "", submitted: false }), () => question !== null ? freshDraft() : loadDraft(detail.runId));
   const text = draft.text;
   const setText = (value: string) => setDraft(previous => {
     const next = previous.submitted ? { ...freshDraft(), text: value } : { ...previous, text: value };
@@ -387,7 +415,7 @@ function AgentTabs({ detail }: { detail: BrowserAgentDetail }) {
   return <div className="agents-tabs" data-agent-tabs>
     <KTabs label="Agent" current={tab} onChange={key => setTab(key === "changes" ? "changes" : "conversation")}
       items={[{ key: "conversation", label: "Conversation" }, { key: "changes", label: detail.diff === null ? "Changes" : `Changes · ${detail.diff}` }]} />
-    <div role="tabpanel" aria-label="Conversation" hidden={tab !== "conversation"}><KWorkConversation url={detail.transcript} live={detail.live} paused={paused} /></div>
+    <div role="tabpanel" aria-label="Conversation" hidden={tab !== "conversation"}><KWorkConversation url={detail.transcript} live={detail.live} paused={paused} runId={detail.runId} /></div>
     <div role="tabpanel" aria-label="Changes" hidden={tab !== "changes"}>
       <div className="agents-changes-wrap">
         <ChangesPane detail={detail} open={tab === "changes"} />
@@ -425,15 +453,17 @@ function AgentPage({ detail }: { detail: BrowserAgentDetail }) {
 
 // ---- the Live grid -------------------------------------------------------------------------------------------------
 
-function LivePage() {
+/** `LiveGrid`: the Live grid, handed in by the view host (views/index.tsx), which loads it as its own chunk: this view
+ * never imports the loader (lazy-views.tsx), so no chunk imports back into the one that loads it. */
+function LivePage({ LiveGrid }: { LiveGrid: ComponentType }) {
   return <div className="agents-page" id="agents-view" data-agents-board>
-    <KPageHeader title="Live" back="/agents" ctx="Every running agent's output, watching only" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
-    <div className="agents-live"><LiveGrid /></div>
+    <KPageHeader title="Live" back="/agents" ctx="Every running agent — inspect, steer, and view live diffs" right={<KLinkButton sm variant="ghost" href="/agents" label="Back to Agents" />} />
+    <div className="agents-live"><Suspense fallback={null}><HydrationMark /><LiveGrid /></Suspense></div>
   </div>;
 }
 
-export function AgentsView({ view }: { view: BrowserAgentsView }) {
-  if (view.live === true) return <LivePage />;
+export function AgentsView({ view, LiveGrid }: { view: BrowserAgentsView; LiveGrid: ComponentType }) {
+  if (view.live === true) return <LivePage LiveGrid={LiveGrid} />;
   if (view.selected !== null) return <AgentPage key={view.selected.runId} detail={view.selected} />;
   return <AgentsList view={view} />;
 }

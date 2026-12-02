@@ -28,9 +28,9 @@ export type RepositoryContextRequest = {
   project?: string;
   baseRevision?: string; cacheRoot?: string; refresh?: boolean; maxBytes?: number;
 };
-export type RepositoryCheckout = { repo: string; gitDir: string; head: string; baseRevision: string; sourceHash: string; source: 'working-tree' | 'base-commit' };
-export type RepositoryRelationship = { from: string; to: string; kind: 'imports' | 're-exports' | 'dynamic-import'; file: string; line: number; provenance: 'explicit' };
-export type RepositoryExcerpt = { file: string; line: number; endLine: number; sha256: string; text: string; reason: string; symbol: string | null };
+type RepositoryCheckout = { repo: string; gitDir: string; head: string; baseRevision: string; sourceHash: string; source: 'working-tree' | 'base-commit' };
+type RepositoryRelationship = { from: string; to: string; kind: 'imports' | 're-exports' | 'dynamic-import'; file: string; line: number; provenance: 'explicit' };
+type RepositoryExcerpt = { file: string; line: number; endLine: number; sha256: string; text: string; reason: string; symbol: string | null };
 export type RepositoryContext = {
   version: 1; readOnly: boolean; query: string; mode: 'search' | 'impact'; asOf: string;
   checkout: RepositoryCheckout | null;

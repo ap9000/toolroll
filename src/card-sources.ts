@@ -28,9 +28,9 @@ export type CardReader = {
   workers?: (repos: readonly string[]) => readonly { name: string; state: string; capacity: number; running: number }[];
 };
 export type CardQuery = { repo: string | null; task?: string; state?: string; limit?: number; flow?: number; days?: number };
-export type CardColumn = { id: string; label: string; numeric?: true };
-export type CardFact = { id: string; label: string; value: string };
-export type CardPoint = { label: string; value: number; shown: string };
+type CardColumn = { id: string; label: string; numeric?: true };
+type CardFact = { id: string; label: string; value: string };
+type CardPoint = { label: string; value: number; shown: string };
 export type CardData = { heading: string; /** `report`: saved model or repository words, shown as such. */ origin?: "records" | "report"; notes?: readonly string[]; repos: readonly string[]; columns: readonly CardColumn[]; rows: readonly Record<string, string>[]; more: number; facts: readonly CardFact[]; points: readonly CardPoint[] };
 type Read = CardData | { problem: string };
 

@@ -39,13 +39,13 @@ import { CanvasFreshness, type Freshness } from "./canvas-freshness.js";
 
 // ------------------------------------------------------------ limits and shapes
 
-export const CANVAS_IMAGE_BYTES = 20 * 1024 * 1024;
-export const CANVAS_THUMB_BYTES = 256 * 1024;
-export const CANVAS_THUMB_PIXELS = 720;
+const CANVAS_IMAGE_BYTES = 20 * 1024 * 1024;
+const CANVAS_THUMB_BYTES = 256 * 1024;
+const CANVAS_THUMB_PIXELS = 720;
 /** The most a chunk of a full image carries (raw bytes; base64 adds a third, the envelope a little). */
 export const CANVAS_CHUNK_BYTES = 256 * 1024;
 /** How long a listing waits for an out-of-date check being worked out before it says "unknown". */
-export const CANVAS_FRESHNESS_WAIT_MS = 1_500;
+const CANVAS_FRESHNESS_WAIT_MS = 1_500;
 const MANIFEST_BYTES = 256 * 1024;
 const INDEX_BYTES = 128 * 1024;
 const REQUEST_BYTES = 64 * 1024;
@@ -149,10 +149,10 @@ export interface CanvasScope {
 }
 
 /** A task as the reader may see it, or null (hidden and missing alike). */
-export type CanvasTaskLookup = (taskId: string) => { id: string; title: string | null; status: string | null } | null;
+type CanvasTaskLookup = (taskId: string) => { id: string; title: string | null; status: string | null } | null;
 /** The store's record of a request filed as a task (youiyoux-intake.ts), or null. */
-export type CanvasFiledLookup = (repo: string, requestId: string) => { taskId: string | null; status: string | null } | null;
-export type CanvasThumbnailMaker = (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
+type CanvasFiledLookup = (repo: string, requestId: string) => { taskId: string | null; status: string | null } | null;
+type CanvasThumbnailMaker = (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
 
 export interface CanvasReadDeps {
   /** The user's home (the capture cache is `<home>/.cache/toolroll/canvas`). Asked at each read. */

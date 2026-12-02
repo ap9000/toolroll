@@ -12,7 +12,7 @@ import { chatTaskRun } from "./chat-task-actions.js";
 import { verifiedAuthor, type Store } from "./store.js";
 import { requestTaskStop, type StopRequest } from "./task-control.js";
 
-export const SWEEP_VERDICTS = ["fixed", "not reproducible", "blocked", "done"] as const;
+const SWEEP_VERDICTS = ["fixed", "not reproducible", "blocked", "done"] as const;
 export type SweepVerdict = typeof SWEEP_VERDICTS[number];
 
 /** The line every sweep child's brief asks for, appended to the shared rules. */
@@ -83,7 +83,7 @@ export function sweepLine(table: SweepTable): string {
 }
 
 /** Not ready yet: working, being checked, or waiting on a decision — what "cancel the rest" acts on. */
-export const SWEEP_OPEN: ReadonlySet<SweepRow["state"]> = new Set(["working", "checking", "needs-decision"]);
+const SWEEP_OPEN: ReadonlySet<SweepRow["state"]> = new Set(["working", "checking", "needs-decision"]);
 
 /** One open item exactly as it stands now: its active task, state, attempt (a running build to stop) and last change. */
 export type SweepOpenItem = { label: string; task: string; state: string; run: number | null; at: string | null; scope: string | null };

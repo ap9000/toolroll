@@ -24,22 +24,21 @@ export const FLOW_COLORS = ["slate", "blue", "violet", "amber", "green", "rose"]
 export type FlowColor = (typeof FLOW_COLORS)[number];
 /** How a Pull request zone merges once checks pass. */
 export const FLOW_MERGE_METHODS = ["squash", "merge", "rebase"] as const;
-export type FlowMergeMethod = (typeof FLOW_MERGE_METHODS)[number];
 export const FLOW_TRIGGER_KINDS = ["button", "schedule", "github", "linear", "flow", "webhook", "email", "chat", "plane-review"] as const;
 export type FlowTriggerKind = (typeof FLOW_TRIGGER_KINDS)[number];
-export const FLOW_PLANNING = ["auto", "required", "skip"] as const;
-export const FLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
-export const FLOW_WAIT_FOR = ["reply", "time", "hours"] as const;
-export const FLOW_RUN_IN = ["folder", "copy"] as const;
+const FLOW_PLANNING = ["auto", "required", "skip"] as const;
+const FLOW_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
+const FLOW_WAIT_FOR = ["reply", "time", "hours"] as const;
+const FLOW_RUN_IN = ["folder", "copy"] as const;
 export const SCRIPT_LANGUAGES = ["shell", "python", "node"] as const;
 export type ScriptLanguage = (typeof SCRIPT_LANGUAGES)[number];
 
 /** Where a choose option that ends the card leads. */
 export const FLOW_END = "end";
 /** How many zones a flow has, options a choose zone offers, answers a sort or script picks from, and so on. */
-export const FLOW_ZONES_MAX = 24;
+const FLOW_ZONES_MAX = 24;
 export const CHOICES_MIN = 2, CHOICES_MAX = 4;
-export const SORT_ANSWERS_MIN = 2, SORT_ANSWERS_MAX = 12, SORT_NOTES_MAX = 3, SORT_LEVELS_MIN = 2, SORT_LEVELS_MAX = 10;
+const SORT_ANSWERS_MIN = 2, SORT_ANSWERS_MAX = 12, SORT_NOTES_MAX = 3, SORT_LEVELS_MIN = 2, SORT_LEVELS_MAX = 10;
 export const ROUTES_MAX = 12, SECRETS_MAX = 10, HEADERS_MAX = 10;
 /** The longest a zone waits or a limit runs: 30 days. */
 export const LONGEST_WAIT_MINUTES = 30 * 24 * 60;
@@ -53,10 +52,10 @@ export const SCRIPT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A saved secret's name, in capitals. */
 export const SECRET_NAME = /^[A-Z][A-Z0-9_]{0,39}$/;
 /** A flow file parameter's id. */
-export const PARAMETER_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const PARAMETER_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
 /** A time of day as zones save it, and as people write it. */
-export const CLOCK = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
-export const CLOCK_WRITTEN = /^\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\s*$/;
+const CLOCK = /^([01][0-9]|2[0-3]):[0-5][0-9]$/;
+const CLOCK_WRITTEN = /^\s*([01]?[0-9]|2[0-3]):([0-5][0-9])\s*$/;
 /** No control characters (tabs and line breaks are fine). */
 const PLAIN = /^[^\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]*$/;
 /** No control characters and no hidden direction marks: text a flow file or trigger brings in from outside. */
@@ -73,7 +72,7 @@ const minutes = z.int().min(1).max(LONGEST_WAIT_MINUTES);
 // ------------------------------------------------------------------ the saved drawing
 
 /** Where a zone sits on the canvas. */
-export const flowZoneSchema = z.strictObject({
+const flowZoneSchema = z.strictObject({
   x: z.int().min(-20000).max(20000), y: z.int().min(-20000).max(20000), w: z.int().min(220).max(1200), h: z.int().min(160).max(1600), color: z.enum(FLOW_COLORS),
 });
 const stageRef = zoneId;
@@ -90,24 +89,24 @@ export const sortKeyOf = (answer: string) => answer.toLowerCase().replace(/[^a-z
 export const SORT_ROUTE_KEY = "route";
 export const sortNoteKeyOf = (noteId: string) => `note_${noteId.replace(/-/g, "_")}`;
 /** sort: the question, its answers, how sure Jev must be to act alone (0.5–0.99), and what else it notes. */
-export const flowSortSchema = z.strictObject({
+const flowSortSchema = z.strictObject({
   question: words("question", "flowSortQuestion").min(1),
   answers: z.array(flowSortAnswerSchema).min(SORT_ANSWERS_MIN).max(SORT_ANSWERS_MAX),
   sureAt: z.number().min(SURE_AT_MIN).max(SURE_AT_MAX),
   notes: z.array(flowSortNoteSchema).max(SORT_NOTES_MAX),
 });
 /** request: what is called. The address's scheme and host are fixed; fill-ins go in its path and query (encoded), headers and body. */
-export const flowRequestSchema = z.strictObject({
+const flowRequestSchema = z.strictObject({
   method: z.enum(FLOW_METHODS), url: words("url", "flowUrl").min(1),
   headers: z.object({}).catchall(words("header", "flowHeader").min(1)), body: words("body", "flowBody").min(1).nullable(),
 });
 /** email: who it goes to, the subject and the text — all with fill-ins. */
-export const flowEmailSchema = z.strictObject({ to: words("to", "flowEmailTo").min(1), subject: words("subject", "flowEmailSubject").min(1), body: words("body", "flowBody").min(1) });
+const flowEmailSchema = z.strictObject({ to: words("to", "flowEmailTo").min(1), subject: words("subject", "flowEmailSubject").min(1), body: words("body", "flowBody").min(1) });
 /** tool: which of the project's tools (MCP servers), which of its functions, and the arguments as JSON with fill-ins. */
-export const flowToolSchema = z.strictObject({ server: words("server", "flowToolServer").min(1), name: words("name", "flowToolName").min(1), args: words("args", "flowToolArgs").min(1) });
+const flowToolSchema = z.strictObject({ server: words("server", "flowToolServer").min(1), name: words("name", "flowToolName").min(1), args: words("args", "flowToolArgs").min(1) });
 /** wait: for a reply to the card's email (next: replied, onFail: no reply in time), for a set time (then next), or until
  * the clock is between `from` and `to` (like 22:00–06:00), in the computer's time zone unless one is named. */
-export const flowWaitSchema = z.strictObject({
+const flowWaitSchema = z.strictObject({
   for: z.enum(FLOW_WAIT_FOR),
   /** reply, time: how long (a minute to 30 days); hours: 0. */
   minutes: z.int().min(0).max(LONGEST_WAIT_MINUTES),
@@ -116,9 +115,9 @@ export const flowWaitSchema = z.strictObject({
   timeZone: z.string().min(1).max(TEXT_LIMITS.flowTimeZone).optional(),
 });
 /** A choose zone's option: its button's words, and the zone it leads to (FLOW_END closes the card as Ignored). */
-export const flowChoiceSchema = z.strictObject({ label: words("label", "flowChoice").min(1), to: z.union([stageRef, z.literal(FLOW_END)]) });
+const flowChoiceSchema = z.strictObject({ label: words("label", "flowChoice").min(1), to: z.union([stageRef, z.literal(FLOW_END)]) });
 /** A script's or subagent's answer and the zone it leads to. */
-export const flowRouteSchema = z.strictObject({ answer: z.string().min(1).max(TEXT_LIMITS.flowAnswer).regex(/^[^\n]*$/, { error: "must be one line" }), to: stageRef });
+const flowRouteSchema = z.strictObject({ answer: z.string().min(1).max(TEXT_LIMITS.flowAnswer).regex(/^[^\n]*$/, { error: "must be one line" }), to: stageRef });
 /** A time limit on a zone: after this long, the person it waits on is reminded; a Holding, "Person decides" or "Person
  * chooses" zone can also move the card on (`to`). */
 const limitRemind = z.strictObject({ minutes, to: z.null() });
@@ -167,7 +166,7 @@ const definitionOf = (instructions: z.ZodString) => versioned(FLOW_DEFINITION_VE
 export const flowDefinitionSchema = definitionOf(limited("instructions", "flowInstructions"));
 /** A drawing saved earlier: the same, except instructions keep the length they were saved with (a limit is for writing). */
 export const savedFlowDefinitionSchema = definitionOf(z.string());
-export const flowStageSchema = flowDefinitionSchema.shape.stages.element;
+const flowStageSchema = flowDefinitionSchema.shape.stages.element;
 
 type AnyKey<U> = U extends unknown ? keyof U : never;
 type ValueAt<U, K extends PropertyKey> = U extends unknown ? (K extends keyof U ? U[K] : never) : never;
@@ -180,12 +179,7 @@ export type Widened<U> = { [K in AnyKey<U> as [Everywhere<U, K>] extends [true] 
 type Flat<T> = { [K in keyof T]: T[K] };
 
 export type FlowZone = z.infer<typeof flowZoneSchema>;
-export type FlowSortAnswer = z.infer<typeof flowSortAnswerSchema>;
-export type FlowSortNote = z.infer<typeof flowSortNoteSchema>;
 export type FlowSort = z.infer<typeof flowSortSchema>;
-export type FlowRequest = z.infer<typeof flowRequestSchema>;
-export type FlowEmail = z.infer<typeof flowEmailSchema>;
-export type FlowTool = z.infer<typeof flowToolSchema>;
 export type FlowWait = z.infer<typeof flowWaitSchema>;
 export type FlowChoice = z.infer<typeof flowChoiceSchema>;
 export type FlowLimit = z.infer<typeof limitMove>;
@@ -203,16 +197,16 @@ const duration = z.union([z.string().max(TEXT_LIMITS.flowDuration), minutes]);
 const clockWritten = z.string().regex(CLOCK_WRITTEN, { error: "must be a time like 22:00" });
 
 /** A step's route: an answer and the step it goes to. */
-export const flowStepRouteSchema = z.strictObject({ answer: z.string().min(1).max(TEXT_LIMITS.flowAnswer), goesTo: ref });
+const flowStepRouteSchema = z.strictObject({ answer: z.string().min(1).max(TEXT_LIMITS.flowAnswer), goesTo: ref });
 /** A sort step's answer: its name, what it means (a few words Jev reads) and the step it goes to. */
-export const flowStepAnswerSchema = z.strictObject({ answer: short("flowAnswer").min(1), means: short("flowSortMeans").optional(), goesTo: ref });
+const flowStepAnswerSchema = z.strictObject({ answer: short("flowAnswer").min(1), means: short("flowSortMeans").optional(), goesTo: ref });
 /** Something else a sort step notes: a score (levels lowest first) or a yes/no. */
-export const flowStepNoteSchema = z.strictObject({
+const flowStepNoteSchema = z.strictObject({
   id: zoneId.optional(), question: short("flowSortQuestion").min(1), kind: z.enum(["score", "yes-no"]).optional(),
   levels: z.array(short("flowSortLevel")).min(SORT_LEVELS_MIN).max(SORT_LEVELS_MAX).optional(),
 });
 /** A choose step's button: its words, and the step it goes to ("end", or none, ignores the card). */
-export const flowStepOptionSchema = z.strictObject({ label: short("flowChoice").min(1), goesTo: ref.optional() });
+const flowStepOptionSchema = z.strictObject({ label: short("flowChoice").min(1), goesTo: ref.optional() });
 
 /** Every field a step may give, each once; the kinds below say which are theirs. */
 const STEP_FIELDS = {
@@ -308,7 +302,7 @@ const STEPS = {
 const stepList = [STEPS.inbox, STEPS.task, STEPS.report, STEPS.approval, STEPS.check, STEPS["pull-request"], STEPS.update, STEPS.notify, STEPS.sort, STEPS.draft, STEPS.request, STEPS.email, STEPS.tool, STEPS.wait, STEPS.subagent, STEPS.send, STEPS.choose, STEPS.done] as const;
 
 /** A step as the lead, `toolroll flows create/edit`, starters, kits and the gallery describe it, one schema per kind. */
-export const flowStepSchema = z.discriminatedUnion("kind", stepList);
+const flowStepSchema = z.discriminatedUnion("kind", stepList);
 export type FlowStepInput = z.infer<typeof flowStepSchema>;
 /** Any step's fields, for code that reads them whatever the kind. */
 export type FlowStepFields = Flat<Widened<FlowStepInput>>;
@@ -319,12 +313,12 @@ export const flowStepsSchema = z.strictObject({ steps: z.array(flowStepSchema).m
 const fileAt = z.strictObject({ x: z.number().optional(), y: z.number().optional(), w: z.number().optional(), h: z.number().optional(), color: z.enum(FLOW_COLORS).optional() }).describe("Where the zone sits on the canvas.");
 const fileZone = <S extends (typeof stepList)[number]>(step: S) => step.extend({ id: zoneId, at: fileAt.optional() });
 /** A flow file's zone: a step with its id and its place on the canvas. */
-export const flowFileZoneSchema = z.discriminatedUnion("kind", [
+const flowFileZoneSchema = z.discriminatedUnion("kind", [
   fileZone(STEPS.inbox), fileZone(STEPS.task), fileZone(STEPS.report), fileZone(STEPS.approval), fileZone(STEPS.check), fileZone(STEPS["pull-request"]),
   fileZone(STEPS.update), fileZone(STEPS.notify), fileZone(STEPS.sort), fileZone(STEPS.draft), fileZone(STEPS.request), fileZone(STEPS.email),
   fileZone(STEPS.tool), fileZone(STEPS.wait), fileZone(STEPS.subagent), fileZone(STEPS.send), fileZone(STEPS.choose), fileZone(STEPS.done),
 ]);
-export type FlowFileZone = z.infer<typeof flowFileZoneSchema>;
+type FlowFileZone = z.infer<typeof flowFileZoneSchema>;
 
 /**
  * D5 (schema v117): a subagent step was a "teammate" step, naming its "teammate", and a flow file's needs said
@@ -397,7 +391,7 @@ const ZONE_OR_NULL = { zone: zoneId.nullable() };
  * project's approval rules. Only the v115 migration carries an approval; a template or a recipe makes one with none
  * (createScheduledFlow), and no trigger settings a person or a flow file gives can carry one.
  */
-export const standingOrderSchema = z.strictObject({
+const standingOrderSchema = z.strictObject({
   stem: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/),
   // The terms exactly as they were approved: each firing's filing checks them again, as every filing is checked.
   goal: z.string().max(8_000),
@@ -444,14 +438,14 @@ export type ChatApp = Extract<TriggerConfig, { kind: "chat" }>["app"];
 export const FLOW_FILE_FORMAT = "toolroll-flow";
 export const FLOW_FILE_VERSION = 1;
 /** Something the import asks for: `{{param.<id>}}` in a zone or trigger is replaced by its value. */
-export const flowFileParameterSchema = z.strictObject({
+const flowFileParameterSchema = z.strictObject({
   id: z.string().regex(PARAMETER_ID, { error: "must be a short id: lowercase letters, numbers and dashes" }),
   about: visible("about", "flowParameter").min(1).describe("The question the import asks."),
   default: visible("default", "flowParameter").optional(),
   optional: z.boolean().optional().describe("May be left empty (the field is then left out)."),
 });
 /** A project script a zone or schedule runs. Imported held until a person approves it. */
-export const flowFileScriptSchema = z.strictObject({
+const flowFileScriptSchema = z.strictObject({
   name: scriptName, about: limited("about", "flowScriptAbout"), language: z.enum(SCRIPT_LANGUAGES).optional().describe("Shell when left out."), timeoutMinutes: z.int().min(1).max(60).optional().describe("15 when left out."),
   body: limited("body", "flowScriptBody").optional(), file: limited("file", "flowScriptFile").optional().describe("A path inside the project, run instead of a body."),
 });
@@ -469,7 +463,7 @@ export const flowFileSchema = versioned(FLOW_FILE_VERSION, {
 export type FlowFileParameter = z.infer<typeof flowFileParameterSchema>;
 /** A flow file's script as it is read: its language and time limit said (shell and 15 minutes when the file leaves them out). */
 export type FlowFileScript = z.infer<typeof flowFileScriptSchema> & { language: ScriptLanguage; timeoutMinutes: number };
-export type FlowFileTrigger = z.infer<typeof flowFileTriggerSchema>;
+type FlowFileTrigger = z.infer<typeof flowFileTriggerSchema>;
 /** A flow file as it is read: every list present (left out reads as empty), its about line said ("" when it says none). */
 export type FlowFile = { format: typeof FLOW_FILE_FORMAT; version: typeof FLOW_FILE_VERSION; name: string; about: string; needs: string[]; parameters: FlowFileParameter[]; zones: FlowFileZone[]; triggers: FlowFileTrigger[]; scripts: FlowFileScript[] };
 

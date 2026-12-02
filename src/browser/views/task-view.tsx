@@ -7,29 +7,33 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
-import { FormToken, Passwordless, PostForm } from "../ui/post-form.js";
-import type { AssignmentCard } from "../../assignment-ui.js";
-import type { BrowserTaskDetailGroup, BrowserTaskFact, BrowserTaskMore, BrowserTaskSection, BrowserTaskTab, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
+import { FormToken, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
+import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
+import type { AssignmentCard } from "../../assignment-presentation.js";
+import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { approvalAsk, termsOf, type StepItem } from "../../design/kit.js";
 import { mintedNonce, mintRead, postInPlace, sentence, snapshotOf } from "../act.js";
 import type { JourneyStep } from "../../first-run.js";
-import type { StepRow } from "../../workspace-ui.js";
-import { GuardedHtml } from "../guarded-html.js";
+import type { StepRow } from "../../workspace-projection.js";
 import { replaceAddress } from "../navigate.js";
+import { TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
   KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
-  KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
-} from "../kit/index.js";
+  KNotice, KSlots, KStepRows, KTextarea, KTiming, KWork, KWorkRecords, KWorkSubagents, openOverlay, useConversation, useKMenu, usePasswordAsked, type KStepRowItem,
+} from "../ui/kit/index.js";
 import { RETRY_NOTE_LIMIT } from "../../needs-you.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
 import { pausedWords } from "../../steer-status.js";
-import { fullWhen, shortWhen, viewerZone } from "../../when-html.js";
+import { fullWhen, shortWhen } from "../../when.js";
+import { threadWhen, whenTitle } from "./when.js";
+import { TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
 import { ActivityLine, AlsoViewing, useLiveTask, WORKSPACE_NUDGE } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
-import { cn } from "../kit/utils.js";
+import { cn } from "../ui/kit/utils.js";
 import { HEADLINE_GLYPH, RetryPinFields, statusWhyLines, type RetryPins } from "./status-summary.js";
-import type { GlyphKind } from "../components/ui/status-glyph.js";
+import type { GlyphKind } from "../ui/status-glyph.js";
+import { clockWords, renderMatches, renderNow, renderZone, useBrowserState } from "../render-env.js";
 
 /** Bring an element of this page into view: open the step row or the Activity panel that holds it (bodies stay
  * mounted, so it is always found), open the Details drawer when it is there, open every fold around it, then scroll
@@ -74,7 +78,7 @@ function focusPlace(target: HTMLElement, tries = 4): void {
   target.focus({ preventScroll: true });
 }
 function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(isNarrow);
+  const [narrow, setNarrow] = useState(() => renderMatches(NARROW));
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
     const query = window.matchMedia(NARROW);
@@ -131,11 +135,6 @@ function useRevealHashTarget(show: (place: Place) => void) {
     window.addEventListener("hashchange", reveal);
     return () => window.removeEventListener("hashchange", reveal);
   }, []);
-}
-
-/** Trusted server HTML through GuardedHtml; the result view uses this one too. */
-export function Html({ html, className }: { html: string; className?: string }) {
-  return <GuardedHtml html={html} immutable {...(className === undefined ? {} : { className })} />;
 }
 
 /** Reject: the task's own Cancel, which asks once more before anything is cancelled. Opens it and takes the focus there. */
@@ -281,19 +280,29 @@ function usePlanEditing(): boolean {
 function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, sheet }: { approve: NonNullable<BrowserTaskView["approve"]>; latest: BrowserTaskView["approve"]; onEdit: (() => void) | null; reject?: boolean;
   /** In the Approval row, which carries the Needs-you chip and the one outline itself. */
   inRow?: boolean;
-  /** The plan sheet the yes signs (server HTML, no form control): read between the heading and the acts, so the acts
+  /** The plan sheet the yes signs (structured data, no form control): read between the heading and the acts, so the acts
    * come after the evidence, in reading order and in the document. */
-  sheet?: string | undefined }) {
+  sheet?: BrowserPlanSheet | null | undefined }) {
   const ref = useRef<HTMLFormElement>(null);
   const csrf = useContext(FormToken);
+  const stepUp = useContext(StepUpContext);
   const editing = usePlanEditing();
   // What a one-click approval sent in place came to (live-pages-and-home.md B2.4). Its nonce is spent either way, so
   // the box then offers Reload, never the same form again.
   const [answered, setAnswered] = useState<{ words: string; done: boolean } | null>(null);
   const changed = latest == null || latest.fields["digest"] !== approve.fields["digest"];
-  const until = approve.rememberedUntil === null ? null : new Date(approve.rememberedUntil).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const facts = { ...approve.facts, rememberedUntil: until };
-  const terms = approve.termsWords ?? termsOf(approve.kind, facts);
+  const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
+  const fresh = approve.facts.remembered === true || (stepUp?.fresh === true && approve.kind === "standard");
+  const facts = { ...approve.facts, remembered: fresh, rememberedUntil: until };
+  const ssoBadge = stepUp !== undefined && !approve.facts.passwordless ? (
+    stepUp.fresh ? (
+      <span className="sso-step-up" data-sso-step-up="confirmed">Confirmed with {stepUp.label}</span>
+    ) : (
+      <a className="sso-step-up" data-sso-step-up="confirm" href={stepUp.confirmHref}>Confirm with {stepUp.label}</a>
+    )
+  ) : null;
+  const termsBase = approve.termsWords ?? termsOf(approve.kind, facts);
+  const terms = ssoBadge !== null ? <>{termsBase}{" "}{ssoBadge}</> : termsBase;
   const taskPage = approve.action.replace(/\/approve$/, "");
   // Whether this box is still the page: an in-place change to another page unmounts it (app.tsx keys the page by its
   // epoch), and an answer that arrives after that is never drawn, read or followed there.
@@ -341,11 +350,11 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
     : password === null && approvalAsk(approve.kind, facts) === "click" ? approveInPlace()
     : submitNative(ref.current, password);
   const live = !changed && !editing && answered === null;
-  return <PostForm ref={ref} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-editing={editing ? "" : undefined}>
+  return <PostForm ref={ref} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>
     {Object.entries(approve.fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
     <input type="hidden" name="token" value="" />
     <KSlots wait status={<>{!inRow && <KChip word="Needs you" tone="needs" />}<h2>{approve.heading}</h2></>} text={approve.text}
-      {...(sheet === undefined ? {} : { body: <Html html={sheet} className="so-task-plan" /> })}
+      {...(sheet == null ? {} : { body: <PlanSheet sheet={sheet} className="so-task-plan" /> })}
       acts={answered !== null ? (answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />)
         : changed ? <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
         : editing ? <KButton label="Back to the edit" onClick={() => {
@@ -452,7 +461,7 @@ function headingOf(card: AssignmentCard): string {
 
 /** How the plan was approved, in one line: by whom, when and how, or the rule that approved it automatically. */
 function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): string {
-  const at = shortWhen(approved.at, new Date(), viewerZone());
+  const at = shortWhen(approved.at, renderNow(), renderZone());
   return approved.automatic ? `Approved automatically by ${approved.rule ?? "a rule"} · ${at}`
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }
@@ -484,7 +493,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   const pause = view.stop != null && csrf !== "" ? view.pause ?? null : null;
   const [steering, setSteering] = useState(false);
   const pausedLine = pause?.state == null || stuck !== null ? null : pause.state === "pausing" ? "Pausing…"
-    : pausedWords({ until: pause.until ?? null, limitMs: pause.limitMs ?? null }, iso => shortWhen(iso, new Date(), viewerZone(), true));
+    : pausedWords({ until: pause.until ?? null, limitMs: pause.limitMs ?? null }, iso => shortWhen(iso, renderNow(), renderZone(), true));
   const waits = card.status.headline === "Needs you" || card.status.headline === "Ready";
   const acts: ReactNode = confirm != null && csrf !== "" ? <RecheckStopped form={confirm} label={card.action?.label ?? "Check again"} />
     : rebuild != null && csrf !== "" ? <PostForm action={rebuild.action} data-rebuild><RetryPinFields pins={rebuild.pins} /><KButton type="submit" variant="primary" label={card.action?.label ?? "Retry"} data-primary-action="" /></PostForm>
@@ -554,22 +563,6 @@ function Fold({ summary, flatten, children }: { summary: string; flatten?: boole
   } } : {})}><summary>{summary}</summary>{children}</details>;
 }
 
-function FactValue({ fact }: { fact: BrowserTaskFact }) {
-  return <>{fact.parts.map((part, index) => typeof part === "string"
-    ? <span key={index}>{part}</span>
-    : "at" in part
-      ? <time key={index} dateTime={part.at} title={whenTitle(part.at)} className="k-num">{threadWhen(part.at)}</time>
-    : "seal" in part
-      ? <code key={index} className="k-mono">{part.seal}</code>
-      : <a key={index} href={part.href}>{part.label}</a>)}</>;
-}
-
-/** "16:39" today, "Yesterday 16:39", else "Sep 28", in the viewer's zone: the one formatter every time on every
- * surface goes through (when-html.ts); the exact minute in the title (`whenTitle`). */
-export function threadWhen(iso: string, now = new Date()): string {
-  return Number.isNaN(new Date(iso).getTime()) ? "" : shortWhen(iso, now, viewerZone());
-}
-export const whenTitle = (iso: string): string => fullWhen(iso, viewerZone());
 
 /** One server-side thread entry: when, who and what, then its words, link and card. */
 function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {
@@ -579,8 +572,8 @@ function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {
     {/* An entry with no words shows none: never an empty bubble. */}
     {item.text !== null && item.text.trim() !== "" && <p className={item.who === "person" ? "so-thread-text so-thread-quote" : "so-thread-text"}>{item.text}</p>}
     {item.link !== null && <p className="so-thread-text"><a className="k-link" href={item.link.href}>{item.link.label}</a></p>}
-    {item.html !== "" && <div className="so-thread-text"><Html html={item.html} className="so-thread-card" /></div>}
-    {item.more !== null && <div className="so-thread-text"><Fold summary={item.more.summary} flatten><Html html={item.more.html} className="so-thread-card" /></Fold></div>}
+    {item.progress != null && item.progress.length > 0 && <div className="so-thread-text"><MilestoneProgressCard milestones={item.progress} className="so-thread-card" /></div>}
+    {item.more !== null && <div className="so-thread-text"><Fold summary={item.more.summary} flatten><CompletionReceiptCard receipt={item.more.receipt} className="so-thread-card" /></Fold></div>}
   </li>;
 }
 
@@ -609,55 +602,6 @@ export function attemptGlyph(label: string): GlyphKind {
   return headline === undefined ? "idle" : HEADLINE_GLYPH[HEADLINE_TONE[headline]];
 }
 
-/** Highest-signal provenance facts surfaced above the fold (Graphite/Linear pattern): Agent, Base, PR, Blockers, Usage.
- * Purely read-only; full grouped facts stay in the Details drawer. */
-export function taskVitalsOf(details: readonly BrowserTaskDetailGroup[] | undefined): { label: string; fact: BrowserTaskFact }[] {
-  if (!details || details.length === 0) return [];
-  const byGroup = (title: string) => details.find(one => one.title === title)?.facts ?? [];
-  const find = (title: string, label: string) => byGroup(title).find(one => one.label === label);
-  const vitals: { label: string; fact: BrowserTaskFact }[] = [];
-  const agent = find("Work", "Agent");
-  if (agent !== undefined) vitals.push({ label: "Agent", fact: agent });
-  const base = find("Work", "Base");
-  if (base !== undefined) vitals.push({ label: "Base", fact: base });
-  const pr = find("Links", "Pull request");
-  if (pr !== undefined) vitals.push({ label: "Pull request", fact: pr });
-  const blocked = find("Links", "Blocked by");
-  if (blocked !== undefined) vitals.push({ label: "Blocked by", fact: blocked });
-  const usage = find("About", "Usage, this attempt") ?? find("About", "Usage, all attempts");
-  if (usage !== undefined) vitals.push({ label: "Usage", fact: usage });
-  return vitals;
-}
-
-/** Compact inline provenance strip under the task title: eliminates opening Details or scrolling for agent/base/PR/cost. */
-export function TaskVitals({ details, extra, className, dataAttr = "data-task-vitals" }: { details: readonly BrowserTaskDetailGroup[] | undefined; extra?: readonly { label: string; value: ReactNode }[]; className?: string; dataAttr?: "data-task-vitals" | "data-work-vitals" }) {
-  const vitals = taskVitalsOf(details);
-  const extras = extra ?? [];
-  if (vitals.length === 0 && extras.length === 0) return null;
-  return <dl className={cn("so-task-vitals", className)} {...(dataAttr === "data-task-vitals" ? { "data-task-vitals": "" } : { "data-work-vitals": "" })}>
-    {vitals.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
-      <dt>{one.label}</dt>
-      <dd><FactValue fact={one.fact} /></dd>
-    </div>)}
-    {extras.map(one => <div key={one.label} className="so-task-vital" data-vital={one.label.toLowerCase().replace(/\s+/g, "-")}>
-      <dt>{one.label}</dt>
-      <dd>{one.value}</dd>
-    </div>)}
-  </dl>;
-}
-
-/** The Details drawer: the task's properties grouped Work, Links, Review and About. Read-only facts: every form lives
- * in a tab (docs/plans/one-page-task-and-agent.md). */
-export function TaskDetails({ view }: { view: BrowserTaskView }) {
-  const groups: BrowserTaskDetailGroup[] = (view.details ?? []).filter(group => group.facts.length > 0);
-  return <div className="k-sec" data-task-details>
-    {groups.map(group => <section key={group.title} className="k-sec" aria-label={group.title} data-detail-group={group.title}>
-      <h3>{group.title}</h3>
-      <KFacts rows={group.facts.map(fact => [fact.label, <span key={fact.label} data-detail-fact={fact.label}><FactValue fact={fact} /></span>] as const)} />
-    </section>)}
-  </div>;
-}
-
 /** "More about this task": what the work is and what it waits on first, then its options, then the records. */
 const PLAN_ORDER = ["scope", "waits-for", "holds", "steering", "task-diagnostics"];
 const planRank = (id: string): number => { const at = PLAN_ORDER.indexOf(id); return at === -1 ? PLAN_ORDER.length : at; };
@@ -666,22 +610,22 @@ const planRank = (id: string): number => { const at = PLAN_ORDER.indexOf(id); re
 function PlanSection({ section }: { section: BrowserTaskSection }) {
   return <section id={section.id} aria-labelledby={`plan-${section.id}`} className="k-sec so-plan-sec" data-task-section={section.id}>
     <h3 id={`plan-${section.id}`}>{section.title}{section.count !== null && section.count > 0 && <> <KCount n={section.count} /></>}</h3>
-    <Html html={section.html} className="so-task-fold" />
+    <TaskSectionBody section={section} className="so-task-fold" />
   </section>;
 }
 
 /** More about this task, under the rows: the scope and agents, dependencies and holds, the records, the task's options,
  * and Cancel — armed behind one deliberate tap, last. (The plan the approval signs is the Plan / Approval row's.) */
-function MoreAboutTask({ view, approval }: { view: BrowserTaskView; approval: boolean }) {
+function MoreAboutTask({ view, approval }: { view: BrowserTaskView; approval: BrowserTaskApproval | null }) {
   const sections = [...view.sections, ...view.manage].map((one, index) => ({ one, index })).sort((a, b) => planRank(a.one.id) - planRank(b.one.id) || a.index - b.index).map(({ one }) => one);
-  if (sections.length === 0 && view.cancel === null && !approval) return null;
+  if (sections.length === 0 && view.cancel === null && approval === null) return null;
   return <section className="k-sec so-task-more" aria-labelledby="task-more" data-task-more-about="">
     <h2 id="task-more" className="so-task-more-h">More about this task</h2>
-    {approval && <Html key={approvalIdentity(view.approval)} html={view.approval} className="so-task-approval" />}
+    {approval !== null && <TaskApprovalCard key={approvalIdentity(approval)} approval={approval} className="so-task-approval" />}
     {sections.map(one => <PlanSection key={one.id} section={one} />)}
-    {view.cancel !== null && <details id="cancel-task" open={view.cancel.open} className="k-disclose so-cancel" data-task-section="cancel">
+    {view.cancel !== null && <details id="cancel-task" open={view.cancel.open ? true : undefined} className="k-disclose so-cancel" data-task-section="cancel">
       <summary>Cancel task</summary>
-      <Html html={view.cancel.html} className="so-task-cancel" />
+      <TaskCancelForm cancel={view.cancel} className="so-task-cancel" />
     </details>}
   </section>;
 }
@@ -769,9 +713,9 @@ function MoreMenu({ items, show }: { items: BrowserTaskMore[]; show: (place: Pla
 
 /** The approval region's identity: whether it leads open or sits folded, and the digest it signs. The nonce (new on
  * every render) is deliberately not part of it. */
-export function approvalIdentity(approval: string): string {
-  // Read from the region's own wrapper and its hidden field, never from text inside it: the server escapes every quote
-  // in the plan's words, so an attribute with its quotes can only be markup.
+export function approvalIdentity(approval: BrowserTaskApproval | string | null): string {
+  if (approval === null || approval === "") return "none";
+  if (typeof approval !== "string") return approval.key;
   const folded = /^\s*<details class="task-secondary-approval"/.test(approval);
   const digest = /<input type="hidden" name="digest" value="([^"]*)"/.exec(approval)?.[1] ?? "";
   return `${folded ? "folded" : "open"}:${digest}`;
@@ -815,11 +759,6 @@ function Unsent({ view, csrf }: { view: BrowserTaskView; csrf: string }) {
   return <UnsentNote key={view.steerRecent!.join(",")} runs={view.steerRecent!.filter(run => !running.has(run))} action={`/t/${encodeURIComponent(view.id)}/steer`} back="task" />;
 }
 
-/** A control in server HTML (a form, a field, a button): such a card never renders inside the work panel, whether or
- * not it asks for a password. What takes a decision is on the page, in its step's row (the server sends those as lead
- * blocks, and the thread only links to them); this is the belt for any card that still carries one. */
-const HAS_CONTROL = /<(?:form|input|button|select|textarea)\b/i;
-
 /** Where the work panel stays open or closed, for this viewer (a convenience: the page works without it). */
 const WORK_SETTING = "toolroll.task.work";
 /** Left open last time, and there is room for it beside the rows: a sheet or a phone's full screen opens only when asked,
@@ -854,9 +793,7 @@ function WorkPanel({ view, chat, csrf, open, onClose, onClick }: { view: Browser
   const agent = work?.agent ?? "the agent";
   // Notes this run's records already show are not repeated in the thread under them.
   const shownNotes = new Set(conversation.notes.map(note => `steer-${note.id}`));
-  const thread = (view.thread ?? []).filter(item => !shownNotes.has(item.key))
-    .map(item => HAS_CONTROL.test(item.html) || HAS_CONTROL.test(item.more?.html ?? "")
-      ? { ...item, html: "", more: null, link: item.link ?? { label: "Open it on the task page", href: `/t/${encodeURIComponent(view.id)}${item.kind === "result" ? "?tab=result" : ""}` } } : item);
+  const thread = (view.thread ?? []).filter(item => !shownNotes.has(item.key));
   const off = work !== null && (work.transcript === null || conversation.state === "off" || (conversation.final && conversation.items.length === 0));
   const pause = steering?.controls.pause != null && steering.controls.pause.state === null ? steering.controls.pause : null;
   const box = steering !== null
@@ -874,6 +811,7 @@ function WorkPanel({ view, chat, csrf, open, onClose, onClick }: { view: Browser
     hidden={!open} data-task-panel="activity" data-work-state={work === null ? "none" : asked ? "paused" : off ? "off" : steering === null ? (work.live ? "watching" : "ended") : steering.controls.send ?? "no-notes"}
     foot={box}>
     {work !== null && <section aria-label="The agent's work" className="so-work-records" data-work-run={work.run}>
+      <KWorkSubagents runId={work.run} live={work.live} paused={asked || !open} />
       <KWorkRecords conversation={conversation} live={work.live} paused={asked} older={count => `${count} earlier ${count === 1 ? "note is" : "notes are"} in the task's history below.`} />
       {off && !asked && view.activity != null && <ActivityLine activity={view.activity} />}
     </section>}
@@ -913,7 +851,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     && (readyRow.state === "current" || readyRow.state === "stuck" || rows.every(row => row.state === "done" || row.state === "skipped"));
   const [stepsOpen, setStepsOpen] = useState(() => { const asked = rowOfTab(view.tab); return asked !== null && asked !== "ready"; });
   // The work panel: ?tab=activity opens it; otherwise as this viewer last left it.
-  const [activity, setActivityState] = useState(() => view.tab === "activity" || savedWorkOpen());
+  const [activity, setActivityState] = useBrowserState(() => view.tab === "activity", () => view.tab === "activity" || savedWorkOpen());
   const setActivity = (open: boolean) => { setActivityState(open); keepWorkOpen(open); };
   const [details, setDetails] = useState<HTMLElement | null>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -963,7 +901,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     return () => window.removeEventListener("so:show-details", open);
   }, []);
   const people = useLiveTask(view.live);
-  const approvalHere = view.approval !== "" && (view.approvalPlacement ?? "lead") === "lead" && approve === null;
+  const approvalHere = view.approval !== null && (view.approvalPlacement ?? "lead") === "lead" && approve === null;
   const scrollTo = (selector: string) => requestAnimationFrame(() => document.querySelector(selector)?.scrollIntoView({ block: "start",
     behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" }));
   // A link to this very page's other part (the status's Review result, a build in the thread) opens it in place.
@@ -1032,14 +970,14 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   // A refusal while the approval form is on the page sits with that form, wherever the road stands.
   // What a person decides sits in the step that waits on it, which is open: the questions, and a plan change that waits
   // for its yes or no. Plan changes already decided are the build's history.
-  const decides = view.lead.some(block => block.key === "plan-revisions" && HAS_CONTROL.test(block.html));
+  const decides = view.lead.some(block => block.key === "plan-revisions" && block.ledger.pending !== null);
   const ATTACHED: Readonly<Record<string, string | null>> = { problem: approve !== null ? "approve" : stuckKey, "pull-request": "ready", "needs-scope": "approve", control: "build", attempt: "build",
     questions: stuckKey, "plan-revisions": decides ? stuckKey : "build" };
   const leadOf = (key: string) => rows === null ? [] : view.lead.filter(block => ATTACHED[block.key] === key && rows.some(row => row.key === key && row.opens));
   // Work already on its branch: its landing leads the page, above everything else it says (everyday-9 E1).
   const landed = view.lead.filter(block => block.key === "landed");
   const unattached = view.lead.filter(block => block.key !== "landed" && (rows === null || !rows.some(row => row.key === ATTACHED[block.key] && row.opens)));
-  const leadCards = (blocks: readonly { key: string; html: string; instance?: string }[]) => blocks.map(block => <Html key={block.instance === undefined ? block.key : `${block.key}:${block.instance}`} html={block.html} className={`so-task-lead so-task-lead--${block.key}`} />);
+  const leadCards = (blocks: readonly BrowserTaskLeadBlock[]) => blocks.map(block => <TaskLeadCard key={block.instance === undefined ? block.key : `${block.key}:${block.instance}`} block={block} />);
   // Where the status box goes: the step happening now, else the last one reached.
   const statusKey = currentKey ?? rows?.find(row => row.open)?.key ?? null;
   const readyOpens = rows?.some(row => row.key === "ready" && row.opens) ?? false;
@@ -1058,7 +996,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     ? <StatusBox view={view} card={view.status} csrf={csrf} approved={key === null ? view.approved ?? null : null} watch={key === "build" && view.stop != null ? openActivity : null} unsent={!activity}
       checksElsewhere={!top && checksOpens && key !== "checks"} resultHere={key === "ready" && resultBody !== null} resultAct={setStatusAct} lead={top}
       resultWarnings={top ? setStatusWarnings : null} />
-    : <Html html={view.statusHtml} />;
+    : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null;
   const bodyOf = (row: StepRow): ReactNode => {
     // Leading the page, the status and the result are above the steps: the Ready row holds nothing more.
     if (outcomeFirst && row.key === "ready") return null;
@@ -1068,27 +1006,27 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       case "plan":
         // Installed once, and again when what it holds changes: the plan sheet joins it once the plan is approved
         // (here or in another window), and a new plan version is a new sheet.
-        return <>{status}{leadCards(leadOf("plan"))}{view.plan != null && view.plan.html !== "" && <Html key={view.plan.key} html={view.plan.html} className="so-task-plan" />}</>;
+        return <>{status}{leadCards(leadOf("plan"))}{view.plan != null && (view.plan.card != null || view.plan.sheet != null || view.plan.docEditor != null) && <TaskPlanCard key={view.plan.key} plan={view.plan} className="so-task-plan" />}</>;
       case "approve":
         if (approve !== null) return <div className="so-approval-step" key={`approve:${approve.fields["digest"] ?? ""}`} data-approval-step="">
           {/* Why the last yes wasn't taken reads first, above the form it answers. */}
           {leadCards(leadOf("approve").filter(block => block.key === "problem"))}
-          <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} inRow sheet={approve.sheetHtml} />
-          {approve.sheetHtml === undefined ? <div className="so-approval-sheet"><Html html={approve.planHtml} className="so-task-plan" /></div>
-            : approve.editorHtml !== undefined && <Html html={approve.editorHtml} className="so-task-plan so-approval-editor" />}
+          <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} inRow sheet={approve.sheet} />
+          {approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
           {/* No Plan row while this card holds the plan: what that row held (the plan's own editor, its notes) is here. */}
           {rows !== null && !rows.some(one => one.key === "plan") && <>{leadCards(leadOf("plan"))}
-            {view.plan != null && view.plan.html !== "" && <Html key={view.plan.key} html={view.plan.html} className="so-task-plan so-approval-plan" />}</>}
+            {view.plan != null && (view.plan.card != null || view.plan.sheet != null || view.plan.docEditor != null) && <TaskPlanCard key={view.plan.key} plan={view.plan} className="so-task-plan so-approval-plan" />}</>}
           {leadCards(leadOf("approve").filter(block => block.key !== "problem"))}
         </div>;
         return <>{status}
           {row.state === "done" && view.approved != null && <KInfoLine>{approvedWords(view.approved)}</KInfoLine>}
           {/* The approval region the server drew (a blocked or closed approval, a fold of updated terms): installed once,
               and a new region when what it is changes (folded or open, and the exact plan it signs). */}
-          {view.approval !== "" && <Html key={approvalIdentity(view.approval)} html={view.approval} className="so-task-approval" />}
+          {view.approval !== null && <TaskApprovalCard key={approvalIdentity(view.approval)} approval={view.approval} className="so-task-approval" />}
           {leadCards(leadOf("approve"))}</>;
       case "build":
         return <>{status}
+          {row.state === "current" && view.statusCard?.checkProgress != null && <CheckProgressLine progress={view.statusCard.checkProgress} />}
           {row.state === "current" && view.progress?.steps != null && <BuildSteps steps={view.progress.steps} />}
           {leadCards(leadOf("build"))}
           {/* The task's history stays in Build whatever the build is doing: while a revision is planned, built or stopped. */}
@@ -1125,7 +1063,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const terminalHref = terminalRunId === null
     ? null
     : `/term?task=${encodeURIComponent(view.id)}&run=${terminalRunId}&program=${terminalProgram}`;
-  return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} className={cn("so-task-page", activity && "so-task-page--work")}>
+  return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
     <div className="k-doc" onClick={inPage}>
       <KDocHeader back={["/", "Work"]} title={view.title} meta={meta}
         right={<nav className="k-acts so-task-tools" aria-label="Task tools">
@@ -1140,7 +1078,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
       {view.archived != null && <KSlots status={<><KChip word="Archived" /><h2>Put away</h2></>}
-        text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, viewerZone())}>{shortWhen(view.archived.at, new Date(), viewerZone())}</time></>}
+        text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, renderZone())}>{shortWhen(view.archived.at, renderNow(), renderZone())}</time></>}
         acts={view.archived.restore !== null ? <PostForm action={view.archived.restore.action}>
           <input type="hidden" name="return" value={view.archived.restore.returnTo} />
           <KButton type="submit" variant="primary" label="Restore" data-restore="" />
@@ -1157,21 +1095,19 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         ? <div className="so-task-steps" data-task-steps="folded"><KDisclose summary="Plan and steps" open={stepsOpen} onToggle={setStepsOpen}><KStepRows label="Steps" rows={items} onToggle={toggle} /></KDisclose></div>
         : <KStepRows label="Steps" rows={items} onToggle={toggle} /> : <>
         {/* No road (cancelled, or no status): the status block as it was, then what the task holds. */}
-        {approve !== null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} sheet={approve.sheetHtml} />}
-        {approve !== null && (approve.sheetHtml === undefined ? <Html html={approve.planHtml} className="so-task-plan" />
-          : approve.editorHtml !== undefined && <Html html={approve.editorHtml} className="so-task-plan so-approval-editor" />)}
-        {approve !== null ? null : view.status !== null ? <StatusBox view={view} card={view.status} csrf={csrf} approved={view.approved ?? null} unsent={!activity} /> : <Html html={view.statusHtml} />}
-        {approvalHere && <Html key={approvalIdentity(view.approval)} html={view.approval} className="so-task-approval" />}
+        {approve !== null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} sheet={approve.sheet} />}
+        {approve !== null && approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
+        {approve !== null ? null : view.status !== null ? <StatusBox view={view} card={view.status} csrf={csrf} approved={view.approved ?? null} unsent={!activity} /> : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null}
+        {approvalHere && view.approval !== null && <TaskApprovalCard key={approvalIdentity(view.approval)} approval={view.approval} className="so-task-approval" />}
         {readyExtras(resultBody !== null)}
         {resultBody}
-        {view.plan != null && view.plan.html !== "" && <Html key={view.plan.key} html={view.plan.html} className="so-task-plan" />}
+        {view.plan != null && (view.plan.card != null || view.plan.sheet != null || view.plan.docEditor != null) && <TaskPlanCard key={view.plan.key} plan={view.plan} className="so-task-plan" />}
       </>}
       {rows !== null && statusKey === null && !outcomeFirst && statusBox(null)}
       {rows !== null && !readyOpens && !outcomeFirst && readyExtras(false)}
       {leadCards(unattached)}
-      {view.questions !== "" && <Html html={view.questions} className="so-task-questions" />}
       {rows === null && (view.status?.attempts.length ?? 0) + (view.earlier?.attempts.length ?? 0) > 1 && <AttemptsPanel view={view} />}
-      <MoreAboutTask view={view} approval={view.approval !== "" && !approvalHere && approve === null && !(rows?.some(row => row.key === "approve" && (row.opens || row.state === "current" || row.state === "stuck")) ?? false)} />
+      <MoreAboutTask view={view} approval={!approvalHere && approve === null && !(rows?.some(row => row.key === "approve" && (row.opens || row.state === "current" || row.state === "stuck")) ?? false) ? view.approval : null} />
     </div>
     <WorkPanel view={view} chat={chat} csrf={csrf} open={activity} onClose={closeActivity} onClick={inPage} />
     {details !== null && <KOverlay kind="drawer" title="Details" trigger={details} onClose={() => setDetails(null)}><TaskDetails view={view} /></KOverlay>}
@@ -1204,9 +1140,4 @@ export const ResultStatusAct = createContext<HTMLElement | null>(null);
  * the status's one act, so nothing the result warns about is under the act that completes it. Null anywhere else. */
 export const ResultStatusWarnings = createContext<HTMLElement | null>(null);
 
-/** A sentence whose `backticked` parts are commands to type (a sign-in's `claude auth login`): those parts as code.
- * The Work screen's rows and panel use it too, so a command never shows its backticks. */
-export function WithCode({ text }: { text: string }) {
-  const parts = text.split(/`([^`\n]+)`/);
-  return <>{parts.map((part, index) => index % 2 === 1 ? <code key={index} className="k-mono">{part}</code> : part === "" ? null : <span key={index}>{part}</span>)}</>;
-}
+export { TaskDetails };

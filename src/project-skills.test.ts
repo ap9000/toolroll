@@ -1,6 +1,10 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { html, htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { LearningSection } from "./browser/views/result-panel-parts.js";
+import { SkillsPageView } from "./browser/views/settings-pages-view.js";
+import { buildSkillLibraryViewData } from "./server/settings.js";
+import { skillLibraryView } from "./skill-library.js";
 import {
   mkdtempSync,
   mkdirSync,
@@ -40,7 +44,6 @@ import {
   validateSkill,
   type SkillFile,
 } from "./project-skills.js";
-import { skillsHtml, skillsSnapshotHtml } from "./skills-ui.js";
 import { learningIdentity, learningSha } from "./project-learning.js";
 import { savedRows } from "../test/context-fixture.js";
 
@@ -308,9 +311,28 @@ describe("managed project skills", () => {
     expect(() => store.handle.exec("DELETE FROM skill_snapshot")).toThrow(
       /immutable/,
     );
-    expect(htmlString(skillsSnapshotHtml(readSkillsSnapshot(store, run)) || html``)).toContain(
-      "does not confirm",
-    );
+    const snap = readSkillsSnapshot(store, run)!;
+    const snapHtml = renderToStaticMarkup(createElement(LearningSection, {
+      learning: {
+        contextProblem: null,
+        skillsSnapshot: {
+          packages: snap.packages.map((p) => ({
+            name: p.name,
+            shaShort: p.sha.slice(0, 12),
+            source: p.source,
+            fileCountLabel: `${p.files.length} files`,
+            kb: Math.max(1, Math.round(p.files.reduce((sum, f) => sum + Buffer.from(f.base64, "base64").byteLength, 0) / 1024)),
+            skillMd: "",
+            files: p.files.map((f) => f.path),
+          })),
+        },
+        knowledgeSnapshot: null,
+        skillTestProblem: null,
+        skillTest: null,
+        learning: null,
+      },
+    }));
+    expect(snapHtml).toContain("does not confirm");
   });
   test("test task is idempotent, pins a disabled version and retains normal approval", () => {
     const skill = add(),
@@ -563,22 +585,25 @@ describe("managed project skills", () => {
           })
         ).status,
       ).toBe(409);
-      expect(htmlString(withFormToken(csrf, () => skillsHtml(view(), csrf, true)))).toContain('name="nonce"');
-      expect(htmlString(withFormToken(csrf, () =>
-        skillsHtml(
-          {
-            ...view(),
-            library: [
-              {
-                ...view().library[0]!,
-                description: "<script>alert(1)</script>",
-              },
-            ],
+      const libData = buildSkillLibraryViewData(skillLibraryView(store, { repo }), repo, "shop");
+      const escapedHtml = renderToStaticMarkup(createElement(SkillsPageView, {
+        state: {
+          kind: "settings-skills",
+          mode: "main",
+          repo,
+          projectName: "shop",
+          projects: [{ repo, name: "shop" }],
+          library: {
+            ...libData,
+            skills: (libData.skills.length > 0 ? libData.skills : [{ sha: "x", name: "test", description: "<script>alert(1)</script>", source: "paste", enabled: true, projectOptedOut: false, content: "" }])
+              .map((s, i) => i === 0 ? { ...s, description: "<script>alert(1)</script>" } : s),
           },
-          csrf,
-          true,
-        ),
-      ))).not.toContain("<script>alert");
+          said: null,
+          problem: null,
+        },
+      }));
+      expect(escapedHtml).not.toContain("<script>alert");
+      expect(escapedHtml).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     } finally {
       server.closeAllConnections();
       await new Promise<void>((r) => server.close(() => r()));

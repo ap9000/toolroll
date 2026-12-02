@@ -17,12 +17,12 @@ import type { Database } from "./store.js";
 import { chatTurnAmountOf, reportedCostUsdOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { filersOf, subagentFilers, type Billing } from "./spend.js";
 
-export type SpendSource = "run" | "chat" | "lead" | "subagent" | "draft" | "sort" | "eval";
+type SpendSource = "run" | "chat" | "lead" | "subagent" | "draft" | "sort" | "eval";
 export type SpendRole = "builder" | "repair" | "planner" | "reviewer" | "scout" | "lead" | "chat" | "subagent" | "flow" | "evals";
 /** What the work's own records prove about its billing. */
-export type BillingEvidence = Billing | "unproved";
-export type ChargeBasis = "reported" | "settled" | "estimated";
-export type SpendCharge = { microusd: number; basis: ChargeBasis };
+type BillingEvidence = Billing | "unproved";
+type ChargeBasis = "reported" | "settled" | "estimated";
+type SpendCharge = { microusd: number; basis: ChargeBasis };
 
 export type SpendRow = {
   /** The record behind the row, as `table:id` (run:12, chat_turn:5, mate_turn:3, eval_invocation:9, ...). */

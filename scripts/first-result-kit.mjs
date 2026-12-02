@@ -139,9 +139,7 @@ export class Screen {
 
 /** Text with every escape sequence and control character taken out (a whole transcript, for words and stack traces). */
 export function plainText(text) {
-  // eslint-disable-next-line no-control-regex
   return String(text).replace(/\u001b\[[0-9;?:>=!]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b[()*+#]./g, "").replace(/\u001b./g, "")
-    // eslint-disable-next-line no-control-regex
     .replace(/\r/g, "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
 }
 
@@ -161,7 +159,7 @@ export const KINDS = ["decision", "interaction", "wait", "not-possible", "note"]
 export const MARKS = ["clock", "installed", "started", "task-sent", "terms-shown", "filed", "approved", "build-start", "build-end", "ready", "accepted"];
 
 /** The split timings reported for every timed journey: each from one mark to the next one that was reached. */
-export const SPLITS = [
+const SPLITS = [
   { name: "install", from: "clock", to: "installed", about: "the install command, or npx's download until Toolroll prints its first line" },
   { name: "start", from: "installed", to: "started", about: "until the first screen is drawn" },
   { name: "first task filed", from: "started", to: ["terms-shown", "filed"], about: "writing the task (keys are instant here) and Toolroll reading it, until its terms show or it is filed" },
@@ -172,7 +170,7 @@ export const SPLITS = [
 ];
 
 /** The person's time the journey doesn't spend (it presses keys at once), added once to the measured time (B1.2). */
-export const PERSON_ALLOWANCE = { "typing the task": 20, "reading the terms": 10, "reviewing the result": 30 };
+const PERSON_ALLOWANCE = { "typing the task": 20, "reading the terms": 10, "reviewing the result": 30 };
 export const PERSON_SECONDS = Object.values(PERSON_ALLOWANCE).reduce((sum, one) => sum + one, 0);
 
 const round = seconds => Math.round(seconds * 10) / 10;
@@ -208,7 +206,7 @@ export function createTrace(journey, { now = () => Date.now() } = {}) {
     /** A wait: begun now, ended by the returned function (with what was on screen at its end). */
     beginWait(what, { surface = "terminal" } = {}) {
       const started = now();
-      return ({ screen = null, note = null } = {}) => {
+      return /** @param {{ screen?: string | null, note?: string | null }} [seen] */ ({ screen = null, note = null } = {}) => {
         const entry = trace.step("wait", what, { surface, screen, note });
         entry.at = round((started - t0) / 1000);
         entry.seconds = round((now() - started) / 1000);
@@ -256,7 +254,7 @@ export function totalOf(marks) {
 /** The README's own install paths (v2, finding 1) and the one the plan leads with; `local` is this checkout's build. */
 export const INSTALLS = ["npx", "npm", "brew", "local"];
 /** The Homebrew formula the README names. */
-export const BREW_FORMULA = "ap9000/toolroll/toolroll";
+const BREW_FORMULA = "ap9000/toolroll/toolroll";
 
 /** What a package source is: a registry spec (toolroll@1.2.3) or a local tarball or folder. Null when it is neither. */
 export function packageSource(spec, cwd = process.cwd()) {
@@ -286,6 +284,7 @@ export function realRunRefusal({ journeys, pkg, confirmed, install, allowBrew },
  * How one install path is run, inside the journey's throwaway folder `root`: the install command (null for npx, which
  * downloads as it starts, and for this checkout's build) and the command typed at the terminal to start Toolroll. npm
  * installs into a throwaway prefix; every path starts with an empty npm cache.
+ * @param {{ install: string, pkg: string | null, root: string, localBin?: string, brewPrefix?: string | null }} options
  */
 export function launchPlan({ install, pkg, root, localBin, brewPrefix = null }) {
   const cache = join(root, "npm-cache");

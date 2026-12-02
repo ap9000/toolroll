@@ -13,17 +13,17 @@ import type { Server } from "node:http";
 import { join } from "node:path";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
-import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../flexible.js";
+import { flexibleDigestOf, flexibleTermsJson, type FlexibleTerms } from "../agent-thread/guards.js";
 import { linkRedemptionSchema } from "../contracts/engine-api.js";
 import { threadWorld, type ThreadWorld } from "../../test/flexible-thread-world.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
 import { removeStandInSignIn, standInSignIn } from "../../test/flexible-sign-in-kit.js";
 import type { Store } from "../store.js";
 
-vi.mock("../flexible-available.js", async original => ({ ...await original<typeof import("../flexible-available.js")>(), flexibleAvailable: () => true }));
+vi.mock("../agent-thread/guards.js", async original => ({ ...await original<typeof import("../agent-thread/guards.js")>(), flexibleAvailable: () => true }));
 const held = vi.hoisted(() => ({ starts: [] as Record<string, unknown>[] }));
-vi.mock("../flexible-session.js", async importOriginal => {
-  const real = await importOriginal<typeof import("../flexible-session.js")>();
+vi.mock("../agent-thread/session.js", async importOriginal => {
+  const real = await importOriginal<typeof import("../agent-thread/session.js")>();
   return { ...real, startFlexibleThread: async (_store: unknown, _sessions: unknown, input: Record<string, unknown>) => {
     held.starts.push(input);
     return { ok: true, thread: "e".repeat(32), turn: "f".repeat(32) };
@@ -62,7 +62,7 @@ describe("a team install: the card, a stale key, and a password typed now", () =
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "pat", token: patToken }), redirect: "manual" });
     cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
     const page = await (await fetch(`${base}/settings/project?repo=${encodeURIComponent(world.project)}`, { headers: { cookie } })).text();
-    csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   }, 60_000);
   afterAll(async () => {
     server.closeAllConnections?.();

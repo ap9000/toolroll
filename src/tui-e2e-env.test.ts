@@ -8,7 +8,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { AGENT_CLIS, childEnv, ENV_ALLOWED, preflightOf, requiredOf, whereIn } from "../scripts/tui-e2e.mjs";
 
 type Env = Record<string, string>;
@@ -100,7 +99,7 @@ test("a run with any required outcome false fails (accepted=false is no longer a
 });
 
 test("the journey waits for the Accept dialog the app really draws", () => {
-  const view = readFileSync(new URL("../tui/crates/toolroll-tui/src/view.rs", import.meta.url), "utf8");
+  const view = readFileSync(new URL("../tui/crates/toolroll-tui/src/view/dialogs.rs", import.meta.url), "utf8");
   const journey = readFileSync(new URL("../scripts/tui-e2e.mjs", import.meta.url), "utf8");
   // The dialog's heading (the changes are listed under it now, as "Changes"), and the journey's wait for it.
   expect(view).toContain('format!("Accept the result of {}?", app.attempt_words(run))');

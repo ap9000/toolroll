@@ -4,6 +4,27 @@
 <dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Toolroll uses Face ID to unlock the app when your Mac can't confirm a passkey (for example, offline).</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>dev.toolroll.ios.open</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>toolroll</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>ToolrollAppGroup</key>
+	<string>$(TOOLROLL_APP_GROUP)</string>
+	<key>ToolrollLiveActivityPush</key>
+	<string>$(TOOLROLL_LIVE_ACTIVITY_PUSH)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
@@ -22,8 +43,6 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
-	<key>ITSAppUsesNonExemptEncryption</key>
-	<true/>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -40,7 +59,11 @@
 		<string>dev.toolroll.ios.task</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Toolroll uses the camera only to scan the pairing QR code displayed on your Mac.</string>
+	<string>Toolroll uses the camera to scan the pairing QR code on your Mac and, when you choose, to take a photo to send to your lead.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Toolroll uses the microphone for on-device voice dictation into the Lead composer.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Toolroll uses Apple Speech on-device to transcribe your voice into the Lead composer.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>
@@ -51,6 +74,13 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>

@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { rmSync } from "node:fs";
 import type { Server } from "node:http";
@@ -27,6 +28,7 @@ import { createDecisionServer } from "./serve.js";
 import { assignmentOf } from "./assignment.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import type { Store } from "./store.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("the scripted demo lead", () => {
   let sandbox: string;
@@ -54,10 +56,7 @@ describe("the scripted demo lead", () => {
       store, evidenceRoot: made.evidenceRoot, clock: () => now, repos, demoLead: lead,
       chatFetcher: (async (input: unknown) => { modelCalls.push(String(input)); throw new Error("the demo must never call a model"); }) as typeof fetch,
     });
-    await new Promise<void>(ready => server.listen(0, "127.0.0.1", ready));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     spawned.count = 0;
   });
 
@@ -74,8 +73,8 @@ describe("the scripted demo lead", () => {
     expect(answer.status).toBe(303);
     return (answer.headers.get("set-cookie") ?? "").split(";")[0]!;
   };
-  const page = async (cookie: string, path = "/chat"): Promise<string> => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-  const csrfIn = (html: string): string => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+  const page = async (cookie: string, path = "/chat"): Promise<string> => nativePage(await (await fetch(`${base}${path}`, { headers: { cookie } })).text());
+  const csrfIn = (html: string): string => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
   const post = async (cookie: string, path: string, fields: Record<string, string>): Promise<Response> =>
     fetch(`${base}${path}`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
   const lastId = (html: string): string => [...html.matchAll(/action="\/chat\/demo\/([0-9]+)\/approve"/g)].at(-1)![1]!;
@@ -100,9 +99,10 @@ describe("the scripted demo lead", () => {
 
     const id = lastId(planned);
     expect((await post(cookie, `/chat/demo/${id}/approve`, { csrf: csrfIn(planned) })).status).toBe(303);
-    const live = await (await fetch(`${base}/chat/demo/live`, { headers: { cookie } })).json() as { working: boolean; html: string };
+    const live = await (await fetch(`${base}/chat/demo/live`, { headers: { cookie } })).json() as { working: boolean; exchanges: Array<{ state: string; stage: string }> };
     expect(live.working).toBe(true);
-    expect(live.html).toContain("Planning");
+    expect(live.exchanges.at(-1)?.stage).toBe("planning");
+    expect(await page(cookie)).toContain("Planning…");
     const taskId = lead.exchanges().at(-1)!.taskId!;
     expect(store.getTask(taskId)?.state).toBe("queued");
 
@@ -129,7 +129,7 @@ describe("the scripted demo lead", () => {
     expect((await post(cookie, `/chat/demo/${id}/complete`, { csrf: csrfIn(ready) })).status).toBe(303);
     const completed = await page(cookie);
     expect(completed).toContain(">Complete</span>");
-    expect(completed).toContain("That's the whole loop");
+    expect(completed).toMatch(/That(?:'|&#x27;|&#39;)s the whole loop/);
     expect(store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND actor = 'operator:demo'").get(taskId)).toBeDefined();
 
     // Never a model, never outside, never a process, never spend.

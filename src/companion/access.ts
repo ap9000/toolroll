@@ -19,17 +19,20 @@ import type { Store } from "../store.js";
 import type { CompanionReadHandlers } from "./daemon.js";
 import type { CompanionActionHandlers } from "./actions.js";
 import type { CompanionChatHandlers } from "./chat.js";
+import type { CompanionWorkHandlers } from "./work.js";
+import type { CompanionBrowserHandlers } from "./browser.js";
+import type { CompanionPushHandlers } from "./push.js";
 import { CompanionService, relayAddressesOf } from "./service.js";
 import { readCompanionHostKeys, type CompanionHostKeys } from "./store.js";
 
 /** The direct listener's port unless the environment says otherwise (`TOOLROLL_PHONE_PORT`). Not 4190: that is on the
  * Fetch standard's bad-port list, which web clients refuse outright. */
-export const DEFAULT_DIRECT_PORT = 4199;
+const DEFAULT_DIRECT_PORT = 4199;
 /** Tried in order when the configured port is taken (none is on the Fetch bad-port list). */
-export const FALLBACK_DIRECT_PORTS: readonly number[] = Object.freeze([4200, 4201, 4202, 4203, 4204, 4205, 4206, 4207, 4208, 4209]);
+const FALLBACK_DIRECT_PORTS: readonly number[] = Object.freeze([4200, 4201, 4202, 4203, 4204, 4205, 4206, 4207, 4208, 4209]);
 
 /** The hosted relay phones use when away from this Mac's network, unless `TOOLROLL_RELAY_URL` names another. */
-export const DEFAULT_HOSTED_RELAY = "wss://relay.toolroll.dev";
+const DEFAULT_HOSTED_RELAY = "wss://relay.toolroll.dev";
 
 type Db = Store["handle"];
 
@@ -57,7 +60,7 @@ function saveDirectPort(db: Db, port: number): void {
 /** A relay's identity for approval: its WebSocket connect URL (scheme, host and port). */
 const relayIdentityOf = (url: string): string => relayAddressesOf(url).ws;
 
-export function phoneAccessEnabled(db: Db): boolean {
+function phoneAccessEnabled(db: Db): boolean {
   return savedAccess(db).enabled;
 }
 
@@ -68,13 +71,13 @@ function savePhoneAccess(db: Db, enabled: boolean, hostedRelay: string | null, b
 }
 
 /** A change to phone access: on (with or without the hosted relay), off, or only the hosted relay while on. */
-export type PhoneAccessChange = { act: "on"; hosted: boolean } | { act: "off" } | { act: "hosted-on" } | { act: "hosted-off" };
+type PhoneAccessChange = { act: "on"; hosted: boolean } | { act: "off" } | { act: "hosted-on" } | { act: "hosted-off" };
 
-export type HostedChoice = { ok: true; url: string } | { ok: false; off: true } | { ok: false; off: false; problem: string };
+type HostedChoice = { ok: true; url: string } | { ok: false; off: true } | { ok: false; off: false; problem: string };
 
 /** The hosted relay this console would use, from its environment: a URL, deliberately none, or a bad value (reported,
  * never guessed around). */
-export function hostedRelayOf(env: NodeJS.ProcessEnv): HostedChoice {
+function hostedRelayOf(env: NodeJS.ProcessEnv): HostedChoice {
   const raw = env["TOOLROLL_RELAY_URL"]?.trim();
   if (raw === undefined || raw.length === 0) return { ok: true, url: DEFAULT_HOSTED_RELAY };
   if (raw.toLowerCase() === "off") return { ok: false, off: true };
@@ -88,7 +91,7 @@ export function hostedRelayOf(env: NodeJS.ProcessEnv): HostedChoice {
 
 /** The direct listener's port from the environment (`TOOLROLL_PHONE_PORT`; the earlier name
  * `TOOLROLL_PHONE_RELAY_PORT` still works), or why it can't be used. */
-export function directPortOf(env: NodeJS.ProcessEnv): { ok: true; port: number } | { ok: false; problem: string } {
+function directPortOf(env: NodeJS.ProcessEnv): { ok: true; port: number } | { ok: false; problem: string } {
   const name = env["TOOLROLL_PHONE_PORT"]?.trim() ? "TOOLROLL_PHONE_PORT" : "TOOLROLL_PHONE_RELAY_PORT";
   const raw = env[name]?.trim();
   const port = raw === undefined || raw.length === 0 ? DEFAULT_DIRECT_PORT : Number(raw);
@@ -118,7 +121,7 @@ export interface PhoneAccess {
 }
 
 export function createPhoneAccess(opts: {
-  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
+  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; work?: CompanionWorkHandlers; browser?: CompanionBrowserHandlers; push?: CompanionPushHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
   /** This console's own address for the phone's Handoff links (device.hello's consoleUrl). */
   consoleUrl?: () => string | null;
   /** Advertise the direct listener over Bonjour (the console does; tests don't). */
@@ -142,6 +145,9 @@ export function createPhoneAccess(opts: {
       store: opts.store, reads: opts.reads,
       ...(opts.actions === undefined ? {} : { actions: opts.actions }),
       ...(opts.chat === undefined ? {} : { chat: opts.chat }),
+      ...(opts.work === undefined ? {} : { work: opts.work }),
+      ...(opts.browser === undefined ? {} : { browser: opts.browser }),
+      ...(opts.push === undefined ? {} : { push: opts.push }),
       direct: port.ok ? { port: port.port, fallbackPorts: FALLBACK_DIRECT_PORTS, preferredPort: saved.directPort, onBound: bound => saveDirectPort(opts.store.handle, bound) } : null,
       hosted: wantHosted ? hosted.url : null,
       ...(opts.log === undefined ? {} : { log: opts.log }),

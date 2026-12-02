@@ -13,7 +13,7 @@
  * keeps its defaults, trimming, string-secret shorthand and plain-word refusals; the spec it returns is this schema.
  */
 
-import { z } from "zod";
+import * as z from "zod";
 import { parseContract, type ContractResult } from "./contract.js";
 import { isRecord } from "../is-record.js";
 
@@ -102,7 +102,7 @@ export const HEADER_NAME = /^[A-Za-z0-9-]{1,64}$/;
 export const TOOL_SPEC_LIMITS = { name: 40, command: 400, arg: 400, args: 40, url: 500, about: 240, secrets: 12 } as const;
 
 /** One secret a tool needs: an env name for a local server, or the value behind an http header. */
-export const toolSecretSchema = z.strictObject({ name: z.string().regex(SECRET_NAME), optional: z.boolean() });
+const toolSecretSchema = z.strictObject({ name: z.string().regex(SECRET_NAME), optional: z.boolean() });
 
 export const toolSpecSchema = z.strictObject({
   name: z.string().regex(TOOL_NAME),

@@ -69,7 +69,9 @@ jobs:
     needs: scope
     if: ${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # Every published release from 0.5.0, three at a time; a release below the candidate's schema floor also installs
+    # and opens the bridge release before its update (0.9.133: v190 / 0.9.131), about 15 s more each.
+    timeout-minutes: 60
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:

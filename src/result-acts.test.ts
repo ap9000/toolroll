@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ACCEPT_NEEDS_REASON, RESULT_VERB, resultActsOf, type ResultActFacts } from "./result-acts.js";
-import { cantAcceptYetOf } from "./workspace-ui.js";
+import { cantAcceptYetOf } from "./workspace-projection.js";
 
 const base: ResultActFacts = { accept: null, runChecks: false, checksRunning: false, blocked: null, canRequest: true, need: null, next: null };
 // A mismatch is the status card's headline; the line before the acts only says what accepting takes.

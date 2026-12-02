@@ -41,6 +41,9 @@ export function macUnitFiles(root = "src") {
   }).sort();
 }
 
+/**
+ * @param {{ full?: boolean, git: (...args: string[]) => string, exec?: (file: string, args: string[], options?: object) => string | Buffer, workflow?: () => string }} options
+ */
 export function passedCandidateCI({ full = false, git, exec = execFileSync, workflow = () => readFileSync(".github/workflows/ci.yml", "utf8") } = {}) {
   if (full) return { passed: false, why: "--full runs units locally" };
   try {

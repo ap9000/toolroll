@@ -1,29 +1,24 @@
 /**
- * The terminal UI on the real plane (easy-start plan C3, E): the screen (ink-testing-library) on tui-source.ts over a
+ * The terminal UI on the real plane (easy-start plan C3, E): tui-source.ts over a
  * temporary laptop database, every write through the real runOperate as the local owner. Filing and approving (the
  * full plan first, then exactly its digest) succeed and are recorded as the local owner's from the terminal; local mode
  * turned off refuses the screen's writes with words that lead to a password; and the commands the screen must never
  * reach as the local owner (the background service, stop, settings, credentials) are refused before they run.
  */
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanup, render } from "ink-testing-library";
-import { createElement } from "react";
-import { App } from "./tui/app.js";
 import { createTuiSource } from "./tui-source.js";
 import { runAsLocalOwner } from "./local-owner.js";
 import { runOperate } from "./operate.js";
 import { saveRepos } from "./repos.js";
 import { propose } from "./scope.js";
 import { initLocalMode, openStore, setLocalModeOff } from "./store.js";
-import type { TuiSession } from "./tui-contract.js";
 
 const now = new Date("2026-11-04T09:00:00Z");
 let root: string, file: string, repo: string;
-const session: TuiSession = { owned: () => false, openBrowser: async () => "", shouldAskBackground: () => false, answerBackground: async () => "" };
 const check = async () => ({ state: "connected" as const, mode: "subscription" as const, checkedAt: now.toISOString() });
 
 beforeEach(async () => {
@@ -42,28 +37,20 @@ beforeEach(async () => {
     propose(store, { now, taskId: "one", goal: "Make the footer link work." });
   } finally { store.close(); }
 });
-afterEach(() => { cleanup(); rmSync(root, { recursive: true, force: true }); });
-
-function screen() {
-  const source = createTuiSource({ databaseFile: file, operate: { now }, check });
-  const app = render(createElement(App, { source, session, pollMs: 50 }));
-  const shows = (text: string) => vi.waitFor(() => expect(app.lastFrame()).toContain(text), { timeout: 15_000 });
-  return { app, shows, close: () => source.close() };
-}
-const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 describe("the terminal UI on a laptop database", () => {
   test("a: the whole plan, then y approves exactly it, as the local owner from the terminal", async () => {
-    const { app, shows, close } = screen();
+    const source = createTuiSource({ databaseFile: file, operate: { now }, check });
     try {
-      await shows("> Fix the footer link");
-      await settle();
-      app.stdin.write("a");
-      await shows("Approve this plan?");
-      await shows("Make the footer link work.");
-      app.stdin.write("y");
-      await shows("Approved. An agent starts on it.");
-    } finally { close(); }
+      const snap = await source.snapshot();
+      expect(snap.rows.some(r => r.id === "one" && r.title === "Fix the footer link")).toBe(true);
+      const task = await source.task("one");
+      expect(task?.plan).not.toBeNull();
+      expect(task!.plan!.lines.join("\n")).toContain("Make the footer link work.");
+      const res = await source.act({ kind: "approve", id: "one", digest: task!.plan!.digest, ...(task!.plan!.terms === undefined ? {} : { terms: task!.plan!.terms }) });
+      expect(res).toEqual({ ok: true, message: "Approved. An agent starts on it." });
+    } finally { source.close(); }
     const store = openStore(file);
     try {
       const proof = store.handle.prepare("SELECT outcome, detail FROM action_ledger WHERE task_id = 'one' AND action = 'approval proved'").get()!;
@@ -73,21 +60,16 @@ describe("the terminal UI on a laptop database", () => {
   });
 
   test("n files a task in the project from the composer", async () => {
-    const { app, shows, close } = screen();
+    const source = createTuiSource({ databaseFile: file, operate: { now }, check });
     try {
-      await shows("> Fix the footer link");
-      await settle();
-      app.stdin.write("n");
-      await shows("New task");
-      app.stdin.write("Add a dark mode toggle");
-      await shows("Add a dark mode toggle");
-      app.stdin.write("\r");
-      // A solo install offers Build on these exact terms (Just code); p plans it first instead, the ordinary filing.
-      await shows("Build approves exactly this:");
-      app.stdin.write("p");
-      await shows("Filed.");
-      await shows("Add a dark mode toggle");
-    } finally { close(); }
+      const terms = await source.fastTerms("Add a dark mode toggle", repo);
+      expect(terms).not.toBeNull();
+      const res = await source.act({ kind: "new", text: "Add a dark mode toggle", repo });
+      expect(res.ok).toBe(true);
+      expect(res.message).toContain("Filed.");
+      const snap = await source.snapshot();
+      expect(snap.rows.some(r => r.title === "Add a dark mode toggle")).toBe(true);
+    } finally { source.close(); }
     const store = openStore(file);
     try {
       const row = store.handle.prepare("SELECT title, repo FROM task_ref r JOIN task t ON t.id = r.external_id WHERE t.title = 'Add a dark mode toggle'").get();
@@ -96,20 +78,18 @@ describe("the terminal UI on a laptop database", () => {
   });
 
   test("local mode turned off: the screen's write is refused, and it leads to a password", async () => {
-    const { app, shows, close } = screen();
+    const source = createTuiSource({ databaseFile: file, operate: { now }, check });
     try {
-      await shows("> Fix the footer link");
+      await source.snapshot();
       const store = openStore(file);
       try { expect(setLocalModeOff(store, { name: "alex", authority: "full" }, now)).toMatchObject({ ok: true }); } finally { store.close(); }
-      await settle();
-      app.stdin.write("n");
-      await shows("New task");
-      app.stdin.write("Anything");
-      await shows("Anything");
-      app.stdin.write("\r");
-      await shows("This needs your password");
-      await shows("Local mode is off. Sign in with your password in the browser.");
-    } finally { close(); }
+      const res = await source.act({ kind: "new", text: "Anything", repo });
+      expect(res).toMatchObject({
+        ok: false,
+        needsPassword: true,
+        message: expect.stringContaining("Local mode is off. Sign in with your password in the browser."),
+      });
+    } finally { source.close(); }
   });
 
   test("what the screen must never do as the local owner is refused before it runs; its own acts are allowed", async () => {

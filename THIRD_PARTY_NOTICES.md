@@ -247,7 +247,7 @@ limitations under the License.
 
 ## shadcn/ui — MIT
 
-Dialog composition in `src/browser/ui/primitives.tsx` adapts:
+The Live grid's dialog composition in `src/browser/views/agents-live-view.tsx` adapts:
 https://github.com/shadcn-ui/ui/tree/a87a63b2ca25143d26c8bd0903e4e9bc77b3f824/apps/v4/registry/new-york-v4/ui
 
 Source inspected 20 September 2026, revision
@@ -431,43 +431,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-## Terminal UI bundle (`dist/tui.js`)
-
-The terminal UI is one esbuild bundle of Ink 6.8.0 (MIT, Vadim Demedes), React 19 and react-reconciler (MIT, Meta),
-yoga-layout 3.2.1 (MIT, Meta; its WebAssembly ships inlined as base64 in the bundle) and their small MIT/ISC helper
-packages (chalk, ansi-styles, wrap-ansi, string-width, emoji-regex, signal-exit and others). They are development
-dependencies only: nothing extra is installed with Toolroll. The build appends each bundled package's own license file
-to `dist/browser/THIRD_PARTY_NOTICES.txt`, next to the browser bundle's, and fails if one is missing.
-
-## yoga-layout 3.2.1 — MIT
-
-This Ink dependency declares MIT in its package metadata but omits its license file from the published npm package.
-The upstream license was preserved from the repository at tag `v3.2.1`, revision
-`042f5013152eb81c1552dec945b88f7b95ca350f`, inspected 3 November 2026:
-https://raw.githubusercontent.com/facebook/yoga/042f5013152eb81c1552dec945b88f7b95ca350f/LICENSE
-
-MIT License
-
-Copyright (c) Facebook, Inc. and its affiliates.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
 ## Geist Sans and Geist Mono (@fontsource/geist-sans, @fontsource/geist-mono 5.3.0) — SIL OFL 1.1
 
 The console embeds the latin woff2 subsets (weights 400, 500 and 600) in
@@ -588,11 +551,8 @@ limitations under the License.
 
 ## vt100 0.16.2 (Rust crate) — MIT
 
-The terminal workbench's Terminal tab (the `toolroll-tui` binary) draws a take-over terminal through a vendored,
-modified copy of vt100 0.16.2 by Jesse Luehrs (https://github.com/doy/vt100-rust), kept in `tui/vendor/vt100`. It
-diverges from upstream in `grid.rs`, `row.rs` and `screen.rs` only: rows that scroll are reused and cleared only as
-far as they were written, and one-row and one-column screens no longer overflow. `tui/vendor/vt100/README` lists the
-exact changes.
+The terminal workbench's Terminal tab (the `toolroll-tui` binary) draws a take-over terminal through
+vt100 0.16.2 by Jesse Luehrs (https://github.com/doy/vt100-rust).
 
 The MIT License (MIT)
 

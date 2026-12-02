@@ -1,5 +1,9 @@
+import PhotosUI
+import QuickLook
 import SwiftUI
+import UniformTypeIdentifiers
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Work and Lead, side by side.
 struct RootTabs: View {
@@ -35,6 +39,14 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
+    @State private var showPhotos = false
+    @State private var photoItems: [PhotosPickerItem] = []
+    @State private var showCamera = false
+    @State private var showFiles = false
+    @State private var viewing: ViewerTarget?
+    @State private var quickLookURL: URL?
+    /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
+    @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -44,6 +56,14 @@ struct LeadChatView: View {
     struct OpenTask: Identifiable {
         let id: String
     }
+
+    struct ViewerTarget: Identifiable {
+        let id: String
+        let images: [PhoneChatAttachment]
+    }
+
+    /// The files Files may offer: PDFs, text, Markdown, JSON and logs.
+    private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     var body: some View {
         NavigationStack {
@@ -64,6 +84,34 @@ struct LeadChatView: View {
             #endif
         }
         .onDisappear { chat.disappear() }
+        .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: max(1, chat.photosLeft), matching: .images, preferredItemEncoding: .current)
+        .onChange(of: photoItems) { _, items in
+            guard !items.isEmpty else { return }
+            photoItems = []
+            let owner = attachOwner
+            Task {
+                var photos: [(data: Data, name: String)] = []
+                for item in items {
+                    if let data = try? await item.loadTransferable(type: Data.self) { photos.append((data, "photo.\(item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg")")) }
+                }
+                // Another Mac or thread on screen now: nothing picked for this one is added (or uploaded) there.
+                guard chat.owns(owner) else { return }
+                chat.addPhotos(photos)
+            }
+        }
+        .fullScreenCover(isPresented: $showCamera) {
+            CameraPicker { data in if chat.owns(attachOwner) { chat.addPhotos([(data, "photo.jpg")]) } }
+                .ignoresSafeArea()
+        }
+        .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
+            if case .success(let urls) = result, chat.owns(attachOwner) { chat.addFiles(urls) }
+        }
+        .fullScreenCover(item: $viewing) { target in
+            AttachmentViewer(images: target.images, loader: chat.attachmentLoader, selection: target.id)
+        }
+        .quickLookPreview($quickLookURL)
+        .onChange(of: chat.timeline.count) { _, _ in debugOpenAttachments() }
+        .onChange(of: chat.savedAt) { _, _ in debugOpenAttachments() }
         .onChange(of: appState.connection) { _, _ in chat.connectionChanged() }
         .sensoryFeedback(.impact(weight: .light), trigger: chat.sentCount)
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
@@ -139,6 +187,7 @@ struct LeadChatView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Conversation: \(chat.threadTitle)")
+            .accessibilityValue(subtitle)
             .accessibilityHint("Shows your other conversations with the lead")
             Spacer(minLength: 8)
             if chat.handoffURL != nil {
@@ -154,10 +203,12 @@ struct LeadChatView: View {
 
     private var subtitle: String {
         if appState.isDemoMode { return "Demo · scripted replies" }
+        // With several Macs, the header names the one this conversation (and anything typed or sent here) belongs to.
+        let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
         // The banner under the header says how old the saved copy is; the header says why once.
-        if chat.stale || appState.isOffline { return "Can't reach your Mac" }
-        if case .task = chat.thread { return "This task's conversation" }
-        return "Your conversation with the lead"
+        if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
+        return mac.map { "\($0) · Your conversation with the lead" } ?? "Your conversation with the lead"
     }
 
     // MARK: Content
@@ -170,14 +221,14 @@ struct LeadChatView: View {
                            message: "The lead talks with approvers. Ask an approver to change your role.")
         case .unsupported:
             EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
-                           message: "Update Toolroll on your Mac to talk to the lead from this iPhone.")
+                           message: "Update Toolroll on your Mac to talk to the lead from this \(CompanionDeviceName.current).")
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
                 Button("Try again") { Task { await chat.refresh() } }
                     .buttonStyle(OutlineButtonStyle(compact: true))
                     .frame(maxWidth: 200)
             }
-        case .idle, .loading where chat.chat == nil:
+        case .idle where chat.chat == nil, .loading where chat.chat == nil:
             if appState.isOffline || (!appState.isDemoMode && appState.connection != .connected && chat.phase == .idle) {
                 EmptyChatState(symbol: "wifi.slash", title: "Can't reach your Mac",
                                message: "The conversation shows here once your Mac is back. You can write a draft now.")
@@ -214,7 +265,16 @@ struct LeadChatView: View {
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             onRetry: { chat.retry($0) },
                             onEdit: { chat.edit($0) },
-                            onRemove: { chat.remove($0) }
+                            onRemove: { chat.remove($0) },
+                            loader: chat.attachmentLoader,
+                            onOpenAttachment: { open($0) },
+                            canActOnCards: chat.canActOnCards,
+                            actingCards: chat.actingCards,
+                            onConfirmCard: { chat.confirmCard($0) },
+                            onDismissCard: { chat.dismissCard($0) },
+                            onApproveCard: { chat.approve($0) },
+                            cardOutcomes: chat.cardOutcomes,
+                            approvalAsksPasskey: chat.approvalAsksPasskey
                         )
                         .id(item.id)
                     }
@@ -233,6 +293,17 @@ struct LeadChatView: View {
                 .padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
+            #if DEBUG
+            .onChange(of: chat.debugScrollTarget) { _, target in
+                if let target { proxy.scrollTo(target, anchor: .top) }
+            }
+            #endif
+            .sensoryFeedback(.impact(weight: .light), trigger: chat.cardTapTick)
+            .sensoryFeedback(.success, trigger: chat.cardDoneTick)
+            .sensoryFeedback(.error, trigger: chat.cardRefusedTick)
+            .sheet(item: Binding(get: { chat.pendingApproval }, set: { if $0 == nil { chat.cancelPendingApproval() } })) { pending in
+                CardApprovalSheet(pending: pending, onConfirm: { chat.confirmPendingApproval() }, onCancel: { chat.cancelPendingApproval() })
+            }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
             .overlay(alignment: .bottom) {
@@ -258,6 +329,55 @@ struct LeadChatView: View {
                 scroll(proxy, animated: false)
             }
         }
+    }
+
+    /// Every image of the conversation, in order (the viewer swipes through them).
+    private var conversationImages: [PhoneChatAttachment] {
+        chat.timeline.flatMap { item -> [PhoneChatAttachment] in
+            switch item {
+            case .message(let message): return message.attachments.filter(\.isImage)
+            case .pending(let entry): return entry.attachments.map(\.asMessageAttachment).filter(\.isImage)
+            }
+        }
+    }
+
+    /// An image opens full screen; a file opens in Quick Look (written to a private folder first).
+    private func open(_ attachment: PhoneChatAttachment) {
+        if attachment.isImage {
+            viewing = ViewerTarget(id: attachment.id, images: conversationImages)
+        } else {
+            let owner = chat.attachOwner()
+            Task {
+                let url = await chat.attachmentLoader.fileURL(attachment)
+                // Another Mac or thread on screen now: nothing of this file is shown or said there.
+                guard chat.owns(owner) else { return }
+                if let url { quickLookURL = url }
+                else { chat.notice = "\(attachment.filename) couldn't be opened. Try again when your Mac is reachable." }
+            }
+        }
+    }
+
+    private func attach(_ source: ChatAttachSource) {
+        attachOwner = chat.attachOwner()
+        switch source {
+        case .library: showPhotos = true
+        case .camera: showCamera = true
+        case .files: showFiles = true
+        case .paste: chat.addPastedImages(UIPasteboard.general.images ?? [])
+        }
+    }
+
+    /// DEBUG screenshots: `--lead-open-image` / `--lead-open-file` open the conversation's first image or file once.
+    private func debugOpenAttachments() {
+        #if DEBUG
+        guard !chat.stale, chat.phase == .loaded else { return }
+        let all = chat.timeline.flatMap { item -> [PhoneChatAttachment] in
+            if case .message(let message) = item { return message.attachments }
+            return []
+        }
+        if chat.debugOpenImage, let first = all.first(where: \.isImage) { chat.debugOpenImage = false; open(first) }
+        if chat.debugOpenFile, let first = all.first(where: { !$0.isImage }) { chat.debugOpenFile = false; open(first) }
+        #endif
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
@@ -299,6 +419,13 @@ struct LeadChatView: View {
                     canSend: chat.canSendNow,
                     caption: chat.composerCaption,
                     placeholder: chat.thread == .lead ? "Message the lead" : "Ask about this task",
+                    attachments: chat.attachments,
+                    canAttach: chat.canAttach,
+                    photosLeft: chat.photosLeft,
+                    filesLeft: chat.filesLeft,
+                    onAttach: { attach($0) },
+                    onRemoveAttachment: { chat.removeAttachment($0) },
+                    onRetryAttachment: { chat.retryAttachment($0) },
                     onSend: { chat.send() }
                 )
             }

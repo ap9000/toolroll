@@ -9,11 +9,12 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { connect as tcpConnect, createServer as createTcpServer, createServer as createSocketServer, type Server as NetServer } from "node:net";
 import { join } from "node:path";
-import { askSocket, claimInstance, recordLiveness, clearInstance, httpProof, INSTANCE_PATH, instanceHttpAnswer, instanceRunDir, instanceSocketTooLong, openInstanceSocket, prepareRunDir, proveLiveConsole, readInstance, runDirProblem, socketPathProblem, socketProof } from "./console-instance.js";
+import { readFileSync } from "node:fs";
+import { askSocket, ATTACH_REFUSAL_POLICY, ATTACH_TRIES, claimInstance, recordLiveness, clearInstance, httpProof, INSTANCE_PATH, instanceHttpAnswer, instanceRunDir, instanceSocketTooLong, openInstanceSocket, prepareRunDir, proveLiveConsole, readInstance, runDirProblem, socketPathProblem, socketProof } from "./console-instance.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, type Store } from "./store.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -273,6 +274,54 @@ describe("attaching", () => {
     try {
       expect(await proveLiveConsole(databaseFile, store, BUILD)).toMatchObject({ ok: false, state: "refused" });
     } finally { chmodSync(run, 0o700); }
+  });
+
+  // Self-healing: a console that is merely slow is asked again, bounded, and never called a reason to restart it.
+  test.skipIf(SOCKETS_TOO_DEEP)("a busy console (no answer on its socket, or its address timing out) is asked again and attaches once it answers", async () => {
+    const { port } = await start();
+    const pauses: number[] = [];
+    let socketAsks = 0, httpAsks = 0;
+    const slowSocket: typeof askSocket = async (...args) => (++socketAsks === 1 ? { none: "no-answer" as const } : askSocket(...args));
+    expect(await proveLiveConsole(databaseFile, store, BUILD, { ask: slowSocket, pause: async ms => { pauses.push(ms); } })).toMatchObject({ ok: true, port });
+    expect([socketAsks, pauses]).toEqual([2, [1_000]]);
+    const slowHttp: typeof fetch = async (...args) => { if (++httpAsks === 1) throw new Error("timeout"); return fetch(...args); };
+    expect(await proveLiveConsole(databaseFile, store, BUILD, { fetch: slowHttp, pause: async () => {} })).toMatchObject({ ok: true, port });
+    expect(httpAsks).toBe(2);
+  });
+
+  // Adversarial: a console that never answers stays refused after the bound; identity and build failures are never retried.
+  test.skipIf(SOCKETS_TOO_DEEP)("never answering: refused as busy after a bounded few asks, without telling anyone to restart it", async () => {
+    await start();
+    let asks = 0;
+    const proof = await proveLiveConsole(databaseFile, store, BUILD, { ask: async () => { asks++; return { none: "no-answer" as const }; }, pause: async () => {} });
+    expect(proof).toMatchObject({ ok: false, state: "refused", cause: "busy" });
+    expect(asks).toBe(ATTACH_TRIES);
+    expect((proof as { message: string }).message).not.toMatch(/restart|toolroll up|again/);
+  });
+
+  test.skipIf(SOCKETS_TOO_DEEP)("another build or a console that can't prove itself is refused at the first ask, never asked again", async () => {
+    await start();
+    let asks = 0;
+    const counted: typeof askSocket = async (...args) => { asks++; return askSocket(...args); };
+    expect(await proveLiveConsole(databaseFile, store, "1.0.0", { ask: counted, pause: async () => { throw new Error("never paused"); } })).toMatchObject({ ok: false, state: "refused", cause: "build" });
+    expect(asks).toBe(1);
+    const wrong: typeof fetch = async () => new Response(JSON.stringify({ proof: "f".repeat(64) }), { status: 200 });
+    expect(await proveLiveConsole(databaseFile, store, BUILD, { fetch: wrong, pause: async () => { throw new Error("never paused"); } })).toMatchObject({ ok: false, state: "refused", cause: "identity" });
+  });
+
+  test("every refusal names a typed cause with its policy; only a busy one is waited out, and none of a person's is busy", () => {
+    const source = readFileSync(join(import.meta.dirname, "console-instance.ts"), "utf8");
+    const body = source.slice(source.indexOf("export async function proveLiveConsole("));
+    const refusals = [...body.matchAll(/refused\("([a-z]+)", (`[^`]*`|"[^"]*")\)/g)].map(match => ({ cause: match[1]!, words: match[2]! }));
+    expect(refusals.length).toBeGreaterThanOrEqual(8);
+    // No refusal outside the typed table, and none with a bare state the table can't read.
+    expect(body.match(/state: "refused"/g)?.length).toBe(1);
+    for (const one of refusals) {
+      expect(Object.hasOwn(ATTACH_REFUSAL_POLICY, one.cause), one.words).toBe(true);
+      // A person is told to restart only for a person's cause; a busy console's words never say so.
+      if (one.words.includes("${restart}")) expect(ATTACH_REFUSAL_POLICY[one.cause as keyof typeof ATTACH_REFUSAL_POLICY], one.words).toBe("person");
+      if (one.cause === "busy") expect(one.words).not.toMatch(/restart|toolroll up|again/);
+    }
   });
 
   test("with no record, nothing is running", async () => {

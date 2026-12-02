@@ -5,7 +5,7 @@ import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { LineSteer, STEER_LIMITS, steerMessage } from "./line-steer.js";
-import { replyTook } from "./app.js";
+import { replyTook } from "./lead-chat.js";
 import type { BrowserMessage } from "../browser-workspace.js";
 
 let root: Root | null = null, host: HTMLElement, panel: HTMLDivElement;
@@ -165,7 +165,7 @@ test("the pane is marked while steering is installed, and unmarked after", async
   expect(panel.hasAttribute("data-line-steer")).toBe(false);
 });
 
-const message = (role: BrowserMessage["role"], createdAt: string): BrowserMessage => ({ id: createdAt, role, text: "", html: "", activity: null, createdAt, cardsHtml: "" });
+const message = (role: BrowserMessage["role"], createdAt: string): BrowserMessage => ({ id: createdAt as unknown as number, role, text: "", blocks: [], activity: null, createdAt, cards: [] });
 test("a reply says how long it took only after the message it answers, and only under an hour", () => {
   expect(replyTook(message("assistant", "2026-10-23T10:02:10Z"), message("operator", "2026-10-23T10:00:00Z"))).toBe("2 min");
   expect(replyTook(message("assistant", "2026-10-23T10:00:40Z"), message("operator", "2026-10-23T10:00:00Z"))).toBe("40 s");

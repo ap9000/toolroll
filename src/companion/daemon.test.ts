@@ -12,7 +12,8 @@ import { addApprover } from "../scope.js";
 import { FrameType, TokenBucket } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp } from "./relay-auth.js";
 import { CompanionChatError, type CompanionChatHandlers } from "./chat.js";
-import { CompanionDaemonEngine, MAX_PEERS_PER_RELAY_LINK, PAIRING_TERMINAL_KEEP_MS, PAIRING_TTL_MS, type CompanionReadHandlers, type PeerLink } from "./daemon.js";
+import { UPLOAD_PART_BYTES } from "./attachments.js";
+import { CompanionDaemonEngine, MAX_PEERS_PER_RELAY_LINK, PAIRED_DEVICE_WORK_ROUTES, WORK_FEATURE, PAIRING_TERMINAL_KEEP_MS, PAIRING_TTL_MS, type CompanionReadHandlers, type PeerLink } from "./daemon.js";
 import { EngineWire, PairingPhone, PhoneSession, WIRE, type PairedPhone } from "../../test/companion-phone.js";
 
 const dirs: string[] = [];
@@ -163,6 +164,8 @@ describe("lead chat routes (ADR 0006)", () => {
   const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
     chatRead: () => ({ v: 1, key: "lead", messages: [] }),
     chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },
+    chatCardConfirm: () => ({ card: 1, ok: true, state: "confirmed", said: "Done.", task: null, replayed: false }),
+    chatCardDismiss: () => ({ card: 1, dismissed: true, replayed: false }),
     chatWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }),
     ...over,
   });
@@ -180,7 +183,7 @@ describe("lead chat routes (ADR 0006)", () => {
     const { engine, pair } = engineOf({ runWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }) }, { chat: chat() });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1"] } });
     expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: true, result: { key: "lead" } });
     expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "rate_limited" });
     await s.open("run.watch.subscribe", { run: "1" });
@@ -188,6 +191,32 @@ describe("lead chat routes (ADR 0006)", () => {
     const third = await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
     const refused = await s.frame();
     expect(refused).toMatchObject({ type: FrameType.ERROR, streamId: third });
+  });
+
+  test("attachment routes answer only when the chat handlers carry them: hello then says chat.attach.v1, and a whole part fits its frame", async () => {
+    const plain = engineOf({}, { chat: chat() });
+    const phone = await plain.pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(plain.engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1"] } });
+    expect(await s.call("chat.upload.begin", {})).toMatchObject({ ok: false, code: "route_not_allowed" });
+    expect(await s.call("chat.attachment.read", { id: "a".repeat(32) })).toMatchObject({ ok: false, code: "route_not_allowed" });
+    const parts: number[] = [];
+    const attachments: NonNullable<CompanionChatHandlers["attachments"]> = {
+      uploadBegin: () => ({ uploadId: "u".repeat(32), partBytes: UPLOAD_PART_BYTES, received: 0, attachment: null }),
+      uploadPart: (_principal, params) => { parts.push(Buffer.from(String(params["data"]), "base64").length); return { received: parts.at(-1) }; },
+      uploadFinish: () => { throw new CompanionChatError("photo_metadata", "That photo still carries its details."); },
+      uploadCancel: () => ({ cancelled: true }),
+      attachmentRead: async () => ({ sha256: "0".repeat(64), bytes: 1, mime: "image/jpeg", offset: 0, length: 1, data: "AA==" }),
+    };
+    const full = engineOf({}, { chat: chat({ attachments }) });
+    const other = await full.pair();
+    const t = await PhoneSession.connect(other, EngineWire.open(full.engine, "device", other.deviceId));
+    expect(await t.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1", "chat.attach.v1"] } });
+    const data = Buffer.alloc(UPLOAD_PART_BYTES, 7).toString("base64");
+    expect(await t.call("chat.upload.part", { uploadId: "u".repeat(32), offset: 0, data })).toMatchObject({ ok: true, result: { received: UPLOAD_PART_BYTES } });
+    expect(parts).toEqual([UPLOAD_PART_BYTES]);
+    expect(await t.call("chat.upload.finish", { uploadId: "u".repeat(32) })).toMatchObject({ ok: false, code: "photo_metadata" });
+    expect(await t.call("chat.attachment.read", { id: "a".repeat(32) })).toMatchObject({ ok: true, result: { mime: "image/jpeg" } });
   });
 });
 
@@ -260,5 +289,27 @@ describe("the deadline sweep never takes the process down", () => {
     expect(() => vi.advanceTimersByTime(5_000)).not.toThrow();
     // And it fails closed: the phone whose standing can no longer be read is disconnected, not left on unchecked.
     expect(again.wire.closed).toBe(true);
+  });
+});
+
+describe("work routes (New task, send back: companion/work.ts)", () => {
+  test("off without work handlers; with them hello says work.v1, each route reaches them and a refusal keeps its code", async () => {
+    const off = engineOf();
+    const phoneOff = await off.pair();
+    const quiet = await PhoneSession.connect(phoneOff, EngineWire.open(off.engine, "device", phoneOff.deviceId));
+    expect(await quiet.call("device.hello")).toMatchObject({ ok: true, result: { features: [] } });
+    for (const method of PAIRED_DEVICE_WORK_ROUTES) expect(await quiet.call(method, {})).toMatchObject({ ok: false, code: "route_not_allowed" });
+    const seen: string[] = [];
+    const on = engineOf({}, { work: { call: async (principal, method) => {
+      seen.push(`${principal.accountName}:${method}`);
+      if (method === "task.create") throw Object.assign(new Error("Only approvers start or send back work."), { code: "not_approver" });
+      return { ok: method };
+    } } });
+    const phone = await on.pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2"] } });
+    expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
+    expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
+    expect(seen).toEqual(["owner:task.projects", "owner:task.create"]);
   });
 });

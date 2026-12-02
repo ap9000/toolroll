@@ -9,7 +9,7 @@
 import type { LeadLiveStep, LeadLiveTool } from "../lead-progress.js";
 import { capLive, cleanLiveText, HIDDEN_KEY_BLOCK, HIDDEN_LINE, liveLine, redactLiveLines, type KeyState } from "../live-records.js";
 import { projectChatHref, taskChatHref } from "./http.js";
-import type { LiveTurn } from "./render-chat.js";
+import type { LiveTurn } from "./chat-projection.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 

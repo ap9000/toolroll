@@ -9,7 +9,7 @@ import { manualReviewOnly, type CriterionMatrixRow } from "./proof.js";
 import { assignmentChecksForRun } from "./assignment.js";
 import { approvedCheckOf, approvedCheckStateOf, checksFactOf, type ApprovedCheckState } from "./task-status.js";
 
-export const ACCEPTANCE_PAGE_SIZE = 3;
+const ACCEPTANCE_PAGE_SIZE = 3;
 
 /** `check`: the approved check read now (task-status.ts approvedCheckOf); undefined when this read had no saved files,
  * and then a verified result claims nothing about its check. */

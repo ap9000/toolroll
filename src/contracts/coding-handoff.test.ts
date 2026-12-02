@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { codingHandoffReceiptSchema, parseCodingHandoffReceipt, readCodingHandoffReceipt, type CodingHandoffReceipt } from "./coding-handoff.js";
-import { savedHandoff } from "../../test/coding-fixtures.js";
+
+const savedHandoff = {
+  handoff: {
+    payload: "{\"sessionId\":\"4f42cd3876f6f7dcaff2a1f00a8f5161\",\"repo\":\"/private/tmp/toolroll-coding-fixture/project\",\"base\":\"ea32c62c8583c0c4d78934a9c281339a6cc3e62f\",\"candidate\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"title\":\"Shorten the mobile labels\",\"originalPrompt\":\"Make the mobile labels shorter.\",\"changedPaths\":[\"mobile.md\",\"src/labels.ts\"],\"version\":1,\"identity\":\"0c4675e1e620edb42cad6c204898605b137491c375a6e6d98f74e6fc61b2419a\",\"actor\":\"operator\",\"generation\":1,\"goal\":\"Mobile labels are short enough for phones.\",\"acceptance\":[{\"id\":\"c1\",\"statement\":\"Mobile labels fit on one line\",\"how\":null,\"evidence\":[\"check\"]},{\"id\":\"c2\",\"statement\":\"The welcome screen shows the short label\",\"how\":\"Open it at phone width\",\"evidence\":[\"check\",\"screenshot\"]}],\"outOfScope\":\"Verify the saved candidate only. Further code changes need a new review task.\",\"id\":\"16fa380ba1c5fb2d15237633f2adad71\",\"taskId\":\"coding-review-16fa380ba1c5fb2d15237633f2adad71\",\"branch\":\"toolroll/coding-review-16fa380ba1c5fb2d15237633f2adad71\"}",
+  },
+};
 
 const read = (input: unknown): SampleVerdict => {
   const parsed = readCodingHandoffReceipt(input);

@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public enum ToolrollClientError: Error, LocalizedError, Sendable, Equatable {
     case invalidOrigin(String)
@@ -124,7 +125,7 @@ public actor ToolrollClient {
             req.setValue(s.cookieHeader, forHTTPHeaderField: "Cookie")
             req.setValue(s.origin, forHTTPHeaderField: "Origin")
             req.setValue(s.csrf, forHTTPHeaderField: "x-csrf-token")
-            if includeMutationKey || method == "POST" {
+            if includeMutationKey || method == "POST" || method == "PATCH" || method == "DELETE" {
                 req.setValue(s.key, forHTTPHeaderField: "x-toolroll-key")
                 req.setValue("in-place", forHTTPHeaderField: "x-toolroll-act")
             }
@@ -407,8 +408,31 @@ public actor ToolrollClient {
         return (nil, nil)
     }
 
-    public func fetchWorkRows(view: String? = nil) async throws -> WorkRowsResponse {
-        try await send(try makeRequest(path: view.map { "/work/rows?view=\($0)" } ?? "/work/rows"), as: WorkRowsResponse.self)
+    public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
+        let first = try await send(try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil)), as: WorkRowsResponse.self)
+        guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
+        var waiting: [WorkRow] = []
+        var cursor: String? = nil
+        repeat {
+            let page = try await send(try makeRequest(path: Self.workRowsPath(view: "needs-you", order: order, cursor: cursor)), as: WorkRowsResponse.self)
+            waiting += page.rows
+            cursor = page.next.flatMap { URLComponents(string: $0)?.queryItems?.first { $0.name == "cursor" }?.value }
+        } while cursor != nil && waiting.count < Self.waitingMax
+        let seen = Set(waiting.map(\.id))
+        return first.withRows(waiting + first.rows.filter { $0.rank != 0 && !seen.contains($0.id) })
+    }
+
+    static let waitingMax = 2_000
+
+    static func workRowsPath(view: String?, order: NeedsOrder, cursor: String?) -> String {
+        var items: [URLQueryItem] = []
+        if let view { items.append(URLQueryItem(name: "view", value: view)) }
+        if let cursor { items.append(URLQueryItem(name: "cursor", value: cursor)) }
+        if order == .oldest { items.append(URLQueryItem(name: "order", value: "oldest")) }
+        var parts = URLComponents()
+        parts.path = "/work/rows"
+        parts.queryItems = items.isEmpty ? nil : items
+        return parts.string ?? "/work/rows"
     }
 
     public func fetchSteps(taskId: String, withChoices: Bool = false) async throws -> StepCardsResponse {
@@ -866,13 +890,39 @@ public actor ToolrollClient {
         )
     }
 
-    public func fetchLiveRunWindow(runId: Int, cursor: String? = nil) async throws -> LiveRunWindowResponse {
-        var path = "/agents/live/run/\(runId)?file=main"
-        if let cursor, !cursor.isEmpty,
-           let enc = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            path += "&cursor=\(enc)"
+    public static func liveRunWindowPath(runId: Int, file: String = "main", cursor: String? = nil) -> String {
+        let safeFile = (file == "sub") ? "sub" : "main"
+        var path = "/agents/live/run/\(runId)?file=\(safeFile)"
+        if let cursor, !cursor.isEmpty {
+            var allowed = CharacterSet.alphanumerics
+            allowed.insert(charactersIn: "-._~")
+            if let enc = cursor.addingPercentEncoding(withAllowedCharacters: allowed) {
+                path += "&cursor=\(enc)"
+            }
         }
+        return path
+    }
+
+    public func fetchLiveRunWindow(runId: Int, file: String = "main", cursor: String? = nil) async throws -> LiveRunWindowResponse {
+        let path = Self.liveRunWindowPath(runId: runId, file: file, cursor: cursor)
         return try await send(try makeRequest(path: path), as: LiveRunWindowResponse.self)
+    }
+
+    public func fetchLiveRunDiff(runId: Int, file: Int? = nil) async throws -> ResultDiffResponse {
+        var path = "/agents/live/run/\(runId)/diff"
+        if let file {
+            path += "?file=\(file)"
+        }
+        return try await send(try makeRequest(path: path), as: ResultDiffResponse.self)
+    }
+
+    public func fetchLiveRunDiffFile(runId: Int, fileIndex: Int) async throws -> ResultDiffFileResponse {
+        let path = "/agents/live/run/\(runId)/diff?file=\(fileIndex)"
+        return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
+    }
+
+    public func fetchAgentsLive() async throws -> LiveFleetResponse {
+        return try await send(try makeRequest(path: "/agents/live"), as: LiveFleetResponse.self)
     }
 
     public func saveRunComment(runId: Int, note: String, path filePath: String = "", line: Int? = nil) async throws -> String {
@@ -1009,6 +1059,338 @@ public actor ToolrollClient {
             self.suggestedSetupCommand = suggestedSetupCommand
             self.networkRequests = networkRequests
         }
+    }
+
+    public struct StandingDirectionDTO: Codable, Identifiable, Equatable, Sendable {
+        public let id: String
+        public let scope: String
+        public let text: String
+        public let enabled: Bool
+        public let source: String
+        public let createdAt: String
+        public let updatedAt: String
+
+        public init(
+            id: String,
+            scope: String,
+            text: String,
+            enabled: Bool,
+            source: String,
+            createdAt: String,
+            updatedAt: String
+        ) {
+            self.id = id
+            self.scope = scope
+            self.text = text
+            self.enabled = enabled
+            self.source = source
+            self.createdAt = createdAt
+            self.updatedAt = updatedAt
+        }
+    }
+
+    private struct StandingDirectionsListResponse: Decodable {
+        let directions: [StandingDirectionDTO]
+    }
+
+    private struct StandingDirectionSingleResponse: Decodable {
+        let direction: StandingDirectionDTO
+    }
+
+    private struct StandingDirectionRemovedResponse: Decodable {
+        let removed: Bool
+        let id: String
+    }
+
+    public func fetchStandingDirections(project: String? = nil) async throws -> [StandingDirectionDTO] {
+        let path: String
+        if let project, !project.isEmpty,
+           let enc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path = "/engine/directions?project=\(enc)"
+        } else {
+            path = "/engine/directions"
+        }
+        let resp = try await send(try makeRequest(path: path), as: StandingDirectionsListResponse.self)
+        return resp.directions
+    }
+
+    public func addStandingDirection(scope: String, text: String) async throws -> StandingDirectionDTO {
+        var payload: [String: Any] = ["scope": scope, "text": text]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: StandingDirectionSingleResponse.self)
+        return resp.direction
+    }
+
+    public func updateStandingDirection(id: String, enabled: Bool? = nil, text: String? = nil, scope: String? = nil) async throws -> StandingDirectionDTO {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if let enabled { payload["enabled"] = enabled }
+        if let text { payload["text"] = text }
+        if let scope { payload["scope"] = scope }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions/\(enc)",
+            method: "PATCH",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: StandingDirectionSingleResponse.self)
+        return resp.direction
+    }
+
+    public func removeStandingDirection(id: String) async throws {
+        let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? id
+        var payload: [String: Any] = [:]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/directions/\(enc)",
+            method: "DELETE",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        _ = try await send(req, as: StandingDirectionRemovedResponse.self)
+    }
+
+    public struct SharedBrowserSessionDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let profile: String
+        public let url: String
+        public let origin: String
+        public let title: String
+        public let width: Int
+        public let height: Int
+        public let takeover: Bool
+        public let takeoverReason: String?
+        public let updatedAt: String
+    }
+
+    public struct SharedBrowserProfileDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let label: String
+        public let allowedOrigins: [String]
+        public let activeSession: SharedBrowserSessionDTO?
+
+        public init(
+            id: String,
+            label: String,
+            allowedOrigins: [String],
+            activeSession: SharedBrowserSessionDTO?
+        ) {
+            self.id = id
+            self.label = label
+            self.allowedOrigins = allowedOrigins
+            self.activeSession = activeSession
+        }
+    }
+
+    public struct SharedBrowserFrameMetaDTO: Codable, Sendable, Equatable {
+        public let url: String
+        public let mime: String
+        public let width: Int
+        public let height: Int
+        public let updatedAt: String
+    }
+
+    public struct SharedBrowserStateDTO: Codable, Sendable, Equatable {
+        public let profiles: [SharedBrowserProfileDTO]
+        public let activeSession: SharedBrowserSessionDTO?
+        public let takeoverOwner: String?
+        public let onePasswordAvailable: Bool
+        public let latestFrame: SharedBrowserFrameMetaDTO?
+    }
+
+    public struct SharedBrowserCredentialItemDTO: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let title: String
+        public let vault: String
+        public let domains: [String]
+        public let hasOtp: Bool
+    }
+
+    public struct SharedBrowserCredentialsDTO: Codable, Sendable, Equatable {
+        public let sessionId: String?
+        public let origin: String
+        public let available: Bool
+        public let items: [SharedBrowserCredentialItemDTO]
+    }
+
+    public struct SharedBrowserFillResponseDTO: Codable, Sendable, Equatable {
+        public let ok: Bool
+        public let filled: String
+        public let origin: String
+    }
+
+    public struct SharedBrowserCloseResponseDTO: Codable, Sendable, Equatable {
+        public let closed: Bool
+        public let sessionId: String?
+    }
+
+    private struct SharedBrowserSessionResponse: Decodable {
+        let session: SharedBrowserSessionDTO
+    }
+
+    public func fetchSharedBrowserState(session: String? = nil) async throws -> SharedBrowserStateDTO {
+        let path: String
+        if let session, !session.isEmpty,
+           let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            path = "/engine/browser/state?session=\(enc)"
+        } else {
+            path = "/engine/browser/state"
+        }
+        return try await send(try makeRequest(path: path), as: SharedBrowserStateDTO.self)
+    }
+
+    public func fetchSharedBrowserFrame(session: String? = nil, quality: Int = 68) async throws -> Data {
+        var query: [String] = ["quality=\(quality)"]
+        if let session, !session.isEmpty,
+           let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            query.append("session=\(enc)")
+        }
+        let path = "/engine/browser/frame?\(query.joined(separator: "&"))"
+        let req = try makeRequest(path: path, method: "GET", accept: "image/jpeg")
+        let (data, resp) = try await self.session.data(for: req)
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status >= 200 && status < 300 else {
+            throw ToolrollClientError.refused("Could not load browser frame (HTTP \(status)).")
+        }
+        return data
+    }
+
+    public func openSharedBrowser(profile: String = "default", url: String, takeover: Bool = true) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["profile": profile, "url": url, "takeover": takeover]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/open",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func setSharedBrowserTakeover(session: String, active: Bool, reason: String? = nil) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["session": session, "active": active]
+        if let reason, !reason.isEmpty {
+            payload["reason"] = reason
+        }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/takeover",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func sendSharedBrowserInput(
+        session: String,
+        kind: String,
+        x: Double? = nil,
+        y: Double? = nil,
+        deltaY: Double? = nil,
+        text: String? = nil,
+        secure: Bool = false,
+        key: String? = nil,
+        url: String? = nil
+    ) async throws -> SharedBrowserSessionDTO {
+        var payload: [String: Any] = ["session": session, "kind": kind]
+        if let x { payload["x"] = x }
+        if let y { payload["y"] = y }
+        if let deltaY { payload["deltaY"] = deltaY }
+        if let text { payload["text"] = text }
+        if secure { payload["secure"] = true }
+        if let key { payload["key"] = key }
+        if let url { payload["url"] = url }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/takeover",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        let resp = try await send(req, as: SharedBrowserSessionResponse.self)
+        return resp.session
+    }
+
+    public func fetchSharedBrowserCredentials(session: String) async throws -> SharedBrowserCredentialsDTO {
+        let enc = session.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? session
+        return try await send(try makeRequest(path: "/engine/browser/credentials?session=\(enc)"), as: SharedBrowserCredentialsDTO.self)
+    }
+
+    public func fillSharedBrowserCredential(session: String, itemId: String, field: String) async throws -> SharedBrowserFillResponseDTO {
+        var payload: [String: Any] = ["session": session, "itemId": itemId, "field": field]
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/fill",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        return try await send(req, as: SharedBrowserFillResponseDTO.self)
+    }
+
+    public func closeSharedBrowser(session: String? = nil) async throws -> SharedBrowserCloseResponseDTO {
+        var payload: [String: Any] = [:]
+        if let session, !session.isEmpty {
+            payload["session"] = session
+        }
+        if case .localSession(let s) = transport {
+            payload["csrf"] = s.csrf
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let req = try makeRequest(
+            path: "/engine/browser/close",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            accept: "application/json",
+            includeMutationKey: true
+        )
+        return try await send(req, as: SharedBrowserCloseResponseDTO.self)
     }
 
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {
@@ -1183,14 +1565,42 @@ public actor ToolrollClient {
         }
     }
 
+    public func uploadLeadAttachment(filename: String, mime: String, data: Data) async throws -> LeadAttachmentUploadResponse {
+        struct Payload: Encodable {
+            let filename: String
+            let mime: String
+            let dataBase64: String
+        }
+        let body = try JSONEncoder().encode(
+            Payload(filename: filename, mime: mime, dataBase64: data.base64EncodedString())
+        )
+        let req = try makeRequest(
+            path: "/chat/attachments",
+            method: "POST",
+            body: body,
+            contentType: "application/json",
+            includeMutationKey: true
+        )
+        let reply = try await send(req, as: LeadAttachmentUploadResponse.self)
+        if !reply.ok, let problem = reply.problem ?? reply.error, !problem.isEmpty {
+            throw ToolrollClientError.refused(problem)
+        }
+        return reply
+    }
+
     public func sendLeadMessage(
         message: String,
         project: String? = nil,
         session: Int? = nil,
-        images: [LeadImageUpload] = []
+        images: [LeadImageUpload] = [],
+        attachmentIds: [String] = []
     ) async throws -> String {
         let imagesJson: String? = {
             guard !images.isEmpty, let data = try? JSONEncoder().encode(images) else { return nil }
+            return String(data: data, encoding: .utf8)
+        }()
+        let attachmentIdsJson: String? = {
+            guard !attachmentIds.isEmpty, let data = try? JSONEncoder().encode(attachmentIds) else { return nil }
             return String(data: data, encoding: .utf8)
         }()
         if case .localSession(let s) = transport {
@@ -1202,6 +1612,7 @@ public actor ToolrollClient {
             if let session { fields.append(("request-session", String(session))) }
             if let project, !project.isEmpty { fields.append(("project", project)) }
             if let imagesJson { fields.append(("images", imagesJson)) }
+            if let attachmentIdsJson { fields.append(("attachmentIds", attachmentIdsJson)) }
             _ = s
             return try await sendFormAct(path: "/chat", fields: fields, defaultDone: "Sent to Lead.")
         }
@@ -1216,6 +1627,9 @@ public actor ToolrollClient {
         }
         if let imagesJson {
             items.append(URLQueryItem(name: "images", value: imagesJson))
+        }
+        if let attachmentIdsJson {
+            items.append(URLQueryItem(name: "attachmentIds", value: attachmentIdsJson))
         }
         var comps = URLComponents()
         comps.queryItems = items
@@ -1246,6 +1660,43 @@ public actor ToolrollClient {
             fields: [("return", "/chat")],
             defaultDone: "Dismissed."
         )
+    }
+
+    public func stopLeadTurn(turnId: Int) async throws -> String {
+        return try await sendFormAct(
+            path: "/chat/mate/stop",
+            fields: [("return", "/chat"), ("turn", String(turnId))],
+            defaultDone: "Stopped."
+        )
+    }
+
+    public func takeBackLeadMessage(
+        messageId: Int? = nil,
+        project: String? = nil
+    ) async throws -> LeadTakeBackResponse {
+        struct Payload: Encodable {
+            let messageId: String?
+            let project: String?
+        }
+        let encoded = try JSONEncoder().encode(
+            Payload(
+                messageId: messageId.map(String.init),
+                project: (project?.isEmpty == false) ? project : nil
+            )
+        )
+        let req = try makeRequest(
+            path: "/engine/chat/take-back",
+            method: "POST",
+            body: encoded,
+            contentType: "application/json",
+            includeMutationKey: true
+        )
+        let reply = try await send(req, as: LeadTakeBackResponse.self)
+        if !reply.ok {
+            let msg = reply.said ?? reply.error ?? "That message can no longer be taken back."
+            throw ToolrollClientError.refused(msg)
+        }
+        return reply
     }
 
     // MARK: - Native In-App Approvals, Reviews, Questions & Task Lifecycle
@@ -1357,6 +1808,46 @@ public actor ToolrollClient {
             path: "/t/\(enc)/unhold",
             fields: [("hold", String(holdId))],
             defaultDone: "Resumed."
+        )
+    }
+
+    public func pauseTask(taskId: String, runId: Int, note: String? = nil) async throws -> String {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        if !transport.isLocalSession {
+            return try await runRemoteCli(argv: ["task", "hold", taskId], defaultDone: "Build paused.")
+        }
+        var fields: [(String, String)] = [
+            ("run", String(runId)),
+            ("request", "mac-\(UUID().uuidString.lowercased())"),
+            ("return", "task"),
+        ]
+        if let note {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                fields.append(("note", trimmed))
+            }
+        }
+        return try await sendFormAct(
+            path: "/t/\(enc)/pause",
+            fields: fields,
+            defaultDone: "Pausing active build."
+        )
+    }
+
+    public func resumeTask(taskId: String, runId: Int) async throws -> String {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        if !transport.isLocalSession {
+            return try await runRemoteCli(argv: ["task", "unhold", taskId], defaultDone: "Build resumed.")
+        }
+        return try await sendFormAct(
+            path: "/t/\(enc)/pause",
+            fields: [
+                ("run", String(runId)),
+                ("mode", "resume"),
+                ("request", "mac-\(UUID().uuidString.lowercased())"),
+                ("return", "task"),
+            ],
+            defaultDone: "Resuming build."
         )
     }
 
@@ -1949,7 +2440,39 @@ public enum SSEParser {
         }
         let room = obj["room"] as? String ?? "home"
         if event == "change" { return .change(room: room) }
-        if event == "turn" { return .turn(room: room) }
+        if event == "turn" {
+            if let live = parseLiveLeadTurn(room: room, obj: obj) {
+                return .leadTurn(room: room, turn: live)
+            }
+            return .turn(room: room)
+        }
         return nil
+    }
+
+    private static func parseLiveLeadTurn(room: String, obj: [String: Any]) -> LiveLeadTurn? {
+        guard let rawSteps = obj["steps"] as? [[String: Any]] else { return nil }
+        var tools: [LiveLeadToolCall] = []
+        for (stepIndex, step) in rawSteps.enumerated() {
+            let labels = step["tools"] as? [String] ?? []
+            let calls = step["toolCalls"] as? [[String: Any]] ?? []
+            for (toolIndex, label) in labels.enumerated() {
+                if toolIndex < calls.count,
+                   let id = calls[toolIndex]["id"] as? String,
+                   let callLabel = calls[toolIndex]["label"] as? String,
+                   callLabel == label,
+                   let state = calls[toolIndex]["state"] as? String {
+                    let reason = calls[toolIndex]["reason"] as? String
+                    tools.append(LiveLeadToolCall(id: id, label: label, state: state, reason: reason))
+                } else {
+                    tools.append(LiveLeadToolCall(id: "step:\(stepIndex):\(toolIndex)", label: label, state: "unknown"))
+                }
+            }
+        }
+        let turnId: Int? = (obj["turn"] as? Int) ?? (obj["turnId"] as? Int)
+        let status = obj["status"] as? String ?? ""
+        let text = obj["text"] as? String ?? ""
+        let done = obj["done"] as? Bool ?? false
+        let ok = done && (obj["ok"] as? Bool ?? false)
+        return LiveLeadTurn(room: room, turnId: turnId, status: status, text: text, tools: tools, done: done, ok: ok)
     }
 }

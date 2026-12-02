@@ -2,25 +2,26 @@
  * projects with their states, a sensitive page carries none, and one summary room per page keeps them current — its
  * `change` carries the snapshot, it is the reader's own (a narrowed account sees its projects only), and being in it
  * never watches an agent. */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createTestWorld, listenLocal } from "../test/test-world.js";
+import { beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
 import { attemptKeyOf, ingestStatus, recordAgentTurn, watchingAgent } from "./agent-board.js";
 import type { BrowserProjectState, BrowserWorkspace } from "./browser-workspace.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
 let alexToken: string, robinToken: string;
-const url = (path: string) => `${base}${path}`;
 
 async function login(name: string, token: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -29,7 +30,7 @@ async function login(name: string, token: string): Promise<string> {
 }
 const page = async (path: string, cookie: string): Promise<BrowserWorkspace> =>
   workspaceOf(await (await fetch(url(path), { headers: { cookie } })).text());
-const statesOf = (states: BrowserProjectState[] | undefined) => Object.fromEntries((states ?? []).map(one => [one.path, one]));
+const statesOf = (states: BrowserProjectState[] | undefined) => Object.fromEntries((states ?? []).map(one => [String(one.path), one]));
 
 /** A running task in a project: placed, claimed on a live lease, its run started, its agent busy. */
 function running(id: string, repo: string): number {
@@ -65,12 +66,11 @@ const snapshotOf = (frame: string): BrowserProjectState[] => {
 };
 
 beforeEach(async () => {
-  store = openStore(":memory:");
+  ({ store, evidenceRoot } = w);
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-sidebar-ev-"));
-  worktree = mkdtempSync(join(tmpdir(), "so-sidebar-wt-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-sidebar-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-sidebar-b-")));
+  worktree = w.dir("so-sidebar-wt-");
+  repoA = w.dir("so-sidebar-a-", true);
+  repoB = w.dir("so-sidebar-b-", true);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   alexToken = alex.token;
@@ -79,18 +79,8 @@ beforeEach(async () => {
   robinToken = robin.token;
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, worktree, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 describe("the sidebar's project states", () => {
@@ -148,7 +138,7 @@ describe("the sidebar's project states", () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoA });
     const alex = await login("alex", alexToken);
     const csrf = (await page("/projects", alex)).csrf;
-    const opened = await fetch(url("/projects/open"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, path: repoA }), redirect: "manual" });
+    const opened = await w.postTo("/projects/open", { cookie: alex, origin: base }, { csrf, path: repoA });
     expect(opened.status).toBe(303);
     // A password page: the picker still names the open project; no states, no remembered-password chip, no usage chip.
     const retention = await page("/settings/retention", alex);
@@ -169,10 +159,10 @@ describe("the sidebar's project states", () => {
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoA });
     const alex = await login("alex", alexToken);
     const csrf = (await page("/projects", alex)).csrf;
-    expect((await fetch(url("/projects/open"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, path: repoA }), redirect: "manual" })).status).toBe(303);
+    expect((await w.postTo("/projects/open", { cookie: alex, origin: base }, { csrf, path: repoA })).status).toBe(303);
     expect((await page("/settings/retention", alex)).openProject).toBe(repoA);
     // Project A leaves the console while this session still holds it.
-    const removed = await fetch(url("/projects/remove"), { method: "POST", headers: { cookie: alex, origin: base }, body: new URLSearchParams({ csrf, repo: repoA }), redirect: "manual" });
+    const removed = await w.postTo("/projects/remove", { cookie: alex, origin: base }, { csrf, repo: repoA });
     expect(removed.status).toBe(303);
     for (const path of ["/settings/retention", "/agents"]) {
       const raw = await (await fetch(url(path), { headers: { cookie: alex } })).text();
@@ -186,18 +176,15 @@ describe("the sidebar's project states", () => {
   test("a password page carries no rail states", async () => {
     // An unscoped console with a default project, where a scope to approve makes /next a password page.
     const single = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: repoA });
-    await new Promise<void>(resolve => single.listen(0, "127.0.0.1", resolve));
-    const address = single.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(single);
     try {
       store.createTask({ id: "t-yes", title: "needs a yes" }, T0);
-      store.saveScope({ taskId: "t-yes", goal: "do the thing", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "d".repeat(32),
+      store.saveScope({ taskId: "t-yes", goal: "do the thing", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "d".repeat(32),
         approvedAt: null, approvedBy: null, approvedDigest: null });
       const signedIn = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alexToken }), redirect: "manual" });
       const cookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0]!;
       // A remembered password makes the approval one click (no password field); forgotten, it asks for the password.
-      const formCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${at}/tasks/new`, { headers: { cookie } })).text())![1]!;
+      const formCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${at}/tasks/new`, { headers: { cookie } })).text())![1]!;
       expect((await fetch(`${at}/session/forget-password`, { method: "POST", headers: { cookie, origin: at }, body: new URLSearchParams({ csrf: formCsrf, return: "/" }), redirect: "manual" })).status).toBe(303);
       // The approval lives on the task's own page (the old /next is Home now, P1.4).
       const pending = workspaceOf(await (await fetch(`${at}/t/t-yes`, { headers: { cookie } })).text());
@@ -219,10 +206,7 @@ describe("the sidebar's project states", () => {
   test("a narrowed console never hands out a wider snapshot: an open room hears gone, and a newcomer gets the narrow one", async () => {
     let admitted = [repoA, repoB];
     const narrowing = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], admittedRepos: () => admitted, clock: () => new Date() });
-    await new Promise<void>(resolve => narrowing.listen(0, "127.0.0.1", resolve));
-    const address = narrowing.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(narrowing);
     try {
       running("t-a", repoA);
       const signedIn = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alexToken }), redirect: "manual" });
@@ -265,7 +249,7 @@ describe("the sidebar's project states", () => {
   test("a row that needs a person says what it needs, in the Tasks list's own words", async () => {
     store.createTask({ id: "t-plan", title: "Plan me" }, T0);
     store.placeTask(store.refFor("built-in", "t-plan", "ours").id, repoA);
-    store.saveScope({ taskId: "t-plan", goal: "do it", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "e".repeat(32),
+    store.saveScope({ taskId: "t-plan", goal: "do it", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "e".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null });
     const alex = await login("alex", alexToken);
     const rail = statesOf((await page("/agents", alex)).projectStates)[repoA]!;
@@ -278,17 +262,14 @@ describe("the sidebar's project states", () => {
   test("every listed row that needs a person has its sentence, past the index's page size", async () => {
     const repos = Array.from({ length: 18 }, (_, n) => realpathSync(mkdtempSync(join(tmpdir(), `so-sidebar-many-${n}-`))));
     const many = createDecisionServer({ store, evidenceRoot, repos, clock: () => new Date() });
-    await new Promise<void>(resolve => many.listen(0, "127.0.0.1", resolve));
-    const address = many.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    const at = `http://127.0.0.1:${address.port}`;
+    const at = await listenLocal(many);
     try {
       repos.forEach((repo, p) => {
         for (let t = 0; t < 6; t++) {
           const id = `t-${p}-${t}`;
           store.createTask({ id, title: id }, T0);
           store.placeTask(store.refFor("built-in", id, "ours").id, repo);
-          store.saveScope({ taskId: id, goal: "do it", outOfScope: null, touches: [], acceptance: [], proposedAt: T0.toISOString(), digest: "f".repeat(32),
+          store.saveScope({ taskId: id, goal: "do it", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: T0.toISOString(), digest: "f".repeat(32),
             approvedAt: null, approvedBy: null, approvedDigest: null });
         }
       });
@@ -350,7 +331,7 @@ describe("the sidebar's project states", () => {
   test("a changed plan is a new thing to need a person (a new chime key); the newest ask always has a key", async () => {
     const plan = (id: string, digest: string, at: Date, goal = "do it") => {
       if (store.getTask(id) === null) { store.createTask({ id, title: id }, at); store.placeTask(store.refFor("built-in", id, "ours").id, repoA); }
-      store.saveScope({ taskId: id, goal, outOfScope: null, touches: [], acceptance: [], proposedAt: at.toISOString(), digest, approvedAt: null, approvedBy: null, approvedDigest: null });
+      store.saveScope({ taskId: id, goal, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null, proposedAt: at.toISOString(), digest, approvedAt: null, approvedBy: null, approvedDigest: null });
     };
     const alex = await login("alex", alexToken);
     const asks = async () => statesOf((await page("/agents", alex)).projectStates)[repoA]!.asks;

@@ -4,7 +4,7 @@
  */
 
 /** How long one complete look is reused. */
-export const FOUND_REPOS_TTL_MS = 60_000;
+const FOUND_REPOS_TTL_MS = 60_000;
 /** At most this many found repositories are sent. */
 export const FOUND_REPOS_MAX = 40;
 /** At most this many folders are looked in at once (the picker's places and projects folders); folder-look.ts allows 8

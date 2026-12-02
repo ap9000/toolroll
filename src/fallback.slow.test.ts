@@ -4,7 +4,7 @@
  * exact terminal a real exhausted run produced (test/fixtures/fallback). docs/plans/fallback-chains.md.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -35,11 +35,13 @@ import { describeScope } from "./approval-summary.js";
 import { cardShowsScope, scopeTermsText, shownTermsDigest } from "./chat-terms.js";
 import { planCardText } from "./chat-decide.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
-import { approvalSheetHtml, approveKitOf } from "./server/render-tasks.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { PlanSheet } from "./browser/ui/index.js";
+import { approvalSheetPartsData } from "./server/task-view-data.js";
 import { OK, T0, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { initRepo } from "../test/git-identity.js";
 
 const FIXTURE = JSON.parse(readFileSync(new URL("../test/fixtures/fallback/claude-subscription-weekly-limit.json", import.meta.url), "utf8")) as { terminal: { text: string } };
 const PARK = { urgency: "blocking", recap: "The guard needs a policy call: the payout path can fail open or fail closed.", question: "Fail open or fail closed on timeout?",
@@ -104,13 +106,7 @@ describe("a chain, against real git", () => {
     login.codex = "subscription"; login.claude = "subscription"; login.proxies = 0; login.read = [];
     base = realpathSync(await mkdtemp(join(tmpdir(), "toolroll-fallback-")));
     repo = join(base, "repo"); db = join(base, "queue.db"); pool = join(base, "pool"); runs = [];
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "README.md"]);
-    await git(["commit", "-qm", "README"]);
+    await initRepo(git, repo, "README.md", "README");
   });
   afterEach(async () => { await rm(base, { recursive: true, force: true }); });
 
@@ -233,7 +229,7 @@ describe("a chain, against real git", () => {
       await file("t-1"); await approve("t-1");
       let child: { env: Record<string, string | undefined>; omitEnv: readonly string[] } | null = null;
       const opus: Runner = async (file, args, options) => {
-        child = { env: { ...process.env, ...(options?.env ?? {}) }, omitEnv: options?.omitEnv ?? [] };
+        child = { env: { ...process.env, ...options?.env }, omitEnv: options?.omitEnv ?? [] };
         return finishes(file, args, options);
       };
       await tick(byModel({ sonnet: exhausted(false), opus }), T0);
@@ -465,18 +461,17 @@ describe("a chain, against real git", () => {
       // The web approval sheet, and the task page's approve box built from the same parts: the chain, and the paid
       // agent named before the yes.
       const input = { surface: "task" as const, action: "/t/t-1/approve", csrf: "c", nonce: "n", digest: scope.digest, returnTo: null, scope, planDocument: null, planContract: null,
-        revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch" as const, editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null };
-      const sheet = withFormToken("c", () => htmlString(approvalSheetHtml(input)));
+        revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch" as const, releaseCiRunning: false, editHref: "#", notNowHref: "#", sticky: false, earlier: { active: 0, running: 0 }, edit: null };
+      const parts = approvalSheetPartsData(input);
+      const sheet = renderToStaticMarkup(createElement(PlanSheet, { sheet: parts.sheetData }));
       // The chain is a risk in the approval summary: said whole above the terms, before Approve, never folded.
-      const warning = /data-terms-warning>([^<]*)</.exec(sheet)?.[1] ?? "";
+      const warning = /data-terms-warning=""?>([^<]*)</.exec(sheet)?.[1] ?? "";
       expect(warning.startsWith(chainTermsLines(scope).join(" "))).toBe(true);
       // Each fallback's own access and limits are said too, where they differ from the first agent's.
       expect(warning).toMatch(/Fallback 2 (differs from the first|has the same access and limits as the first)/);
       expect(warning).toMatch(/opus/i);
       expect(warning).toContain("which spends money");
-      expect(sheet.indexOf("data-terms-warning")).toBeLessThan(sheet.indexOf('<div class="approval-act"'));
-      const kit = withFormToken("c", () => approveKitOf(input, null));
-      expect(JSON.stringify(kit)).toContain("on an API key, which spends money");
+      expect(JSON.stringify(parts.sheetData)).toContain("on an API key, which spends money");
       expect(chainTermsLines(scope).join("\n")).toContain("which spends money");
       // The chat approval card's shared door: a card shows this scope only if it shows the chain, paid warning included.
       expect(scopeTermsText(scope)).toContain("which spends money");

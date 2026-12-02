@@ -29,6 +29,12 @@ struct WorkHomeView: View {
     private var queued: [WorkRow] { rows.filter { $0.rank == 2 } }
     private var asks: [NeedRow] { store.workRowsResponse.needs.flatMap(\.rows) }
     private var needsTotal: Int { waiting.count + asks.count }
+    private enum NeedItem: Identifiable {
+        case task(WorkRow), ask(NeedRow)
+        var id: String { switch self { case .task(let row): "task:\(row.id)"; case .ask(let need): "ask:\(need.id)" } }
+        var at: String? { switch self { case .task(let row): row.need?.at; case .ask(let need): need.at } }
+    }
+    private var needItems: [NeedItem] { store.needsOrder.sorted(waiting.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
     private var inFlightTotal: Int { running.count + queued.count + store.runningChatThreadIds.count }
     private var hasActiveWork: Bool { needsTotal > 0 || inFlightTotal > 0 }
     private var hasLeadConversation: Bool { !store.leadChat.messages.isEmpty || store.leadChat.busy }
@@ -41,6 +47,34 @@ struct WorkHomeView: View {
         VStack(spacing: 0) {
             if let notice = store.notice {
                 noticeBar(notice)
+                HairlineDivider()
+            } else if !store.activeProfile.isDemo && store.client == nil {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(ToolrollPalette.muted)
+                        .frame(width: 6, height: 6)
+                    Text(store.busyLabel ?? "Local Toolroll isn't running.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    Button {
+                        Task { await store.startLocalEngine(silent: false) }
+                    } label: {
+                        Text("Start Toolroll")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.onSignal)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(
+                                Capsule().fill(ToolrollPalette.signal)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(store.busyLabel != nil)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.paper)
                 HairlineDivider()
             }
 
@@ -81,32 +115,101 @@ struct WorkHomeView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         ForEach(store.leadChat.messages) { msg in
-                            LeadMessageRow(
-                                message: msg,
-                                account: store.activeProfile.account,
-                                leadName: store.leadChat.leadName,
-                                wide: true,
-                                onSelectAskOption: { option in
-                                    Task { _ = await store.sendLeadMessage(option) }
-                                },
-                                onConfirmProposal: { card in
-                                    Task { await store.confirmLeadProposal(card) }
-                                },
-                                onDismissProposal: { card in
-                                    Task { await store.dismissLeadProposal(card) }
-                                },
-                                onOpenLink: { link in
-                                    Task { await store.openLeadLink(link) }
+                            if msg.id == store.newestOperatorLeadMessageId {
+                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                                    let secondsLeft = msg.takeBackRemainingSeconds(now: context.date)
+                                    LeadMessageRow(
+                                        message: msg,
+                                        account: store.activeProfile.account,
+                                        leadName: store.leadChat.leadName,
+                                        wide: true,
+                                        canTakeBack: secondsLeft > 0,
+                                        takeBackSecondsLeft: secondsLeft,
+                                        isTakingBack: store.isTakingBackLeadMessage,
+                                        onTakeBack: {
+                                            Task { _ = await store.takeBackLeadMessage(messageId: msg.id) }
+                                        },
+                                        onSelectAskOption: { option in
+                                            Task { _ = await store.sendLeadMessage(option) }
+                                        },
+                                        onConfirmProposal: { card in
+                                            Task { await store.confirmLeadProposal(card) }
+                                        },
+                                        onDismissProposal: { card in
+                                            Task { await store.dismissLeadProposal(card) }
+                                        },
+                                        onOpenLink: { link in
+                                            Task { await store.openLeadLink(link) }
+                                        }
+                                    )
                                 }
-                            )
-                            .id(msg.id)
+                                .id(msg.id)
+                            } else {
+                                LeadMessageRow(
+                                    message: msg,
+                                    account: store.activeProfile.account,
+                                    leadName: store.leadChat.leadName,
+                                    wide: true,
+                                    onSelectAskOption: { option in
+                                        Task { _ = await store.sendLeadMessage(option) }
+                                    },
+                                    onConfirmProposal: { card in
+                                        Task { await store.confirmLeadProposal(card) }
+                                    },
+                                    onDismissProposal: { card in
+                                        Task { await store.dismissLeadProposal(card) }
+                                    },
+                                    onOpenLink: { link in
+                                        Task { await store.openLeadLink(link) }
+                                    }
+                                )
+                                .id(msg.id)
+                            }
                         }
 
-                        if store.leadChat.busy {
-                            KineticThinkingRow(
-                                provider: "lead",
-                                label: "\(store.leadChat.leadName) is thinking…"
-                            )
+                        if store.leadChat.busy || store.liveLeadTurn != nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 8) {
+                                    KineticThinkingRow(
+                                        provider: "lead",
+                                        label: (store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is thinking…")
+                                    )
+                                    Spacer(minLength: 6)
+                                    if store.liveLeadTurn?.turnId != nil {
+                                        Button {
+                                            Task { await store.stopLeadTurn() }
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "stop.fill")
+                                                    .font(.system(size: 9))
+                                                Text("Stop")
+                                                    .font(.system(size: 11, weight: .semibold))
+                                            }
+                                            .foregroundStyle(ToolrollPalette.ink)
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 4)
+                                            .background(ToolrollPalette.raised, in: Capsule())
+                                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                        }
+                                        .buttonStyle(.plain)
+                                    }
+                                }
+
+                                if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {
+                                    FlowChipStrip(tools: tools)
+                                }
+
+                                if let partial = store.liveLeadTurn?.text, !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text(partial)
+                                        .font(.system(size: 13.5))
+                                        .foregroundStyle(ToolrollPalette.ink)
+                                        .textSelection(.enabled)
+                                        .padding(10)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                                }
+                            }
                             .padding(.horizontal, 2)
                             .id(LeadMessageRow.thinkingId)
                         }
@@ -181,12 +284,28 @@ struct WorkHomeView: View {
                     )
                 }
                 if inFlightTotal > 0 {
-                    fleetPill(
-                        id: "inflight",
-                        dotColor: ToolrollPalette.live,
-                        isLive: true,
-                        title: inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight"
-                    )
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            store.openLiveFleet()
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            ToolrollKineticLoader(provider: "lead", height: 9)
+                            Text(inFlightTotal == 1 ? "1 in flight" : "\(inFlightTotal) in flight")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.signal)
+                            Image(systemName: "square.grid.2x2")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.signal.opacity(0.8))
+                        }
+                        .padding(.horizontal, 9)
+                        .frame(height: 24)
+                        .background(ToolrollPalette.signalSoft, in: Capsule())
+                        .overlay(Capsule().strokeBorder(ToolrollPalette.signal.opacity(0.28), lineWidth: 1))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Live Fleet Grid (⌘⇧L)")
                 }
                 if store.leadChat.pendingProposals > 0 {
                     HStack(spacing: 5) {
@@ -211,27 +330,27 @@ struct WorkHomeView: View {
                     )
                 }
                 Spacer(minLength: 8)
+                if expandedFleetSection == "needs" && needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
             }
-            .padding(.horizontal, 24)
-            .padding(.vertical, 8)
-            .frame(maxWidth: 848, alignment: .leading)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 10)
+            .frame(maxWidth: 800, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .center)
 
             if expandedFleetSection == "updates" {
                 sinceAwayContinuityCard(compact: true)
-                    .padding(.horizontal, 24)
+                    .padding(.horizontal, 28)
                     .padding(.bottom, 10)
-                    .frame(maxWidth: 848)
+                    .frame(maxWidth: 800)
                     .frame(maxWidth: .infinity)
             } else if expandedFleetSection == "needs" && needsTotal > 0 {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(waiting.enumerated()), id: \.element.id) { idx, row in
+                    ForEach(Array(needItems.enumerated()), id: \.element.id) { idx, item in
                         if idx > 0 { HairlineDivider() }
-                        taskRow(row)
-                    }
-                    ForEach(Array(asks.enumerated()), id: \.element.id) { idx, need in
-                        if idx > 0 || !waiting.isEmpty { HairlineDivider() }
-                        askRow(need)
+                        switch item {
+                        case .task(let row): taskRow(row)
+                        case .ask(let need): askRow(need)
+                        }
                     }
                 }
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
@@ -617,6 +736,24 @@ struct WorkHomeView: View {
 
     private var unifiedComposer: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let droppedFolder = store.pendingDroppedFolderURL {
+                DroppedFolderProjectBar(
+                    folderURL: droppedFolder,
+                    existingProjectName: store.registeredProjectName(forFolderURL: droppedFolder),
+                    onConfirm: {
+                        Task { await store.confirmDroppedProjectFolder(droppedFolder) }
+                    },
+                    onAttachAsContext: {
+                        store.attachDroppedFolderAsContext(droppedFolder)
+                    },
+                    onDismiss: {
+                        store.dismissDroppedProjectFolder()
+                    }
+                )
+            }
+
+            VoiceListeningPill(controller: VoiceDictationController.shared)
+
             if !store.workDraftAttachments.isEmpty {
                 ComposerAttachmentStrip(attachments: store.workDraftAttachments) { removedId in
                     store.workDraftAttachments.removeAll { $0.id == removedId }
@@ -655,6 +792,8 @@ struct WorkHomeView: View {
 
                 Spacer(minLength: 8)
 
+                VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
+
                 Button {
                     submitQuickPrompt()
                 } label: {
@@ -685,9 +824,15 @@ struct WorkHomeView: View {
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: ComposerDropHelper.acceptedTypes, isTargeted: $isComposerDropTargeted) { providers in
-            ComposerDropHelper.handleDrop(providers: providers) { incoming in
-                appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
-            }
+            ComposerDropHelper.handleDrop(
+                providers: providers,
+                onFolderDropped: { folderURL in
+                    store.pendingDroppedFolderURL = folderURL
+                },
+                onAttachments: { incoming in
+                    appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
+                }
+            )
         }
     }
 

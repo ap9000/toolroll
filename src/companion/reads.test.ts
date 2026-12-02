@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -15,19 +15,21 @@ import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 
 const T0 = new Date("2026-11-27T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, repo: string, hidden: string, reads: CompanionReadHandlers;
 let principal: PairedDevicePrincipal;
 let visibleRun: number, hiddenRun: number;
 
-const place = (id: string, where: string): string => {
+const place = (id: string, where: string): number => {
   store.createTask({ id, title: `Work ${id}` }, T0);
   const ref = store.refFor("built-in", id, "ours");
   store.placeTask(ref.id, where);
   return ref.id;
 };
-const runOf = (refId: string, lease: string): number => store.startRun({ taskRef: refId, leaseId: lease, runner: "r", branch: "x", worktree: "/w", now: T0,
+const runOf = (refId: number, lease: string): number => store.startRun({ taskRef: refId, leaseId: lease, runner: "r", branch: "x", worktree: "/w", now: T0,
   route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
 
 /** A read's refusal as the phone sees it: its code and message. */
@@ -127,6 +129,60 @@ describe("the phone's reads, as its account", () => {
     expect(ends).toEqual(["denied"]);
   });
 
+  test("a result's diff for the phone: parts, the terms it was read against, and no terminal key hints", async () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -40,2 +40,2 @@\n-old\n+new\n same\n";
+    storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", T0, { captureStatus: "ok" });
+    const list = await reads.taskDiff(principal, { task: "t-mine" }) as { run: number; source: string; current: boolean };
+    expect(list).toMatchObject({ run: visibleRun, source: "none", current: true });
+    expect(await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0 })).toMatchObject({ part: 0, parts: 1, continues: false });
+    expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 1 }))).toMatchObject({ code: "not_found" });
+    expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0, from: 1, count: 5 }))).toMatchObject({ code: "invalid_params" });
+    // The run's commit can't be read here: the phone is told where to look, never which key to press.
+    const context = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, from: 1, count: 5 }) as { problem: string | null };
+    expect(context.problem).toMatch(/Open it on your Mac to see the rest\.$/);
+    expect(context.problem).not.toMatch(/press/i);
+  });
+
+  test("lines between hunks, read at the result's commit: the shape the phone decodes (fixture), and never past a frame", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8",
+      env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
+    mkdirSync(join(repo, "src"));
+    const total = (second: string) => ["export function total(items) {", second, "}", "", "export function tax(items) {", "  return sum(items) * 0.2;", "}", ""].join("\n");
+    // A text file whose every character JSON-escapes to six bytes: 100 lines of 2,000 make 1.2 MB as JSON.
+    const wide = (last: string) => [...Array.from({ length: 99 }, () => "\u0001".repeat(2_000)), last, ""].join("\n");
+    writeFileSync(join(repo, "src/total.ts"), total("  return sum(items);"));
+    writeFileSync(join(repo, "src/wide.txt"), wide("before"));
+    git("add", "."); git("commit", "-q", "-m", "base");
+    const base = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "src/total.ts"), total("  return sum(items) + tax(items);"));
+    writeFileSync(join(repo, "src/wide.txt"), wide("after"));
+    git("add", "."); git("commit", "-q", "-m", "head");
+    const head = git("rev-parse", "HEAD");
+    store.recordOutcomeFacts(visibleRun, { headRevision: head });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(git("diff", "-U1", base, head) + "\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
+    storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(parseNumstat(execFileSync("git", ["diff", "--numstat", "-z", base, head], { cwd: repo, encoding: "utf8" }), base, head)), "git diff --numstat (exit 0)", T0, { captureStatus: "ok" });
+    const files = (await reads.taskDiff(principal, { task: "t-mine" }) as { files: Array<{ file: number; path: string }> }).files;
+    const fileOf = (path: string) => files.find(one => one.path === path)!.file;
+
+    // The phone's Swift decoder reads this same file (CompanionWorkTests): the handler's own answer, with its ids fixed.
+    const context = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: fileOf("src/total.ts"), from: 4, count: 3 }) as Record<string, unknown>;
+    const fixture = join(import.meta.dirname, "../../test/fixtures/companion-work-context.json");
+    const shown = { ...context, task: "t-mine", run: 2 };
+    if (process.env["TOOLROLL_WRITE_FIXTURES"] === "1") writeFileSync(fixture, `${JSON.stringify(shown, null, 2)}\n`);
+    expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
+    expect(context["lines"]).toEqual([{ newLine: 4, text: "" }, { newLine: 5, text: "export function tax(items) {" }, { newLine: 6, text: "  return sum(items) * 0.2;" }]);
+
+    // Lines that fill the frame: the answer is cut to whole lines that fit, from the first asked, and says the length.
+    const big = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: fileOf("src/wide.txt"), from: 1, count: 100 }) as { lines: Array<{ newLine: number }>; lineCount: number };
+    expect(Buffer.byteLength(JSON.stringify({ ok: true, result: big }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+    expect(big.lineCount).toBe(100);
+    expect(big.lines.length).toBeGreaterThan(0);
+    expect(big.lines.length).toBeLessThan(100);
+    expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: big.lines.length }, (_, index) => index + 1));
+  });
+
   test("bad parameters and cursors are refused with their own codes; hello names exactly its documented fields", async () => {
     expect(await refusal(() => reads.taskSteps(principal, {}))).toMatchObject({ code: "invalid_params" });
     expect(await refusal(() => reads.taskSteps(principal, { task: 7 }))).toMatchObject({ code: "invalid_params" });
@@ -134,6 +190,9 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => reads.workRows(principal, { view: "nonsense" }))).toMatchObject({ code: "invalid_params" });
     expect(await refusal(() => reads.workRows(principal, { cursor: "" }))).toMatchObject({ code: "invalid_cursor" });
     expect(await refusal(() => reads.workRows(principal, { cursor: "not-a-cursor" }))).toMatchObject({ code: "invalid_cursor" });
+    expect(await refusal(() => reads.workRows(principal, { order: "sideways" }))).toMatchObject({ code: "invalid_params" });
+    // Oldest first reads like any other view (the Mac sorts and pages it).
+    expect(JSON.stringify(await reads.workRows(principal, { view: "needs-you", order: "oldest" }))).toContain('"room":"workspace"');
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });

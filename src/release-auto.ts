@@ -24,22 +24,22 @@ import { chatControlHref } from "./chat-controls.js";
 import { INFRA_RERUNS_PER_CANDIDATE, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, prChecksVerdict, type CheckFailure } from "./release.js";
 import { releaseCheckStanding } from "./check-failure.js";
 import { CARRY_RULES, rulePath } from "./release-carry.js";
-import { AUTO_EVIDENCE_ACTION, AUTO_WITHDRAWN_ACTION, LIVE_RELEASE_STATES, RELEASE_APPROVAL_ACTION, releaseAuthorityOfTask, releaseAutoApproves, type ReleaseApprovalSetting, releaseApprovalSetting } from "./release-authority.js";
+import { AUTO_EVIDENCE_ACTION, AUTO_WITHDRAWN_ACTION, LIVE_RELEASE_STATES, RELEASE_APPROVAL_ACTION, releaseAuthorityOfTask, releaseAutoApproves, releaseApprovalSetting } from "./release-authority.js";
 import { autoReleaseApprovalOf, personApprovalOf } from "./scope.js";
 import { releaseOperations, revokeRelease, withdrawApproval, type Store } from "./store.js";
-import { RELEASE_CI_HELD_ACTION, RELEASE_CI_PASSED_ACTION, RELEASE_CI_RUNNING_WORDS, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
+import { RELEASE_CI_HELD_ACTION, RELEASE_CI_PASSED_ACTION, RELEASE_CI_RUNNING_WORDS, recordCiRow, releaseCiHoldOf, releaseCiRunningOf } from "./release-ci-hold.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { nightlyDebtHold } from "./nightly-github.js";
 
-export { RELEASE_APPROVAL_ACTION, releaseApprovalSetting, releaseAutoApproves, type ReleaseApprovalSetting };
+export { RELEASE_APPROVAL_ACTION, releaseApprovalSetting, releaseAutoApproves };
 
 /** The setting's words, one place. */
-export const RELEASE_APPROVAL_WORDS = { ask: "Ask me", auto: "Approve automatically when checks pass" } as const;
+const RELEASE_APPROVAL_WORDS = { ask: "Ask me", auto: "Approve automatically when checks pass" } as const;
 /** How old the plane's own CI observation may be when it seals. */
-export const CI_OBSERVATION_MS = 5 * 60_000;
+const CI_OBSERVATION_MS = 5 * 60_000;
 
 /** One check run on the candidate as the plane's own `gh` reported it (oldest first). */
-export type ObservedCheckRun = { id: number | null; name: string; status: string; conclusion: string | null; app: string | null; suite?: number | null; head?: string | null; workflow?: number | null;
+type ObservedCheckRun = { id: number | null; name: string; status: string; conclusion: string | null; app: string | null; suite?: number | null; head?: string | null; workflow?: number | null;
   /** The workflow's file (GitHub's workflow-run `path`): a required check counts only from its own (REQUIRED_PR_CHECKS_WORKFLOW). */
   workflowPath?: string | null;
   /** GitHub's job record shows this unsuccessful attempt ended before any workflow step ran (release-adapters.ts). */
@@ -232,7 +232,7 @@ export function autoPathProblem(path: string): string | null {
 
 /** One CI attempt that failed before its job's latest attempt passed (GitHub showed its runner failing before the
  * tests ran), as the evidence records it. */
-export type CiFailure = CheckFailure;
+type CiFailure = CheckFailure;
 
 /**
  * GitHub CI on the exact head, as the plane read it (every attempt): fresh, every run GitHub Actions, and the same
@@ -241,7 +241,7 @@ export type CiFailure = CheckFailure;
  * shows it ended before any workflow step ran), at most INFRA_RERUNS_PER_CANDIDATE of them. The tolerated failures are
  * returned for the evidence.
  */
-export function ciVerdict(observation: CiObservation, candidate: string, now: Date): { ok: true; failures: CiFailure[] } | { ok: false; problem: string } {
+function ciVerdict(observation: CiObservation, candidate: string, now: Date): { ok: true; failures: CiFailure[] } | { ok: false; problem: string } {
   const no = (problem: string) => ({ ok: false as const, problem });
   if (observation.head !== candidate) return no(`CI was read for ${observation.head.slice(0, 7)}, not ${candidate.slice(0, 7)}`);
   const at = Date.parse(observation.observedAt);
@@ -468,15 +468,19 @@ export function sealAutoGreen(store: Store, input: {
       // What failed first on this same commit and digest (flakes), for whoever reads the record later.
       ciFailures: ci.failures, checkFailures,
     }, input.now, "the release terms can't be approved now (an unsettled deploy, a merge already started, or rules that need a person)");
-    store.enqueueNotification({ dedupeKey: `release-auto-approved:${input.taskId}:${input.digest}`, kind: "release-auto",
-      subject: `Release ${facts.version} approved automatically`,
-      body: `CI and the release check passed on ${input.candidate.slice(0, 7)}, so Toolroll approved it under your project setting. It deploys, merges and publishes next.`,
-      link: chatControlHref("task", input.taskId), source: { taskRef: facts.taskRef } }, input.now);
+    tellOwner(store, input.taskId, facts.taskRef, `release-auto-approved:${input.taskId}:${input.digest}`, `Release ${facts.version} approved automatically`,
+      `CI and the release check passed on ${input.candidate.slice(0, 7)}, so Toolroll approved it under your project setting. It deploys, merges and publishes next.`, input.now);
     return { ok: true as const, by: facts.by, at: input.now.toISOString(), ci: observed };
   });
   if (!answer.ok) giveUpAutoApproval(store, { taskId: input.taskId, why: answer.why, now: input.now });
   return answer;
 }
+
+/** Tell a release task's owner (`attention` pushes it as needing them). */
+function tellOwner(store: Store, taskId: string, taskRef: number, dedupeKey: string, subject: string, body: string, now: Date, attention = false): void {
+  store.enqueueNotification({ dedupeKey, kind: "release-auto", ...(attention ? { pushClass: "attention" as const } : {}), subject, body, link: chatControlHref("task", taskId), source: { taskRef } }, now);
+}
+const releaseNamed = (version: string | null): string => `Release${version === null ? "" : ` ${version}`}`;
 
 /** The automatic road ended without an approval (a refusal, a failed check, a CI failure after the deploy): take the
  * `auto-check` back so the task asks a person, and tell the owner why. Idempotent. */
@@ -490,18 +494,14 @@ export function giveUpAutoApproval(store: Store, input: { taskId: string; why: s
     // Still waiting for CI (round 1, finding 4): nobody is asked to approve yet; `liftCiHold` asks once CI passed.
     const ciHold = releaseCiHoldOf(store, input.taskId);
     if (ciHold !== null) {
-      store.enqueueNotification({ dedupeKey: `release-auto-stopped:${input.taskId}:${input.why.slice(0, 120)}`, kind: "release-auto",
-        subject: `Release${version === null ? "" : ` ${version}`} won't approve itself`,
-        body: `Not approved automatically: ${input.why}. GitHub CI is still running on ${ciHold.candidate?.slice(0, 7) ?? "its commit"}; you're asked to approve it once CI passes.`,
-        link: chatControlHref("task", input.taskId), source: { taskRef: ref.id } }, input.now);
+      tellOwner(store, input.taskId, ref.id, `release-auto-stopped:${input.taskId}:${input.why.slice(0, 120)}`, `${releaseNamed(version)} won't approve itself`,
+        `Not approved automatically: ${input.why}. GitHub CI is still running on ${ciHold.candidate?.slice(0, 7) ?? "its commit"}; you're asked to approve it once CI passes.`, input.now);
       return;
     }
     // Filed while CI runs (Alex, 2026-10-29): a person may approve now; nothing deploys until CI passes.
     const running = releaseCiRunningOf(store, input.taskId) === null ? "" : ` ${RELEASE_CI_RUNNING_WORDS}`;
-    store.enqueueNotification({ dedupeKey: `release-auto-stopped:${input.taskId}:${input.why.slice(0, 120)}`, kind: "release-auto", pushClass: "attention",
-      subject: `Release${version === null ? "" : ` ${version}`} needs you`,
-      body: `Not approved automatically: ${input.why}. Approve it yourself, or fix the branch and release the new commit.${running}`,
-      link: chatControlHref("task", input.taskId), source: { taskRef: ref.id } }, input.now);
+    tellOwner(store, input.taskId, ref.id, `release-auto-stopped:${input.taskId}:${input.why.slice(0, 120)}`, `${releaseNamed(version)} needs you`,
+      `Not approved automatically: ${input.why}. Approve it yourself, or fix the branch and release the new commit.${running}`, input.now, true);
   });
 }
 
@@ -510,20 +510,16 @@ export function giveUpAutoApproval(store: Store, input: { taskId: string; why: s
 export function noteAutoCheckFailed(store: Store, input: { taskId: string; why: string; now: Date }): void {
   const ref = store.lookupRef(input.taskId);
   if (ref === null) return;
-  const version = store.getScope(input.taskId)?.releaseTerms?.packageVersion ?? null;
-  store.enqueueNotification({ dedupeKey: `release-auto-check-failed:${input.taskId}:${input.why.slice(0, 120)}`, kind: "release-auto", pushClass: "attention",
-    subject: `Release${version === null ? "" : ` ${version}`} check failed`,
-    body: `${input.why}. Only a failure Toolroll confirmed as its own infrastructure is checked again automatically; for anything else, approve it yourself or fix the branch and release the new commit.`,
-    link: chatControlHref("task", input.taskId), source: { taskRef: ref.id } }, input.now);
+  tellOwner(store, input.taskId, ref.id, `release-auto-check-failed:${input.taskId}:${input.why.slice(0, 120)}`, `${releaseNamed(store.getScope(input.taskId)?.releaseTerms?.packageVersion ?? null)} check failed`,
+    `${input.why}. Only a failure Toolroll confirmed as its own infrastructure is checked again automatically; for anything else, approve it yourself or fix the branch and release the new commit.`, input.now, true);
 }
 
 /** "Released 0.9.x automatically": the release that approved itself finished. */
 export function noteAutoRelease(store: Store, input: { taskId: string; tag: string; now: Date }): void {
   const ref = store.lookupRef(input.taskId);
   if (ref === null) return;
-  store.enqueueNotification({ dedupeKey: `release-auto-released:${input.taskId}:${input.tag}`, kind: "release-auto",
-    subject: `Released ${input.tag} automatically`, body: `${input.tag} is deployed, merged, tagged and published. CI and the release check passed, so nobody had to approve it.`,
-    link: chatControlHref("task", input.taskId), source: { taskRef: ref.id } }, input.now);
+  tellOwner(store, input.taskId, ref.id, `release-auto-released:${input.taskId}:${input.tag}`, `Released ${input.tag} automatically`,
+    `${input.tag} is deployed, merged, tagged and published. CI and the release check passed, so nobody had to approve it.`, input.now);
 }
 
 /** Whether a task carries an automatic release seal (any state): it never merges or deploys outside `toolroll release`. */
@@ -561,11 +557,7 @@ export function allowAutoPublish(store: Store, input: { taskId: string; by: stri
  * filed, so no moment exists where the filed task is approvable with CI pending. Idempotent.
  */
 export function holdApprovalForCi(store: Store, input: { taskId: string; candidate: string; now: Date }): void {
-  if (!/^[0-9a-f]{40}$/.test(input.candidate)) throw new Error("a CI hold needs the exact candidate commit");
-  const held = releaseCiHoldOf(store, input.taskId);
-  if (held !== null && held.candidate === input.candidate) return;
-  store.recordAction({ at: input.now.toISOString(), actor: "toolroll", repo: store.lookupRef(input.taskId)?.repo ?? null, taskId: input.taskId, runId: null,
-    action: RELEASE_CI_HELD_ACTION, outcome: "held", source: "work", detail: input.candidate });
+  recordCiRow(store, input, RELEASE_CI_HELD_ACTION);
 }
 
 /**
@@ -594,11 +586,8 @@ export function liftCiHold(store: Store, input: { taskId: string; candidate: str
     store.recordAction({ at: input.now.toISOString(), actor: "toolroll", repo: ref?.repo ?? null, taskId: input.taskId, runId: null,
       action: RELEASE_CI_PASSED_ACTION, outcome: "passed", source: "work", detail: input.candidate });
     if (input.ask && held !== null && ref !== null) {
-      const version = store.getScope(input.taskId)?.releaseTerms?.packageVersion ?? null;
-      store.enqueueNotification({ dedupeKey: `release-ci-passed:${input.taskId}:${input.candidate}`, kind: "release-auto", pushClass: "attention",
-        subject: `Release${version === null ? "" : ` ${version}`} needs you`,
-        body: `GitHub CI passed on ${input.candidate.slice(0, 7)}. Approve it yourself, or fix the branch and release the new commit.`,
-        link: chatControlHref("task", input.taskId), source: { taskRef: ref.id } }, input.now);
+      tellOwner(store, input.taskId, ref.id, `release-ci-passed:${input.taskId}:${input.candidate}`, `${releaseNamed(store.getScope(input.taskId)?.releaseTerms?.packageVersion ?? null)} needs you`,
+        `GitHub CI passed on ${input.candidate.slice(0, 7)}. Approve it yourself, or fix the branch and release the new commit.`, input.now, true);
     }
     return { ok: true as const };
   });

@@ -67,7 +67,7 @@ export function withStageHandoff(outputs: Readonly<Record<string, string>>, zone
 
 // ------------------------------------------------------------------ what the card keeps
 
-export const CARD_OUTPUTS_VERSION = 1;
+const CARD_OUTPUTS_VERSION = 1;
 
 export const cardOutputsSchema = versioned(CARD_OUTPUTS_VERSION, {
   outputs: z.object({}).catchall(z.string()).describe("Every {{stage.…}} value by its name: <zone>, and a research zone's <zone>.items and <zone>.report."),
@@ -77,7 +77,7 @@ export const cardOutputsSchema = versioned(CARD_OUTPUTS_VERSION, {
 export type CardOutputs = z.infer<typeof cardOutputsSchema>;
 
 /** Version 0, the flat map every release before wrote: its string values, as they read them; anything else is skipped. */
-export function upgradeFlatOutputs(raw: unknown): CardOutputs {
+function upgradeFlatOutputs(raw: unknown): CardOutputs {
   const outputs = raw !== null && typeof raw === "object" ? Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string")) : {};
   return { version: CARD_OUTPUTS_VERSION, outputs, attached: {} };
 }
@@ -112,7 +112,7 @@ export function cardOutputsForStore(outputs: Readonly<Record<string, string>>, a
 
 /** Where a zone's words take fill-ins, by the drawing's path: its instructions and message, a request's address,
  * headers and body, an email's fields and a tool's arguments. */
-export function templateFields(stage: FlowStage): { path: string; text: string }[] {
+function templateFields(stage: FlowStage): { path: string; text: string }[] {
   const fields: { path: string; text: string }[] = [];
   const add = (path: string, text: string | null | undefined) => { if (typeof text === "string") fields.push({ path, text }); };
   add("instructions", stage.instructions);
@@ -129,12 +129,12 @@ export function templateFields(stage: FlowStage): { path: string; text: string }
 
 /** Every `{{stage.…}}` in some words, as written between the braces (`stage.research.items`). */
 const STAGE_REFERENCE = /\{\{\s*(stage\.[^{}]*?)\s*\}\}/g;
-export function stageReferences(text: string): string[] {
+function stageReferences(text: string): string[] {
   return [...text.matchAll(STAGE_REFERENCE)].map(match => match[1]!);
 }
 
 /** What one `{{stage.…}}` reference can't be, against the drawing: null when its zone hands that field on. */
-export function stageReferenceProblem(definition: FlowDefinition, reference: string): string | null {
+function stageReferenceProblem(definition: FlowDefinition, reference: string): string | null {
   const [zone = "", ...rest] = reference.slice("stage.".length).split(".");
   const field = rest.join(".");
   const stage = definition.stages.find(one => one.id === zone);

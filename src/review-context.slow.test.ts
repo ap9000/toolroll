@@ -26,6 +26,7 @@ import { openStore, type Store } from "./store.js";
 import { run as exec } from "./exec.js";
 import { budgetedStatJson, captureTerminalDiff, parseNumstat, readVerifiedArtifact, redactSecretLines, scanForSecrets, storeEvidence, writeEvidenceFile } from "./evidence.js";
 import { addApprover, approve, propose } from "./scope.js";
+import type { AcceptanceCriterion } from "./contracts/scope.js";
 import { register } from "./runner.js";
 import { adjudicate, changedListProblems, coverageWords, foldReview, semanticCoverage, type CriterionMatrixRow } from "./proof.js";
 import { captureReviewContext, citesSuppliedProvenance, parseReviewContext, REVIEW_CONTEXT_LIMITS, LEGACY_REVIEW_CONTEXT_LIMITS, reviewContextRules, reviewContextCustodyProblem, serializeReviewContext, type ReviewContextInventory } from "./review-context.js";
@@ -74,11 +75,11 @@ const GUARD_TS = "export function guard(n: number): boolean {\n  return n < 3;\n
 const REPORT_TS = "export function report(): string {\n  return 'ok';\n}\n";
 const REPORT_TS_V2 = "export function report(): string {\n  return 'ok, revised';\n}\n";
 
-const RUBRIC = [
-  { id: "c1", statement: "The limiter caps retries at three.", how: null, evidence: ["check"] as const },
-  { id: "c2", statement: "The guard refuses a fourth attempt.", how: null, evidence: ["check"] as const },
-  { id: "c3", statement: "The report names the outcome.", how: null, evidence: ["changed-path"] as const },
-  { id: "c4", statement: "The whole gate passes.", how: null, evidence: ["check"] as const },
+const RUBRIC: AcceptanceCriterion[] = [
+  { id: "c1", statement: "The limiter caps retries at three.", how: null, evidence: ["check"] },
+  { id: "c2", statement: "The guard refuses a fourth attempt.", how: null, evidence: ["check"] },
+  { id: "c3", statement: "The report names the outcome.", how: null, evidence: ["changed-path"] },
+  { id: "c4", statement: "The whole gate passes.", how: null, evidence: ["check"] },
 ];
 
 type Fixture = {
@@ -146,7 +147,7 @@ describe("inherited review context (v51)", () => {
     const base = commitFiles(repo, { "README.md": "# fixture\n", ...options.baseFiles }, "base");
     const source = options.noChange ? base : commitFiles(
       repo,
-      { "src/limit.ts": LIMIT_TS, "src/guard.ts": options.guardSource ?? GUARD_TS, "src/report.ts": REPORT_TS, ...(options.extraSourceFiles ?? {}) },
+      { "src/limit.ts": LIMIT_TS, "src/guard.ts": options.guardSource ?? GUARD_TS, "src/report.ts": REPORT_TS, ...options.extraSourceFiles },
       "feature",
     );
     if (options.revisionBaseSha === "base") git(repo, "checkout", "-q", base);
@@ -361,7 +362,7 @@ describe("inherited review context (v51)", () => {
     expect(Object.keys(CHAT_TASK_ACTIONS).filter(one => /refresh/.test(one))).toEqual([]);
     expect(Object.keys(CHAT_CONTROLS).filter(one => /refresh/.test(one))).toEqual([]);
     expect(JSON.stringify(LEAD_TOOLS.map(one => ({ name: one.name, description: one.description, inputSchema: one.inputSchema })))).not.toMatch(NO_REFRESH);
-    const ctx = { store: f.store, who: f.who, now: T0, evidenceRoot: f.evidenceRoot, draft: () => { throw new Error("No refresh card may be created"); } };
+    const ctx = { store: f.store, who: f.who, now: T0, evidenceRoot: f.evidenceRoot, draft: () => { throw new Error("No refresh card may be created"); }, step: 1, readDecisions: new Map<number, number>() };
     expect(JSON.stringify(executeLeadTool(ctx, "get_controls", {}))).not.toMatch(NO_REFRESH);
     expect(executeLeadTool(ctx, "propose_task_action", { task: "feat", operation: "refresh_review", run: f.sourceRun }).ok).toBe(false);
     expect(executeLeadTool(ctx, "show_control", { control: "refresh_review", task: "feat" }).ok).toBe(false);
@@ -386,7 +387,7 @@ describe("inherited review context (v51)", () => {
       for (const html of [pages.task.html, pages.cockpit.html]) {
         expect(html).toContain('data-work-status="assignment-ready-to-check"');
       }
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(pages.task.html)?.[1] ?? "";
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(pages.task.html)?.[1] ?? "";
       expect(csrf).not.toBe("");
       const post = (path: string, fields: Record<string, string>) => fetch(base + path, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
       expect((await post("/t/feat/refresh-review", { run: String(f.sourceRun) })).status).toBe(404);
@@ -507,7 +508,7 @@ describe("inherited review context (v51)", () => {
       } else {
         const other = rebound.items.find(one => one.path === "src/store.ts")!;
         item.content = other.content;
-        item.patch = structuredClone(other.patch);
+        item.patch = structuredClone(other.patch!);
       }
       item.bytes = Buffer.byteLength(item.content);
       item.sha256 = sha256(item.content);

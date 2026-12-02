@@ -77,3 +77,29 @@ test("a Telegram group feeds a flow: /flow N from the paired approver connects i
   expect(store.flowCards(flow, true)).toHaveLength(1);
   expect(toGroup().at(-1)!.params["text"]).toBe("This channel no longer feeds Requests.");
 });
+
+test("forwards, via_bot and channel posts in a watched Telegram group are ignored instead of becoming cards", async () => {
+  const flow = store.createFlow({ repo: REPO, name: "Requests", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ title: "Inbox", kind: "inbox" }], null)) }, T0);
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const inbox: unknown[] = [];
+  let update = 100, next = 500;
+  const transport: TelegramTransport = async (method, params) => {
+    calls.push({ method, params: params as Record<string, unknown> });
+    if (method === "getUpdates") return { ok: true, result: inbox.splice(0) };
+    if (method === "sendMessage") return { ok: true, result: { message_id: next++ } };
+    return { ok: true, result: true };
+  };
+  inbox.push({ update_id: update++, message: { message_id: 11, date: 0, from: { id: ALEX.user }, chat: { id: GROUP, type: "supergroup" }, text: `/flow ${flow}` } });
+  const pass = (minutes: number) => bridgePass(store, { botId: BOT, transport, clock: () => at(minutes), readProjects: async () => [REPO] });
+  await pass(1);
+  const before = calls.length;
+  inbox.push(
+    { update_id: update++, message: { message_id: 12, date: 0, from: { id: 999, username: "priya" }, chat: { id: GROUP, type: "supergroup" }, text: "forwarded origin", forward_origin: { type: "user", date: 0 } } },
+    { update_id: update++, message: { message_id: 13, date: 0, from: { id: 999, username: "priya" }, chat: { id: GROUP, type: "supergroup" }, text: "forwarded date", forward_date: 123 } },
+    { update_id: update++, message: { message_id: 14, date: 0, from: { id: 999, username: "priya" }, chat: { id: GROUP, type: "supergroup" }, text: "via bot", via_bot: { id: 555, is_bot: true } } },
+    { update_id: update++, message: { message_id: 15, date: 0, from: { id: 999, username: "priya" }, chat: { id: GROUP, type: "supergroup" }, text: "sender chat", sender_chat: { id: -100999, type: "channel" } } },
+  );
+  expect(await pass(2)).toMatchObject({ ok: true, report: { ignored: 4 } });
+  expect(store.flowCards(flow, true)).toEqual([]);
+  expect(calls.slice(before).filter(call => call.method === "sendMessage")).toEqual([]);
+});

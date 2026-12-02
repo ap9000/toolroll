@@ -20,15 +20,12 @@ import {
   MAX_PUBLISH_ATTEMPTS,
   type PublishExec,
 } from "./publish.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-12T06:00:00.000Z");
 const REPO = "/repo/main";
+/** Where the builds' sealed diffs live: these runs recorded none, so nothing here is protected. */
+const NO_EVIDENCE = mkdtempSync(join(tmpdir(), "so-publish-evidence-"));
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 
@@ -38,7 +35,7 @@ function scripted(answers: Record<string, { code?: number; stdout?: string; stde
     calls.push({ file, args: [...args] });
     const key = `${file} ${args.slice(0, 2).join(" ")}`;
     const match = Object.entries(answers).find(([prefix]) => key.startsWith(prefix));
-    return { ...OK, ...(match?.[1] ?? {}) };
+    return { ...OK, ...match?.[1] };
   };
   return { exec, calls };
 }
@@ -144,7 +141,7 @@ describe("publication", () => {
     // First pass crashes conceptually after the push: script the PR listing
     // to fail so the row stays 'pushed'.
     const first = scripted({ "gh pr": { code: 1, stderr: "network is down" } });
-    const one = await publishPass(store, { repo: REPO, clock: () => T0, exec: first.exec });
+    const one = await publishPass(store, { repo: REPO, clock: () => T0, exec: first.exec, evidenceRoot: NO_EVIDENCE });
 
     expect(one.pushed).toBe(1);
     expect(first.calls[0]).toMatchObject({
@@ -163,7 +160,7 @@ describe("publication", () => {
       "gh pr create": { code: 0, stdout: "https://github.com/alex/thing/pull/7\n" },
     };
     const resumed = scripted(answers);
-    const two = await publishPass(store, { repo: REPO, clock: () => T0, exec: resumed.exec });
+    const two = await publishPass(store, { repo: REPO, clock: () => T0, exec: resumed.exec, evidenceRoot: NO_EVIDENCE });
     void second;
 
     expect(two.opened).toBe(1);
@@ -261,7 +258,7 @@ describe("publication", () => {
     const script = scripted({
       "gh pr list": { code: 0, stdout: JSON.stringify([{ number: 4, url: "https://github.com/alex/thing/pull/4" }]) },
     });
-    const report = await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec });
+    const report = await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec, evidenceRoot: NO_EVIDENCE });
 
     expect(report.adopted).toBe(1);
     expect(script.calls.some(call => call.args[1] === "create")).toBe(false);
@@ -274,7 +271,7 @@ describe("publication", () => {
     store.revokePublicationGrant(REPO, "alex", T0);
 
     const script = scripted();
-    const report = await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec });
+    const report = await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec, evidenceRoot: NO_EVIDENCE });
 
     expect(script.calls).toHaveLength(0);
     expect(report.problems[0]).toContain("no live publication grant");
@@ -287,7 +284,7 @@ describe("publication", () => {
 
     const script = scripted({ git: { code: 1, stderr: "remote: permission denied" } });
     for (let attempt = 0; attempt < MAX_PUBLISH_ATTEMPTS; attempt++) {
-      await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec });
+      await publishPass(store, { repo: REPO, clock: () => T0, exec: script.exec, evidenceRoot: NO_EVIDENCE });
     }
 
     const failed = store.publicationForRun(runId);
@@ -298,7 +295,7 @@ describe("publication", () => {
 
     // And a later pass owes nothing — failed is terminal, not a loop.
     const idle = scripted();
-    await publishPass(store, { repo: REPO, clock: () => T0, exec: idle.exec });
+    await publishPass(store, { repo: REPO, clock: () => T0, exec: idle.exec, evidenceRoot: NO_EVIDENCE });
     expect(idle.calls).toHaveLength(0);
   });
 });

@@ -64,13 +64,19 @@ test("the flow's name is rendered only for a viewer who can open its project; th
     expect(page).toContain("Sentry issue (signed by Sentry)");
     expect(page).toContain("acme.sentry.io");
   }
-  // Chat (the workspace's data, as the page reads it): its approval card carries the same line; an account limited to
-  // its projects isn't let into chat at all, so it is never shown a flow it can't open there either.
-  const alexChat = await alexSees("/chat?task=fix-checkout&format=workspace");
+  // Chat (the page, with the workspace's data it reads on load): its approval card carries the same line; an account
+  // limited to its projects isn't let into chat at all, so it is never shown a flow it can't open there either. An
+  // in-place read of the chat links to the task page's approval (whose line is checked above) instead of a card, and
+  // an in-place read refused is the refusal, never the flow either.
+  const alexChat = await alexSees("/chat?task=fix-checkout");
   expect(alexChat).toContain("Started by an outside event: Sentry issue (signed by Sentry) · acme.sentry.io.");
-  const samChat = await samSees("/chat?task=fix-checkout&format=workspace");
+  expect(await alexSees("/chat?task=fix-checkout&format=workspace")).toContain('"approval":{"kind":"review-link","href":"/t/fix-checkout#approve"');
+  const samChat = await samSees("/chat?task=fix-checkout");
   expect(samChat).toContain("This area requires instance access");
   expect(samChat).not.toContain("Classified Incident Desk");
+  const samChatRead = await samSees("/chat?task=fix-checkout&format=workspace");
+  expect(samChatRead).toContain('"title":"Request refused"');
+  expect(samChatRead).not.toContain("Classified Incident Desk");
   const samNext = await samSees("/t/fix-checkout");
   expect(samNext).not.toContain("Classified Incident Desk");
   expect(samNext).toContain("Started by an outside event: Sentry issue (signed by Sentry) · acme.sentry.io.");

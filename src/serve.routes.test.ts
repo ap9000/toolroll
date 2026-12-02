@@ -85,7 +85,7 @@ test("the edge stage's moved handlers still answer before sign-in", async () => 
   const worker = await send("/sw.js");
   expect([worker.status, worker.headers["cache-control"], worker.headers["content-security-policy"]]).toEqual([200, "no-store", "default-src 'none'"]);
   const font = await send("/fonts/geist-sans-400.woff2");
-  expect([font.status, font.headers["content-type"], font.headers["cache-control"]]).toEqual([200, "font/woff2", "public, max-age=3600"]);
+  expect([font.status, font.headers["content-type"], font.headers["cache-control"]]).toEqual([200, "font/woff2", "public, max-age=31536000, immutable"]);
   expect((await send("/fonts/unknown.woff2")).status).toBe(303);
   const health = await send("/healthz", { headers: { host: "elsewhere.example" } });
   expect([health.status, health.body]).toEqual([200, JSON.stringify({ status: "ok" })]);

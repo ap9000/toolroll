@@ -10,7 +10,7 @@
 import { inEvalWorld } from "./eval-gate.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_ONE_SHOT_CACHE_ENV, CLAUDE_SIGNED_OUT, claudeJsonBody, claudeModelArgs, inScratchDir, type CommandRunner } from "./claude-print.js";
 import { fillFlowText, type FlowDefinition, type FlowStage } from "./flows.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { LIMITS } from "./decision.js";
@@ -22,9 +22,9 @@ const DRAFT_TIMEOUT_MS = 180_000;
 export const DRAFT_CHARS = TEXT_LIMITS.stageOutput;
 
 export type DraftCard = { title: string; description: string | null; note: string | null; outputs: Record<string, string>; source: { label: string } | null };
-export type DraftRequest = { model: string; prompt: string; timeoutMs: number };
+type DraftRequest = { model: string; prompt: string; timeoutMs: number };
 /** v105: `costUsd` is what the CLI said the draft cost (a plan covers it; a key pays it). */
-export type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string };
+type DraftAnswer = { ok: true; text: string; ms: number; costUsd?: number } | { ok: false; said: string };
 /** Runs one draft; injectable so tests never spend a subscription turn. */
 export type DraftRunner = (request: DraftRequest) => Promise<DraftAnswer>;
 
@@ -58,14 +58,9 @@ export function draftPrompt(stage: FlowStage, card: DraftCard, definition: FlowD
   ].join("\n");
 }
 
-/** A draft as Claude wrote it, kept whole: trimmed, and never holding a key-shaped line. */
+/** A draft as kept, whether Claude wrote it or a person edited it: trimmed, whole (one over DRAFT_CHARS is refused where
+ * it is written, never cut), and never holding a key-shaped line. */
 export function wholeDraft(text: string): string {
-  const trimmed = text.trim();
-  return redactSecretLines(trimmed, scanForSecrets(trimmed));
-}
-
-/** A draft a person edited, as kept: trimmed, whole (one over DRAFT_CHARS is refused where it is written, never cut), and never holding a key-shaped line. */
-export function keptDraft(text: string): string {
   const trimmed = text.trim();
   return redactSecretLines(trimmed, scanForSecrets(trimmed));
 }
@@ -79,7 +74,7 @@ export function claudeDraftRunner(runner: CommandRunner = run): DraftRunner {
       const started = Date.now();
       const result = await runner("claude", [
         "-p", "--output-format", "json", ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
-      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 256 * 1024, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
+      ], { cwd: dir, stdin: request.prompt, timeoutMs: request.timeoutMs, maxBuffer: 256 * 1024, env: { ...CLAUDE_ONE_SHOT_CACHE_ENV }, omitEnv: ALL_CREDENTIAL_ENV, processGroup: true });
       if (result.notFound) return { ok: false, said: "Claude isn't installed on this computer." };
       if (result.timedOut) return { ok: false, said: "Claude took too long to write the draft." };
       const body = claudeJsonBody(result.stdout, 256 * 1024);

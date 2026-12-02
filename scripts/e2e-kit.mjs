@@ -26,7 +26,7 @@
 import { spawn, execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync, createWriteStream } from "node:fs";
 import { createServer } from "node:net";
-import { tmpdir, homedir, userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
@@ -69,7 +69,7 @@ export const freePort = () => new Promise(done => { const server = createServer(
  * still running are listed in <output>/processes.json, so a runner whose run was killed outright (no `finally` runs
  * then) stops them before it retries (e2e-parallel.mjs); whatever is left when this process exits is killed with it.
  */
-export const PROCESSES_FILE = "processes.json";
+const PROCESSES_FILE = "processes.json";
 const owned = new Map();
 let ownedFile = option("--output", null) === null ? null : join(resolve(option("--output", "")), PROCESSES_FILE);
 function saveOwned() {
@@ -105,6 +105,9 @@ const forbiddenVariable = (name, value) => name === "SSH_AUTH_SOCK" || CREDENTIA
  * assertIsolated against the world its HOME is in. A real-model world's own children keep the person's home on
  * purpose. Before any world exists (this kit's own unit tests), a child still never gets the account's own home, a
  * credential or a startup hook.
+ * @param {NodeJS.ProcessEnv} [base]
+ * @param {Record<string, string | undefined>} [overrides]
+ * @returns {Record<string, string | undefined>}
  */
 export function checkedEnv(base = process.env, overrides = {}) {
   const env = { ...base, ...overrides };
@@ -208,7 +211,11 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${last instanceof Error ? ` (last error: ${last.message})` : ""}${saw}`);
 }
 
-/** A Playwright locator's wait, named: when it runs out, the failure says what it waited for and for how long, not only the selector. */
+/** A Playwright locator's wait, named: when it runs out, the failure says what it waited for and for how long, not only the selector.
+ * @param {{ waitFor: (options: { timeout: number, state?: string }) => Promise<unknown> }} locator
+ * @param {string} what
+ * @param {{ timeoutMs?: number, state?: string, seen?: () => string }} [options]
+ */
 export async function waitFor(locator, what, { timeoutMs = 30_000, state = "visible", seen } = {}) {
   try {
     return await locator.waitFor({ timeout: timeoutMs, state });
@@ -216,6 +223,31 @@ export async function waitFor(locator, what, { timeoutMs = 30_000, state = "visi
     if (error?.name !== "TimeoutError" && !/Timeout \d+ms exceeded/.test(String(error?.message))) throw error;
     const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, failed => ` — couldn't read what it saw: ${failed.message}`);
     throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${saw}`);
+  }
+}
+
+/** Pages that already listen for the workspace's own "rendered" event (set once per page, kept across its loads). */
+const listening = new WeakSet();
+/**
+ * Wait until the page's own script has drawn it (app.tsx dispatches standing-orders:workspace-rendered once hydrated):
+ * a menu, popover or keyboard shortcut is that script, so pressing it before then does nothing on a slow runner.
+ * Call `watchHydration` before the load, then `untilHydrated` after it.
+ */
+export async function watchHydration(page) {
+  if (listening.has(page)) { await page.evaluate(() => { globalThis.__soRendered = false; }).catch(() => undefined); return; }
+  listening.add(page);
+  await page.addInitScript(() => { globalThis.__soRendered = false; addEventListener("standing-orders:workspace-rendered", () => { globalThis.__soRendered = true; }); });
+}
+export async function untilHydrated(page, timeoutMs = 30_000) {
+  await page.waitForFunction(() => globalThis.__soRendered === true, null, { timeout: timeoutMs });
+}
+/** page.goto, where the page's own script may load the same address again mid-navigation (a live page following its
+ * task): that interruption is the page arriving, so it waits for the load instead of failing. */
+export async function gotoSettled(page, url) {
+  try { await page.goto(url); }
+  catch (error) {
+    if (!/interrupted by another navigation/.test(String(error?.message ?? error))) throw error;
+    await page.waitForLoadState("load");
   }
 }
 
@@ -261,8 +293,8 @@ export const SKIPPED_FADE = /Transition was aborted because of invalid state/;
 /** The check every run ends with. */
 export const BROWSER_CHECK = "No browser errors on any page";
 /** The check a scripted run also ends with: every model call it made had a scripted answer. */
-export const PROVIDER_CHECK = "Every model call was scripted";
-export const ISOLATION_CHECK = "Residue check: no trace of this run in the person's home, no real model turn";
+const PROVIDER_CHECK = "Every model call was scripted";
+const ISOLATION_CHECK = "Residue check: no trace of this run in the person's home, no real model turn";
 
 /**
  * Every journey says what it tests. SCRIPTED: Toolroll's own behaviour (approvals, results, flows moving cards, chat
@@ -270,13 +302,13 @@ export const ISOLATION_CHECK = "Residue check: no trace of this run in the perso
  * integration itself (the lead's real turns, the planner and builder protocols, the classifier), with real models.
  */
 export const SCRIPTED = "scripted", REAL_MODEL = "real-model";
-export const MODES = [SCRIPTED, REAL_MODEL];
+const MODES = [SCRIPTED, REAL_MODEL];
 /**
  * Which journeys a run takes (--journeys): "scripted" runs the scripted ones against the scripted provider; "real"
  * runs the real-model ones, and the journeys they need, with real models; "all" (the default) runs every journey
  * with real models, as the nightly journeys do.
  */
-export const JOURNEYS = ["scripted", "real", "all"];
+const JOURNEYS = ["scripted", "real", "all"];
 
 /** A group's line in `--groups --json`: how many journeys it has, how many of them are real-model, and how many scripted
  * ones are its own (not shared with another group, as a first-run setup is): a scripted run of a group with none of
@@ -314,6 +346,8 @@ export function catalogueProblems(catalogue, groups) {
 /**
  * The journeys a run takes from `catalogue` (in a group's order): every one matching --only for "all"; the scripted
  * ones matching it for "scripted"; for "real", the real-model ones matching it and everything they need.
+ * @param {{ name: string, mode?: string }[]} catalogue
+ * @param {{ journeys?: string, only?: RegExp | null }} [options]
  */
 export function selectJourneys(catalogue, { journeys = "all", only = null } = {}) {
   const matched = one => only === null || only.test(one.name);

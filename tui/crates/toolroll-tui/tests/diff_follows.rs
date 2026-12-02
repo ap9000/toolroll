@@ -1,13 +1,11 @@
 //! The Diff tab follows the result waiting (everyday-9 E4): a revision that reached Ready while another tab was open is
 //! a new result, so entering Diff reads its own changes, never the previous attempt's kept diff.
+mod common;
+use common::parse;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use serde_json::{json, Value};
+use serde_json::json;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Msg, Tab};
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
 
 /// t-old with its result waiting as build `waiting`, and the Diff kept from build `kept`; then Tab until Diff.
 fn enter_diff(waiting: i64, kept: i64) -> Vec<Effect> {

@@ -17,7 +17,7 @@ export const SET = (() => { const set = loadEvalSet(); if (!set.ok) throw new Er
 export const paginate = (over: Partial<EvalCase> = {}): EvalCase => ({ ...SET.cases.find(one => one.id === "paginate")!, ...over });
 
 /** A run as a world's gateway would leave it: `basis` how its billing was known (default: its own evidence). */
-export type RunSpec = { role?: string; started?: boolean; built?: boolean; model?: string | null; api?: number | null; subscriptionUsd?: number; gated?: boolean; basis?: "evidence" | "default" };
+type RunSpec = { role?: string; started?: boolean; built?: boolean; model?: string | null; api?: number | null; subscriptionUsd?: number; gated?: boolean; basis?: "evidence" | "default" };
 /** `chatBilling`: how each chat request's own events said it was billed (default: the plan). */
 export type WorldSpec = { runs?: RunSpec[]; chats?: number; chatSlots?: number; chatBilling?: "subscription" | "api-key" | null; source?: string; database?: boolean };
 

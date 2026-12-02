@@ -60,9 +60,12 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
 /// while the iPhone is locked), excluded from backups. `deleteAll()` runs on remove, refused, damaged and pair again.
 public struct CompanionSnapshotStore: Sendable {
     public let directory: URL
+    /// Deleted pairings: a save for one is dropped, atomically with the deletion (it can't come back).
+    public let tombstones: CompanionPairingTombstones
 
-    public init(directory: URL) {
+    public init(directory: URL, tombstones: CompanionPairingTombstones = .shared) {
         self.directory = directory
+        self.tombstones = tombstones
     }
 
     /// `<Application Support>/CompanionSnapshot`.
@@ -82,19 +85,22 @@ public struct CompanionSnapshotStore: Sendable {
     }
 
     public func save(_ snapshot: CompanionSnapshot) throws {
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        let data = try encoder.encode(snapshot)
-        var target = url(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
-        #if os(iOS)
-        try data.write(to: target, options: [.atomic, .completeFileProtection])
-        #else
-        try data.write(to: target, options: [.atomic])
-        #endif
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try? target.setResourceValues(values)
+        let key = CompanionPairingTombstones.key(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+        try tombstones.ifLive(key) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .millisecondsSince1970
+            let data = try encoder.encode(snapshot)
+            var target = url(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+            #if os(iOS)
+            try data.write(to: target, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: target, options: [.atomic])
+            #endif
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try? target.setResourceValues(values)
+        }
     }
 
     /// The pairing's snapshot, or nil (none, unreadable, another pairing's, another version).
@@ -107,6 +113,13 @@ public struct CompanionSnapshotStore: Sendable {
               snapshot.machineId == machineId, snapshot.deviceId == deviceId
         else { return nil }
         return snapshot
+    }
+
+    /// Removes one pairing's snapshot (the other Macs' stay).
+    public func delete(machineId: String, deviceId: String) {
+        tombstones.bury(CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)) {
+            try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+        }
     }
 
     /// Removes every snapshot (any pairing).
@@ -130,7 +143,7 @@ public enum CompanionHandoff {
               let host = base.host, !host.isEmpty,
               base.user == nil, base.password == nil, base.query == nil, base.fragment == nil,
               base.path.isEmpty || base.path == "/",
-              taskId.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil
+              CompanionTaskId.valid(taskId) != nil
         else { return nil }
         var c = URLComponents()
         c.scheme = scheme

@@ -1,3 +1,4 @@
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
@@ -55,10 +56,7 @@ describe("project access and the action ledger", () => {
     invite("viewer", "viewer", [alpha]);
     advancedOnForEveryone(store, now);
     server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => now });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -155,7 +153,7 @@ describe("project access and the action ledger", () => {
   test("the People forms grant selected projects and changing access records the actor", async () => {
     const cookie = await login("owner");
     const page = await (await fetch(base + "/people", { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const response = await fetch(base + "/people/invite", { method: "POST", headers: { cookie }, body: new URLSearchParams({ csrf, token: ownerToken, role: "viewer", access: "selected", projects: beta }), redirect: "manual" });
     expect(response.status).toBe(200);
     const invitePage = await response.text();
@@ -172,10 +170,7 @@ describe("project access and the action ledger", () => {
   test("an empty project grant stays empty even on a legacy unscoped server", async () => {
     await new Promise<void>(resolve => server.close(() => resolve()));
     server = createDecisionServer({ store, evidenceRoot: root, clock: () => now });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
     store.setAccountProjects("member", [], "owner", now);
     for (const path of ["/people", "/projects", "/ledger"]) {
       const response = await get(path);
@@ -244,7 +239,7 @@ describe("project access and the action ledger", () => {
       const html = await response.text();
       expect(html).toContain("unresolved questions still wait");
       expect(html).not.toContain("review-retry-auto");
-      return new URLSearchParams([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!]));
+      return new URLSearchParams([...html.matchAll(/<input(?=[^>]*type="hidden")(?=[^>]*name="([^"]+)")(?=[^>]*value="([^"]*)")[^>]*>/g)].map(one => [one[1]!, one[2]!]));
     };
     const wrongProject = await confirm(); wrongProject.set("token", ownerToken);
     await send("/projects/select", { path: beta });

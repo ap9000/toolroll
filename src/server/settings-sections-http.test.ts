@@ -16,6 +16,7 @@ import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { PROJECT_NOT_AVAILABLE } from "./settings-sections.js";
+import { nativePage } from "../../test/native-page.js";
 
 let store: Store, server: Server, base: string, dir: string, repo: string, other: string, token = "";
 const sessions: Record<"operator" | "limited" | "viewer", { cookie: string; csrf: string }> = {} as never;
@@ -57,7 +58,7 @@ const sectionsOf = (page: string) => [...page.matchAll(/data-section="([a-z-]+)"
 
 describe("General, per persona", () => {
   test("each reads what it reads today, and an API token reads without the controls", async () => {
-    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/general", headers); expect(answer.status).toBe(200); return answer.text(); };
+    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/general", headers); expect(answer.status).toBe(200); return nativePage(await answer.text()); };
     const operator = await read({ cookie: sessions.operator.cookie });
     expect(sectionsOf(operator)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "task-sizing", "flexible", "flexible-sign-in", "advanced"]);
     const viewer = await read({ cookie: sessions.viewer.cookie });

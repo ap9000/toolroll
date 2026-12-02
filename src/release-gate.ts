@@ -21,8 +21,8 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { durableJson } from "./desktop-update.js";
-import { removeUpdateGate, updateGateOwned } from "./desktop-update-gate.js";
+import { durableJson } from "./update-primitives.js";
+import { removeUpdateGate, updateGateOwned } from "./update-gate.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { BEFORE_SWAP, RELEASED } from "./deploy-phase.js";
 import type { Database } from "./store.js";

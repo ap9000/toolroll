@@ -286,6 +286,8 @@ actor FakeMac {
     private(set) var cancels: [UInt32] = []
     private(set) var pings = 0
     private(set) var methods: [String] = []
+    /// Each request's params as the Mac read them (values in words), in order.
+    private(set) var params: [[String: String]] = []
     private(set) var events: [String] = []
     private(set) var msg2Sizes: [Int] = []
 
@@ -328,6 +330,7 @@ actor FakeMac {
             let req = try JSONSerialization.jsonObject(with: frame.payload) as! [String: Any]
             let method = req["method"] as! String
             methods.append(method)
+            params.append(((req["params"] as? [String: Any]) ?? [:]).mapValues { "\($0)" })
             events.append(method)
             if pairing != nil {
                 await pairingRequest(method, params: req["params"] as? [String: Any] ?? [:], streamId: frame.streamId, socket: socket)

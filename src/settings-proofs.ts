@@ -14,11 +14,11 @@
  *   before the check). Neither Passwordless nor an identity-provider re-check stands in.
  * - `typed-now-operator`: a password typed now by an instance operator (widening check access); not even a re-check.
  */
-import { CONSOLE_FORMS, type ConsoleFormName } from "./contracts/console-api.js";
+import type { ConsoleFormName } from "./contracts/console-api.js";
 
-export type ProofKind = "none" | "step-up" | "credential" | "typed-password" | "typed-now-operator";
+type ProofKind = "none" | "step-up" | "credential" | "typed-password" | "typed-now-operator";
 /** Who the route table admits (route-table.ts `role`); `handler` notes a narrower check the handler makes itself. */
-export type ProofRole = "any" | "approver" | "operator";
+type ProofRole = "any" | "approver" | "operator";
 
 export type ProofRow = {
   /** Stable id the kit is called with. */
@@ -158,6 +158,7 @@ export const PROOF_INVENTORY: readonly ProofRow[] = [
 
   // A typed password, checked by the handler itself.
   { id: "phone-access", action: "Turn phone access on or off", routes: ["/settings/phone/access"], form: "phoneAccess", field: "password", proof: "typed-password", ...TYPED, role: "operator", secrets: [], terms: ["act"] },
+  { id: "phone-approvals", action: "Change how often a paired phone asks for its passkey", routes: ["/settings/phone/approvals"], form: "phoneApprovals", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: ["device", "minutes"] },
   { id: "phone-remove", action: "Remove a paired phone", routes: ["/settings/phone/remove"], form: "phoneRemove", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: ["device"] },
   { id: "phone-pair", action: "Pair an iPhone with Toolroll", routes: ["/settings/phone/pair"], form: "phonePair", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: [] },
   { id: "phone-passkey-enable", action: "Enable passkey approvals on iPhone", routes: ["/settings/phone/passkey/enable"], form: "phonePasskeyEnable", field: "password", proof: "typed-password", ...TYPED, role: "approver", secrets: [], terms: [] },
@@ -176,9 +177,4 @@ export function proofRow(id: string): ProofRow {
   const row = BY_ID.get(id);
   if (row === undefined) throw new Error(`no proof inventory row ${id}`);
   return row;
-}
-
-/** Whether the field a row names is one its form contract reads (used by the kit's own guard and the tests). */
-export function contractReads(row: ProofRow, field: string): boolean {
-  return CONSOLE_FORMS[row.form].fields.includes(field);
 }

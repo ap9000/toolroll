@@ -13,14 +13,14 @@ export type NeedKey =
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
 export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | "other-computer" | "card-reply" | "card-time" | "card-ci"
-  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting";
+  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting" | "release-check";
 
 /** The action's code: the WorkAction that owns the act, or one of the acts a surface renders itself. */
 /** The reason a storage hold carries before the check's own words (dispose.ts holdForStorage; dispatch.ts and
  * work-index.ts read it back). */
 export const STORAGE_HOLD_PREFIX = "protected-storage — ";
 
-export type NeedActionCode =
+type NeedActionCode =
   | "approve-scope" | "approve-card" | "answer-decision" | "inspect-decisions" | "sign-in" | "recheck-stopped" | "inspect-hold"
   | "place-task" | "write-scope" | "select-agent" | "repair-dependency" | "repair-capability" | "start-worker" | "reconcile-run"
   | "open-result" | "retry-task" | "inspect-task" | "inspect-findings" | "unhold";
@@ -76,7 +76,7 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
     useReason: reason => /didn't finish|did not finish|before it finished/i.test(reason), withReason: reason => {
       // A reason that already says what to do is said once.
       const said = reason.replace(/[.\s]*$/, ".");
-      return /Fix or remove it so this one can start\.$/.test(said) ? said : `${said} Fix or remove it so this one can start.`;
+      return said.endsWith("Fix or remove it so this one can start.") ? said : `${said} Fix or remove it so this one can start.`;
     } },
   "add-requirement": { sentence: () => "This project is missing something the task needs. Add it so a builder can start.", action: { code: "repair-capability", label: "Add the requirement" } },
   "connect-builder": { sentence: () => "No builder works on this project yet. Connect one so the task can start.", action: { code: "start-worker", label: "Connect a builder" } },
@@ -177,11 +177,13 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
   "other-task": context => context.task == null ? "Waiting for another task to finish first." : `Waiting for ${context.task} to finish first.`,
   // Self-healing: the project's builder loop stopped while the builder checks in; Toolroll restarts it, nobody is asked.
   "builder-restarting": () => "Waiting: this project's builder stopped, and Toolroll is restarting it.",
+  // Plane-enforced quiet (release-quiet.ts): new builds wait while a release check runs here, then start by themselves.
+  "release-check": () => "Waiting: a release check is running on this Mac.",
 };
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
  * them, and a recorded reason that does is replaced by the need's own words. */
-export { BANNED_WORDS, PLAIN_WORDS, bannedWordsIn, hasInternalWords } from "./plain-words.js";
+export { PLAIN_WORDS, bannedWordsIn, hasInternalWords } from "./plain-words.js";
 import { hasInternalWords } from "./plain-words.js";
 
 /** The sentence for a need: its recorded reason when the need keeps one and
@@ -218,7 +220,7 @@ export function processNeedOf(fact: { run: number; kind: "open" | "alive" | "els
 }
 
 /** The stages a code reads as (task-status.ts TaskStage). */
-export type CodeStage = "queued" | "planning" | "needs-you" | "waiting" | "building" | "checking" | "reviewing" | "finished" | "complete" | "failed" | "stopped";
+type CodeStage = "queued" | "planning" | "needs-you" | "waiting" | "building" | "checking" | "reviewing" | "finished" | "complete" | "failed" | "stopped";
 /** Every dispatch and work-index code, as what it means for a person (docs/plans/plain-toolroll.md P1.2): a need with
  * the act that resolves it, a wait (worded as what it waits for), or a plain state. A code is exactly one of these.
  * `act` is the work-index row's own act for the code, the same act it had before this table: a need keeps its act, a
@@ -247,6 +249,7 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "plan-retry": { stage: "waiting", wait: "plan-retry-later" },
   updating: { stage: "waiting", wait: "app-update" }, "waiting-dependency": { stage: "waiting", wait: "other-task" },
   "watch-stalled": { stage: "waiting", wait: "builder-restarting" },
+  "release-check-quiet": { stage: "waiting", wait: "release-check" },
   // Needs, each over the act it has always had.
   "history-problem": { stage: "needs-you", need: "history", act: "inspect-task" },
   "earlier-active": { stage: "needs-you", need: "earlier-version", act: "inspect-task" },
@@ -361,7 +364,7 @@ export function latestFinishedAttempt<T extends { id: number; role: string; fini
 export const NO_REASON_RECORDED = "No reason was recorded for this attempt.";
 export const INTERNAL_ERROR = "The attempt stopped with an internal error.";
 /** About as long as one plain line reads. */
-export const REASON_LINE_LIMIT = 140;
+const REASON_LINE_LIMIT = 140;
 
 /** A recorded reason that is machine output, not words: a stack trace, a file path or "Error:" text. Its detail
  * belongs behind a link, never in the line itself. */

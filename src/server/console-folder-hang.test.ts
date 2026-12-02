@@ -64,7 +64,7 @@ vi.mock("../lead-follow.js", async original => {
 });
 
 import { childLook, type FolderLookRunner } from "../folder-look.js";
-import { folderAnswers, inFolderScope } from "../folder-gate.js";
+import { folderAnswers } from "../folder-gate.js";
 import { PersonalQueue } from "../lead-queue.js";
 import { projectIdentities } from "../project-identity.js";
 import { ROUTES } from "./route-table.js";

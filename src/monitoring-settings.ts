@@ -25,7 +25,7 @@ export type MonitoringSettings = {
 export const NO_MONITORING: MonitoringSettings = { webhook: null, folder: null, traces: null };
 
 /** An address Toolroll may send to: https anywhere, http only to this machine (a collector beside it). */
-export function sendableAddress(value: string): string | null {
+function sendableAddress(value: string): string | null {
   let url: URL;
   try { url = new URL(value.trim()); } catch { return null; }
   if (url.username !== "" || url.password !== "" || url.hash !== "") return null;
@@ -69,7 +69,7 @@ function write(dir: string, settings: MonitoringSettings): void {
 }
 
 /** A fresh signing secret for the webhook (shown once; the receiver keeps it to check each request). */
-export function newSigningSecret(): string {
+function newSigningSecret(): string {
   return `whsec_${randomBytes(32).toString("base64url")}`;
 }
 
@@ -130,7 +130,7 @@ export function saveMonitoring(dir: string, form: MonitoringForm, previous: Moni
 
 
 /** The change in words for the ledger: where things go and header names, never a secret or a full address. */
-export function monitoringWords(settings: MonitoringSettings): string {
+function monitoringWords(settings: MonitoringSettings): string {
   const parts = [
     settings.webhook === null ? null : `webhook ${origin(settings.webhook.url)}`,
     settings.folder === null ? null : `folder ${settings.folder.path}`,

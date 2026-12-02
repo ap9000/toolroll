@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { createCliWorld, cliApprover } from "../test/cli-world.js";
 import { liveBuild } from "../test/live-steer-fixture.js";
 import { openStore } from "./store.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
@@ -13,7 +14,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { runOperate, EXIT } from "./operate.js";
+import { runOperate, EXIT, COMMANDS } from "./operate.js";
 import { termsArgs } from "../test/approval-terms.js";
 
 
@@ -55,33 +56,18 @@ const registerRunner = (db: string, name: string, repo: string): string => {
 const REPO = "/repo/operate";
 
 describe("operating the queue from the command line", () => {
+  const cli = createCliWorld({ prefix: "standing-orders-operate-" });
+  const { run, out, payload } = cli;
   let dir: string;
   let db: string;
   let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-operate-"));
-    db = join(dir, "orders.db");
-    lines = [];
+  beforeEach(() => {
+    ({ dir, db, lines } = cli);
     // The database is new each test, so tokens minted against the last one
     // are not credentials any more — cached across tests they authenticate
     // against a runner that no longer exists.
     tokens.clear();
   });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  /** Run a command against the scratch queue and keep what it printed. */
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
 
   /** Tokens are minted per registration, so they are fetched on demand —
    * registered through the store so the runner is bound to REPO. */
@@ -555,31 +541,18 @@ describe("operating the queue from the command line", () => {
 });
 
 describe("write access", () => {
+  const cli = createCliWorld({ prefix: "standing-orders-grant-" });
+  const { run, out, payload } = cli;
   let dir: string;
   let db: string;
   let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-grant-"));
-    db = join(dir, "orders.db");
-    lines = [];
+  beforeEach(() => {
+    ({ dir, db, lines } = cli);
     // The database is new each test, so tokens minted against the last one
     // are not credentials any more — cached across tests they authenticate
     // against a runner that no longer exists.
     tokens.clear();
   });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
 
   const tokens = new Map<string, string>();
   const tokenFor = async (name: string) => {
@@ -676,31 +649,18 @@ describe("write access", () => {
 });
 
 describe("the grant is actually enforced", () => {
+  const cli = createCliWorld({ prefix: "standing-orders-enforce-" });
+  const { run, out, payload } = cli;
   let dir: string;
   let db: string;
   let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-enforce-"));
-    db = join(dir, "orders.db");
-    lines = [];
+  beforeEach(() => {
+    ({ dir, db, lines } = cli);
     // The database is new each test, so tokens minted against the last one
     // are not credentials any more — cached across tests they authenticate
     // against a runner that no longer exists.
     tokens.clear();
   });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
 
   const tokens = new Map<string, string>();
   const tokenFor = async (name: string) => {
@@ -826,27 +786,11 @@ describe("the grant is actually enforced", () => {
 });
 
 describe("agreeing to a scope from the command line", () => {
-  let dir: string;
+  const cli = createCliWorld({ prefix: "standing-orders-scope-" });
+  const { run, out, payload } = cli;
   let db: string;
   let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-scope-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  beforeEach(() => { ({ db, lines } = cli); });
 
   /** Registering somebody who may say yes, and writing a scope to say it about. */
   const scopeIt = async () => {
@@ -893,7 +837,7 @@ describe("agreeing to a scope from the command line", () => {
     const { main } = await import("./cli.js");
     const candidate = "a".repeat(40);
     const command = ["task", "scope", "pay", "--goal", "add a guard", "--acceptance", "It is fixed and verified.|manual-review", "--candidate", candidate, "--json"];
-    lines = [];
+    lines.length = 0;
     expect(await main(command, line => lines.push(line), { operate: { databaseFile: db, now: T0 } })).toBe(EXIT.ok);
     const digest = payload().scope.digest as string;
     expect(payload().scope.candidate).toBe(candidate);
@@ -904,7 +848,7 @@ describe("agreeing to a scope from the command line", () => {
     };
     expect(readScope()).toMatchObject({ candidate, digest, approvedAt: null });
     for (const invalid of ["main", "a".repeat(39), "g".repeat(40)]) {
-      lines = [];
+      lines.length = 0;
       const rejected = [...command]; rejected[8] = invalid;
       expect(await main(rejected, line => lines.push(line), { operate: { databaseFile: db, now: T0 } })).toBe(EXIT.usage);
       expect(payload()).toMatchObject({ ok: false, message: expect.stringContaining("--candidate is the full 40-character commit hash") });
@@ -985,33 +929,11 @@ describe("agreeing to a scope from the command line", () => {
 });
 
 describe("config — spend routing is authenticated authority", () => {
-  let dir: string;
-  let db: string;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-config-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  const cli = createCliWorld({ prefix: "standing-orders-config-" });
+  const { run, out, payload } = cli;
 
   test("set requires the credential, records who, and show explains the layers", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No credential, no routing change.
     const bare = await run(["config", "set", "build", "--provider", "codex", "--json"]);
@@ -1046,33 +968,11 @@ describe("config — spend routing is authenticated authority", () => {
 });
 
 describe("setup — the approved worktree setup is authenticated authority (M5.7)", () => {
-  let dir: string;
-  let db: string;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-setup-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  const cli = createCliWorld({ prefix: "standing-orders-setup-" });
+  const { run, out, payload } = cli;
 
   test("set restates the terms, takes the credential, lands with --yes; clear revokes", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No credential: refused as usage — an approved command runs unattended forever.
     expect(await run(["setup", "set", "--repo", "/code/thing", "--command", "npm ci", "--json"])).toBe(EXIT.usage);
@@ -1103,25 +1003,8 @@ describe("setup — the approved worktree setup is authenticated authority (M5.7
 });
 
 describe("verify — the approved verification command is authenticated authority (Priority 2)", () => {
-  let dir: string;
-  let db: string;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-verify-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  const cli = createCliWorld({ prefix: "standing-orders-verify-" });
+  const { run, out, payload } = cli;
 
   test("set restates the terms, takes the credential, lands with --yes; clear revokes", async () => {
     await run(["approver", "add", "alex", "--json"]);
@@ -1263,25 +1146,10 @@ describe("verify — the approved verification command is authenticated authorit
 });
 
 describe("task show and task accept speak the machine's own proof verdict (Priority 2)", () => {
-  let dir: string;
+  const cli = createCliWorld({ prefix: "standing-orders-proof-cli-" });
+  const { run, out, payload } = cli;
   let db: string;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-proof-cli-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  beforeEach(() => { ({ db } = cli); });
 
   /** A finished, done task with a saved verdict — seeded directly through
    * the store, exactly as the builder would leave one, without spinning up
@@ -1343,25 +1211,11 @@ describe("task show and task accept speak the machine's own proof verdict (Prior
 });
 
 describe("task repair: the first CLI road to a revision (v40, evidence-review-v1)", () => {
+  const cli = createCliWorld({ prefix: "standing-orders-repair-cli-" });
+  const { run, out, payload } = cli;
   let dir: string;
   let db: string;
-  let lines: string[];
-
-  beforeEach(async () => {
-    dir = await mkdtemp(join(tmpdir(), "standing-orders-repair-cli-"));
-    db = join(dir, "orders.db");
-    lines = [];
-  });
-  afterEach(async () => {
-    await rm(dir, { recursive: true, force: true });
-  });
-  const run = (argv: string[], now: Date = T0) => {
-    const [command = "", ...rest] = argv;
-    lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, now });
-  };
-  const out = () => lines.join("\n");
-  const payload = () => JSON.parse(out());
+  beforeEach(() => { ({ dir, db } = cli); });
 
   /** A short run against a rubric-bearing task, with a drafted repair —
    * exactly what a review pass's trigger leaves behind, seeded directly. */
@@ -1521,12 +1375,7 @@ describe("intake — labeled issues become unapproved proposals, preview-first (
 
   test("grant is authenticated, restates terms, and gates every read", async () => {
     ghCalls = [];
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
 
     // No grant: preview refuses — detection is not authorization.
     const ungated = await run(["intake", "preview", "--repo", "/code/thing", "--json"], ghAnswers([]));
@@ -1544,12 +1393,7 @@ describe("intake — labeled issues become unapproved proposals, preview-first (
   });
 
   test("preview lists candidates without creating; run creates deduped unapproved proposals; titles with control characters refuse", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--as", "alex", "--token", token, "--yes", "--json"]);
 
     const issues = [
@@ -1633,12 +1477,7 @@ describe("intake pr-comments — named reviewers only, idempotent by comment id 
     store.markPublicationOpened(pub, 55, "https://github.com/ap9000/thing/pull/55", T0);
     store.close();
 
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--reviewers", "goodreviewer", "--as", "alex", "--token", token, "--yes", "--json"]);
 
     const gh = async (_file: string, args: readonly string[]) => ({
@@ -1672,12 +1511,7 @@ describe("intake pr-comments — named reviewers only, idempotent by comment id 
   });
 
   test("a grant without reviewers keeps PR-comment intake off", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    // v24: approvals bind exact routing — the install names its model once.
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["intake", "grant", "--repo", "/code/thing", "--github", "ap9000/thing", "--label", "agent-ok", "--as", "alex", "--token", token, "--yes", "--json"]);
     const code = await run(["intake", "pr-comments", "--repo", "/code/thing", "--json"]);
     expect(code).toBe(EXIT.refused);
@@ -1866,13 +1700,8 @@ describe("the CLI router", () => {
     // config/providers shipped reachable only through runOperate —
     // the real `toolroll` binary refused them (found by the console
     // polish pass). The two lists must never drift again.
-    const { readFileSync } = await import("node:fs");
-    const operate = readFileSync("src/operate.ts", "utf8");
-    const cli = readFileSync("src/cli.ts", "utf8");
-    const body = operate.slice(operate.indexOf("function dispatch("), operate.indexOf("\n}", operate.indexOf("function dispatch(")));
-    const dispatched = [...body.matchAll(/case "([a-z-]+)":/g)].map(one => one[1] as string);
-    const routed = /const OPERATE_COMMANDS = new Set\(\[([^\]]+)\]\)/.exec(cli)?.[1] ?? "";
-    const missing = [...new Set(dispatched)].filter(verb => !routed.includes(`"${verb}"`));
+    const { OPERATE_COMMANDS } = await import("./cli.js");
+    const missing = Object.keys(COMMANDS).filter(verb => !OPERATE_COMMANDS.has(verb));
     expect(missing).toEqual([]);
   });
 });
@@ -1893,11 +1722,7 @@ describe("task steer takes the operator's credential (v24, ruling 11)", () => {
   });
 
   test("anonymous refuses as usage; a wrong credential is not-an-approver; the verified name is the author", async () => {
-    await run(["approver", "add", "alex", "--json"]);
-    const token = payload().token as string;
-    await run(["config", "set", "build", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
-    await run(["config", "set", "plan", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]); // v47: every phase names an exact model
-    await run(["config", "set", "review", "--provider", "claude", "--model", "sonnet", "--as", "alex", "--token", token, "--json"]);
+    const token = await cliApprover(run, payload);
     await run(["task", "add", "steered work", "--id", "t-s", "--json"]);
 
     expect(await run(["task", "steer", "t-s", "--note", "check the guard", "--json"])).toBe(2);

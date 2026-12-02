@@ -12,7 +12,7 @@
 import { z } from "zod";
 import { readVersioned, versioned, type ContractResult } from "./contract.js";
 
-export const observationCaseSchema = z.strictObject({
+const observationCaseSchema = z.strictObject({
   criterion: z.string(),
   at: z.enum(["base", "head"]),
   testPath: z.string(),

@@ -3,33 +3,39 @@
  * live peek and phase route.
  */
 
+import { createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { openStore, typedNotesFor, type Store } from "./store.js";
+import { typedNotesFor, type Store } from "./store.js";
 import { acquire, release } from "./claim.js";
 import { register, hashToken } from "./runner.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { createDecisionServer, SENSITIVE_INPUT } from "./serve.js";
+import { createDecisionServer } from "./serve.js";
 import { routeOfTask } from "./agentconfig.js";
 import { projectRoute } from "./phase-routing.js";
 import { Window } from "happy-dom";
 import { presented, renderedHtmlOf, sealScopeFixture, T0, workListOf, workNeedsRowsOf, workspaceOf } from "../test/serve-kit.js";
-import type { BrowserTaskView, BrowserWorkView } from "./browser-workspace.js";
+import type { BrowserTaskSection, BrowserTaskView, BrowserWorkView } from "./browser-workspace.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { FormToken } from "./browser/ui/post-form.js";
+import { TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./browser/views/task-view-parts.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
-import { decisionAnswerScript } from "./server/render-tasks.js";
 import { PAGE_WORK_HEADER, PAGE_WORK_VERSION } from "./page-work-contract.js";
 import { RESULT_REVIEW_SCRIPT } from "./result-review.js";
 import { createDemoSandbox } from "./demo.js";
+import { nativePage } from "../test/native-page.js";
 
 describe("A2 — the live peek over real HTTP: guards, fence, and the names-only fragment", () => {
+  const w = createTestWorld({ realEvidence: true, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
   let poolRoot: string;
@@ -37,41 +43,23 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
   let approverToken: string;
   let runId: number;
 
-  const url = (path: string) => `${base}${path}`;
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
   beforeEach(async () => {
+    ({ store, evidenceRoot, approverToken } = w);
     const { gitBlobSha1, encodeBaseTreeSnapshot } = await import("./peek.js");
     const { storeEvidence } = await import("./evidence.js");
     const { mkdirSync } = await import("node:fs");
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    evidenceRoot = realpathSync(mkdtempSync(join(tmpdir(), "peek-serve-ev-")));
-    poolRoot = realpathSync(mkdtempSync(join(tmpdir(), "peek-serve-pool-")));
+    poolRoot = w.dir("peek-serve-pool-", true);
     worktree = join(poolRoot, "wt-1");
     mkdirSync(worktree);
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap");
-    approverToken = added.token;
 
     // The claiming runner carries a real credential and the repo binding the
     // runner gate proves (MCP spec v6).
     store.saveRunner(
-      { name: "night-shift-1", host: "here", capacity: 4, capacityMode: "tasks", repos: ["/repos/thing"], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
+      { name: "night-shift-1", host: "here", capacity: 4, repos: ["/repos/thing"], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
       hashToken("tok-night-shift-1"),
     );
     store.saveRunner(
-      { name: "other-machine", host: "there", capacity: 4, capacityMode: "tasks", repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
+      { name: "other-machine", host: "there", capacity: 4, repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null },
       "hash2",
     );
     store.createTask({ id: "peek-1", title: "watched work" }, T0);
@@ -117,25 +105,9 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     storeEvidence(store, evidenceRoot, runId, "base-tree", "base-tree.json", Buffer.from(snapshot), "git ls-tree (exit 0)", T0, {
       captureStatus: "ok",
     });
+    await w.boot({ clock: () => new Date(), localRunner: "night-shift-1", poolRoot });
+    base = w.base;
 
-    server = createDecisionServer({
-      store,
-      evidenceRoot,
-      clock: () => new Date(),
-      localRunner: "night-shift-1",
-      poolRoot,
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-    rmSync(poolRoot, { recursive: true, force: true });
   });
 
   test("names and counts render; content never does; a session is required", async () => {
@@ -153,8 +125,8 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect(body).not.toContain("answer = 42");
     // The run page itself carries the region and its poller.
     const page = await (await fetch(url(`/r/${runId}`), { headers: { cookie } })).text();
-    expect(page).toContain("What is changing right now");
-    expect(page).toContain('id="run-peek"');
+    expect(page).toContain("What the agent is saying");
+    expect(page).toContain('id="live-transcript"');
   });
 
   test("the fence and the guards: epoch rotation invalidates the cached look; a finished run and a foreign machine refuse", async () => {
@@ -239,7 +211,7 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect((await fetch(url(`/r/${runId}?fragment=transcript&from=-1`), { headers: { cookie } })).status).toBe(400);
 
     // Finalize the run: the drain returns the tail and says final.
-    store.finishRun(runId, { outcome: "built", reason: null, now: new Date() });
+    store.finishRun(runId, { outcome: "built", now: new Date() });
     const drained = await (await fetch(url(`/r/${runId}?fragment=transcript&from=0`), { headers: { cookie } })).json() as { final: boolean; text: string };
     expect(drained.text).toBe("hello operator\n");
     expect(drained.final).toBe(true);
@@ -331,7 +303,7 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
     expect(font.status).toBe(200);
     expect(font.headers.get("content-type")).toBe("font/woff2");
     expect(font.headers.get("x-content-type-options")).toBe("nosniff");
-    expect(font.headers.get("cache-control")).toBe("public, max-age=3600");
+    expect(font.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
     const bytes = Buffer.from(await font.arrayBuffer());
     expect(bytes.subarray(0, 4).toString("latin1")).toBe("wOF2");
     expect((await fetch(url("/fonts/geist-mono-600.woff2"))).status).toBe(200);
@@ -367,32 +339,14 @@ describe("A2 — the live peek over real HTTP: guards, fence, and the names-only
 });
 
 describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
+  const T0 = new Date("2026-08-11T00:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let approverToken: string;
-  let evidenceRoot: string;
 
-  const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), ...options }); base = w.base; };
 
   const seedTaskIn = (id: string, title: string, repo: string): number => {
     store.createTask({ id, title }, T0);
@@ -450,30 +404,14 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     return run;
   };
 
-  beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-portfolio-ev-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, approverToken } = w); });
 
   const scopeBarOf = (html: string): string => {
-    // The bar runs from its opening tag to the page body (main, or the
-    // split of a master-detail page) — it nests the switcher's own divs.
-    const start = html.indexOf('<div class="scope-bar">');
-    if (start < 0) throw new Error("no scope bar on the page");
-    const ends = [html.indexOf("<main>", start), html.indexOf('<div class="split">', start)].filter(one => one > start);
-    return html.slice(start, Math.min(...ends));
+    const start = html.indexOf('<aside class="so-sidebar">');
+    if (start < 0) throw new Error("no sidebar on the page");
+    const end = html.indexOf("</aside>", start);
+    if (end < 0) throw new Error("unclosed sidebar on the page");
+    return html.slice(start, end);
   };
 
   test("portfolio hygiene: a hidden project leaks into no row, count, dollar, token, or claim; fictions stay out", async () => {
@@ -549,7 +487,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     expect(card).toContain("decide-inline");
     expect(card).not.toContain('name="confirm"');
     expect(card).not.toContain('value="drop"');
-    expect(card).toContain("Irreversible");
+    expect(card).toContain("Can&#x27;t be undone");
   });
 
   test("Home's roll-up is links-only for a question with an irreversible option, in every scope", async () => {
@@ -606,7 +544,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     // A task whose page carries the password approval ceremony.
     seedTaskIn("t-approve", "needs signing", "/repo/main");
     store.saveScope({
-      taskId: "t-approve", goal: "sign me", outOfScope: null, touches: [], acceptance: [],
+      taskId: "t-approve", goal: "sign me", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: T0.toISOString(), digest: "c".repeat(32),
       approvedAt: null, approvedBy: null, approvedDigest: null,
     });
@@ -621,10 +559,11 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     // …a selected ceremony page does not — sensitive pages gain no new
     // scripts (commit-1 review, finding 1); the scope bar stays inert.
     const selected = await (await fetch(url("/t/t-approve"), { headers: { cookie } })).text();
-    expect(selected).toContain('type="password"');
+    expect(selected).toContain('data-approval-kind="standard"');
+    expect(selected).toContain('name="nonce"');
     expect(selected).not.toContain("decide-inline");
     expect(selected).not.toContain("replaceChildren");
-    expect(scopeBarOf(selected)).not.toMatch(/<form|<script/);
+    expect(scopeBarOf(selected)).not.toMatch(/decide-inline|<script/);
   });
 
   test("a reversible option posts from the card exactly as the endpoint expects", async () => {
@@ -640,7 +579,7 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
     expect(page).not.toContain('name="confirm"');
     expect(page).not.toContain('value="drop"');
 
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1];
     if (csrf === undefined) throw new Error("no csrf on the task page");
     const posted = await fetch(url(`/d/${decisionId}/answer`), {
       method: "POST",
@@ -680,32 +619,13 @@ describe("the portfolio and the scope bar (portfolio arc, slice 1a)", () => {
 });
 
 describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-side, refusals inline", () => {
-  let store: Store;
-  let server: Server;
-  let base: string;
-  let approverToken: string;
-  let evidenceRoot: string;
-
   const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
+  let store: Store;
+  let base: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main", ...options });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), repo: "/repo/main", ...options }); base = w.base; };
 
   /** A queued task; placed in a repo when one is named, else repo-less. */
   const seed = (id: string, title: string, repo: string | null, at: Date): number => {
@@ -713,7 +633,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     const ref = store.refFor("built-in", id).id;
     if (repo !== null) store.placeTask(ref, repo);
     store.saveScope({
-      taskId: id, goal: "go", outOfScope: null, touches: [], acceptance: [],
+      taskId: id, goal: "go", outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: at.toISOString(), digest: `d-${id}`, approvedAt: at.toISOString(), approvedBy: "alex", approvedDigest: `d-${id}`,
     });
     // A person's seal (approval policy: an approval with no recorded authority stands on nothing).
@@ -729,18 +649,14 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
   };
 
   const csrf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]+)"/.exec(html);
+    const match = /name="csrf" value="(m?[0-9a-f]+)"/.exec(html);
     if (match === null) throw new Error("no csrf token on the page");
     return match[1] as string;
   };
 
   /** The exact no-script form the ▲ button submits (no `respond` field). */
   const frontForm = (cookie: string, token: string, task: string, column: string, revision: number) =>
-    fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ csrf: token, projectRevision: "1", queueRevision: String(revision), task, column, before: "__TOP__" }),
-      redirect: "manual",
-    });
+    w.postTo("/queue/move", { cookie }, { csrf: token, projectRevision: "1", queueRevision: String(revision), task, column, before: "__TOP__" });
 
   /** The order of one partition — exact repo AND assignment — as the store keeps it. */
   const partition = (repo: string | null, runner: string | null): string[] =>
@@ -753,22 +669,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     seed("t-c", "third of the project", "/repo/main", new Date(T0.getTime() + 3_000));
   };
 
-  beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-queue-1b-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store } = w); });
 
   test("the no-script ▲ moves a card to the front of ITS partition — not before a repo-less neighbour, never a 200 alone", async () => {
     await boot();
@@ -779,7 +680,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 
     const cookie = await login();
     const page = await (await fetch(url("/queue"), { headers: { cookie } })).text();
-    expect(page).toContain('name="before" value="__TOP__"');
+    expect(page).toContain('name="before" value="__front__"');
     const before = store.queueRevision();
 
     const moved = await frontForm(cookie, csrf(page), "t-c", "anyone", before);
@@ -815,21 +716,13 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     expect(store.queueRevision()).toBe(revision);
 
     // The same no-op over the fragment transport says so in plain text.
-    const inPlace = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision), task: "t-b", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const inPlace = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision), task: "t-b", column: "anyone", before: "__TOP__" });
     expect(inPlace.status).toBe(200);
     expect(await inPlace.text()).toBe("already at the front");
 
     // A stale revision on the no-op branch is refused — the branch never
     // reaches moveTask()'s CAS, so the handler makes the check itself.
-    const stale = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision + 9), task: "t-b", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const stale = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: token, projectRevision: "1", queueRevision: String(revision + 9), task: "t-b", column: "anyone", before: "__TOP__" });
     expect(stale.status).toBe(409);
     expect(await stale.text()).toContain("moved underneath you");
     expect(partition("/repo/main", null)).toEqual(["t-b", "t-c"]);
@@ -841,11 +734,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
     mixedColumn();
     const cookie = await login();
     const page = await (await fetch(url("/queue"), { headers: { cookie } })).text();
-    const refused = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(store.queueRevision()), task: "t-c", column: "builder-1", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const refused = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(store.queueRevision()), task: "t-c", column: "builder-1", before: "__TOP__" });
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain("own column");
     expect(store.assignedRunnerOf(store.refFor("built-in", "t-c").id)).toBeNull();
@@ -862,15 +751,11 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 
     // The scheduler takes t-c between render and submit.
     const taken = acquire(store, store.refFor("built-in", "t-c").id, "builder-1", { token: "tok-builder-1", now: new Date(), ttlMs: 3_600_000 });
-    if (!taken.ok) throw new Error(`claim refused: ${taken.message}`);
+    if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
     expect(store.queueRevision()).toBe(revision); // a claim is not a queue edit
 
     // The revision still matches, so only the fresh snapshot can catch it.
-    const refused = await fetch(url("/queue/move"), {
-      method: "POST", headers: { cookie },
-      body: new URLSearchParams({ respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(revision), task: "t-c", column: "anyone", before: "__TOP__" }),
-      redirect: "manual",
-    });
+    const refused = await w.postTo("/queue/move", { cookie }, { respond: "fragment", csrf: csrf(page), projectRevision: "1", queueRevision: String(revision), task: "t-c", column: "anyone", before: "__TOP__" });
     expect(refused.status).toBe(409);
     expect(await refused.text()).toContain("being taken");
     expect(store.queueRevision()).toBe(revision);
@@ -881,33 +766,15 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
 });
 
 describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail, the honest verbs", () => {
+  const T0 = new Date("2026-08-11T00:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let evidenceRoot: string;
 
-  const T0 = new Date("2026-08-11T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  const boot = async (options: Record<string, unknown> = {}) => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: "/repo/main", ...options });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  };
+  const boot = async (options: Record<string, unknown> = {}) => { await w.boot({ clock: () => new Date(), repo: "/repo/main", ...options }); base = w.base; };
 
   /** A task in the project with a signed scope — the store recomputes
    * the digest at filing, so the yes goes through the real ceremony. */
@@ -924,7 +791,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // sealed build leg).
     if (agent !== null) store.pinTaskAgent(ref, agent.provider, agent.model);
     store.saveScope({
-      taskId: id, goal: `goal of ${id}`, outOfScope: null, touches: [], acceptance: [],
+      taskId: id, goal: `goal of ${id}`, outOfScope: null, touches: [], acceptance: [], budgetMicrousd: null,
       proposedAt: T0.toISOString(), digest: "", approvedAt: null, approvedBy: null, approvedDigest: null,
     });
     sign(id);
@@ -934,7 +801,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
   /** A live attempt: a real claim under the runner's credential, and its run. */
   const live = (id: string, ref: number, provider = "claude", model?: string): number => {
     const taken = acquire(store, ref, "night-shift-1", { token: "tok-night-shift-1", now: new Date(), ttlMs: 3_600_000 });
-    if (!taken.ok) throw new Error(`claim refused: ${taken.message}`);
+    if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
     const run = store.startRun({
       taskRef: ref, leaseId: taken.claim.leaseId, runner: "night-shift-1", provider, ...(model === undefined ? {} : { model }),
       branch: `standing-orders/${id}`, worktree: `/pool/${id}`, now: new Date(Date.now() - 7 * 60_000),
@@ -958,29 +825,29 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     return run;
   };
 
-  const railOf = (html: string): string => {
-    const match = /<aside class="task-rail">(.*?)<\/aside>/s.exec(html);
-    if (match === null) throw new Error("no rail on the page");
-    return match[1] as string;
+  const detailFactsOf = (html: string, groupTitle: string): { label: string; text: string }[] => {
+    const view = workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView;
+    const group = (view.details ?? []).find(one => one.title === groupTitle);
+    if (group === undefined) throw new Error(`no ${groupTitle} details on the page`);
+    return group.facts.map(fact => ({
+      label: fact.label,
+      text: fact.parts.map(part => typeof part === "string" ? part : "label" in part ? part.label : "at" in part ? part.at : "").join(""),
+    }));
+  };
+  const detailTextOf = (html: string, groupTitle: string, label: string): string => {
+    const fact = detailFactsOf(html, groupTitle).find(one => one.label === label);
+    if (fact === undefined) throw new Error(`no ${label} row in ${groupTitle}`);
+    return fact.text;
+  };
+  const diagWorkTokenOf = (html: string): string | undefined => {
+    const view = workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView;
+    const diag = [...view.sections, ...view.manage].find(s => s.id === "task-diagnostics")?.content;
+    return diag?.kind === "task-diagnostics" && diag.dispatch?.kind === "box" ? diag.dispatch.workToken : undefined;
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-task-1c-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
+    ({ store, evidenceRoot, approverToken } = w);
     register(store, { name: "night-shift-1", host: "here", capacity: 4, repos: ["/repo/main"], now: T0, newToken: () => "tok-night-shift-1" });
-  });
-
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
   });
 
   test("a queued task says whether it can actually dispatch, including the exact worker repair", async () => {
@@ -991,17 +858,15 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // The runner was registered at T0 and has gone quiet. The task must not
     // merely say queued: it names the blocking gate and the one-command road.
     const offline = await (await fetch(url("/t/t-ready"), { headers: { cookie } })).text();
-    expect(offline).toContain('id="run-status" data-dispatch-status="no-worker-online"');
+    expect(diagWorkTokenOf(offline)).toBe("no-worker-online");
     expect(offline).toContain("toolroll up");
     expect(offline).not.toContain("toolroll daemon install");
-    expect(offline).not.toContain('data-dispatch-status="ready-to-run"');
 
     // A current heartbeat for a worker bound to this project changes the
     // same durable task to a positive, equally explicit readiness answer.
     store.touchRunner("night-shift-1", new Date());
     const ready = await (await fetch(url("/t/t-ready"), { headers: { cookie } })).text();
-    expect(ready).toContain('id="run-status" data-dispatch-status="ready-to-run"');
-    expect(ready).not.toContain('id="run-status" data-dispatch-status="no-worker-online"');
+    expect(diagWorkTokenOf(ready)).toBe("ready");
   });
 
   test("a cancelled dependency is shown as repair on both the task and queue", async () => {
@@ -1016,39 +881,30 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
 
     const task = await (await fetch(url("/t/t-dependent"), { headers: { cookie } })).text();
-    expect(task).toContain('data-dispatch-status="terminal-dependency"');
+    expect(diagWorkTokenOf(task)).toBe("terminal-dependency");
     expect(task).toContain('name="operation" value="replace"');
     expect(task).toContain('name="operation" value="unlink"');
     expect(task).not.toContain('name="operation" value="retry"');
 
     const queue = await (await fetch(url("/board?view=order"), { headers: { cookie } })).text();
     expect(queue).toContain('data-task="t-dependent"');
-    expect(queue).toContain('data-dispatch-status="terminal-dependency"');
+    expect(queue).toContain("A required task did not finish");
+    expect(JSON.stringify(workspaceOf(queue).view)).toContain('"code":"terminal-dependency"');
 
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(task)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
-    const replaced = await fetch(url("/t/t-dependent/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, blocker: "t-blocker", operation: "replace", replacement: "t-replacement" }),
-      redirect: "manual",
-    });
+    const replaced = await w.post("/t/t-dependent/repair-dependency", cookie, { csrf, blocker: "t-blocker", operation: "replace", replacement: "t-replacement" });
     expect(replaced.status).toBe(303);
     expect(store.blockers("t-dependent")).toEqual(["t-replacement"]);
 
     const waiting = await (await fetch(url("/t/t-dependent"), { headers: { cookie } })).text();
-    expect(waiting).toContain('data-dispatch-status="waiting-dependency"');
+    expect(diagWorkTokenOf(waiting)).toBe("waiting-dependency");
 
     expect(store.cancelTask("t-replacement", T0, "also obsolete")).toMatchObject({ ok: true });
     const afterReplace = await (await fetch(url("/t/t-dependent"), { headers: { cookie } })).text();
-    const csrfAgain = /name="csrf" value="([0-9a-f]{64})"/.exec(afterReplace)?.[1];
+    const csrfAgain = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(afterReplace)?.[1];
     if (csrfAgain === undefined) throw new Error("no csrf after replacement");
-    const unlinked = await fetch(url("/t/t-dependent/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf: csrfAgain, blocker: "t-replacement", operation: "unlink" }),
-      redirect: "manual",
-    });
+    const unlinked = await w.post("/t/t-dependent/repair-dependency", cookie, { csrf: csrfAgain, blocker: "t-replacement", operation: "unlink" });
     expect(unlinked.status).toBe(303);
     expect(store.blockers("t-dependent")).toEqual([]);
   });
@@ -1062,15 +918,10 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const task = await (await fetch(url("/t/t-after"), { headers: { cookie } })).text();
     expect(task).toContain('name="operation" value="retry"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(task)?.[1];
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(task)?.[1];
     if (csrf === undefined) throw new Error("no csrf on task");
 
-    const retried = await fetch(url("/t/t-after/repair-dependency"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, blocker: "t-failed-blocker", operation: "retry" }),
-      redirect: "manual",
-    });
+    const retried = await w.post("/t/t-after/repair-dependency", cookie, { csrf, blocker: "t-failed-blocker", operation: "retry" });
     expect(retried.status).toBe(303);
     expect(store.getTask("t-failed-blocker")?.state).toBe("queued");
     expect(store.blockers("t-after")).toEqual(["t-failed-blocker"]);
@@ -1132,11 +983,9 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(verified).toContain("Needs you");
     expect(store.proofVerdictFor(run)?.verdict).toBe("verified");
 
-
     store.saveProofVerdict(run, "short", ["automatic recovery stopped because the project setup or check changed"], T0);
     const recoveryStopped = await (await fetch(url("/t/t-proof"), { headers: { cookie } })).text();
     expect(recoveryStopped).toContain("automatic recovery stopped because the project setup or check changed");
-
 
     store.saveProofVerdict(run, "refuted", ["claimed changed path not in the sealed diff: src/other.ts"], T0);
     const refuted = await (await fetch(url("/t/t-proof"), { headers: { cookie } })).text();
@@ -1158,7 +1007,10 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(accepted).toContain("Accepted with an exception");
     // Acceptance leaves the machine's verdict on record, unchanged; it
     // never asserts on its own that the checks failed or passed.
-    expect(accepted).toContain("Accepted with an exception by alex. Check results are unchanged.");
+    expect(accepted.replace(/<[^>]+>/g, "")).toContain("Accepted with an exception by alex");
+    expect(accepted).toContain("seen it, shipping anyway");
+    expect(accepted).toContain('data-proof-verdict="proof-refuted"');
+    expect(accepted.replace(/&#x27;/g, "'")).toContain("The agent says it changed src/other.ts, but the saved diff doesn't.");
     expect(accepted).not.toContain("not passed by the machine");
     expect(accepted).not.toContain("Checks passed");
     expect(accepted).not.toContain("Accept with exception</button>");
@@ -1208,19 +1060,18 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(concern?.textContent).toContain("never wired in");
     expect(concern?.closest(".requirement-evidence")).toBeNull();
     await reviewWindow.happyDOM.close();
-    expect(html).toContain("An independent review found the report doesn't match the changes.");
+    expect(html.replace(/&#x27;/g, "'")).toContain("An independent review found the report doesn't match the changes.");
     expect(html).toContain("Automatic recovery");
     expect(html).toContain(trigger.draftTaskId);
 
-    const draftHtml = await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text();
-    expect(draftHtml).toContain("Automatic recovery");
+    const draftHtml = nativePage(await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text());
     // The repair's approval says what it fixes in one plain lead sentence, the criterion as words; the signed goal
     // below it is whole, the machine brief ("Unmet: c1") included: a yes never sees less than it signs.
-    expect(draftHtml).toContain(`<p class="approval-revision">Fixes what build #${run} missed: it works.</p>`);
-    const sheetMain = draftHtml.slice(draftHtml.indexOf('class="approve-form approval-sheet"'), draftHtml.indexOf('<div class="approval-act"'));
-    expect(sheetMain).toMatch(/<p class="approval-goal">[^<]*Unmet: c1\.<\/p>/);
+    expect(draftHtml).toContain(`<p class="approval-revision plan-sheet-revision" data-plan-revision="">Revises build #${run}: fixes it works.</p>`);
+    const sheetMain = draftHtml.slice(draftHtml.indexOf('data-plan-sheet=""'), draftHtml.indexOf('data-plan-group="may-do"'));
+    expect(sheetMain).toMatch(/<p class="approval-goal[^"]*"[^>]*>[^<]*Unmet: c1[^<]*<\/p>/);
     // Its requirement is one only you can check, said beside it above Approve.
-    expect(sheetMain).toContain('<li>it works <span class="meta">You review it</span></li>');
+    expect(sheetMain).toContain('<li><span>it works</span><span class="plan-sheet-how">You review it</span></li>');
     expect(sheetMain).not.toMatch(/inherited|repair chain/);
     // Without script the steps are the page too (docs/plans/task-page-steps.md): every row open, in order, and the
     // approval form the person signs sits in the Approval row.
@@ -1228,23 +1079,25 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     native.document.body.innerHTML = draftHtml;
     // While the approval waits its card holds the plan: there is no Plan row of its own (the terms diet).
     expect([...native.document.querySelectorAll(".k-steprows > .k-steprow")].map(one => one.getAttribute("data-step-row"))).toEqual(["approve", "build", "checks", "ready"]);
-    expect(native.document.querySelector(".k-steprow-body[hidden]")).toBeNull();
-    expect(native.document.querySelector('[data-step-row="approve"] form.approval-sheet')).not.toBeNull();
-    expect(native.document.querySelectorAll("form.approval-sheet")).toHaveLength(1);
+    expect(native.document.querySelector('[data-step-row="approve"] .k-steprow-body[hidden]')).toBeNull();
+    expect(native.document.querySelector('[data-step-row="approve"] form[data-task-approval]')).not.toBeNull();
+    expect(native.document.querySelectorAll("form[data-task-approval]")).toHaveLength(1);
     await native.happyDOM.close();
     // With script the rows show the plan once: the Plan section under them keeps its links and never repeats the plan.
     const draftView = workspaceOf(draftHtml).view as import("./browser-workspace.js").BrowserTaskView;
     expect(draftView.approve).not.toBeNull();
     const planSection = draftView.sections.find(one => one.id === "scope")!;
-    expect(planSection.html).toContain("Audit record");
-    expect(planSection.html).not.toContain("<strong>Goal</strong>");
+    const planHtml = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskSectionBody, { section: planSection })));
+    expect(planHtml).toContain("Audit record");
+    expect(planHtml).not.toContain("<strong>Goal</strong>");
     // A cancelled task asks for no approval, with or without script: nothing would start.
     store.cancelTask(trigger.draftTaskId, T0, "not needed");
     const cancelledHtml = await (await fetch(url(`/t/${trigger.draftTaskId}`), { headers: { cookie } })).text();
     expect(cancelledHtml).not.toContain("approval-sheet");
     const cancelledView = workspaceOf(cancelledHtml).view as import("./browser-workspace.js").BrowserTaskView;
     expect(cancelledView.approve ?? null).toBeNull();
-    expect(cancelledView.plan?.html ?? "").not.toContain("k-approve");
+    const cancelledPlanHtml = cancelledView.plan == null ? "" : renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskPlanCard, { plan: cancelledView.plan })));
+    expect(cancelledPlanHtml).not.toContain("k-approve");
 
     // Historical repair records stay readable on their task pages. They do
     // not add a second assessment-based stage to what Home asks of a person.
@@ -1305,7 +1158,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     };
     // The current assignment is Ready on its exact passing receipt. The old
     // strict coverage shortfall remains history, not a completion blocker.
-    const task = await (await fetch(url("/t/t-ctx"), { headers: { cookie } })).text();
+    const task = nativePage(await (await fetch(url("/t/t-ctx"), { headers: { cookie } })).text());
     expect(task).toContain('data-work-status="assignment-ready-to-check"');
     expect(task).toContain('data-semantic-coverage="unsatisfied"');
     expect(task).toContain('data-coverage-policy="strict"');
@@ -1479,12 +1332,6 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(loaded.work).toEqual([{ kind: "region", region: "check-progress", run }, { kind: "region", region: "run-peek", run }, { kind: "answer" }]);
     expect(loaded.inPlace).toBe(true);
     expect(loaded.scripted).toBeUndefined();
-    // The answer script is not on the page beside the work (two handlers would send two answers). The marker is a
-    // piece of that script's own text, so this cannot pass by naming something the script never says.
-    const answerMark = "HTMLFormElement.prototype.getAttribute.call(f,";
-    expect(decisionAnswerScript()).toContain(answerMark);
-    expect(html).not.toContain(answerMark);
-    expect(html).not.toContain(decisionAnswerScript());
     expect(html).not.toContain(`"/r/${run}?fragment=peek"`);
     expect(html).not.toContain(`"/r/${run}?fragment=check"`);
 
@@ -1528,7 +1375,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // the live build rides on it), reviewing it is the app's work, nothing of the script ships, and it opens in place.
     const html = await (await fetch(url(`/t/t-mixed?run=${failed}`), { headers: { cookie } })).text();
     const loaded = workspaceOf(html);
-    expect(html).toContain('class="task-result-tab"');
+    expect(html).toContain(`data-task-result="${failed}"`);
     expect(loaded.work).toEqual([{ kind: "result" }]);
     expect(loaded.inPlace).toBe(true);
     expect(loaded.scripted).toBeUndefined();
@@ -1564,13 +1411,12 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const html = await (await fetch(url(`/t/t-sealed?run=${failed}`), { headers: { cookie } })).text();
     const loaded = workspaceOf(html);
-    expect(SENSITIVE_INPUT.test(html)).toBe(true);
-    expect(html).toContain('class="task-result-tab"');
-    // The whole string, as before: the document runs it, says so, and the app starts nothing beside it.
-    expect(html).toContain("var draftPrefix='standing-orders:review-draft:'");
+    expect(html).toContain('data-approval-kind="standard"');
+    expect(html).toContain(`data-task-result="${failed}"`);
+    // A sensitive page keeps the app's background work off and does not open in place.
     expect(loaded.work).toBeUndefined();
     expect(loaded.inPlace).toBe(false);
-    expect(loaded.scripted).toBe(true);
+    expect(loaded.scripted).toBeUndefined();
     const read = await (await fetch(url(`/t/t-sealed?run=${failed}&format=workspace`), { headers: { cookie, accept: "application/json", ...APP_WORK } })).json() as import("./browser-workspace.js").BrowserWorkspace;
     expect(read.sensitive).toBe(true);
     expect(read.work).toBeUndefined();
@@ -1618,8 +1464,9 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
       // Without script it says the same as the app: Failed and what went wrong, never the saved receipt's heading.
       const failure = view.result!.selected.failure!;
       expect(failure.line.length).toBeGreaterThan(0);
-      const head = /<header class="result-head" data-result-failed>[\s\S]*?<\/header>/.exec(body)?.[0] ?? "";
-      expect(head).toContain(">Failed</h2>");
+      const head = (/<section[^>]*data-result-status="failed"[^>]*>[\s\S]*?<\/section>/.exec(body)?.[0] ?? "").replace(/<!-- -->/g, "");
+      expect(head).toContain('data-headline="Failed"');
+      expect(head).toContain("Failed");
       expect(head).toContain(escapeHtml(failure.line));
       if (failure.evidence !== null) expect(head).toContain(escapeHtml(failure.evidence));
       expect(body).not.toContain("Changes saved");
@@ -1649,7 +1496,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const html = await (await fetch(url("/t/t-both"), { headers: { cookie } })).text();
 
-    expect(SENSITIVE_INPUT.test(html)).toBe(true);
+    expect(html).toContain('data-approval-kind="standard"');
     // The panel is a static line with the door; nothing polls.
     expect(html).toContain(`Build #${run} · night-shift-1 · running`);
     expect(html).toContain(`href="/r/${run}">full build view →`);
@@ -1673,7 +1520,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // The same task, once re-signed, gets the live composition back.
     sign("t-both");
     const signed = await (await fetch(url("/t/t-both"), { headers: { cookie } })).text();
-    expect(SENSITIVE_INPUT.test(signed)).toBe(false);
+    expect(signed).not.toContain('data-approval-kind="standard"');
     expect(signed).toContain('id="run-peek"');
     expect(signed).toContain("decide-inline"); // the inline enhancement rides
   });
@@ -1681,12 +1528,8 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
   test("publishes as: push, open-PR, and merge are phrased independently; absent says so", async () => {
     await boot();
     const cookie = await login();
-    const words = async (id: string): Promise<string> => {
-      const rail = railOf(await (await fetch(url(`/t/${id}`), { headers: { cookie } })).text());
-      const match = /<span class="meta">publishes as<\/span> <span class="mono">([^<]*)<\/span>/.exec(rail);
-      if (match === null) throw new Error("no publishes-as row");
-      return match[1] as string;
-    };
+    const words = async (id: string): Promise<string> =>
+      detailTextOf(await (await fetch(url(`/t/${id}`), { headers: { cookie } })).text(), "Review", "Publishes as");
     seed("t-none", "no grant");
     expect(await words("t-none")).toBe("branch only — publishing is not set up");
 
@@ -1712,20 +1555,19 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     finished("t-money", ref, "built", 1.25);
     await boot();
     const cookie = await login();
-    let rail = railOf(await (await fetch(url("/t/t-money"), { headers: { cookie } })).text());
-    expect(rail).toContain("this attempt</span> <span class=\"mono\">$1.25 · 44k tokens · measured");
-    expect(rail).toContain("task total</span> <span class=\"mono\">$1.25 · 44k tokens · measured");
-    expect(rail).toContain("approved plan");
-    expect(rail).toContain("Approved by alex");
-    expect(rail).not.toContain('class="seal"');
+    let html = await (await fetch(url("/t/t-money"), { headers: { cookie } })).text();
+    expect(detailTextOf(html, "About", "Usage, this attempt")).toContain("$1.25 · 44k tokens · measured");
+    expect(detailTextOf(html, "About", "Usage, all attempts")).toContain("$1.25 · 44k tokens · measured");
+    expect(detailTextOf(html, "Review", "Approvals")).toContain("Approved by alex");
+    expect(html).not.toContain('class="seal"');
 
     // A newer unmeasured attempt: this attempt is unmeasured in words, the
     // total says how many were, and $0 is never invented.
     finished("t-money", ref, "failed", null);
-    rail = railOf(await (await fetch(url("/t/t-money"), { headers: { cookie } })).text());
-    expect(rail).toContain("this attempt</span> <span class=\"mono\">unmeasured — 44k tokens, no dollar figure reported");
-    expect(rail).toContain("task total</span> <span class=\"mono\">$1.25 measured across 1/2 attempts — 1 unmeasured · 88k tokens");
-    expect(rail).not.toContain("$0.00");
+    html = await (await fetch(url("/t/t-money"), { headers: { cookie } })).text();
+    expect(detailTextOf(html, "About", "Usage, this attempt")).toContain("unmeasured — 44k tokens, no dollar figure reported");
+    expect(detailTextOf(html, "About", "Usage, all attempts")).toContain("$1.25 measured across 1/2 attempts — 1 unmeasured · 88k tokens");
+    expect(html).not.toContain("$0.00");
 
     // Measured dollars with NO token report (commit-3 review, finding 2):
     // the tokens are said unreported, never summed as zero.
@@ -1738,9 +1580,9 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     store.stampProviderStart(quiet, T0);
     store.recordUsage(quiet, { costUsd: 0.4 });
     store.finishRun(quiet, { outcome: "built", now: T0 });
-    const quietRail = railOf(await (await fetch(url("/t/t-quiet"), { headers: { cookie } })).text());
-    expect(quietRail).toContain("this attempt</span> <span class=\"mono\">$0.40 · tokens unreported · measured");
-    expect(quietRail).not.toContain("0 tokens");
+    const quietHtml = await (await fetch(url("/t/t-quiet"), { headers: { cookie } })).text();
+    expect(detailTextOf(quietHtml, "About", "Usage, this attempt")).toContain("$0.40 · tokens unreported · measured");
+    expect(detailTextOf(quietHtml, "About", "Usage, all attempts")).not.toContain("0 tokens");
   });
 
   test("subscription telemetry is labeled as an API-price equivalent, never as API-key spend", async () => {
@@ -1773,7 +1615,6 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     expect(html).toContain("<button type=\"submit\">Hold the next attempt</button>");
     // Said once (commit-3 review, finding 3), and only where a retry applies.
     expect(renderedHtmlOf(html).split("retry becomes available after this attempt finishes").length - 1).toBe(1);
-    expect(workspaceOf(html).pageHtml!.split("retry becomes available after this attempt finishes").length - 1).toBe(1);
     expect(html).not.toContain('action="/t/t-verbs/requeue"');
 
     // A healthy live task offers no retry and says nothing about one.
@@ -1818,17 +1659,17 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const rows = workListOf(workspaceOf(await (await fetch(url("/"), { headers: { cookie } })).text())).rows;
     expect(rows.find(row => row.id === "t-broke")?.detail).toBe(said);
     // No "review its incident", said once: Task options names the reason without its own Review and retry link, and offers no second ink retry.
-    const options = view.manage.find(one => one.id === "task-diagnostics")!.html;
+    const diagSection = view.manage.find(one => one.id === "task-diagnostics")!;
+    const options = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskSectionBody, { section: diagSection })));
     expect(html).not.toContain("review its incident");
     expect(options).not.toContain('href="/t/t-broke#task-actions"');
     expect(options).not.toContain('<span class="primary">');
-    expect(options).toContain("<button type=\"submit\">Hold the next attempt</button>");
+    expect(options).toContain("Hold the next attempt");
 
     // Retry with the suggestion as the page filled it in, unchanged: it reaches the next attempt as steering, and none of
     // it is ever quoted as the person's words (one-workspace S5).
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
-    const retry = (fields: Record<string, string>) => fetch(url("/t/t-broke/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const retry = (fields: Record<string, string>) => w.postForm("/t/t-broke/requeue", cookie, { csrf, ...fields });
     // The build and plan the page showed are proved at the press for a full session too: stale ones refuse, unchanged.
     const pins = view.retry!.pins!;
     for (const stale of [{ run: String(earlier), digest: pins.digest }, { run: String(pins.run), digest: "0".repeat(32) }, { run: String(pins.run), digest: "" }]) {
@@ -1860,7 +1701,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const view = workspaceOf(await (await fetch(url("/t/t-base"), { headers: { cookie } })).text()).view as import("./browser-workspace.js").BrowserTaskView;
     // The project here is not a Git checkout, so there is no count to give: the base alone, never a guessed one.
-    expect(view.details.find(group => group.title === "Work")?.facts).toContainEqual({ label: "Base", parts: ["55caab73"] });
+    expect(view.details?.find(group => group.title === "Work")?.facts).toContainEqual({ label: "Base", parts: ["55caab73"] });
   });
 
   test("a failed task describes its latest finished attempt, whatever its outcome, across the whole revision family; machine output reads as an internal error with its detail behind the link", async () => {
@@ -1897,7 +1738,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // The detail waits on the attempt's record, at the link's anchor, as recorded.
     const record = await (await fetch(url(`/r/${rootRun}?record=1`), { headers: { cookie } })).text();
     expect(record).toContain(`id="run-reason-detail"`);
-    expect(record).toContain("TypeError: Cannot read properties of undefined (reading &#39;id&#39;)");
+    expect(record.replace(/&#x27;/g, "&#39;")).toContain("TypeError: Cannot read properties of undefined (reading &#39;id&#39;)");
 
     const rows = workListOf(workspaceOf(await (await fetch(url("/"), { headers: { cookie } })).text())).rows;
     expect(rows.find(row => row.id === "t-later")?.detail).toBe("No reason was recorded for this attempt.");
@@ -1915,8 +1756,8 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     const cookie = await login();
     const html = await (await fetch(url("/t/t-silent"), { headers: { cookie } })).text();
     expect((workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView).failure?.line).toBe("No reason was recorded for this attempt.");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
-    const retried = await fetch(url("/t/t-silent/requeue"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const retried = await w.postForm("/t/t-silent/requeue", cookie, { csrf });
     expect(retried.status).toBe(303);
     expect(store.getTask("t-silent")?.state).toBe("queued");
     expect(store.listSteerNotes(ref)).toEqual([]);
@@ -1924,15 +1765,14 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
 });
 
 describe("the phase route on the console (v47): one projection on the task page, in the ceremony, and in the focused chat", () => {
+  const T0 = new Date("2026-09-10T00:00:00.000Z");
+  const w = createTestWorld({ phasesAt: T0, approverAt: T0, serve: false });
+  const { url } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let viewerToken: string;
   let evidenceRoot: string;
-
-  const T0 = new Date("2026-09-10T00:00:00.000Z");
-  const url = (path: string) => `${base}${path}`;
 
   const loginAs = async (name: string, token: string): Promise<string> => {
     const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -1940,26 +1780,19 @@ describe("the phase route on the console (v47): one projection on the task page,
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
   const csrfOf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };
   const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
-    fetch(url(path), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
+    w.postForm(path, cookie, fields);
   const agentsCardOf = (html: string): string => /<section class="card agents-card" id="agents"[^>]*>(.*?)<\/section>/s.exec(html)?.[1] ?? "";
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-route-"));
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
+    ({ store, evidenceRoot, approverToken } = w);
     store.setPhaseTierConfig("installation", "build", "strong", "claude", "opus", "test", T0);
     store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5-codex", "test", T0);
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
     const viewer = addApprover(store, "vera", T0, { name: "alex", token: approverToken });
     if (!viewer.ok) throw new Error("viewer add");
     store.raw().prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
@@ -1976,18 +1809,8 @@ describe("the phase route on the console (v47): one projection on the task page,
       acceptance: [{ id: "pay", statement: "Payouts never double-send", how: null, evidence: ["check", "screenshot"] }],
       now: T0,
     });
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(T0.getTime() + 60_000), repo: "/repo/main" });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
+    await w.boot({ clock: () => new Date(T0.getTime() + 60_000), repo: "/repo/main" });
+    base = w.base;
   });
 
   test("the task page leads with a compact plain-English Agents summary; reasons and availability are one tap away; the ceremony restates the agents without availability; the CLI projection is the same words", async () => {
@@ -2000,13 +1823,13 @@ describe("the phase route on the console (v47): one projection on the task page,
     expect(card).toContain('name="phase"');
     // The ceremony restates the agents where the yes is given — and never
     // the volatile availability.
-    const ceremony = /<form method="post" action="\/t\/payouts\/approve"(.*?)<\/form>/s.exec(html)?.[1] ?? "";
-    // The approval summary's one Agent row names every leg and the size, in view before the password; the reasons stay
+    const ceremony = (/<form[^>]*action="\/t\/payouts\/approve"[^>]*>(.*?)<\/form>/s.exec(html)?.[1] ?? "").replace(/<!-- -->/g, "");
+    // The approval summary's one Agent row names every leg and the size, in view before the confirm button; the reasons stay
     // on the Agents card, and the runtime limits are among the usual project settings.
     expect(ceremony).toMatch(/<dt>Agent<\/dt><dd><p>Claude Sonnet plans; Claude Opus builds and fixes[^<]* reviews \(large change: strongest agents plan and build\)<\/p>/);
-    expect(ceremony.indexOf("<dt>Agent</dt>")).toBeLessThan(ceremony.indexOf('name="token"'));
+    expect(ceremony.indexOf("<dt>Agent</dt>")).toBeLessThan(ceremony.indexOf("data-ink-approve"));
     expect(ceremony).not.toContain("High risk");
-    expect(ceremony).toMatch(/<details class="approval-details terms-usual" data-terms-usual><summary>Your usual project settings: sandboxed, writes only its checkout, Default checks<\/summary>.*<dt>Time limit<\/dt>/s);
+    expect(ceremony).toMatch(/<details class="approval-details terms-usual" data-terms-usual=""><summary>Details · Your usual project settings: sandboxed, writes only its checkout, Default checks<\/summary>.*<dt>Time limit<\/dt>/s);
     expect(ceremony).not.toContain("--dangerously");
     expect(ceremony).not.toContain("unavailable");
     expect(ceremony).not.toContain("not yet checked");
@@ -2015,8 +1838,9 @@ describe("the phase route on the console (v47): one projection on the task page,
     if (routed.kind !== "route") throw new Error("expected a route");
     const projection = projectRoute(routed.route, store.readinessLookupFor("/repo/main", null, new Date(T0.getTime() + 60_000)));
     expect(card).toContain(projection.summary);
+    const normalizedCard = card.replace(/&#x27;/g, "&#39;");
     for (const leg of projection.legs) {
-      for (const reason of leg.reasons) expect(card).toContain(reason.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"));
+      for (const reason of leg.reasons) expect(normalizedCard).toContain(reason.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"));
     }
   });
 
@@ -2091,7 +1915,8 @@ describe("the phase route on the console (v47): one projection on the task page,
     const chat = await page(cookie, "/chat?task=payouts");
     // Package 2: the approval card is a section — the concise plan, then
     // the Review plan disclosure over the exact terms.
-    const approvalCard = /<section class="card chat-action-card chat-plan" id="task-chat-action"[^>]*>(.*?)<\/form><\/section>/s.exec(chat)?.[0] ?? "";
+    const chatActionStart = chat.indexOf('id="task-chat-action"');
+    const approvalCard = chatActionStart < 0 ? "" : chat.slice(chatActionStart, chat.indexOf("</form>", chatActionStart) + 7).replace(/<!-- -->/g, "");
     // The same Agent row as the task page: every leg the yes binds, the reviewer included, and the size.
     expect(approvalCard).toMatch(/<dt>Agent<\/dt><dd><p>Claude Sonnet plans; Claude Opus builds and fixes[^<]* reviews \(large change: strongest agents plan and build\)<\/p>/);
     expect(approvalCard).not.toContain("not yet checked");
@@ -2103,15 +1928,17 @@ describe("the phase route on the console (v47): one projection on the task page,
     const card = agentsCardOf(html);
     // The native task picker consumes the same configured form from the signed-in workspace view.
     const workspace = await fetch(url("/t/payouts?format=workspace&version=payouts"), { headers: { cookie, accept: "application/json" } });
-    const data = await workspace.json() as { version: number; view: { kind: string; sections: { id: string; html: string }[] } };
+    const data = await workspace.json() as { version: number; view: { kind: string; sections: BrowserTaskSection[] } };
     expect(data.version).toBe(1);
     expect(data.view.kind).toBe("task");
-    expect(agentsCardOf(data.view.sections.find(section => section.id === "scope")?.html ?? "")).toContain('action="/t/payouts/route"');
+    const scopeSection = data.view.sections.find(section => section.id === "scope")!;
+    const scopeRendered = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskSectionBody, { section: scopeSection })));
+    expect(scopeRendered).toContain('action="/t/payouts/route"');
     const change = /<details class="agents-change">(.*?)<\/details>/s.exec(card)?.[1] ?? "";
     // One form per role, a select of exact configured pairs, no free text.
     expect(change).not.toContain('name="model"');
     expect(change).not.toContain('name="provider"');
-    const forms = [...change.matchAll(/<form method="post" action="\/t\/payouts\/route" class="agents-form"[^>]*>(.*?)<\/form>/gs)].map(one => one[1] ?? "");
+    const forms = [...change.matchAll(/<form[^>]*class="agents-form"[^>]*action="\/t\/payouts\/route"[^>]*>(.*?)<\/form>/gs)].map(one => one[1] ?? "");
     expect(forms).toHaveLength(3);
     const optionsOf = (form: string): string[] => [...form.matchAll(/<option value="([^"]+)"/g)].map(one => one[1] ?? "");
     const byPhase = Object.fromEntries(forms.map(form => [/name="phase" value="([a-z]+)"/.exec(form)?.[1] ?? "", optionsOf(form)]));
@@ -2149,10 +1976,10 @@ describe("the phase route on the console (v47): one projection on the task page,
     expect(sized.status).toBe(303);
     expect(store.refFor("built-in", "payouts").sizing).toEqual({ size: "small", risky: false, source: "person", reason: "set by alex" });
     expect(store.refFor("built-in", "payouts").plan).toBeNull();
-    const ceremony = /<form method="post" action="\/t\/payouts\/approve"(.*?)<\/form>/s.exec(await page(cookie, "/t/payouts"))?.[1] ?? "";
+    const ceremony = (/<form[^>]*action="\/t\/payouts\/approve"[^>]*>(.*?)<\/form>/s.exec(await page(cookie, "/t/payouts"))?.[1] ?? "").replace(/<!-- -->/g, "");
     const sizeAt = ceremony.indexOf("(small change: strongest model, no plan)");
     expect(sizeAt).toBeGreaterThan(-1);
-    expect(ceremony.indexOf('name="token"')).toBeGreaterThan(sizeAt);
+    expect(ceremony.indexOf("data-ink-approve")).toBeGreaterThan(sizeAt);
     // The rubric here asks for screenshots, which lifts the builder: the Agent row says what actually runs, and the
     // planner that a small change skips is still named, as what it is.
     expect(ceremony).toMatch(/<dt>Agent<\/dt><dd><p>[^<]*plans only if you ask for a plan \(small change: strongest model, no plan\)<\/p>/);
@@ -2163,7 +1990,7 @@ describe("the phase route on the console (v47): one projection on the task page,
     const html = await page(cookie, "/t/payouts");
     // The form as a browser sends it: the hidden "no", then the ticked box.
     const form = (fields: [string, string][]) =>
-      fetch(url("/t/payouts/route"), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams([["csrf", csrfOf(html)], ["sawDigest", store.getScope("payouts")!.digest], ...fields]), redirect: "manual" });
+      w.postForm("/t/payouts/route", cookie, [["csrf", csrfOf(html)], ["sawDigest", store.getScope("payouts")!.digest], ...fields]);
     expect((await form([["size", "small"], ["risky", "no"], ["risky", "yes"]])).status).toBe(303);
     expect(store.refFor("built-in", "payouts").sizing).toMatchObject({ size: "small", risky: true, source: "person" });
     // A size alone (another client, no box) keeps the flag.
@@ -2177,39 +2004,40 @@ describe("the phase route on the console (v47): one projection on the task page,
 
   test("consent: the task page and the focused chat restate the same concise exact agents before the password, with runtime limits among the usual project settings; Home only leads there", async () => {
     const cookie = await loginAs("alex", approverToken);
-    const ceremonyOf = (html: string, action: string): string => new RegExp(`<form method="post" action="${action}"(.*?)<\\/form>`, "s").exec(html)?.[1] ?? "";
-    // The task page and chat share the approval sheet: every agent in one Agent row before the password, and the
-    // runtime limits among the usual project settings (one tap, still before the password).
+    const ceremonyOf = (html: string, action: string, surface: "task" | "chat"): string => {
+      if (surface === "chat") {
+        const s = html.indexOf('id="task-chat-action"');
+        return s < 0 ? "" : html.slice(s, html.indexOf("</form>", s) + 7).replace(/<!-- -->/g, "");
+      }
+      return (new RegExp(`<form[^>]*action="${action}"[^>]*>(.*?)<\\/form>`, "s").exec(html)?.[1] ?? "").replace(/<!-- -->/g, "");
+    };
+    // The task page and chat share the approval sheet: every agent in one Agent row before the confirmation control, and the
+    // runtime limits among the usual project settings (one tap, still before confirmation).
     const sheet = (ceremony: string, surface: "task" | "chat"): void => {
       const whoAt = ceremony.search(/<dt>Agent<\/dt><dd><p>Claude Sonnet plans; Claude Opus builds and fixes[^<]* reviews \(large change: strongest agents plan and build\)<\/p>/);
-      const usualAt = ceremony.indexOf('<details class="approval-details terms-usual" data-terms-usual>');
-      const passwordAt = ceremony.indexOf('name="token"');
-      const detailsAt = ceremony.indexOf('<details class="approval-details"', passwordAt);
+      const usualAt = ceremony.indexOf('<details class="approval-details terms-usual" data-terms-usual="">');
+      const confirmAt = ceremony.indexOf(surface === "task" ? "data-ink-approve" : 'name="token"');
       expect(whoAt).toBeGreaterThan(-1);
       expect(usualAt).toBeGreaterThan(whoAt);
-      expect(passwordAt).toBeGreaterThan(usualAt);
-      expect(detailsAt).toBeGreaterThan(passwordAt);
-      expect(ceremony.slice(usualAt, passwordAt)).toContain("<dt>Time limit</dt>");
-      // The task page (the page without script) shows every term before the yes; chat keeps them one fold away.
+      expect(confirmAt).toBeGreaterThan(usualAt);
+      expect(ceremony.slice(usualAt, confirmAt)).toContain("<dt>Time limit</dt>");
       expect(ceremony).not.toContain("<details open");
-      expect(ceremony.includes('<details class="approval-details" open>')).toBe(surface === "task");
-      expect(ceremony.includes('<details class="approval-details">')).toBe(surface === "chat");
       expect(ceremony).not.toContain("not yet checked");
       expect(ceremony.replace(/<[^>]+>/g, " ")).not.toMatch(/--dangerously|config set|task route/);
     };
-    sheet(ceremonyOf(await page(cookie, "/t/payouts"), "\\/t\\/payouts\\/approve"), "task");
-    sheet(ceremonyOf(await page(cookie, "/chat?task=payouts"), "\\/t\\/payouts\\/approve"), "chat");
+    sheet(ceremonyOf(await page(cookie, "/t/payouts"), "\\/t\\/payouts\\/approve", "task"), "task");
+    sheet(ceremonyOf(await page(cookie, "/chat?task=payouts"), "\\/t\\/payouts\\/approve", "chat"), "chat");
     // With the sign-in's remembered password forgotten, the ceremony still asks for it (a remembered one is one click,
     // password-freshness.serve.test.ts).
     expect((await post(cookie, "/session/forget-password", { csrf: csrfOf(await page(cookie, "/t/payouts")), return: "/" })).status).toBe(303);
-    sheet(ceremonyOf(await page(cookie, "/t/payouts"), "\\/t\\/payouts\\/approve"), "task");
+    sheet(ceremonyOf(await page(cookie, "/t/payouts"), "\\/t\\/payouts\\/approve", "task"), "task");
     // Home carries no ceremony of its own: the row is a link to the page that restates the agents.
     const home = await page(cookie, "/");
     expect(home).not.toContain('name="token"');
-    expect(ceremonyOf(home, "\\/t\\/payouts\\/approve")).toBe("");
+    expect(ceremonyOf(home, "\\/t\\/payouts\\/approve", "task")).toBe("");
     const row = workNeedsRowsOf(workspaceOf(home)).find(one => one.id === "payouts");
     expect(row?.action?.href).toMatch(/^\/t\/payouts(?:[?#]|$)/);
-    sheet(ceremonyOf(await page(cookie, row!.action!.href), "\\/t\\/payouts\\/approve"), "task");
+    sheet(ceremonyOf(await page(cookie, row!.action!.href), "\\/t\\/payouts\\/approve", "task"), "task");
     // Changing an agent invalidates the approval every surface signed under.
     const before = store.getScope("payouts")!;
     expect(approve(store, "payouts", "alex", T0, before.digest, approverToken).ok).toBe(true);
@@ -2217,8 +2045,8 @@ describe("the phase route on the console (v47): one projection on the task page,
     const changed = await post(cookie, "/t/payouts/route", { csrf: csrfOf(html), sawDigest: before.digest, phase: "build", agent: "claude|sonnet" });
     expect(changed.status).toBe(303);
     expect(approvalOf(store.getScope("payouts")!)).toMatchObject({ approved: false, reason: "changed" });
-    for (const path of ["/t/payouts", "/chat?task=payouts"]) {
-      const ceremony = ceremonyOf(await page(cookie, path), "\\/t\\/payouts\\/approve");
+    for (const [path, surface] of [["/t/payouts", "task"], ["/chat?task=payouts", "chat"]] as const) {
+      const ceremony = ceremonyOf(await page(cookie, path), "\\/t\\/payouts\\/approve", surface);
       expect(ceremony, path).toMatch(/<dt>Agent<\/dt><dd><p>Claude Sonnet plans, builds and fixes/);
       // A pick by hand differs from the project's usual one: said in the open.
       expect(ceremony, path).toContain("<dt>Your pick</dt><dd><p>builder Claude Sonnet, not the project’s usual pick</p>");
@@ -2238,7 +2066,10 @@ describe("the phase route on the console (v47): one projection on the task page,
     expect(home).not.toContain('name="token"');
     for (const path of ["/t/payouts", "/chat?task=payouts", row!.action!.href]) {
       const shown = await page(cookie, path);
-      const ceremony = /<form method="post" action="\/t\/payouts\/approve"(.*?)<\/form>/s.exec(shown)?.[1] ?? "";
+      const chatStart = shown.indexOf('id="task-chat-action"');
+      const ceremony = (path.startsWith("/chat")
+        ? (chatStart < 0 ? "" : shown.slice(chatStart, shown.indexOf("</form>", chatStart) + 7))
+        : /<form[^>]*action="\/t\/payouts\/approve"[^>]*>(.*?)<\/form>/s.exec(shown)?.[1] ?? "").replace(/<!-- -->/g, "");
       expect(ceremony, path).toMatch(/\(risky change: strongest agents plan and build\)/);
       expect(ceremony, path).not.toContain("Routine:");
     }
@@ -2263,35 +2094,13 @@ describe("the phase route on the console (v47): one projection on the task page,
 });
 
 describe("/peek: every live agent in the console, now the Agents board", () => {
+  const w = createTestWorld({ phases: false, serve: () => ({ clock: () => new Date(), localRunner: "night-shift-1" }) });
+  const { login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
-  let approverToken: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: approverToken }), redirect: "manual" });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-peek-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), localRunner: "night-shift-1" });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, base, evidenceRoot } = w); });
 
   test("Peek opens the Agents board, whose opened agent reads its sanitized live transcript; signed-out is a redirect", async () => {
     const { openLiveLog } = await import("./live.js");
@@ -2331,9 +2140,9 @@ describe("/peek: every live agent in the console, now the Agents board", () => {
     expect(JSON.stringify(transcript)).not.toContain("cat secrets");
     expect(transcript.notes).toEqual([]);
 
-    // The run page of a non-claude run carries the transcript poller too.
+    // The run page of a non-claude run notes why live transcript is only for claude.
     const runPage = await (await fetch(`${base}/r/${run}`, { headers: { cookie } })).text();
-    expect(runPage).toContain("fragment=transcript");
+    expect(runPage).toContain("The live transcript needs the claude harness for now; this build runs on");
 
     store.finishRun(run, { outcome: "built", now: new Date() });
     const done = workspaceOf(await (await fetch(`${base}/agents`, { headers: { cookie } })).text()).view as import("./browser-workspace.js").BrowserAgentsView;
@@ -2342,35 +2151,13 @@ describe("/peek: every live agent in the console, now the Agents board", () => {
 });
 
 describe("Home says when nothing will build (install review)", () => {
+  const w = createTestWorld({ phases: false, serve: () => ({ clock: () => new Date() }) });
+  const { login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
-  let evidenceRoot: string;
   let approverToken: string;
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: approverToken }), redirect: "manual" });
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
-  beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-serve-worker-"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date() });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-  });
+  beforeEach(() => { ({ store, base, approverToken } = w); });
 
   test("no worker registered, a stale worker, and an answering worker each say the right thing", async () => {
     // The inbox's notice became the task's own need: approved work with no one to build it asks on Home, and every
@@ -2448,7 +2235,8 @@ describe("failures say what failed and builds say how far along: the demo's own 
     // no panel says the live file view is off.
     const live = runsOf("harden-webhook-retries").find(one => one.outcome === null && one.role === "builder")!;
     expect(building.stop).toEqual({ action: "/t/harden-webhook-retries/stop", run: live.id });
-    const control = building.lead.find(one => one.key === "control")!.html;
+    const controlBlock = building.lead.find(one => one.key === "control")!;
+    const control = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskLeadCard, { block: controlBlock })));
     expect(control).toContain(`data-control-run="${live.id}"`);
     expect(control).toContain(`Stop details · build #${live.id}`);
     expect(control).not.toContain("task-stop-form");
@@ -2461,7 +2249,7 @@ describe("failures say what failed and builds say how far along: the demo's own 
     expect(building.earlier).toEqual({ summary: "1 earlier attempt stopped", attempts: [{ label: `Build #${stopped.id}`, href: `/t/harden-webhook-retries?tab=result&run=${stopped.id}`, text: "The plan changed, so a fresh attempt took over." }] });
     // Not a red mark in the thread beside the healthy build.
     expect(building.thread!.some(one => one.key === `run-${stopped.id}`)).toBe(false);
-    expect(building.thread!.some(one => one.kind === "progress" && /^Building/.test(one.title))).toBe(true);
+    expect(building.thread!.some(one => one.kind === "progress" && one.title.startsWith("Building"))).toBe(true);
   });
 
   test("the Tasks list says the same: a failed row from the database alone, a live row from its own attempt's progress", async () => {

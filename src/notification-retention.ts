@@ -31,17 +31,12 @@ import type { Store } from "./store.js";
 
 export const LIFECYCLE_RETENTION_DAYS = 30;
 /** At most this many rows per step per sweep. */
-export const NOTIFICATION_SWEEP_BATCH = 2000;
+const NOTIFICATION_SWEEP_BATCH = 2000;
 /** store.ts LEGACY_NOTIFICATION_DESTINATION (a leaf can't import the store; a test holds them equal). */
 export const LEGACY_DESTINATION = "legacy:single-destination";
 /** What a settled legacy receipt says: settled without a send, as every `skipped:` receipt is. */
 export const LEGACY_SETTLED_RECEIPT = "skipped:legacy-undeliverable";
 
-export type NotificationRetentionCategory = "lifecycle-ping" | "legacy-delivery";
-export const NOTIFICATION_RETENTION_CATEGORIES: Readonly<Record<NotificationRetentionCategory, { days: number; words: string }>> = Object.freeze({
-  "lifecycle-ping": { days: LIFECYCLE_RETENTION_DAYS, words: "progress updates (task filed, build started, phase, finished…) once delivered and their task is finished" },
-  "legacy-delivery": { days: LIFECYCLE_RETENTION_DAYS, words: "old single-destination delivery records that can never be delivered" },
-});
 /** The fixed rule in one sentence, for Settings → Retention and `retention show`. */
 export const NOTIFICATION_RETENTION_WORDS = `Progress updates and undeliverable old delivery records go after ${LIFECYCLE_RETENTION_DAYS} days once settled, whatever this says.`;
 
@@ -62,13 +57,12 @@ const UNSETTLED = (d: string): string => `((${d}.delivered_at IS NULL AND (${d}.
 /** Notification `n` (a lifecycle ping) may go: old enough, settled everywhere, unclaimed, and needed by no open work.
  * `:finished` is the JSON list of task refs whose task needs nothing kept (finishedRefs), read once per pass rather
  * than per ping; the batch and outbound reads are uncorrelated, so SQLite reads each once. */
-const PING_MAY_GO = (n: string, outbound: boolean): string => `(${LIFECYCLE_PING(n)} AND ${n}.created_at < :cutoff
+const PING_MAY_GO = (n: string): string => `(${LIFECYCLE_PING(n)} AND ${n}.created_at < :cutoff
   AND NOT EXISTS (SELECT 1 FROM notification_delivery d WHERE d.notification = ${n}.id AND ${UNSETTLED("d")})
   AND (EXISTS (SELECT 1 FROM notification_delivery d WHERE d.notification = ${n}.id)
     OR NOT EXISTS (SELECT 1 FROM chat_binding b WHERE b.revoked IS NULL))
   AND NOT EXISTS (SELECT 1 FROM push_delivery p WHERE p.notification = ${n}.id AND p.state IN ('pending', 'claimed'))
   AND ${n}.id NOT IN (SELECT i.notification FROM chat_batch_item i JOIN chat_batch b ON b.id = i.batch WHERE i.notification IS NOT NULL AND b.opened_at >= :cutoff)
-  ${outbound ? `AND ${n}.id NOT IN (SELECT o.notification FROM telegram_outbound_message o)` : ""}
   AND (${n}.task_ref IS NULL OR ${n}.task_ref IN (SELECT value FROM json_each(:finished))))`;
 
 /** Of the task refs old lifecycle pings name (or of `only`), those whose task needs nothing kept (retention's
@@ -85,16 +79,13 @@ function finishedRefs(store: Store, cutoff: string, only?: readonly number[]): s
 export type NotificationLifecycleSweep = { settled: number; pings: number; legacyCleared: number; bytes: number; more: boolean; deferred: { families: number; pings: number } };
 
 const cutoffOf = (now: Date): string => new Date(now.getTime() - LIFECYCLE_RETENTION_DAYS * 86_400_000).toISOString();
-const hasTable = (store: Store, name: string): boolean =>
-  store.handle.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
 
 /** Families whose every ping may go, oldest first, with how many pings each holds. Reads only. */
 function familiesThatMayGo(store: Store, now: Date, limit: number, finished = finishedRefs(store, cutoffOf(now))): { family: string; pings: number }[] {
-  const outbound = hasTable(store, "telegram_outbound_message");
   // Every notification whose key is under `life:` joins its family, in the category or not: a family goes only whole.
   return store.handle.prepare(`SELECT ${FAMILY("n")} AS family, COUNT(*) AS pings
       FROM notification n WHERE substr(n.dedupe_key, 1, ${LIFECYCLE_KEY_PREFIX.length}) = '${LIFECYCLE_KEY_PREFIX}'
-      GROUP BY family HAVING MIN(${PING_MAY_GO("n", outbound)}) = 1 ORDER BY MIN(n.id) LIMIT :limit`)
+      GROUP BY family HAVING MIN(${PING_MAY_GO("n")}) = 1 ORDER BY MIN(n.id) LIMIT :limit`)
     .all({ now: now.toISOString(), cutoff: cutoffOf(now), limit, finished })
     .map(row => ({ family: String(row["family"]), pings: Number(row["pings"]) }));
 }
@@ -135,7 +126,6 @@ export function sweepNotificationLifecycle(store: Store, now: Date, batch = NOTI
   return store.transact(() => {
     let removed = 0;
     if (families.length > 0) {
-      const outbound = hasTable(store, "telegram_outbound_message");
       const named = { families: JSON.stringify(families) };
       const inFamilies = `${FAMILY("n")} IN (SELECT value FROM json_each(:families)) AND substr(n.dedupe_key, 1, ${LIFECYCLE_KEY_PREFIX.length}) = '${LIFECYCLE_KEY_PREFIX}'`;
       // Re-read in this transaction: every ping of those families, and those still free to go. A family that changed
@@ -143,7 +133,7 @@ export function sweepNotificationLifecycle(store: Store, now: Date, batch = NOTI
       const all = db.prepare(`SELECT ${FAMILY("n")} AS family, n.id AS id, n.task_ref AS ref FROM notification n WHERE ${inFamilies}`).all(named);
       const refs = [...new Set(all.map(row => row["ref"]).filter(ref => ref !== null && ref !== undefined).map(Number))];
       const finished = finishedRefs(store, cutoff, refs);
-      const free = new Set(db.prepare(`SELECT n.id AS id FROM notification n WHERE ${inFamilies} AND ${PING_MAY_GO("n", outbound)}`)
+      const free = new Set(db.prepare(`SELECT n.id AS id FROM notification n WHERE ${inFamilies} AND ${PING_MAY_GO("n")}`)
         .all({ ...named, now: at, cutoff, finished }).map(row => Number(row["id"])));
       const blocked = new Set(all.filter(row => !free.has(Number(row["id"]))).map(row => String(row["family"])));
       const ids = all.filter(row => !blocked.has(String(row["family"]))).map(row => Number(row["id"]));

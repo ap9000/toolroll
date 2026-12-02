@@ -28,6 +28,8 @@ on:
       - "test/wire-world.ts"
       - "test/perf/**"
       - "scripts/wire-report.mjs"
+      - "scripts/speed-budget.mjs"
+      - "scripts/browser-build.mjs"
       - ".github/workflows/wire-budgets.yml"
   workflow_call:
 
@@ -44,7 +46,9 @@ jobs:
   wire:
     name: wire budgets
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The wire budgets (up to 15 minutes), then the phone speed budget (Playwright's Chromium, then about 10 minutes:
+    # HTTP/1.1 and HTTP/2).
+    timeout-minutes: 50
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -69,6 +73,32 @@ jobs:
         env:
           WIRE_OUT: ${{ runner.temp }}/wire/wire-budgets.json
         run: npm run test:perf:wire
+      # The phone speed budget (scripts/speed-budget.mjs): every console page at owner size on a phone profile. It fails
+      # on its deterministic resources (critical-path bytes and requests, test/perf/speed-ceilings.json); its timings are
+      # reported, never gated here. Playwright isn't a dependency (scripts/e2e-kit.mjs loadPlaywright finds npx's
+      # copy): pinned, with its Chromium, as the journeys install it. It runs whether or not the wire budgets passed.
+      - name: Playwright's system dependencies, waiting for apt's lock
+        if: ${{ !cancelled() }}
+        timeout-minutes: 9
+        run: |
+          # guard: bound apt waits for the actual dpkg lock, at most 180 seconds
+          printf 'DPkg::Lock::Timeout "180";\nAcquire::Retries "3";\nAcquire::http::Timeout "20";\nAcquire::https::Timeout "20";\n' | sudo tee /etc/apt/apt.conf.d/99-toolroll-lock-timeout >/dev/null
+          # guard: bound dependency installation (a stalled mirror read times out after 20 s and retries) within the step's nine minutes
+          timeout 500 npx -y playwright@1.64.1 install-deps chromium
+      # Only browser downloads retry here; system dependencies have already finished installing.
+      - name: Playwright's Chromium, with bounded retries
+        if: ${{ !cancelled() }}
+        timeout-minutes: 8
+        run: |
+          for attempt in 1 2 3; do
+            timeout 140 npx -y playwright@1.64.1 install chromium && exit 0
+            echo "::warning::Playwright install: attempt $attempt failed, retrying"; sleep 10
+          done
+          exit 1
+      - name: Phone speed budget
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: npm run test:perf:speed -- --output "$RUNNER_TEMP/wire/speed"
       # main's newest report (main-push.yml's run of this file), to name what changed and every raised ceiling.
       - name: main's report
         if: ${{ always() && github.event_name == 'pull_request' }}
@@ -95,6 +125,8 @@ jobs:
         if: ${{ always() }}
         with:
           name: wire-budgets
-          path: ${{ runner.temp }}/wire/wire-budgets.json
+          path: |
+            ${{ runner.temp }}/wire/wire-budgets.json
+            ${{ runner.temp }}/wire/speed/speed-budget.json
           if-no-files-found: ignore
           retention-days: 90

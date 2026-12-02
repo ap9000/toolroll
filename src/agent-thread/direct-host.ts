@@ -1,0 +1,599 @@
+/** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
+import { spawn, type SpawnOptions } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
+import { currentBootId } from "../boot-identity.js";
+import { confined } from "../exec.js";
+import { identityEnv } from "../git-identity.js";
+import { projectName } from "../project.js";
+import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
+import { formatSkillsBrief } from "../skill-library.js";
+import type { SkillsManifest } from "../skills-manifest.js";
+import type { Store } from "../store.js";
+import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
+import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
+import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
+import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
+import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatPostureOf, emptyUsage, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
+
+export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, type DirectChatDiffSummary, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
+
+const HEX32 = /^[0-9a-f]{32}$/, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_DIFF_BYTES = 40_000, DEFAULT_STOP_GRACE_MS = 5_000;
+const EMPTY_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false });
+const UNREAD_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false, unread: true });
+
+export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string }): string {
+  const parts: string[] = [];
+  if (input.isFirstTurnForProvider) {
+    parts.push(`[Workspace boundary: you are working in an isolated local clone on branch ${input.branch} with no remote. Work only inside this directory; never push, force-reset, or delete files outside this workspace. Leave your changes in the working tree — do not run git commit or git push, because Toolroll commits and ships snapshots for you.]`);
+    if (input.skillsPrompt && input.skillsPrompt.trim() !== "") parts.push(input.skillsPrompt.trim());
+    if (input.priorTurns.length > 0) {
+      let handoff = "[Context handed off from earlier turns in this chat:]\n";
+      for (const turn of input.priorTurns.slice(-6)) {
+        const entry = `User: ${turn.userPrompt.slice(0, 600)}\nAssistant: ${turn.assistantText.slice(0, 800)}\n`;
+        if (handoff.length + entry.length > 6_000) break;
+        handoff += entry;
+      }
+      parts.push(handoff.trim());
+    }
+  }
+  parts.push(input.userPrompt);
+  return parts.join("\n\n");
+}
+
+export type DirectChatHostSeams = {
+  stateRoot: string; now?: () => Date; custody?: CustodyIO; bootId?: () => string | null; stopGraceMs?: number;
+  locateBinary?: (provider: DirectChatProvider) => string | null;
+  spawnTurn?: (input: { binary: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; logPath: string; stderrPath: string; fence?: DirectChatTurnFence }) => { pid: number; pgid: number; startIdentity: string | null };
+  evidenceRoot?: string | null; fenceTurn?: DirectChatFenceFn;
+  prepareClone?: (input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) => Promise<{ baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] }> | { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
+  readDiff?: (input: { binding: TrustedCloneBinding; baseSha: string }) => DirectChatDiffSummary;
+  onNotify?: (note: DirectChatNotification) => void;
+};
+
+async function defaultPrepareCloneAsync(input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) {
+  const cloned = await cloneIsolatedRepoAsync(input);
+  await cloneSafeNodeModulesAsync({ repo: input.repo, clonePath: input.clonePath });
+  return { baseSha: cloned.baseSha, gitDir: cloned.gitDir, configSha256: cloned.configSha256, mainDirtyFiles: cloned.mainDirtyFiles.map(sanitizeLine) };
+}
+function diffCacheOf(raw: unknown): DirectChatDiffSummary {
+  if (typeof raw !== "string" || raw === "") return { changedFiles: [], diffText: "", dirty: false };
+  try { const p = JSON.parse(raw) as Partial<DirectChatDiffSummary>; return { changedFiles: Array.isArray(p.changedFiles) ? p.changedFiles.filter((x): x is string => typeof x === "string") : [], diffText: typeof p.diffText === "string" ? p.diffText : "", dirty: p.dirty === true, ...(p.unread === true ? { unread: true } : {}) }; }
+  catch { return { changedFiles: [], diffText: "", dirty: false }; }
+}
+const formatCloneDiff = (files: readonly string[], diffRaw: string, dirty: boolean): DirectChatDiffSummary =>
+  ({ changedFiles: files.map(sanitizeLine), diffText: sanitizeDisplay(diffRaw.length > MAX_DIFF_BYTES ? `${diffRaw.slice(0, MAX_DIFF_BYTES)}\n… (diff truncated)` : diffRaw), dirty });
+function accumulateUsage(base: DirectChatUsage, patch: Partial<DirectChatUsage>, cumulative: boolean, fallbackWindow: number | null): DirectChatUsage {
+  if (cumulative) {
+    if (patch.inputTokens !== undefined) base.inputTokens = patch.inputTokens; if (patch.outputTokens !== undefined) base.outputTokens = patch.outputTokens;
+    if (patch.cacheReadTokens !== undefined) base.cacheReadTokens = patch.cacheReadTokens; if (patch.cacheCreationTokens !== undefined) base.cacheCreationTokens = patch.cacheCreationTokens;
+    if (patch.thinkingTokens !== undefined) base.thinkingTokens = patch.thinkingTokens;
+    if (patch.costUsd !== undefined && patch.costUsd !== null) base.costUsd = patch.costUsd;
+  } else {
+    if (patch.inputTokens !== undefined) base.inputTokens += patch.inputTokens; if (patch.outputTokens !== undefined) base.outputTokens += patch.outputTokens;
+    if (patch.cacheReadTokens !== undefined) base.cacheReadTokens = Math.max(base.cacheReadTokens, patch.cacheReadTokens);
+    if (patch.cacheCreationTokens !== undefined) base.cacheCreationTokens += patch.cacheCreationTokens;
+  }
+  if (patch.contextTokens !== undefined && patch.contextTokens > 0) base.contextTokens = patch.contextTokens;
+  if (patch.contextWindow !== undefined && patch.contextWindow !== null) base.contextWindow = patch.contextWindow;
+  if (base.contextWindow === null) base.contextWindow = fallbackWindow;
+  return base;
+}
+function defaultReadDiff(input: { binding: TrustedCloneBinding; baseSha: string }): DirectChatDiffSummary {
+  if (!existsSync(input.binding.clonePath) || !assertTrustedCloneGit(input.binding).ok) return { ...UNREAD_DIFF };
+  try {
+    const statusLines = runTrustedCloneGit(input.binding, ["status", "--porcelain"]).split("\n").map(l => l.trim()).filter(Boolean);
+    const committed = runTrustedCloneGit(input.binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", input.baseSha]).split("\n").map(l => l.trim()).filter(Boolean);
+    const allFiles = [...new Set([...committed, ...statusLines.filter(l => l.startsWith("?? ")).map(l => l.slice(3).trim()).filter(Boolean)])];
+    return formatCloneDiff(allFiles, allFiles.length > 0 ? runTrustedCloneGit(input.binding, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", input.baseSha]) : "", allFiles.length > 0 || statusLines.length > 0);
+  } catch { return { ...UNREAD_DIFF }; }
+}
+const optStr = (o: Record<string, unknown>, ...keys: string[]) => { for (const k of keys) if (typeof o[k] === "string" && o[k] !== "") return o[k] as string; return null; };
+const strOrNull = (r: Record<string, unknown>, k: string, nonEmpty = false) => (typeof r[k] === "string" && (!nonEmpty || r[k] !== "") ? (r[k] as string) : null);
+function snapshotCloneTree(binding: TrustedCloneBinding): string | null {
+  if (!existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return null;
+  const scratch = mkdtempSync(join(tmpdir(), "toolroll-dc-idx-"));
+  try {
+    const env = { GIT_INDEX_FILE: join(scratch, "index") };
+    try { runTrustedCloneGit(binding, ["read-tree", "HEAD"], undefined, env); } catch { /* unborn */ }
+    runTrustedCloneGit(binding, ["add", "-A"], undefined, env);
+    const tree = runTrustedCloneGit(binding, ["write-tree"], undefined, env).trim();
+    return /^[0-9a-f]{40}$/i.test(tree) ? tree : null;
+  } catch { return null; } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, toTreeSha: string): DirectChatDiffSummary {
+  if (fromTreeSha === toTreeSha || !existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return { ...EMPTY_DIFF };
+  try {
+    const files = runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", fromTreeSha, toTreeSha]).split("\n").map(l => l.trim()).filter(Boolean);
+    return files.length === 0 ? { ...EMPTY_DIFF } : formatCloneDiff(files, runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", fromTreeSha, toTreeSha]), true);
+  } catch { return { ...EMPTY_DIFF }; }
+}
+function defaultSpawnTurn(custody: CustodyIO, input: { binary: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; logPath: string; stderrPath: string; fence?: DirectChatTurnFence }) {
+  const launch = input.fence === undefined ? { file: input.binary, args: input.args, env: {} as Record<string, string> }
+    : confined(input.binary, input.args, { fence: input.fence.launch.fence, fenceGrants: input.fence.launch.fenceGrants, confinement: input.fence.launch.confinement, cwd: input.cwd, temp: input.fence.temp });
+  mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
+  const outFd = openSync(input.logPath, "a", 0o600), errFd = openSync(input.stderrPath, "a", 0o600);
+  try {
+    const child = spawn(launch.file, launch.args, { cwd: input.cwd, env: input.fence === undefined ? input.env : { ...input.env, ...input.fence.env, ...launch.env }, detached: true, stdio: ["ignore", outFd, errFd] } satisfies SpawnOptions);
+    if (child.pid === undefined) throw new Error(`Could not start ${basename(input.binary)}.`);
+    child.unref(); return lookupProcessSpawn(custody, child.pid);
+  } finally { closeSync(outFd); closeSync(errFd); }
+}
+
+export class DirectChatHost {
+  private readonly store: Store; readonly stateRoot: string; private readonly now: () => Date; private readonly custody: CustodyIO;
+  private readonly bootId: () => string | null; private readonly stopGraceMs: number; private readonly locateBinary: (provider: DirectChatProvider) => string | null;
+  private readonly spawnTurnFn: NonNullable<DirectChatHostSeams["spawnTurn"]>; private readonly fenceTurnFn: DirectChatFenceFn | null;
+  private readonly turnFences = new Map<string, () => Promise<void>>(); private readonly turnSkillDirs = new Map<string, string>();
+  private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
+  private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
+  private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
+  private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
+  private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }>>();
+  private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
+
+  constructor(store: Store, seams: DirectChatHostSeams) {
+    this.store = store; this.stateRoot = seams.stateRoot; this.now = seams.now ?? (() => new Date());
+    this.custody = seams.custody ?? defaultCustodyIO(); this.bootId = seams.bootId ?? (() => currentBootId());
+    this.stopGraceMs = seams.stopGraceMs ?? DEFAULT_STOP_GRACE_MS; this.locateBinary = seams.locateBinary ?? (p => locateDirectChatBinary(p));
+    this.spawnTurnFn = seams.spawnTurn ?? (i => defaultSpawnTurn(this.custody, i));
+    this.fenceTurnFn = seams.fenceTurn ?? (seams.spawnTurn === undefined ? directChatFence(store, seams.evidenceRoot ?? null) : null);
+    this.prepareCloneFn = seams.prepareClone ?? defaultPrepareCloneAsync;
+    this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
+    this.onNotify = seams.onNotify ?? (() => {});
+  }
+  private qGet = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
+  private qAll = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).all(...a) as Record<string, unknown>[];
+  private qRun = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).run(...a);
+  private isTurnRunning = (threadId: string) => this.qGet("SELECT id FROM direct_chat_turn WHERE thread_id = ? AND status = 'running' LIMIT 1", threadId) !== undefined;
+  private lookupOwned(owner: string, threadId: string): { thread: DirectChatThreadRow } | { status: number; error: string } {
+    if (!HEX32.test(threadId)) return { status: 400, error: "Invalid thread id." };
+    const thread = this.getThreadRecord(owner, threadId); return thread ? { thread } : { status: 404, error: "Chat thread not found." };
+  }
+  private touchAndNotify(threadId: string, turnId: string | null = null, event: DirectChatNotification["event"] = "change", extraSql?: { sql: string; vals: unknown[] }): void {
+    const stamp = this.now().toISOString();
+    if (extraSql) this.qRun(`UPDATE direct_chat_thread SET ${extraSql.sql}, updated_at = ? WHERE id = ?`, ...extraSql.vals, stamp, threadId);
+    else this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
+    this.onNotify({ threadId, turnId, event });
+  }
+  startPolling(intervalMs = 80): void {
+    if (this.pollTimer !== null) return;
+    this.pollTicks = 0; this.sweepTrash(); this.reconcileRunningTurns();
+    const custodyEvery = Math.max(1, Math.round(500 / Math.max(20, intervalMs)));
+    this.pollTimer = setInterval(() => { this.pollTicks += 1; if (this.pollTicks % custodyEvery === 0) this.reconcileRunningTurns(); else this.drainRunningTurnLogs(); }, intervalMs);
+    this.pollTimer.unref?.();
+  }
+  close(): void {
+    if (this.pollTimer !== null) { clearInterval(this.pollTimer); this.pollTimer = null; }
+    for (const turnId of [...this.turnFences.keys()]) this.closeTurnFence(turnId);
+    for (const [turnId, dir] of [...this.turnSkillDirs.entries()]) { this.turnSkillDirs.delete(turnId); try { rmSync(dir, { recursive: true, force: true }); } catch {} }
+  }
+  private closeTurnFence(turnId: string): void {
+    const close = this.turnFences.get(turnId); if (close === undefined) return;
+    this.turnFences.delete(turnId);
+    this.trackCleanup(close().catch((e: unknown) => {
+      const said = `Toolroll couldn't finish closing this turn's sandbox: ${e instanceof Error ? e.message : String(e)}.`;
+      console.warn(`direct chat turn ${turnId}: ${said}`);
+      try { this.store.handle.prepare("UPDATE direct_chat_turn SET error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text || char(10) || ? END WHERE id = ?").run(said, said, turnId); } catch {}
+    }));
+  }
+  async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled(this.pendingCleanups); }
+  private trackCleanup(task: Promise<void>) { const w = task.catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
+  private scheduleAsyncDelete(targetPath: string) {
+    if (!existsSync(targetPath)) return;
+    const trashRoot = join(this.stateRoot, "direct-chat", "trash"); let toRemove = targetPath;
+    try { mkdirSync(trashRoot, { recursive: true, mode: 0o700 }); const staged = join(trashRoot, `${randomBytes(8).toString("hex")}-${basename(targetPath)}`); renameSync(targetPath, staged); toRemove = staged; } catch {}
+    this.trackCleanup(rm(toRemove, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }));
+  }
+  private sweepTrash() {
+    const trashRoot = join(this.stateRoot, "direct-chat", "trash"); if (!existsSync(trashRoot)) return;
+    this.trackCleanup((async () => { await Promise.allSettled((await readdir(trashRoot)).map(n => rm(join(trashRoot, n), { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }))); })());
+  }
+  private hasUnmergedChanges(thread: DirectChatThreadRow): boolean {
+    const binding = this.bindingOf(thread); if (binding === null) return false;
+    if (this.hasCustomReadDiff) return this.readDiffFn({ binding, baseSha: thread.baseSha }).dirty;
+    if (!existsSync(binding.clonePath) || !assertTrustedCloneGit(binding).ok) return false;
+    try { return runTrustedCloneGit(binding, ["status", "--porcelain"]).trim() !== "" || runTrustedCloneGit(binding, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", thread.baseSha]).trim() !== ""; } catch { return false; }
+  }
+  bindingOf = (t: Pick<DirectChatThreadRow, "clonePath" | "gitDir" | "configSha256">): TrustedCloneBinding | null =>
+    !t.gitDir || !t.configSha256 ? null : { stateRoot: this.stateRoot, clonePath: t.clonePath, gitDir: t.gitDir, configSha256: t.configSha256 };
+
+  refreshDiffCache(thread: DirectChatThreadRow): DirectChatDiffSummary {
+    const binding = this.bindingOf(thread), read = binding === null ? (thread.isLegacy ? null : { ...UNREAD_DIFF }) : this.readDiffFn({ binding, baseSha: thread.baseSha });
+    const saved = diffCacheOf(this.qGet("SELECT diff_cache_json FROM direct_chat_thread WHERE id = ?", thread.id)?.["diff_cache_json"]);
+    if (read === null) return saved;
+    const diff: DirectChatDiffSummary = read.unread === true ? { ...saved, unread: true } : { changedFiles: read.changedFiles, diffText: read.diffText, dirty: read.dirty };
+    this.qRun("UPDATE direct_chat_thread SET diff_cache_json = ? WHERE id = ?", JSON.stringify(diff), thread.id);
+    return diff;
+  }
+  inspectThreadDiff(owner: string, threadId: string): { ok: true; diff: DirectChatDiffSummary; running: boolean } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(owner, threadId);
+    return "error" in found ? { ok: false, ...found } : { ok: true, diff: this.refreshDiffCache(found.thread), running: this.isTurnRunning(found.thread.id) };
+  }
+  private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, assistantText: string, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
+    if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
+    this.leadNotifiedTurnIds.add(turnId);
+    const openLead = this.qGet("SELECT id FROM lead_thread WHERE approver = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1", thread.owner);
+    const leadThreadId = openLead === undefined ? 0 : Number(openLead["id"]); if (!Number.isInteger(leadThreadId) || leadThreadId <= 0) return;
+    const providerLabel = thread.provider === "claude" ? "Claude" : thread.provider === "codex" ? "Codex" : "Gemini", proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
+    let text: string;
+    if (finalStatus === "completed") {
+      const changed = diff?.changedFiles.length ?? 0, snippet = sanitizeLine(assistantText).slice(0, 160);
+      const diffPart = changed > 0 ? `${changed} ${changed === 1 ? "file" : "files"} changed. [Review it](/direct-chats/${thread.id})` : `no file changes yet. [Open it](/direct-chats/${thread.id})`;
+      text = snippet ? `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}\n${snippet}${assistantText.trim().length > 160 ? "…" : ""}` : `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}`;
+    } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
+    this.store.appendLeadMessage({ thread: leadThreadId, turn: null, role: "assistant", text, activity: null }, now);
+  }
+  private turnDiffPath = (threadId: string, turnId: string) => join(this.stateRoot, "direct-chat", "turns", threadId, `${turnId}.diff.json`);
+  private captureTurnDiff(thread: DirectChatThreadRow, turnId: string): DirectChatDiffSummary | null {
+    const beforeTree = this.preTurnTreeSha.get(turnId), binding = this.bindingOf(thread), afterTree = beforeTree && binding ? snapshotCloneTree(binding) : null;
+    if (!beforeTree || !binding || afterTree === null) return null;
+    const diff = readTreeRangeDiff(binding, beforeTree, afterTree);
+    try { const p = this.turnDiffPath(thread.id, turnId); mkdirSync(dirname(p), { recursive: true, mode: 0o700 }); writeFileSync(p, JSON.stringify(diff), { mode: 0o600 }); } catch {}
+    return diff;
+  }
+  readTurnDiff(owner: string, threadId: string, turnId?: string | null): DirectChatDiffSummary | null {
+    const thread = this.getThreadRecord(owner, threadId); if (!thread) return null;
+    const turns = this.loadTurns(thread.id); if (turns.length === 0) return { ...EMPTY_DIFF };
+    const target = turnId && HEX32.test(turnId) ? turns.find(o => o.id === turnId) : turns.at(-1); if (!target) return null;
+    if (target.status === "running") {
+      const beforeTree = this.preTurnTreeSha.get(target.id), binding = this.bindingOf(thread), currentTree = beforeTree && binding ? snapshotCloneTree(binding) : null;
+      return binding && beforeTree && currentTree ? readTreeRangeDiff(binding, beforeTree, currentTree) : { ...EMPTY_DIFF };
+    }
+    const savedPath = this.turnDiffPath(thread.id, target.id);
+    if (existsSync(savedPath)) { try { const d = diffCacheOf(readFileSync(savedPath, "utf8")); return { changedFiles: d.changedFiles, diffText: d.diffText, dirty: d.dirty }; } catch {} }
+    return turns.length === 1 ? this.refreshDiffCache(thread) : { ...EMPTY_DIFF };
+  }
+  getThreadRecord(owner: string, threadId: string): DirectChatThreadRow | null {
+    if (!HEX32.test(threadId)) return null;
+    const raw = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL", threadId, owner);
+    return raw ? this.mapThread(raw) : null;
+  }
+  listThreads(owner: string, projectFilter?: string | null): Array<DirectChatThreadRow & { running: boolean; lastStatus: DirectChatTurnStatus | null; changedFilesCount: number }> {
+    const out: Array<DirectChatThreadRow & { running: boolean; lastStatus: DirectChatTurnStatus | null; changedFilesCount: number }> = [];
+    for (const raw of this.qAll("SELECT * FROM direct_chat_thread WHERE owner = ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 80", owner)) {
+      const thread = this.mapThread(raw);
+      if (projectFilter && projectFilter !== "" && thread.project.toLowerCase() !== projectFilter.toLowerCase() && thread.repo !== projectFilter) continue;
+      const last = this.qGet("SELECT status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", thread.id);
+      const lastStatus = typeof last?.["status"] === "string" ? (last["status"] as DirectChatTurnStatus) : null;
+      out.push({ ...thread, running: lastStatus === "running", lastStatus, changedFilesCount: thread.diffCache.changedFiles.length });
+    }
+    return out;
+  }
+  getThread(owner: string, threadId: string) {
+    const thread = this.getThreadRecord(owner, threadId); if (!thread) return null;
+    const turns = this.loadTurns(thread.id);
+    return { thread, turns, attachments: listArtifactsForThread(this.store, thread.id).filter(a => a.kind === "attachment"), diff: thread.diffCache, running: turns.some(t => t.status === "running") };
+  }
+  attachFile(input: { owner: string; threadId: string; filename: string; mimeType?: string | undefined; bytes: Buffer }) {
+    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false as const, ...found };
+    const managed = assertManagedClonePath(this.stateRoot, found.thread.clonePath); if (!managed.ok) return { ok: false as const, status: 409, error: managed.error };
+    const saved = saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: found.thread.id, turnId: null, kind: "attachment", filename: input.filename, mimeType: input.mimeType, bytes: input.bytes, clonePath: found.thread.clonePath, gitDir: found.thread.gitDir, now: this.now() });
+    if (saved.ok) this.touchAndNotify(found.thread.id);
+    return saved;
+  }
+  getArtifact(owner: string, threadId: string, artifactId: string) {
+    if (!HEX32.test(threadId) || !HEX32.test(artifactId)) return null;
+    return this.qGet("SELECT id FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL", threadId, owner) ? getDirectChatArtifact(this.store, this.stateRoot, threadId, artifactId) : null;
+  }
+  applyMainEdits(owner: string, threadId: string): ApplyMainDirtyPatchResult {
+    const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    const binding = this.bindingOf(found.thread); if (binding === null) return { ok: false, status: 409, error: "This chat has no isolated clone workspace (read-only)." };
+    if (this.isTurnRunning(found.thread.id)) return { ok: false, status: 409, error: "Stop the running turn before bringing in uncommitted edits." };
+    const res = applyMainDirtyPatch({ repo: found.thread.repo, binding });
+    if (res.ok) { this.refreshDiffCache(found.thread); this.touchAndNotify(found.thread.id, null, "change", { sql: "main_dirty_files = NULL", vals: [] }); }
+    return res;
+  }
+  repairCloneGit(owner: string, threadId: string): { ok: true; said: string } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    if (found.thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    if (this.isTurnRunning(found.thread.id)) return { ok: false, status: 409, error: "Stop the running turn before repairing the workspace git binding." };
+    const binding = this.bindingOf(found.thread); if (binding === null) return { ok: false, status: 409, error: "This chat has no isolated clone workspace (read-only)." };
+    const repaired = repairCloneGitBinding(binding); if (!repaired.ok) return { ok: false, status: 409, error: repaired.error };
+    this.refreshDiffCache(found.thread); this.touchAndNotify(found.thread.id); return { ok: true, said: "Workspace git binding repaired." };
+  }
+  async createThread(input: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
+    const trimmedPrompt = input.prompt.trim(); if (trimmedPrompt === "") return { ok: false as const, status: 400, error: "Write a message to start a chat." };
+    if (!HEX32.test(input.requestId)) return { ok: false as const, status: 400, error: "Invalid request id." };
+    const key = `${input.owner}:${input.requestId}`, existingPromise = this.inFlightCreates.get(key); if (existingPromise !== undefined) return existingPromise;
+    const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
+    try { return await work; } finally { this.inFlightCreates.delete(key); }
+  }
+  private async createThreadImpl(input: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+    const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", input.owner, input.requestId);
+    if (existing) { const t = this.mapThread(existing), turns = this.loadTurns(t.id); if (turns[0]) return { ok: true, thread: t, turn: turns[0], created: false }; }
+    if (this.locateBinary(input.provider) === null) return { ok: false, status: 409, error: `${input.provider} CLI is not installed on this computer.` };
+    const threadId = randomBytes(16).toString("hex"), shortId = threadId.slice(0, 8), safeRepo = basename(input.repo).replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
+    const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
+    let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
+    try { prep = await this.prepareCloneFn({ stateRoot: this.stateRoot, repo: input.repo, clonePath, gitDir, branch }); }
+    catch (e) { for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) { try { if (existsSync(p)) rmSync(p, { recursive: true, force: true }); } catch {} } return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` }; }
+    const title = sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
+    const modelId = input.modelId?.trim() || defaultModelForProvider(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
+    this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
+    const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt });
+    return !started.ok ? started : { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", threadId)!), turn: started.turn, created: true };
+  }
+  private prepareTurnSkills(repo: string, label: string): { dir: string | null; prompt: string; manifest: SkillsManifest | null } {
+    try { const snap = effectiveSkillsForRepo(this.store, repo); if (snap.packages.length === 0) return { dir: null, prompt: "", manifest: null }; const m = materializeProjectSkills(snap, join(this.stateRoot, "direct-chat", "skills"), label); return { dir: m.directory, prompt: formatSkillsBrief(m.catalog, "Skills supplied for this Direct Chat. "), manifest: m.manifest }; }
+    catch { return { dir: null, prompt: "", manifest: null }; }
+  }
+  async sendMessage(input: { owner: string; threadId: string; requestId: string; prompt: string }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+    const thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
+    if (thread === null || thread.provider !== "claude" || thread.isLegacy || this.fenceTurnFn === null) return this.sendMessageNow(input, null, null);
+    if (thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
+    if (this.qGet("SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND request_id = ?", thread.id, input.requestId) !== undefined) return this.sendMessageNow(input, null, null);
+    const skills = this.prepareTurnSkills(thread.repo, `dc-${randomBytes(6).toString("hex")}`);
+    const made = await this.fenceTurnFn({ stateRoot: this.stateRoot, repo: thread.repo, clone: thread.clonePath, gitDir: thread.gitDir, skills: skills.manifest });
+    const dropSkills = () => { if (skills.dir !== null) { try { rmSync(skills.dir, { recursive: true, force: true }); } catch {} } };
+    if ("problem" in made) { dropSkills(); return { ok: false, status: 409, error: made.problem }; }
+    const fence = "unfenced" in made ? null : made;
+    try {
+      const started = this.sendMessageNow(input, fence, skills);
+      if (!started.ok || !started.created) { if (fence !== null) await fence.close(); dropSkills(); }
+      return started;
+    } catch (e) { if (fence !== null) await fence.close(); dropSkills(); throw e; }
+  }
+  private sendMessageNow(input: { owner: string; threadId: string; requestId: string; prompt: string }, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
+    if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
+    const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
+    const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
+    if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history. Start a new chat to continue." };
+    const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (!managed.ok) return { ok: false, status: 409, error: managed.error };
+    const dup = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND request_id = ?", thread.id, input.requestId);
+    if (dup) return { ok: true, turn: this.mapTurn(dup), created: false };
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
+    const binary = this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: `${thread.provider} CLI is not installed on this computer.` };
+    const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = randomBytes(16).toString("hex");
+    const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`), stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
+    const turnSkills = prebuiltSkills ?? this.prepareTurnSkills(thread.repo, `dc-${turnId.slice(0, 12)}`);
+    const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: !thread.providerSessionId, priorTurns: priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== ""), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}) });
+    const args = buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
+    const stamp = this.now().toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
+    this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
+    let launched: { pid: number; pgid: number; startIdentity: string | null };
+    try {
+      const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
+      if (turnSkills.dir !== null) childEnv["TOOLROLL_SKILLS_DIR"] = turnSkills.dir;
+      launched = this.spawnTurnFn({ binary, args, cwd: managed.realClone, env: childEnv, logPath, stderrPath, ...(fence === null ? {} : { fence }) });
+    } catch (e) {
+      if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }
+      const msg = `Could not launch ${thread.provider}: ${e instanceof Error ? e.message : String(e)}`;
+      this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
+      return { ok: false, status: 500, error: msg };
+    }
+    this.pendingSwitchFrom.delete(thread.id); this.preTurnImages.set(turnId, beforeImages);
+    if (beforeTree !== null) this.preTurnTreeSha.set(turnId, beforeTree);
+    if (fence !== null) this.turnFences.set(turnId, fence.close);
+    if (turnSkills.dir !== null) this.turnSkillDirs.set(turnId, turnSkills.dir);
+    this.qRun("UPDATE direct_chat_turn SET pid = ?, start_identity = ?, pgid = ? WHERE id = ?", launched.pid, launched.startIdentity, launched.pgid, turnId);
+    this.touchAndNotify(thread.id, turnId);
+    return { ok: true, turn: this.reloadTurn(turnId)!, created: true };
+  }
+  switchModel(input: { owner: string; threadId: string; provider: DirectChatProvider; modelId: string; effort?: string | null }): { ok: true; thread: DirectChatThreadRow } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
+    const thread = found.thread; if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before switching models." };
+    const changed = thread.provider !== input.provider; if (changed) this.pendingSwitchFrom.set(thread.id, thread.provider);
+    this.touchAndNotify(thread.id, null, "change", {
+      sql: "provider = ?, model_id = ?, effort = ?, provider_session_id = ?",
+      vals: [input.provider, input.modelId.trim() || defaultModelForProvider(input.provider), input.effort !== undefined ? (normalizeDirectChatEffort(input.effort, input.provider) ?? "") : (thread.effort ?? ""), changed ? null : thread.providerSessionId],
+    });
+    return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!) };
+  }
+  stopThread(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string } {
+    const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
+    const running = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND status = 'running' ORDER BY seq DESC LIMIT 1", threadId);
+    if (!running) return { ok: true, stopped: false, stopping: false };
+    const turn = this.mapTurn(running), stamp = this.now().toISOString();
+    if (turn.stopRequestedAt === null) this.qRun("UPDATE direct_chat_turn SET stop_requested_at = ? WHERE id = ? AND status = 'running'", stamp, turn.id);
+    const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp }, before = this.assessTurnCustody(updated, this.custody.table());
+    if (before.state === "alive" && before.members.length > 0) this.custody.signal(before.members, "SIGTERM");
+    this.reconcileSingleTurn(found.thread, updated, this.custody.table());
+    const finished = (this.reloadTurn(turn.id)?.status ?? "running") !== "running";
+    return { ok: true, stopped: finished, stopping: !finished };
+  }
+  deleteThread(input: { owner: string; threadId: string; discardChanges?: boolean; keepClone?: boolean }): { ok: true; removedClone: boolean } | { ok: false; status: number; error: string; code?: string } {
+    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
+    const thread = found.thread;
+    if (this.isTurnRunning(thread.id)) { const stopAttempt = this.stopThread(input.owner, thread.id); if (!stopAttempt.ok) return stopAttempt; if (stopAttempt.stopping) return { ok: false, status: 409, code: "turn_stopping", error: "This chat's agent is still stopping. Wait a moment for it to exit, then delete." }; }
+    if (!input.discardChanges && !input.keepClone && this.hasUnmergedChanges(thread)) return { ok: false, status: 409, code: "unmerged_changes", error: "This chat has unmerged changes. Confirm discarding changes or choose to keep the branch." };
+    this.touchAndNotify(thread.id, null, "change", { sql: "archived_at = ?", vals: [this.now().toISOString()] });
+    let removedClone = false;
+    if (!input.keepClone) {
+      const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (managed.ok) { this.scheduleAsyncDelete(managed.realClone); removedClone = true; }
+      const gitDirsRoot = join(this.stateRoot, "direct-chat", "gitdirs");
+      if (thread.gitDir && existsSync(thread.gitDir) && existsSync(gitDirsRoot)) {
+        try { const realRoot = realpathSync(gitDirsRoot), realGd = realpathSync(thread.gitDir), rel = relative(realRoot, realGd); if (rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel)) { this.scheduleAsyncDelete(realGd); const backup = pinnedConfigBackupPath(realGd); if (existsSync(backup)) this.scheduleAsyncDelete(backup); } } catch {}
+      }
+    }
+    return { ok: true, removedClone };
+  }
+  private finalizeSettledTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, settled: DirectChatTurnRow, captureArtifacts: boolean, notifyLead: boolean, diffOverride?: DirectChatDiffSummary | null): void {
+    if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
+    this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
+    if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.assistantText, settled.errorText, diff, this.now());
+    this.cleanupTurnState(turn.id); this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
+  }
+  private runningTurnPairs() {
+    return this.qAll("SELECT t.* FROM direct_chat_turn t JOIN direct_chat_thread th ON th.id = t.thread_id WHERE t.status = 'running' AND th.archived_at IS NULL")
+      .flatMap(rawTurn => { const turn = this.mapTurn(rawTurn), rawThread = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", turn.threadId); return rawThread ? [{ turn, thread: this.mapThread(rawThread) }] : []; });
+  }
+  drainRunningTurnLogs(): void {
+    for (const { thread, turn } of this.runningTurnPairs()) {
+      if (!this.drainTurnLog(thread, turn, false)) continue;
+      const latest = this.reloadTurn(turn.id) ?? turn;
+      if (latest.status !== "running") this.finalizeSettledTurn(thread, turn, latest, true, true); else this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" });
+    }
+  }
+  reconcileRunningTurns(): void {
+    const pairs = this.runningTurnPairs(); if (pairs.length === 0) return;
+    const tableSnapshot = this.custody.table();
+    for (const { thread, turn } of pairs) this.reconcileSingleTurn(thread, turn, tableSnapshot);
+  }
+  private assessTurnCustody = (turn: DirectChatTurnRow, tableSnapshot: ProcRow[] | null) => assessProcessCustody({ pid: turn.pid, bootId: turn.bootId, startIdentity: turn.startIdentity, currentBootId: this.bootId(), tableSnapshot, custody: this.custody });
+  private settleTurnRows(threadId: string, turnId: string, status: DirectChatTurnStatus, errorText: string | null, stamp: string, extraWhere: string) {
+    const settled = this.qRun(`UPDATE direct_chat_turn SET status = ?, error_text = ${extraWhere}, finished_at = ? WHERE id = ? AND status = 'running'`, status, errorText, stamp, turnId);
+    this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turnId);
+    this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
+    return settled;
+  }
+  private reconcileSingleTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, tableSnapshot: ProcRow[] | null): void {
+    const advanced = this.drainTurnLog(thread, turn, false), custodyState = this.assessTurnCustody(turn, tableSnapshot);
+    if (custodyState.state === "alive" || custodyState.state === "unknown") {
+      if (turn.stopRequestedAt !== null && custodyState.state === "alive" && custodyState.members.length > 0) { const elapsed = this.now().getTime() - Date.parse(turn.stopRequestedAt); if (Number.isFinite(elapsed) && elapsed >= this.stopGraceMs) this.custody.signal(custodyState.members, "SIGKILL"); }
+      const latestAfterDrain = this.reloadTurn(turn.id) ?? turn;
+      const expiredStop = custodyState.state === "unknown" && turn.startIdentity === null && latestAfterDrain.stopRequestedAt !== null && Number.isFinite(this.now().getTime() - Date.parse(latestAfterDrain.stopRequestedAt)) && (this.now().getTime() - Date.parse(latestAfterDrain.stopRequestedAt)) >= this.stopGraceMs;
+      const terminalLog = custodyState.state === "unknown" && turn.startIdentity === null && latestAfterDrain.status !== "running";
+      if (!expiredStop && !terminalLog) { if (advanced) this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" }); return; }
+      if (expiredStop && latestAfterDrain.status === "running") { this.drainTurnLog(thread, latestAfterDrain, true); this.settleTurnRows(thread.id, turn.id, "interrupted", "Stopped without verified process identity; check if an agent process is still running.", this.now().toISOString(), "COALESCE(error_text, ?)"); }
+      const settledLatest = this.reloadTurn(turn.id) ?? latestAfterDrain;
+      this.finalizeSettledTurn(thread, turn, settledLatest, false, settledLatest.status !== "running"); return;
+    }
+    this.drainTurnLog(thread, this.reloadTurn(turn.id) ?? turn, true);
+    const latest = this.reloadTurn(turn.id) ?? turn;
+    if (latest.status !== "running") { this.finalizeSettledTurn(thread, turn, latest, true, true); return; }
+    const stamp = this.now().toISOString(), wasStop = latest.stopRequestedAt !== null;
+    let finalStatus: DirectChatTurnStatus = wasStop ? "stopped" : "completed", errorText = latest.errorText;
+    if (!wasStop && !this.sawTerminalByTurn.has(turn.id)) {
+      const tail = existsSync(latest.stderrPath) ? (() => { try { return readFileSync(latest.stderrPath, "utf8").split(/\r?\n/).map(l => l.trim()).filter(Boolean).slice(-3).join("\n"); } catch { return ""; } })() : "";
+      if (latest.assistantText.trim() === "" && tail !== "") { finalStatus = "failed"; errorText = sanitizeDisplay(tail); }
+      else if (latest.assistantText.trim() === "" && latest.tools.length === 0) { finalStatus = "interrupted"; errorText = "Turn ended before a response was recorded."; }
+    }
+    const settled = this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?");
+    this.finalizeSettledTurn(thread, turn, { ...latest, status: finalStatus, errorText }, true, Number(settled.changes) === 1, finalStatus === "completed" ? undefined : null);
+  }
+  private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean {
+    if (!existsSync(turn.logPath)) return false;
+    let fileSize: number; try { fileSize = statSync(turn.logPath).size; } catch { return false; }
+    if (fileSize <= turn.byteOffset) return false;
+    const len = Math.min(fileSize - turn.byteOffset, MAX_LINE_BYTES), buf = Buffer.allocUnsafe(len);
+    let bytesRead = 0; const fd = openSync(turn.logPath, "r"); try { bytesRead = readSync(fd, buf, 0, len, turn.byteOffset); } finally { closeSync(fd); }
+    if (bytesRead <= 0) return false;
+    const slice = buf.subarray(0, bytesRead), lastNl = slice.lastIndexOf(0x0a), consumed = lastNl >= 0 ? lastNl + 1 : flushPartial || bytesRead >= MAX_LINE_BYTES ? bytesRead : 0;
+    if (consumed === 0) return false;
+    const nextOffset = turn.byteOffset + consumed, stamp = this.now().toISOString();
+    let changed = nextOffset !== turn.byteOffset, assistantText = turn.assistantText, turnUsage = turn.usage ? { ...turn.usage } : null;
+    let usageUpdated = false, nextStatus = turn.status, errorText = turn.errorText, finishedAt = turn.finishedAt, nextSessionId: string | null = null, ordCounter = turn.tools.length;
+    for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
+      if (line.trim() === "") continue;
+      for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
+      for (const ev of parseDirectChatLine(line, thread.provider)) {
+        changed = true;
+        switch (ev.kind) {
+          case "session_id": nextSessionId = ev.sessionId; break;
+          case "message_start": if (assistantText !== "") this.resetOnNextTextDelta.add(turn.id); break;
+          case "text_delta": if (this.resetOnNextTextDelta.has(turn.id)) { assistantText = ""; this.resetOnNextTextDelta.delete(turn.id); } assistantText = sanitizeDisplay(assistantText + ev.delta); break;
+          case "text_replace": this.resetOnNextTextDelta.delete(turn.id); assistantText = sanitizeDisplay(ev.text); break;
+          case "usage": turnUsage = accumulateUsage(turnUsage ?? emptyUsage(defaultContextWindowFor(thread.provider, thread.modelId)), ev.usage, ev.cumulative === true, defaultContextWindowFor(thread.provider, thread.modelId)); usageUpdated = true; break;
+          case "tool": { const ex = this.qGet("SELECT ordinal FROM direct_chat_tool WHERE turn_id = ? AND id = ?", turn.id, ev.id); this.qRun("INSERT INTO direct_chat_tool (id, turn_id, ordinal, name, detail, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id, id) DO UPDATE SET name = excluded.name, detail = excluded.detail, status = excluded.status, updated_at = excluded.updated_at", ev.id, turn.id, typeof ex?.["ordinal"] === "number" ? ex["ordinal"] : ++ordCounter, sanitizeLine(ev.name), sanitizeLine(ev.detail), ev.status, stamp); break; }
+          case "tool_status": this.qRun("UPDATE direct_chat_tool SET status = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, stamp, turn.id, ev.id); break;
+          case "completed": this.sawTerminalByTurn.add(turn.id); nextStatus = "completed"; finishedAt = stamp; this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id); break;
+          case "failed": this.sawTerminalByTurn.add(turn.id); nextStatus = "failed"; errorText = sanitizeDisplay(ev.message); finishedAt = stamp; break;
+        }
+      }
+    }
+    if (changed) {
+      this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
+      const threadUsageJson = usageUpdated ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
+      if (nextSessionId !== null) { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
+      if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
+      this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
+    }
+    return changed;
+  }
+  private recomputeThreadUsageJson(thread: DirectChatThreadRow): string | null {
+    const rows = this.qAll("SELECT usage_json FROM direct_chat_turn WHERE thread_id = ? AND usage_json IS NOT NULL ORDER BY seq ASC", thread.id);
+    if (rows.length === 0) return null;
+    const total = emptyUsage(defaultContextWindowFor(thread.provider, thread.modelId)); let anyCost = false, costSum = 0;
+    for (const r of rows) {
+      const u = parseUsageJson(r["usage_json"]); if (!u) continue;
+      total.inputTokens += u.inputTokens; total.outputTokens += u.outputTokens; total.cacheReadTokens += u.cacheReadTokens; total.cacheCreationTokens += u.cacheCreationTokens; total.thinkingTokens += u.thinkingTokens;
+      if (u.contextTokens > 0) total.contextTokens = u.contextTokens;
+      if (u.contextWindow !== null) total.contextWindow = u.contextWindow;
+      if (u.costUsd !== null) { anyCost = true; costSum += u.costUsd; }
+    }
+    total.costUsd = anyCost ? costSum : null; return JSON.stringify(total);
+  }
+  private cleanupTurnState(turnId: string): void {
+    this.closeTurnFence(turnId);
+    const skillDir = this.turnSkillDirs.get(turnId); if (skillDir !== undefined) { this.turnSkillDirs.delete(turnId); try { rmSync(skillDir, { recursive: true, force: true }); } catch {} }
+    this.sawTerminalByTurn.delete(turnId); this.resetOnNextTextDelta.delete(turnId); this.preTurnImages.delete(turnId); this.preTurnTreeSha.delete(turnId);
+  }
+  private reloadTurn = (turnId: string) => { const r = this.qGet("SELECT * FROM direct_chat_turn WHERE id = ?", turnId); return r ? this.mapTurn(r) : null; };
+  private loadTurns = (threadId: string) => this.qAll("SELECT * FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq ASC", threadId).map(r => this.mapTurn(r));
+  private mapTurn(raw: Record<string, unknown>): DirectChatTurnRow {
+    const turnId = String(raw["id"]);
+    return {
+      id: turnId, threadId: String(raw["thread_id"]), seq: Number(raw["seq"]), requestId: strOrNull(raw, "request_id"), userPrompt: String(raw["user_prompt"]),
+      switchedFromProvider: isDirectChatProvider(raw["switched_from_provider"]) ? raw["switched_from_provider"] : null, logPath: String(raw["log_path"]),
+      stderrPath: String(raw["stderr_path"]), byteOffset: Number(raw["byte_offset"] ?? 0), pid: typeof raw["pid"] === "number" ? raw["pid"] : null,
+      startIdentity: strOrNull(raw, "start_identity"), pgid: typeof raw["pgid"] === "number" ? raw["pgid"] : null, bootId: strOrNull(raw, "boot_id"),
+      status: String(raw["status"]) as DirectChatTurnStatus, stopRequestedAt: strOrNull(raw, "stop_requested_at"), assistantText: String(raw["assistant_text"] ?? ""),
+      errorText: strOrNull(raw, "error_text"), createdAt: String(raw["created_at"]), finishedAt: strOrNull(raw, "finished_at"), usage: parseUsageJson(raw["usage_json"]),
+      tools: this.qAll("SELECT * FROM direct_chat_tool WHERE turn_id = ? ORDER BY ordinal ASC", turnId).map(t => ({ id: String(t["id"]), ordinal: Number(t["ordinal"]), name: String(t["name"]), detail: String(t["detail"] ?? ""), status: String(t["status"]) as DirectChatToolStatus, updatedAt: String(t["updated_at"]) })),
+      artifacts: this.qAll("SELECT * FROM direct_chat_artifact WHERE turn_id = ? ORDER BY created_at ASC", turnId).map(a => ({ id: String(a["id"]), threadId: String(a["thread_id"]), turnId: strOrNull(a, "turn_id"), kind: (a["kind"] === "attachment" ? "attachment" : "output") as "attachment" | "output", filename: String(a["filename"]), mimeType: String(a["mime_type"]), byteSize: Number(a["byte_size"]), sha256: String(a["sha256"]), storagePath: String(a["storage_path"]), sourcePath: strOrNull(a, "source_path"), createdAt: String(a["created_at"]) })),
+    };
+  }
+  private mapThread(raw: Record<string, unknown>): DirectChatThreadRow {
+    const repo = String(raw["repo"]);
+    let mainDirtyFiles: string[] = [];
+    if (typeof raw["main_dirty_files"] === "string" && raw["main_dirty_files"] !== "") { try { const p = JSON.parse(raw["main_dirty_files"]); if (Array.isArray(p)) mainDirtyFiles = p.filter((x): x is string => typeof x === "string"); } catch {} }
+    return {
+      id: String(raw["id"]), owner: String(raw["owner"]), localGeneration: typeof raw["local_generation"] === "number" ? raw["local_generation"] : null,
+      accountGeneration: Number(raw["account_generation"]), createRequestId: strOrNull(raw, "create_request_id"),
+      title: String(raw["title"]), repo, project: projectName(repo), clonePath: String(raw["clone_path"]), gitDir: strOrNull(raw, "git_dir", true), configSha256: strOrNull(raw, "config_sha256", true),
+      branch: String(raw["branch"]), baseSha: String(raw["base_sha"]), provider: String(raw["provider"]) as DirectChatProvider, modelId: String(raw["model_id"]),
+      effort: normalizeDirectChatEffort(strOrNull(raw, "effort"), String(raw["provider"]) as DirectChatProvider),
+      providerSessionId: strOrNull(raw, "provider_session_id"), mainDirtyFiles,
+      diffCache: diffCacheOf(raw["diff_cache_json"]), usage: parseUsageJson(raw["usage_json"]), isLegacy: Number(raw["is_legacy"] ?? 0) === 1,
+      archivedAt: strOrNull(raw, "archived_at"), createdAt: String(raw["created_at"]), updatedAt: String(raw["updated_at"]),
+    };
+  }
+}
+
+export function importLegacyDirectChatJson(input: { store: Store; owner: string; accountGeneration: number; jsonPath?: string }): number {
+  const path = input.jsonPath ?? join(homedir(), ".config", "toolroll", "chat-threads.json");
+  if (!existsSync(path)) return 0;
+  let parsed: unknown; try { parsed = JSON.parse(readFileSync(path, "utf8")); } catch { return 0; }
+  if (!Array.isArray(parsed)) return 0;
+  return input.store.transact(() => {
+    let imported = 0;
+    for (const raw of parsed) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>, rawId = typeof item["id"] === "string" ? item["id"].toLowerCase().replace(/-/g, "") : "";
+      if (!HEX32.test(rawId)) continue;
+      const provider = isDirectChatProvider(item["provider"]) ? item["provider"] : "claude";
+      const repo = optStr(item, "projectPath", "project") ?? homedir(), title = optStr(item, "title") ? sanitizeLine(optStr(item, "title")!) : "Imported chat";
+      const modelId = optStr(item, "modelId", "modelID") ?? defaultModelForProvider(provider);
+      const createdAt = typeof item["createdAt"] === "string" ? item["createdAt"] : new Date().toISOString(), updatedAt = typeof item["updatedAt"] === "string" ? item["updatedAt"] : createdAt;
+      const sessionId = optStr(item, "sessionId", "providerSessionID");
+      const inserted = input.store.handle.prepare("INSERT OR IGNORE INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, NULL, ?, NULL, ?, ?, '', NULL, NULL, NULL, 1, ?, '', ?, ?, ?, NULL, ?, ?, ?)")
+        .run(rawId, input.owner, input.accountGeneration, title, repo, `imported/${rawId.slice(0, 8)}`, provider, modelId, sessionId, updatedAt, createdAt, updatedAt);
+      if (Number(inserted.changes) === 0) continue;
+      imported += 1; let seq = 0, pendingUserPrompt: string | null = null;
+      for (const rawMsg of Array.isArray(item["messages"]) ? item["messages"] : []) {
+        if (!rawMsg || typeof rawMsg !== "object") continue;
+        const msg = rawMsg as Record<string, unknown>, role = typeof msg["role"] === "string" ? msg["role"] : "", text = typeof msg["text"] === "string" ? msg["text"] : "";
+        if (role === "user") pendingUserPrompt = text;
+        else if (role === "assistant" && pendingUserPrompt !== null) {
+          seq += 1; const turnId = randomBytes(16).toString("hex"), isError = msg["isError"] === true, ts = typeof msg["timestamp"] === "string" ? msg["timestamp"] : updatedAt;
+          input.store.handle.prepare("INSERT OR IGNORE INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, NULL, ?, NULL, '', '', 0, NULL, NULL, NULL, NULL, ?, NULL, ?, ?, ?, ?)")
+            .run(turnId, rawId, seq, pendingUserPrompt, isError ? "failed" : "completed", isError ? "" : sanitizeDisplay(text), isError ? sanitizeDisplay(text) : null, ts, ts);
+          let ord = 0;
+          for (const rawTool of Array.isArray(msg["tools"]) ? msg["tools"] : []) {
+            if (!rawTool || typeof rawTool !== "object") continue;
+            const t = rawTool as Record<string, unknown>; ord += 1;
+            input.store.handle.prepare("INSERT OR IGNORE INTO direct_chat_tool (id, turn_id, ordinal, name, detail, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+              .run(optStr(t, "id") ?? `imp-${ord}`, turnId, ord, sanitizeLine(typeof t["name"] === "string" ? t["name"] : "Tool"), sanitizeLine(typeof t["detail"] === "string" ? t["detail"] : ""), t["status"] === "error" ? "error" : "done", ts);
+          }
+          pendingUserPrompt = null;
+        }
+      }
+    }
+    return imported;
+  });
+}
+export function writeDirectChatLogFixture(logPath: string, lines: readonly string[]): void { mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 }); writeFileSync(logPath, `${lines.join("\n")}\n`, { mode: 0o600 }); }

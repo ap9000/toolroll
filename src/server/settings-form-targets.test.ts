@@ -67,7 +67,7 @@ test("every Settings form posts to a declared route with its method, and the kit
       win.document.body.innerHTML = answer.body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "") + drawn.map(one => `<div data-from-data>${one}</div>`).join("");
       vi.stubGlobal("window", win); vi.stubGlobal("document", win.document);
       vi.stubGlobal("HTMLFormElement", win.HTMLFormElement); vi.stubGlobal("HTMLButtonElement", win.HTMLButtonElement);
-      const { actionOf } = await import("../browser/kit/section-forms.js");
+      const { formActionOf: actionOf } = await import("../browser/views/settings-form.js");
       for (const form of Array.from(win.document.querySelectorAll("form")) as unknown as HTMLFormElement[]) {
         forms += 1;
         targets.add(`${(form.getAttribute("method") ?? "get").toUpperCase()} ${new URL(form.getAttribute("action") ?? "", page).pathname}`);

@@ -14,14 +14,14 @@ import { randomBytes } from "node:crypto";
 import type { ChatBinding, ChatContent, ChatEvent, ChatState } from "./chat-delivery-state.js";
 import { partContent } from "./chat-delivery-state.js";
 import type { Store, TelegramBinding, SubagentQuestionRow } from "./store.js";
-import type { InlineButton } from "./telegram-lead.js";
+import type { InlineButton } from "./telegram-api.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { labelOf } from "./subagent-admin.js";
 import { telegramButton } from "./contracts/telegram-callback.js";
 
 /** The key notifyPeople gives a subagent's question: flow-card:<card>:teammate-q:<question>:<person>. */
-export const SUBAGENT_Q_KEY = /^flow-card:[1-9][0-9]{0,14}:teammate-q:([1-9][0-9]{0,14}):/;
-export const IN_WORDS = "Answer in words";
+const SUBAGENT_Q_KEY = /^flow-card:[1-9][0-9]{0,14}:teammate-q:([1-9][0-9]{0,14}):/;
+const IN_WORDS = "Answer in words";
 const PROMPT_MS = 30 * 60_000;
 const ANSWER_CHARS = 2000;
 
@@ -43,8 +43,10 @@ function retireEverywhere(store: Store, question: number, now: Date, state?: Cha
 
 // ---- Telegram ----------------------------------------------------------------------
 
+type QuestionSeat = Pick<TelegramBinding, "id" | "approver" | "chatId">;
+
 /** Buttons for the question, minted before the send (for the person it asks only); `place` stamps the message they land on. */
-export function telegramQuestionButtons(store: Store, binding: TelegramBinding, question: SubagentQuestionRow, now: Date): { keyboard: InlineButton[][]; tokens: string[] } | null {
+export function telegramQuestionButtons(store: Store, binding: QuestionSeat, question: SubagentQuestionRow, now: Date): { keyboard: InlineButton[][]; tokens: string[] } | null {
   if (binding.approver !== question.askedOf) return null;
   const choices = [...question.options.map(one => ({ token: randomBytes(16).toString("hex"), choice: one.id as string | null, label: one.label })), { token: randomBytes(16).toString("hex"), choice: null, label: `✏️ ${IN_WORDS}` }];
   store.createTelegramQuestionActions({ binding: binding.id, chatId: binding.chatId, question: question.id }, choices, now);
@@ -61,7 +63,7 @@ export type QuestionTapEffect =
   | { kind: "prompt"; text: string; placeholder: string; question: number };
 
 /** A tapped question button, inside the update's transaction. */
-export function applyTelegramQuestionTap(store: Store, binding: TelegramBinding, action: NonNullable<ReturnType<Store["getTelegramQuestionAction"]>>, message: { text: string }, now: Date): QuestionTapEffect[] {
+export function applyTelegramQuestionTap(store: Store, binding: QuestionSeat, action: NonNullable<ReturnType<Store["getTelegramQuestionAction"]>>, message: { text: string }, now: Date): QuestionTapEffect[] {
   if (action.consumedAt !== null || action.expiresAt <= now.toISOString()) return [{ kind: "ack", text: "That was already answered, or these buttons are too old." }];
   const question = store.subagentQuestion(action.question);
   if (question === null || question.state !== "open") { store.retireTelegramQuestion(action.question, now); return [{ kind: "ack", text: "That was already answered." }]; }
@@ -75,7 +77,7 @@ export function applyTelegramQuestionTap(store: Store, binding: TelegramBinding,
 }
 
 /** A reply to the "answer in words" prompt, inside the update's transaction. */
-export function applyTelegramQuestionReply(store: Store, binding: TelegramBinding, prompt: NonNullable<ReturnType<Store["telegramQuestionPrompt"]>>, text: string, now: Date): string | null {
+export function applyTelegramQuestionReply(store: Store, binding: QuestionSeat, prompt: NonNullable<ReturnType<Store["telegramQuestionPrompt"]>>, text: string, now: Date): string | null {
   if (prompt.binding !== binding.id) return null;
   const said = text.trim();
   if (said === "") return "Send the answer itself as a reply.";

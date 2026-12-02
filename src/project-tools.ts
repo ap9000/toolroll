@@ -92,6 +92,8 @@ export const TOOL_CATALOG: readonly (ToolSpec & { label: string })[] = [
   // Figma's Dev Mode server, run by its desktop app on this computer and signed in as the app is: no key.
   { label: "Figma (desktop app)", name: "figma-desktop", transport: "http", command: null, args: [], url: "http://127.0.0.1:3845/mcp", secrets: [], bearer: null, headerSecrets: {},
     about: "Code, images, variables and metadata from what you select in the Figma desktop app." },
+  { label: "Grok Bot", name: "grokbot", transport: "stdio", command: "npx", args: ["-y", "grokbot-mcp@0.5.1"], url: null, secrets: [], bearer: null, headerSecrets: {},
+    about: "Briefs and coordinates your Grok Bot workforce using your Grok Bot desktop app or grokbot login." },
 ];
 
 /**
@@ -569,7 +571,7 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
     Object.assign(env, values);
     let child: ReturnType<typeof spawn>;
     try {
-      const launch = confined(spec.command!, spec.args, { ...(fence ?? {}), temp: env["TMPDIR"] });
+      const launch = confined(spec.command!, spec.args, { ...fence, temp: env["TMPDIR"] });
       // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name.
       child = spawn(launch.file, launch.args, { env: fence === null ? { ...env, ...launch.env } : { ...Object.fromEntries(Object.entries(env).filter(([name]) => !isProtectedEnvName(name) || Object.hasOwn(values, name))), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (error) {

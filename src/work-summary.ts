@@ -16,10 +16,10 @@ import { isAlive } from "./runner.js";
 import { refArchived, stopFactOf, type Store } from "./store.js";
 import { taskControlOf } from "./task-control.js";
 import { buildReviewOf } from "./review-switch.js";
-import { reviewFactsOf, workStatusOf, type DisplayStatus, type WorkFacts, type WorkStatus } from "./workspace-ui.js";
+import { reviewFactsOf, workStatusOf, type DisplayStatus, type WorkFacts, type WorkStatus } from "./workspace-projection.js";
 
 export type WorkPrincipal = "operator" | "coordinator";
-export type WorkTarget = { taskId: string; runId: number | null; decisionId: number | null };
+type WorkTarget = { taskId: string; runId: number | null; decisionId: number | null };
 export type WorkAction = {
   /** `recheck-stopped`: Toolroll looks again whether a finished build stopped (nobody vouches for it);
    * `sign-in`: the agent's sign-in, in Settings; `answer-agent`: Reply to a running agent's question on the Agents board. */
@@ -68,7 +68,7 @@ const PROPOSABLE = new Set<WorkAction["code"]>(["answer-decision", "write-scope"
 const READ_ACTIONS = new Set<WorkAction["code"]>(["open-result", "open-pr", "inspect-task", "inspect-findings", "inspect-run", "inspect-stop", "inspect-decisions"]);
 
 /** Pure counterpart for callers already holding the same facts. */
-export function workSummaryOf(facts: WorkFacts, principal: WorkPrincipal, resultDisplay?: DisplayStatus): WorkSummary {
+function workSummaryOf(facts: WorkFacts, principal: WorkPrincipal, resultDisplay?: DisplayStatus): WorkSummary {
   const status = workStatusOf(facts, resultDisplay);
   const target: WorkTarget = { taskId: facts.id, runId: null, decisionId: null };
   const make = (code: WorkAction["code"], label: string, exact: Partial<WorkTarget> = {}): WorkAction => ({
@@ -168,7 +168,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
  * follow-up check's own log and receipt aside: a check run later is a separate fact) and after its latest verdict and
  * acceptance. Questions, held findings and a stop under way keep their precedence in workStatusOf. Grants nothing.
  */
-export function completionStands(store: Store, taskId: string, now: Date, resultRunId?: number): boolean {
+function completionStands(store: Store, taskId: string, now: Date, resultRunId?: number): boolean {
   try {
     // Most reads end here, in one statement: no completer ever recorded a completion of this version's result (an earlier
     // version's own result, or work never completed). Everything below reads only for a result that was completed.

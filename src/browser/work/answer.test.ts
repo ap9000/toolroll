@@ -6,7 +6,6 @@
  * receipt. The cases below the table are the app's alone: its listener ends when the page is replaced.
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { decisionAnswerScript } from "../../server/render-tasks.js";
 import { answerWork } from "./answer.js";
 
 const PAGE = (id: number, extra = ""): string =>
@@ -30,21 +29,6 @@ const answer = (path: string, body = RECEIPT, ok = true): Answer => ({ ok, url: 
 /** One form of the behaviour, started on the page now in the document; `stop` leaves no listener behind. */
 type Form = { name: string; start(fetcher: Fetcher): { stop(): void; loads: string[] | null } };
 
-const asString: Form = {
-  name: "the page script string",
-  start(fetcher) {
-    vi.stubGlobal("fetch", fetcher);
-    // The string adds an anonymous document listener it never removes: keep hold of it, so one case cannot answer for the next.
-    const added: [string, EventListenerOrEventListenerObject][] = [];
-    const add = document.addEventListener;
-    document.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
-      added.push([type, listener]);
-      add.call(document, type, listener, options);
-    }) as typeof document.addEventListener;
-    try { new Function(decisionAnswerScript())(); } finally { document.addEventListener = add; }
-    return { stop: () => { for (const [type, listener] of added) document.removeEventListener(type, listener); }, loads: null };
-  },
-};
 const asApp: Form = {
   name: "the app",
   start(fetcher) {
@@ -67,7 +51,7 @@ const submit = (selector = "form.decide-inline"): Event => {
 };
 const posts = (calls: Call[]): Call[] => calls.filter(one => one.init?.method === "POST");
 
-describe.each([asString, asApp])("answering a question in place: $name", form => {
+describe.each([asApp])("answering a question in place: $name", form => {
   const begin = (fetcher: Fetcher, page = PAGE(7)) => {
     document.body.innerHTML = page;
     (document.getElementById("qc") as HTMLInputElement).value = "typed, not yet saved";
@@ -85,7 +69,7 @@ describe.each([asString, asApp])("answering a question in place: $name", form =>
     expect(posts(calls).length).toBe(1);
     expect(calls[0]?.url).toBe(`${location.origin}/d/7/answer`);
     expect(calls[0]?.init.credentials).toBe("same-origin");
-    expect((calls[0]?.init.headers as Record<string, string>)["content-type"]).toBe("application/x-www-form-urlencoded");
+    expect((calls[0]!.init.headers as Record<string, string>)["content-type"]).toBe("application/x-www-form-urlencoded");
     expect(String(calls[0]?.init.body)).toContain("choice=keep");
     expect(String(calls[0]?.init.body)).toContain("csrf=deadbeef");
     const card = document.querySelector('[data-decision-id="7"]');

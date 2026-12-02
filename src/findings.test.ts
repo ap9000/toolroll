@@ -6,8 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { steerFolderName } from "./evidence.js";
-import { htmlString } from "./html.js";
-import { followThroughView } from "./server/render-follow-through.js";
+import { followThroughData } from "./server/task-view-data.js";
 import { closeFinding, FINDING_ROUND_LIMIT, findingFromWords, findingsBriefLines, findingStandingWords, findingsOfTask, getFinding, recordReviewFindings, NOT_ON_TASK, resendFinding, sameFinding, saveFindingAnswer, sendCheckFinding, sendFinding, sendReviewFinding, settleFindingAnswers, attachFindings } from "./findings.js";
 import { claudeSteerHooks, closeSteerMailbox, findingNoteName, openSteerMailbox, pulseSteerMailbox, STEER_ANSWERS, STEER_FINDINGS, STEER_HANDLED } from "./steer-mailbox.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
@@ -144,8 +143,8 @@ describe("the bound", () => {
     const found = getFinding(store, id.id)!;
     expect(findingFromWords(found)).toBe("the lead, confirmed by alex");
     expect(findingsBriefLines([found], { folder: "f", key: KEY }).join("\n")).toContain("From the lead, confirmed by a person");
-    const view = followThroughView(store, worktree, "t-1", "/t/t-1", false, T0).findings;
-    expect(view === "" ? "" : htmlString(view)).toContain("From the lead, confirmed by alex.");
+    const view = followThroughData(store, worktree, "t-1", "/t/t-1", false, T0);
+    expect(typeof view.findings === "object" && view.findings !== null ? view.findings.items[0]?.from : undefined).toBe("the lead, confirmed by alex");
     // The table refuses any source it doesn't name.
     expect(() => store.handle.prepare("UPDATE finding SET source = 'model' WHERE id = ?").run(id.id)).toThrow(/CHECK/);
   });

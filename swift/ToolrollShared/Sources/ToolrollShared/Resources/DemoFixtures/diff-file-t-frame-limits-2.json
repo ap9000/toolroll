@@ -1,0 +1,26 @@
+{
+  "version": 1, "task": "t-frame-limits", "run": 38,
+  "file": {
+    "file": 2, "path": "src/companion/framing.test.ts", "oldPath": "src/companion/framing.test.ts",
+    "meta": [],
+    "hunks": [
+      {"header": "@@ -40,4 +40,13 @@ describe(\"unary pacing\", () => {", "lines": [
+        {"kind": "context", "text": "describe(\"unary pacing\", () => {", "oldLine": 40, "newLine": 40},
+        {"kind": "deletion", "text": "  it.todo(\"waits for credit\");", "oldLine": 41, "newLine": null},
+        {"kind": "addition", "text": "  it(\"sends 16 chunks, then waits for the phone's CREDIT\", () => {", "oldLine": null, "newLine": 41},
+        {"kind": "addition", "text": "    const pacer = new UnaryResponsePacer(1, Buffer.alloc(1024 * 1024));", "oldLine": null, "newLine": 42},
+        {"kind": "addition", "text": "    expect(pacer.pullAvailable().frames).toHaveLength(16);", "oldLine": null, "newLine": 43},
+        {"kind": "addition", "text": "    pacer.grantCredit(1);", "oldLine": null, "newLine": 44},
+        {"kind": "addition", "text": "    expect(pacer.pullAvailable().frames).toHaveLength(1);", "oldLine": null, "newLine": 45},
+        {"kind": "addition", "text": "  });", "oldLine": null, "newLine": 46},
+        {"kind": "addition", "text": "", "oldLine": null, "newLine": 47},
+        {"kind": "addition", "text": "  it(\"gives up after 30 seconds\", () => {", "oldLine": null, "newLine": 48},
+        {"kind": "addition", "text": "    expect(new UnaryResponsePacer(1, Buffer.alloc(10), 0).isTimedOut(30_001)).toBe(true);", "oldLine": null, "newLine": 49},
+        {"kind": "addition", "text": "  });", "oldLine": null, "newLine": 50},
+        {"kind": "context", "text": "});", "oldLine": 42, "newLine": 51}
+      ]}
+    ],
+    "lineCount": null
+  },
+  "linesTruncated": false
+}

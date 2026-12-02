@@ -21,7 +21,7 @@ const gatePrefix = "so_terminal_update_";
 const PAUSED = "Toolroll is updating. Running terminals keep going; new ones can start after the update.";
 const SCHEMA = "CREATE TABLE IF NOT EXISTS live_terminal (id TEXT PRIMARY KEY, console_pid INTEGER NOT NULL, state TEXT NOT NULL CHECK (state IN ('starting','running','uncertain')), at TEXT NOT NULL)";
 
-export function terminalCatalogPath(orders: Database): string | null {
+function terminalCatalogPath(orders: Database): string | null {
   const main = orders.prepare("PRAGMA database_list").all().find(row => row["name"] === "main")?.["file"];
   return typeof main === "string" && main !== "" ? `${main}.terminals.sqlite` : null;
 }

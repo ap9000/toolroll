@@ -68,7 +68,7 @@ export async function openApprovalWorld() {
  * its key on this read makes every test using this fail against the real console (round 9's "Couldn't read the
  * approval (key)").
  */
-export function workbenchApprovalReadHeaders(creds: { cookie: string; key: string }): Record<string, string> {
+function workbenchApprovalReadHeaders(creds: { cookie: string; key: string }): Record<string, string> {
   const source = readFileSync(new URL("../tui/crates/toolroll-api/src/client.rs", import.meta.url), "utf8");
   const approval = /pub async fn approval\([\s\S]*?\n {4}\}/.exec(source)?.[0] ?? "";
   const read = /async fn read<[\s\S]*?\.send\(\)/.exec(source)?.[0] ?? "";

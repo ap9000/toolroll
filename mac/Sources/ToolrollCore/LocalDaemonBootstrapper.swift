@@ -56,6 +56,7 @@ public enum LocalDaemonBootstrapper {
             "/usr/local/bin",
             "/usr/local/sbin",
             "\(home)/.local/bin",
+            "\(home)/.grok/bin",
             "\(home)/.npm-global/bin",
             "\(home)/Library/pnpm",
             "\(home)/.volta/bin",

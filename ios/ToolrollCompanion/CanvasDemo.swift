@@ -3,8 +3,64 @@ import ToolrollCompanionCore
 import UIKit
 
 /// The demo workspace's Canvas: a sample project with Web and App · iPhone screens drawn here (no network, nothing saved).
+actor DemoCanvasPinStore {
+    private var items: [CanvasPin]
+
+    init() {
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-2 * 3600))
+        items = [
+            CanvasPin(id: "r-demo000001", screen: "app:ios/inbox", variant: nil, kind: .change, status: .filed,
+                      body: "Give the Approve chip more room; it crowds the project name.", author: "alex", element: "Needs-you chip",
+                      x: 0.30, y: 0.34, createdAt: at, task: CanvasPinTask(id: "t-auth-refresh", title: "Roomier needs-you chip", status: "building")),
+            CanvasPin(id: "r-demo000002", screen: "app:ios/inbox", variant: .dark, kind: .comment, status: .open,
+                      body: "The divider is hard to see in dark mode.", author: "alex", element: nil,
+                      x: 0.62, y: 0.58, createdAt: at, task: nil),
+            CanvasPin(id: "r-demo000003", screen: "web:work", variant: nil, kind: .change, status: .done,
+                      body: "Show the running count next to the filter.", author: "sam", element: "Filter bar",
+                      x: 0.45, y: 0.22, createdAt: at, task: CanvasPinTask(id: "t-frame-limits", title: "Running count in the filter", status: "done")),
+        ]
+    }
+
+    func list(screen: String?) -> [CanvasPin] {
+        items.filter { screen == nil || $0.screen == screen }
+    }
+
+    func create(screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) -> CanvasPinActionResult {
+        let suffix = String(format: "%010x", UInt64.random(in: 1...0xFFFF_FFFF))
+        let id = "r-\(suffix.prefix(10))"
+        let now = ISO8601DateFormatter().string(from: Date())
+        let task: CanvasPinTask? = createTask ? CanvasPinTask(id: "t-auth-refresh", title: String(body.prefix(60)), status: "queued") : nil
+        let pin = CanvasPin(id: id, screen: screen, variant: variant == .light || variant == .dark ? variant : nil,
+                            kind: kind, status: task != nil ? .filed : .open, body: body, author: "you",
+                            element: nil, x: x, y: y, createdAt: now, task: task)
+        items.append(pin)
+        return CanvasPinActionResult(pin: pin, task: task)
+    }
+
+    func fileTask(pinId: String) -> CanvasPinActionResult {
+        guard let idx = items.firstIndex(where: { $0.id == pinId }) else { return CanvasPinActionResult(pin: nil) }
+        let old = items[idx]
+        let task = old.task ?? CanvasPinTask(id: "t-auth-refresh", title: String(old.body.prefix(60)), status: "queued")
+        let updated = CanvasPin(id: old.id, screen: old.screen, variant: old.variant, kind: old.kind, status: .filed,
+                                body: old.body, author: old.author, element: old.element, x: old.x, y: old.y, createdAt: old.createdAt, task: task)
+        items[idx] = updated
+        return CanvasPinActionResult(pin: updated, task: task)
+    }
+
+    func setStatus(pinId: String, status: String) -> CanvasPinActionResult {
+        guard let idx = items.firstIndex(where: { $0.id == pinId }) else { return CanvasPinActionResult(pin: nil) }
+        let old = items[idx]
+        let nextStatus: CanvasPinStatus = status == "addressed" ? .done : (old.task != nil ? .filed : .open)
+        let updated = CanvasPin(id: old.id, screen: old.screen, variant: old.variant, kind: old.kind, status: nextStatus,
+                                body: old.body, author: old.author, element: old.element, x: old.x, y: old.y, createdAt: old.createdAt, task: old.task)
+        items[idx] = updated
+        return CanvasPinActionResult(pin: updated, task: old.task)
+    }
+}
+
 struct DemoCanvasSource: CanvasDataSource {
     static let shared = DemoCanvasSource()
+    private let pinStore = DemoCanvasPinStore()
 
     private static let project = CanvasProject(id: "pdemo000000000001", name: "toolroll", hasCanvas: true)
     private static let other = CanvasProject(id: "pdemo000000000002", name: "payments-api", hasCanvas: false)
@@ -64,18 +120,38 @@ struct DemoCanvasSource: CanvasDataSource {
 
     func pins(project: String, screen: String?) async throws -> CanvasPins {
         try await Task.sleep(for: .milliseconds(100))
-        let all = [
-            CanvasPin(id: "r-demo000001", screen: "app:ios/inbox", variant: nil, kind: .change, status: .filed,
-                      body: "Give the Approve chip more room; it crowds the project name.", author: "alex", element: "Needs-you chip",
-                      x: 0.30, y: 0.34, createdAt: Self.capturedAt, task: CanvasPinTask(id: "t-auth-refresh", title: "Roomier needs-you chip", status: "building")),
-            CanvasPin(id: "r-demo000002", screen: "app:ios/inbox", variant: .dark, kind: .comment, status: .open,
-                      body: "The divider is hard to see in dark mode.", author: "alex", element: nil,
-                      x: 0.62, y: 0.58, createdAt: Self.capturedAt, task: nil),
-            CanvasPin(id: "r-demo000003", screen: "web:work", variant: nil, kind: .change, status: .done,
-                      body: "Show the running count next to the filter.", author: "sam", element: "Filter bar",
-                      x: 0.45, y: 0.22, createdAt: Self.capturedAt, task: CanvasPinTask(id: "t-frame-limits", title: "Running count in the filter", status: "done")),
-        ]
-        return CanvasPins(project: Self.project, pins: all.filter { screen == nil || $0.screen == screen }, more: false)
+        let all = await pinStore.list(screen: screen)
+        return CanvasPins(project: Self.project, pins: all, more: false)
+    }
+
+    func createPin(project: String, screen: String, variant: CanvasVariant?, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
+        try await Task.sleep(for: .milliseconds(140))
+        return await pinStore.create(screen: screen, variant: variant, kind: kind, body: body, x: x, y: y, createTask: createTask)
+    }
+
+    func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
+        try await Task.sleep(for: .milliseconds(140))
+        return await pinStore.fileTask(pinId: pin)
+    }
+
+    func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {
+        try await Task.sleep(for: .milliseconds(100))
+        return await pinStore.setStatus(pinId: pin, status: status)
+    }
+
+    func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
+        try await Task.sleep(for: .milliseconds(450))
+        return CanvasCaptureResponse(status: CanvasCaptureStatus(
+            project: project, state: .done, progress: "Captured sample screens", capturedCount: 4,
+            capabilities: CanvasCaptureCapabilities(web: true, app: ["ios"])
+        ))
+    }
+
+    func captureStatus(project: String) async throws -> CanvasCaptureResponse {
+        CanvasCaptureResponse(status: CanvasCaptureStatus(
+            project: project, state: .idle,
+            capabilities: CanvasCaptureCapabilities(web: true, app: project == Self.project.id ? ["ios"] : [])
+        ))
     }
 
     func thumbnail(project: String, screen: String, variant: CanvasVariant, key: String?) async throws -> CanvasImageData {

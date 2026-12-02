@@ -217,11 +217,11 @@ describe("a Google account", () => {
     try {
       const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
       const settings = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)![1]!;
       const alerts = async () => (await (await fetch(`${base}/settings/alerts`, { headers: { cookie } })).text()).replace(/<script[\s\S]*?<\/script>/g, "");
       // The address to register with Google is this page's own.
       const before = await alerts();
-      expect(before).toContain(`<code class="k-mono" data-google-redirect>${base}/settings/google/callback</code>`);
+      expect(before).toMatch(new RegExp(`<code class="k-mono" data-google-redirect(?:="")?>${base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/settings/google/callback</code>`));
       expect(before).toContain("Or sign in with a Google account");
       const connect = await fetch(`${base}/settings/google`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, clientId: CLIENT, clientSecret: secret(), password }), redirect: "manual" });
       // A page that moves on to Google by itself: a form answered with another site's address is stopped by form-action 'self'.

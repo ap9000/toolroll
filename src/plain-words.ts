@@ -62,7 +62,6 @@ export const PLAIN_WORDS: readonly PlainWord[] = [
 ];
 
 /** The words, for messages and tests. */
-export const BANNED_WORDS: readonly string[] = PLAIN_WORDS.map(one => one.never);
 
 /** Every banned word in `text`, as the table names it. */
 export function bannedWordsIn(text: string): string[] {
@@ -72,8 +71,6 @@ export function bannedWordsIn(text: string): string[] {
 /** Whether `text` says any word product copy never says. */
 export const hasInternalWords = (text: string): boolean => PLAIN_WORDS.some(one => one.pattern.test(text));
 
-/** A plan's version as Details shows it: a short handle, never the whole digest. */
-export const planVersionWords = (digest: string): string => `Plan version ${digest.slice(0, 8)}`;
 
 /** The first hour (docs: "four words in the first hour": task, approve, Ready, Complete or send back). Words a newcomer
  * never meets on the first-run surfaces (help, the welcome steps, the terminal UI's keys, how it works, the first-run
@@ -98,4 +95,10 @@ export const FIRST_HOUR_WORDS: readonly PlainWord[] = [
 /** Every first-hour word in `text`, as the list names it. */
 export function firstHourWordsIn(text: string): string[] {
   return FIRST_HOUR_WORDS.filter(one => one.pattern.test(text)).map(one => one.never);
+}
+
+/** One display line, bounded — turn text is data, never layout. */
+export function oneLineOf(text: string, cap: number): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length <= cap ? flat : `${flat.slice(0, cap - 1)}…`;
 }

@@ -1,0 +1,123 @@
+import Foundation
+
+/// Feature flag advertised in `device.hello` when the paired Mac accepts APNs alert and Live Activity tokens.
+public enum PushFeature {
+    public static let registerFlag = "push.register.v1"
+}
+
+public enum CompanionPushTokenKind: String, Codable, Equatable, Sendable {
+    case alert
+    case liveactivity
+}
+
+public enum CompanionPushAction: String, Codable, Equatable, Sendable {
+    case register
+    case unregister
+}
+
+/// Payload for the `push.register.v1` Noise RPC.
+public struct PushRegisterRequest: Encodable, Equatable, Sendable {
+    public let action: CompanionPushAction
+    public let kind: CompanionPushTokenKind
+    public let tokenHex: String?
+    public let activityId: String?
+    public let sandbox: Bool?
+
+    public init(
+        action: CompanionPushAction = .register,
+        kind: CompanionPushTokenKind,
+        tokenHex: String? = nil,
+        activityId: String? = nil,
+        sandbox: Bool? = nil
+    ) {
+        self.action = action
+        self.kind = kind
+        self.tokenHex = tokenHex
+        self.activityId = activityId
+        self.sandbox = sandbox
+    }
+}
+
+/// Response from the `push.register.v1` Noise RPC (never echoes raw tokens).
+public struct PushRegisterResponse: Decodable, Equatable, Sendable {
+    public let ok: Bool
+    public let registered: Bool
+    public let kind: String
+    public let activityId: String?
+    public let sandbox: Bool?
+    public let removed: Int?
+
+    public init(ok: Bool, registered: Bool, kind: String, activityId: String? = nil, sandbox: Bool? = nil, removed: Int? = nil) {
+        self.ok = ok
+        self.registered = registered
+        self.kind = kind
+        self.activityId = activityId
+        self.sandbox = sandbox
+        self.removed = removed
+    }
+}
+
+/// Pure lowercase hex encoder for APNs device and ActivityKit push tokens (never logged).
+public enum CompanionPushHex {
+    private static let digits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    public static func hexString(from data: Data) -> String {
+        var out = [UInt8]()
+        out.reserveCapacity(data.count * 2)
+        for byte in data {
+            out.append(digits[Int(byte >> 4)])
+            out.append(digits[Int(byte & 0x0f)])
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
+/// Pure helpers for parsing APNs silent withdrawal pushes and notification tap routes.
+public enum CompanionPushWithdrawal {
+    public static func withdrawId(from userInfo: [AnyHashable: Any]) -> String? {
+        if let id = userInfo["withdrawId"] as? String {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let num = userInfo["withdrawId"] as? Int {
+            return String(num)
+        }
+        return nil
+    }
+
+    public static func notificationId(from userInfo: [AnyHashable: Any]) -> String? {
+        if let id = userInfo["notificationId"] as? String {
+            let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        if let num = userInfo["notificationId"] as? Int {
+            return String(num)
+        }
+        return nil
+    }
+
+    public static func badge(from userInfo: [AnyHashable: Any]) -> Int? {
+        guard let aps = userInfo["aps"] as? [AnyHashable: Any] else { return nil }
+        return aps["badge"] as? Int
+    }
+
+    /// Identifiers to pass to `removeDeliveredNotifications(withIdentifiers:)`.
+    public static func candidateIdentifiers(for withdrawId: String) -> [String] {
+        var out: [String] = [withdrawId]
+        for prefixed in ["toolroll-\(withdrawId)", "so-\(withdrawId)"] where !out.contains(prefixed) {
+            out.append(prefixed)
+        }
+        return out
+    }
+
+    /// Where tapping an APNs alert should land inside the app.
+    public static func route(from userInfo: [AnyHashable: Any]) -> CompanionSystemRoute {
+        if let rawTask = userInfo["taskId"] as? String, let taskId = CompanionTaskId.valid(rawTask) {
+            return .task(taskId)
+        }
+        if let rawUrl = userInfo["url"] as? String, let taskId = CompanionTaskId.fromHref(rawUrl) {
+            return .task(taskId)
+        }
+        return .needsYou
+    }
+}

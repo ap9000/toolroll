@@ -31,6 +31,8 @@ export type InPlaceHost = {
   /** Show `next` as a new page, synchronously (the DOM holds it when this returns). `provisional`: a page read ahead,
    * shown until its ordinary read confirms it; nothing of it may act meanwhile. */
   show(next: BrowserWorkspace, provisional: boolean): void;
+  /** Resolves when everything `next` needs to be drawn at once has loaded (a split view's chunks, lazy-views.tsx). */
+  ready?(next: BrowserWorkspace): Promise<void>;
 };
 
 /** The addresses the server may answer in place (server/in-place.ts IN_PLACE_ROUTES): anything else is a document load
@@ -151,7 +153,7 @@ function stayed(): void {
 
 const PRESSED = "data-so-pressed";
 const LOADING = "data-so-loading";
-export const LINE_AFTER_MS = 150;
+const LINE_AFTER_MS = 150;
 let lineTimer: ReturnType<typeof setTimeout> | null = null;
 
 function press(anchor: Element | null): void {
@@ -203,7 +205,7 @@ function partAt(main: Element, path: string): Element | null {
   for (const step of path.split(".")) { at = at?.children[Number(step)] ?? null; if (at === null) return null; }
   return at;
 }
-export function scrollNow(): Scroll {
+function scrollNow(): Scroll {
   const main = document.getElementById("workspace-main");
   const parts: [string, number, number][] = [];
   if (main !== null) {
@@ -315,13 +317,14 @@ export async function follow(href: string, mode: "push" | "pop", saved: Scroll |
   if (host === null || from === undefined || from.inPlace !== true || !mayBeInPlace(url) || leavingAsks()) { loadDocument(href, replace); return; }
   const leftHref = window.location.href;
   const ahead = takePrefetched(url);
-  const read = readPage(url.pathname + url.search, "navigate", fetch, mine.signal);
+  const ready = async (page: BrowserWorkspace | null): Promise<BrowserWorkspace | null> => { if (page !== null) await host?.ready?.(page); return page; };
+  const read = readPage(url.pathname + url.search, "navigate", fetch, mine.signal).then(ready);
   let early: BrowserWorkspace | null = null;
-  if (ahead !== null && "page" in ahead) early = ahead.page;
+  if (ahead !== null && "page" in ahead) early = await ready(ahead.page);
   else {
     loading(true);
     // A read ahead still under way may land before the ordinary read: the first to land decides how this goes.
-    if (ahead !== null) early = await Promise.race([ahead.pending, read.then(() => null)]);
+    if (ahead !== null) early = await Promise.race([ahead.pending.then(ready), read.then(() => null)]);
   }
   if (off()) return;
   const done = () => { if (reading === mine) reading = null; loading(false); press(null); };

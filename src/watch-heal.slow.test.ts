@@ -19,7 +19,8 @@ import type { Runner } from "./builder.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
-import { installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { installUpdateGate, removeUpdateGate } from "./update-gate.js";
+import { initRepo } from "../test/git-identity.js";
 
 /** A second process that takes SQLite's write lock, applies `sql` inside it (the gap a busy storm leaves), and holds it
  * until its stdin closes: then it commits. Its "locked" line is the fact the test waits on. */
@@ -84,13 +85,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "pool");
-    await mkdir(repo, { recursive: true });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    await writeFile(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    await initRepo(git, repo);
     lines = [];
   });
   afterEach(async () => {
@@ -205,7 +200,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
   const withUp = async (body: (observer: ReturnType<typeof openStore>, held: { runner: string; owner: string }, ended: () => boolean) => Promise<void>, expectCode: (code: number) => void) => {
     let done = false;
     const running = up().finally(() => { done = true; });
-    let observer: ReturnType<typeof openStore> | null = null;
+    let observer = null as ReturnType<typeof openStore> | null;
     try {
       await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
       await body(observer!, live(observer!)!, () => done);
@@ -215,6 +210,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       observer?.close();
     }
   };
+  const builderNotices = (store: ReturnType<typeof openStore>): string[] =>
+    store.handle.prepare("SELECT subject FROM notification WHERE kind = 'builder-restart' ORDER BY id").all().map(row => String(row["subject"]));
   const live = (store: ReturnType<typeof openStore>) =>
     store.handle.prepare("SELECT runner, owner FROM watch_lease WHERE repo = ? AND expires_at > ?").get(repo, new Date().toISOString()) as { runner: string; owner: string } | undefined ?? null;
 
@@ -228,6 +225,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       expect(now).not.toBeNull();
       expect([held.owner, "gone-owner"]).not.toContain(now!.owner);
       expect(said(/Toolroll is restarting it in \d+s/)).toBe(true);
+      // The outbox's one word, said once the replacement held its lease (builder-notice.ts).
+      expect(builderNotices(observer)).toEqual([expect.stringMatching(/^Builder for \S+ stopped at .+; restarted automatically$/)]);
     }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
   });
 
@@ -239,6 +238,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       await until(() => lines.filter(line => /Toolroll is restarting it in/.test(line)).length >= 3);
       expect(watchLeaseRow(observer, live(observer)!.runner, repo)).toMatchObject({ owner: "the-winner", expiresAt: winnerUntil });
       expect(said(/builder restarted automatically/)).toBe(false);
+      // Never "restarted automatically" in the outbox for a builder that isn't back.
+      expect(builderNotices(observer).filter(one => /restarted automatically/.test(one))).toEqual([]);
     }, code => expect(code, lines.join("\n")).toBe(EXIT.ok));
   });
 

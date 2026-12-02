@@ -21,7 +21,7 @@ import type { CheckRun, DeployStop, GateState, HomebrewState, Installed, MainAda
 import { PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW } from "./release.js";
 import { bumpVersion, changelogHas, changelogWith, firstParentAfter, releaseBranchFor, type MainPull } from "./release-main.js";
 import { recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
-import { activeUpdateWork } from "./desktop-update-gate.js";
+import { activeUpdateWork } from "./update-gate.js";
 import { BEFORE_SWAP, deployActionOf, stoppedWhereNothingChanged } from "./deploy-phase.js";
 import { gateOwner } from "./release-gate.js";
 import { findCliLinks, switchCliLinks } from "./release-links.js";
@@ -46,7 +46,6 @@ import { failedBeforeTests } from "./github-jobs.js";
 import { mainHistoryOf, nightlyBoundary, type GhRead } from "./nightly-github.js";
 import { noteReleaseReady, noteReleaseStopped, recordReleaseCi } from "./release-approval.js";
 import { recordVerifiedRelease } from "./release-card.js";
-export { failedBeforeTests, type JobRecord } from "./github-jobs.js";
 import { extractCommit } from "./commit-extract.js";
 import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git.js";
 import { CheckoutBusy } from "./git-views.js";
@@ -55,7 +54,7 @@ import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
-export { RELEASE_PATH, RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+export { RELEASE_REMOTE, releaseConfigProblem, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 
 /** Without NODE_OPTIONS, which a test runner or debugger may have left for this process. */
 /** This runtime's own CLI (dist/bin.js beside this module) when it has one; from source, `toolroll` as installed. */
@@ -1163,7 +1162,7 @@ export async function readCheckRuns(run: Exec, gh: string, repo: string, sha: st
 }
 
 /** GitHub's job record for one check run (its job), read strictly: null when it can't be read whole. */
-export async function readJobBeforeTests(run: Exec, gh: string, repo: string, id: number): Promise<boolean | null> {
+async function readJobBeforeTests(run: Exec, gh: string, repo: string, id: number): Promise<boolean | null> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(id) || id <= 0) return null;
   let out: { code: number; stdout: string };
   try { out = await run(gh, ["api", "--hostname", "github.com", `repos/${repo}/actions/jobs/${id}`, "--jq", "{id, status, conclusion, steps: [(.steps // [])[] | {number, name, status, conclusion}]}"], { cwd: "/", env: ciEnv() }); }
@@ -1179,7 +1178,7 @@ export async function readJobBeforeTests(run: Exec, gh: string, repo: string, id
 }
 
 /** GitHub lists check runs from at most the latest 1000 check suites of a commit: the history is whole only below that. */
-export const CHECK_SUITE_CEILING = 1000;
+const CHECK_SUITE_CEILING = 1000;
 export async function readSuitesComplete(run: Exec, gh: string, repo: string, sha: string): Promise<boolean> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !/^[0-9a-f]{40}$/.test(sha)) return false;
   const out = await run(gh, ["api", "--hostname", "github.com", `repos/${repo}/commits/${sha}/check-suites?per_page=1`, "--jq", ".total_count"], { cwd: "/", env: ciEnv() });
@@ -1208,7 +1207,7 @@ export async function readMainHead(run: Exec, gh: string, repo: string, branch =
 }
 
 /** GitHub's own "Update branch", with its expected head: a push that got there first refuses. */
-export async function updatePullRequestBranch(run: Exec, gh: string, repo: string, pr: number, expectedHead: string): Promise<{ ok: true } | { ok: false; why: string }> {
+async function updatePullRequestBranch(run: Exec, gh: string, repo: string, pr: number, expectedHead: string): Promise<{ ok: true } | { ok: false; why: string }> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(pr) || pr < 1 || !/^[0-9a-f]{40}$/.test(expectedHead)) return { ok: false, why: "not a pull request GitHub can be asked to update" };
   const ran = await run(gh, ["api", "--hostname", "github.com", "--method", "PUT", `repos/${repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${expectedHead}`], { cwd: "/", env: ciEnv() });
   return ran.code === 0 ? { ok: true } : { ok: false, why: (ran.stderr.trim().split("\n")[0] ?? "").slice(0, 200) || `gh exited ${ran.code}` };
@@ -1352,7 +1351,7 @@ function mainTriggered(run: Record<string, unknown>): boolean {
 
 /** The release's step record (store.ts release_step, v146) through a store opened for each entry: a failure to open or
  * write is swallowed, so recording never stops or changes the release. */
-export function releaseProgressRecorder(open: () => Store, done: (store: Store) => void): NonNullable<ReleaseAdapters["progress"]> {
+function releaseProgressRecorder(open: () => Store, done: (store: Store) => void): NonNullable<ReleaseAdapters["progress"]> {
   return entry => {
     let store: Store | null = null;
     try { store = open(); recordReleaseStep(store, entry); } catch { /* best effort: the release goes on */ }
@@ -1397,14 +1396,14 @@ export function githubJson(run: Exec, gh: string): (path: string) => Promise<unk
   };
 }
 
-/** The proof publish.yml runs (scripts/release-proof.mjs, shipped beside dist/ in the package), loaded from this
+/** The proof publish.yml runs (scripts/release-verify.mjs, shipped beside dist/ in the package), loaded from this
  * runtime's own copy: never a checkout's. */
 type ProofModule = { proveRelease(input: { repo: string; sha: string; required: Record<string, string> }, api: (path: string) => Promise<unknown>):
   Promise<{ ok: true; pr: number; head: string; branch: string; tree: string } | { ok: false; why: string }> };
-const proofModule = (): Promise<ProofModule> => import(new URL("../scripts/release-proof.mjs", import.meta.url).href) as Promise<ProofModule>;
+const proofModule = (): Promise<ProofModule> => import(new URL("../scripts/release-verify.mjs", import.meta.url).href) as Promise<ProofModule>;
 
 /** How far back main's first-parent history is read for a release commit (500 commits). */
-export const FIRST_PARENT_PAGES = 5;
+const FIRST_PARENT_PAGES = 5;
 
 /** GitHub as a release from main reads it (release-from-main.md), through the plane's own gh. */
 export function mainReads(run: Exec, gh: string, proof: () => Promise<ProofModule> = proofModule): MainAdapter {
@@ -1534,7 +1533,7 @@ export async function readMainVersion(run: Exec, gh: string, repo: string): Prom
  * too (`rerun-failed-jobs` leaves them out, and the release then waits on checks that never come). A write: asked once,
  * never retried here.
  */
-export async function rerunWorkflowRun(run: Exec, gh: string, repo: string, id: number): Promise<{ ok: true } | { ok: false; why: string }> {
+async function rerunWorkflowRun(run: Exec, gh: string, repo: string, id: number): Promise<{ ok: true } | { ok: false; why: string }> {
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo) || !Number.isSafeInteger(id) || id < 1) return { ok: false, why: "not a workflow run GitHub can be asked to run again" };
   const ran = await run(gh, ["api", "--hostname", "github.com", "--method", "POST", `repos/${repo}/actions/runs/${id}/rerun`], { cwd: "/", env: ciEnv() });
   return ran.code === 0 ? { ok: true } : { ok: false, why: (ran.stderr.trim().split("\n")[0] ?? "").slice(0, 200) || `gh exited ${ran.code}` };

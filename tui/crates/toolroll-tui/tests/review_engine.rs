@@ -2,11 +2,9 @@
 //! by the real client with the session's cookie, form token and mutation key, the console recording every act. Notes
 //! are never sent by moving around; Send back with notes posts exactly the notes the dialog drew; Accept with notes saves
 //! them then completes; a context answer that comes back after the file changed is dropped.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{key, screen, status as said};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
 use toolroll_api::Client;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{
@@ -14,9 +12,6 @@ use toolroll_tui::app::{
 };
 use toolroll_tui::review::{Kind, Row};
 
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
 fn enter() -> KeyEvent {
     KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
 }
@@ -79,13 +74,6 @@ async fn pump(app: &mut App, client: &Client, fx: Vec<Effect>) {
         }
     }
     panic!("effects never settled");
-}
-
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
 }
 
 fn to_new_line(app: &mut App, n: i64) {
@@ -403,13 +391,6 @@ async fn one_tasks_unreadable_steps_never_end_the_workbench() {
         "{fx:?} {:?}",
         app.mode
     );
-}
-
-fn said(app: &App) -> String {
-    app.status
-        .as_ref()
-        .map(|(_, w)| w.clone())
-        .unwrap_or_default()
 }
 
 /// t-done sent back with a note from the workbench: the revision is filed and waits for this person's yes.

@@ -9,6 +9,7 @@ import { dirname, join, sep } from "node:path";
 import { observeCodingDeployment, backupCodingDeployment, verifyCodingDeploymentBackup, assertCodingDeploymentStopped, releaseStaleCodingDeployment, ledgerStaleCodingRelease } from "./deploy-coding.mjs";
 import { FORWARD_ONLY, NEEDS_NO_RECOVERY, assertDeployPhase, stoppedWhereNothingChanged } from "./deploy-phase-table.mjs";
 import { HEALTH_WAIT_MS, RUNNER_LIVENESS_MS, recoverFailedDeployment, waitUntilHealthy } from "./deploy-recovery.mjs";
+import { reachConsole } from "./deploy-console-probe.mjs";
 import { commandKind, listProcesses, recordedStillRunning, serviceProcesses } from "./deploy-stop.mjs";
 import { ABSENCE_MS, BOOTOUT_MS, CALL_MS, boundedRunner, mergeRecorded, ownStateFolder, parseLaunchdPrint, programArguments, recordedLeft, treeOf, uncertain } from "./deploy-launchd.mjs";
 
@@ -25,7 +26,13 @@ export function openDeploymentDatabase(file, options = {}, waitMs = 5000) {
   catch (error) { db.close(); throw error; }
 }
 
-/** effects: the table snapshot and the SQLite copy, real unless a test supplies them. */
+/** effects: the table snapshot and the SQLite copy, real unless a test supplies them.
+ * @template {{ exec(sql: string): unknown }} D
+ * @param {D} original
+ * @param {string} target
+ * @param {(db: D) => void} [validate]
+ * @param {{ snapshot?: unknown, backup?: unknown }} [effects]
+ */
 export async function snapshotBackup(original, target, validate = () => {}, effects = {}) {
   original.exec("BEGIN");
   try {
@@ -107,7 +114,7 @@ export function codingBackupBeforeSwap(r, database) {
   return existsSync(`${database}.coding.sqlite`) ? undefined : null;
 }
 
-/** What is still running that a deployment must wait for, in words a person can act on (desktop-update-gate.ts
+/** What is still running that a deployment must wait for, in words a person can act on (update-gate.ts
  * activeUpdateWork's counts). */
 export function activeWorkWords(work) {
   const words = {
@@ -121,6 +128,21 @@ export function activeWorkWords(work) {
   };
   return Object.entries(work).filter(([, n]) => n > 0).map(([key, n]) => words[key]?.(n) ?? `${key} ${n}`).join(", ");
 }
+/** Work that ends by itself within minutes (a chat or helper conversation answering, a stop settling, a coding submission
+ * being delivered): the deployment waits for it, bounded, and never stops it. Builds, claims, open coding sessions and
+ * live terminals don't end by themselves: the release's own quiet step waits for builds; the rest is refused at once. */
+/** The longest a deployment waits for the new worker's project leases, however long it keeps checking in (finish). */
+export const HEALTH_CEILING_MS = 10 * 60_000;
+export const SETTLING_WORK = Object.freeze(["conversations", "stopping", "codingDeliveries"]);
+/** How long the deployment waits for settling work before it refuses, having changed nothing (inside the release's
+ * 30-minute deploy limit). Nothing is paused while it waits, and nothing is stopped. */
+export const SETTLING_WAIT_MS = 10 * 60_000;
+/** After the pause began, work that raced it (it started just before) is waited for this long: nothing new can start. */
+export const SETTLING_FROZEN_WAIT_MS = 2 * 60_000;
+/** The refusal when settling work was waited for and is still running. */
+export function settlingWorkRefusal(work, waitedMs) {
+  return `Current work must finish first: ${activeWorkWords(work)}. The deployment waited ${Math.max(1, Math.round(waitedMs / 60_000))} min for it and stopped nothing; \`toolroll release\` goes on by itself once it has finished.`;
+}
 /** The refusal when work is still running: what it is, that the deployment doesn't wait, and what to do. */
 export function activeWorkRefusal(work) {
   return `Current work must finish first: ${activeWorkWords(work)}. The deployment checks once and doesn't wait: let it finish, or stop or close it in the console, then run the deployment again (\`toolroll release\` waits for running work within its quiet limit).`;
@@ -130,11 +152,15 @@ export function activeWorkRefusal(work) {
  * the plane's records (facts, quiet; reserve, the put-away reservation each proving phase refreshes), the services (service, verifyServiceStopped, spawnSync for launchctl, ps,
  * pgrep and curl), the staged runtime (proveStaged, load, loadCodingDeploymentRuntime), fetch, sleep, say,
  * requireTrue (which ends the deployment) and pruneStaged. processes() lists every process (deploy-stop.mjs
- * listProcesses). Recovery observes exit but never signals processes from historical journal data. */
+ * listProcesses). Recovery observes exit but never signals processes from historical journal data.
+ * @param {Record<string, unknown>} deployment the paths, runtimes, records and effects listed above; a test supplies only the ones its phase reaches
+ */
 export function browserDeployment({
   database, stageDir, stateDir, journalFile, plist, livePlist, priorDist, nextDist, uid, label, servicePort, runId, candidateHead, publicUrl, script, oldRt, deploymentLock, signal,
   facts, reserve, quiet, service, proveStaged, verifyServiceStopped, leftFrom, load, loadCodingDeploymentRuntime, spawnSync, fetch, sleep, say, requireTrue, pruneStaged,
   processes, now = Date.now, home = homedir(),
+  // reach(url) → { response, note, cause }: the configured HTTPS console's answer (deploy-console-probe.mjs reachConsole by default).
+  reach,
 }) {
   const short = candidateHead.slice(0, 7);
   const assertLocked = () => deploymentLock.assertHeld(journalFile);
@@ -153,11 +179,40 @@ export function browserDeployment({
   const answered = response => response && (response.ok || response.status === 303 || response.status === 302);
   // finish needs the configured HTTPS console. One already down stops the deployment before it pauses work or stops
   // the old service, never only after the new service started, where finishing forward is all that is left.
+  // When this Mac can't resolve its own tailnet name, the console is asked at this Mac's own Tailscale address with its
+  // certificate verified for the configured host (deploy-console-probe.mjs), and the words name the true cause.
+  const reachRemote = async url => {
+    const reached = await (reach ?? (target => reachConsole(target, { fetch })))(url);
+    checkpoint();
+    if (reached.note) say(`  ${reached.note}`);
+    return reached;
+  };
   const requireRemoteConsole = async (task, unchanged) => {
     if (!publicUrl) return;
-    const response = await fetch(`${publicUrl}/t/${encodeURIComponent(task)}`, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
-    checkpoint();
-    requireTrue(answered(response), `The configured HTTPS console (${publicUrl}) does not answer, so ${unchanged}. Bring it back (for example \`tailscale up\`) and continue the release.`);
+    const { response, cause } = await reachRemote(`${publicUrl}/t/${encodeURIComponent(task)}`);
+    requireTrue(answered(response), cause
+      ? `The configured HTTPS console (${publicUrl}) can't be reached: ${cause}, so ${unchanged}. Bring it back and continue the release.`
+      : `The configured HTTPS console (${publicUrl}) does not answer, so ${unchanged}. Bring it back (for example \`tailscale up\`) and continue the release.`);
+  };
+  /** Wait (bounded, never stopping anything) while the only running work is work that ends by itself. `state`: "idle"
+   * (nothing runs), "other" (work of another kind runs: quiet() refuses it in its own words, at once) or "timeout"
+   * (settling work still ran at the limit). */
+  const settled = async (db, limitMs) => {
+    const started = now(), until = started + limitMs;
+    let saidAt = null;
+    for (;;) {
+      const work = oldRt.gate.activeUpdateWork(db);
+      const busy = Object.entries(work).filter(([, n]) => n > 0);
+      if (busy.length === 0) return { state: "idle", work, waitedMs: now() - started };
+      if (busy.some(([key]) => !SETTLING_WORK.includes(key))) return { state: "other", work, waitedMs: now() - started };
+      const left = until - now();
+      if (left <= 0) return { state: "timeout", work, waitedMs: now() - started };
+      if (saidAt === null || now() - saidAt >= 30_000) {
+        say(`  waiting for ${activeWorkWords(work)} to finish (up to ${Math.max(1, Math.ceil(left / 60_000))} min more); nothing is stopped`);
+        saidAt = now();
+      }
+      await settle(sleep(Math.min(2_000, left)));
+    }
   };
   const loadPhase = phase => {
     checkpoint();
@@ -712,6 +767,9 @@ export function browserDeployment({
         r.task === f.taskId && r.repo === f.repo && r.scopeDigest === f.scopeDigest && r.publicUrl === publicUrl,
         "The preparing deployment's schema, runtime, backup or task identity changed. Preserve the journal and inspect it.");
       observeCodingDeployment(oldRt.coding, database, r);
+      // A conversation still answering (or a stop settling) ends by itself: waited for, never stopped (self-healing).
+      const waited = await settled(db, SETTLING_WAIT_MS);
+      requireTrue(waited.state !== "timeout", settlingWorkRefusal(waited.work, waited.waitedMs));
       quiet(db);
       const currentService = service(priorDist);
       requireTrue(currentService, "The installed service is not running from the runtime its definition names.");
@@ -731,7 +789,13 @@ export function browserDeployment({
       // The journal above names this pause's owner before it exists: a failure from here on lifts it (recoverJournal),
       // and a hard kill leaves it for `toolroll release --release-gate <id>`, which proves the swap never began.
       oldRt.gate.installUpdateGate(db, r.id); save(r, "admission-paused");
-      requireTrue(oldRt.gate.freezeUpdateGate(db, r.id), "Work raced admission; let it finish and rerun.");
+      // Work that raced the pause (it started just before): nothing new can start now, so what runs is waited out,
+      // bounded, never stopped. Anything else, or still running at the limit, refuses (the pause is lifted on the way out).
+      if (!oldRt.gate.freezeUpdateGate(db, r.id)) {
+        const raced = await settled(db, SETTLING_FROZEN_WAIT_MS);
+        requireTrue(raced.state !== "timeout", settlingWorkRefusal(raced.work, raced.waitedMs));
+        requireTrue(raced.state === "idle" && oldRt.gate.freezeUpdateGate(db, r.id), activeWorkRefusal(oldRt.gate.activeUpdateWork(db)));
+      }
       quiet(db); observeCodingDeployment(oldRt.coding, database, r); save(r, "frozen");
       // Gate installation/freezing above commits its short write transaction.
       // Do not hold a writer reservation while scanning, copying or hashing.
@@ -900,8 +964,8 @@ export function browserDeployment({
     requireTrue(answered(local), `The local console does not answer (asked for ${LOCAL_ANSWER_MS / 1000} s).`);
     let remote = "not configured";
     if (r.publicUrl) {
-      const response = await fetch(`${r.publicUrl}/t/${encodeURIComponent(r.task)}`, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => null);
-      requireTrue(answered(response), "The configured HTTPS console is unavailable.");
+      const { response, cause } = await reachRemote(`${r.publicUrl}/t/${encodeURIComponent(r.task)}`);
+      requireTrue(answered(response), cause ? `The configured HTTPS console can't be reached: ${cause}.` : "The configured HTTPS console is unavailable.");
       remote = `${r.publicUrl} answered ${response.status}`;
     }
     checkpoint();
@@ -911,11 +975,25 @@ export function browserDeployment({
     try {
       requireTrue(db.prepare("SELECT version FROM schema_version").get().version === r.nextSchema && oldRt.gate.updateGateOwned(db, r.id), "Unexpected live schema or update owner.");
       let leases = [];
-      for (let i = 0; i < HEALTH_WAIT_MS / 1000; i++) {
+      // The wait for fresh project leases is HEALTH_WAIT_MS, extended 30 s at a time only while the new worker is alive
+      // (its service runs from the new runtime) and its heartbeat advanced since the last look, never past
+      // HEALTH_CEILING_MS. Extending only waits longer: nothing is healthy until every project lease is fresh.
+      const beatOf = () => { try { return db.prepare("SELECT heartbeat_at FROM runner WHERE name=?").get(runner)?.heartbeat_at ?? null; } catch { return null; } };
+      let allowed = HEALTH_WAIT_MS / 1000, beat = beatOf();
+      for (let i = 0; i < allowed; i++) {
         leases = repos.map(repo => db.prepare("SELECT repo,heartbeat_at,expires_at FROM watch_lease WHERE runner=? AND repo=?").get(runner, repo));
         if (leases.every(l => l && Date.parse(l.expires_at) > Date.now() && Date.parse(l.heartbeat_at) > Date.now() - 60_000)) break;
+        if (i === allowed - 1 && allowed < HEALTH_CEILING_MS / 1000) {
+          const current = beatOf();
+          if (current !== null && (beat === null || Date.parse(current) > Date.parse(beat)) && service(nextDist)) {
+            beat = current;
+            allowed = Math.min(HEALTH_CEILING_MS / 1000, allowed + 30);
+            noteMilestone(r, "waiting longer for the new worker's project leases", "the new worker is running and checking in");
+            say(`  the new worker is running and checking in but its project leases aren't all fresh yet: waiting up to ${allowed} s in all (at most ${HEALTH_CEILING_MS / 1000} s)${heldWorkers()}`);
+          }
+        }
         // Said every 30 s: what the new worker is waiting for (a lapsing heartbeat or lease of the stopped one).
-        if (i % 30 === 15) { noteMilestone(r, "waiting for the new worker's project leases", heldWorkers().replace(/^; /, "") || "not all fresh yet"); say(`  waiting for the new worker's project leases (${i} s of up to ${HEALTH_WAIT_MS / 1000} s)${heldWorkers()}`); }
+        if (i % 30 === 15) { noteMilestone(r, "waiting for the new worker's project leases", heldWorkers().replace(/^; /, "") || "not all fresh yet"); say(`  waiting for the new worker's project leases (${i} s of up to ${allowed} s)${heldWorkers()}`); }
         await settle(sleep(1000));
       }
       requireTrue(leases.every(l => l && Date.parse(l.expires_at) > Date.now()), "Project worker leases did not come up fresh.");

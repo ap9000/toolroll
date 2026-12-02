@@ -29,12 +29,12 @@ import type { Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
 
 const GH = "gh";
-export const SYNC_TIMEOUT_MS = 20_000;
-export const MARKER_LABEL = "standing-orders-plane";
+const SYNC_TIMEOUT_MS = 20_000;
+const MARKER_LABEL = "standing-orders-plane";
 /** Bounded forward scan: pages of 100, at most this many pages per pass. */
-export const MAX_FORWARD_PAGES = 10;
+const MAX_FORWARD_PAGES = 10;
 
-export type RemoteIssue = { number: number; title: string; state: "open" | "closed" };
+type RemoteIssue = { number: number; title: string; state: "open" | "closed" };
 
 type Operational = { ok: false; kind: "operational"; message: string };
 

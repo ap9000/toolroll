@@ -1,7 +1,7 @@
 /** The usage chip (docs/plans/agents-cockpit.md §3, R16): the most-used subscription window the providers reported,
  * its reset, stale by the reading's age, "resets: unknown" with no known reset, and a window that turned over reads 0%. */
 import { expect, test } from "vitest";
-import { usageChipOf } from "./limits-ui.js";
+import { usageChipOf } from "./settings-data.js";
 
 const now = new Date("2026-10-19T12:00:00.000Z");
 const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();

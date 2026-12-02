@@ -1,6 +1,7 @@
 /** "Can I merge?" (docs/plans/plain-toolroll.md P1.6): each row reads its one source and changes only when that source
  * does; a blocker carries its existing act; `toolroll task ready` and the task page's panel say the same; and Ask the
  * agent to fix is Send back: the same post, the same note batch and source terms, landing the same revision. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,11 +17,11 @@ import { runOperate } from "./operate.js";
 import { acceptAndCompleteAsOperator, assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { withActor } from "./actor.js";
-import { assignmentStatusFacts, statusOf } from "./task-status.js";
+import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { LAND_INTENT, LAND_SETTLED } from "./local-landing.js";
 import { landedRowsOf } from "./landed-rows.js";
-import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
+import { checklistFromAssignment, checklistLines, mergeChecklistOf, noCheckSetWords, NOT_RECORDED_LOCAL, type ChecklistKey, type MergeChecklist } from "./merge-checklist.js";
 import { revisionFormOf, workspaceOf } from "../test/serve-kit.js";
 import { stepCardsOf } from "./engine-reads.js";
 
@@ -102,10 +103,7 @@ beforeAll(async () => {
   built("noted", ago(40));
   built("person", ago(35), "person");
   server = createDecisionServer({ store, evidenceRoot: ev, repo: REPO, clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await http("/login", { method: "POST", body: new URLSearchParams({ name: "sam", token: password }).toString() });
   cookie = login.setCookie.split(";")[0]!;
 });
@@ -182,7 +180,7 @@ describe("each row reads its one source", () => {
   test("review comments: a saved note not sent back yet is in the way, and only that row changes", () => {
     const before = listOf("noted").rows.map(one => [one.key, one.mark]);
     const diff = store.artifactsFor(runs["noted"]!).find(one => one.kind === "terminal-diff")!;
-    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", sourceKey: null, image: null }, NOW);
+    store.addDiffComment({ artifactId: diff.id, runId: runs["noted"]!, path: "src/footer.ts", line: 1, note: "Keep the old label.", author: "sam", image: null }, NOW);
     const after = listOf("noted").rows.map(one => [one.key, one.mark]);
     expect(after.filter((one, index) => one[1] !== before[index]![1])).toEqual([["comments", "no"]]);
     expect(rowOf("noted", "comments")).toMatchObject({ say: "1 note not sent back yet.", act: { kind: "fix", note: "" } });
@@ -231,7 +229,7 @@ describe("one checklist on every surface", () => {
     // The result's own Send back form binds the same note batch and source terms.
     const result = await http(`/t/refuted?tab=result&run=${runs["refuted"]}`);
     expect({ batch: fix.batch, source: fix.source }).toEqual(revisionFormOf(result.body));
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(result.body)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(result.body)![1]!;
     const sent = await http(fix.action!, { method: "POST", body: new URLSearchParams({ csrf, intent: "revise", batch: fix.batch!, source: fix.source!, request: fix.request!, return: "/t/refuted", note: fix.note! }).toString() });
     expect(sent.status).toBe(303);
     // The revision it filed carries the blocker's note as its feedback, exactly as Send back's would.
@@ -326,12 +324,12 @@ describe("accepted work reads as accepted (stranger 17)", () => {
     expect(rowOf("machine-done", "requirements")).toMatchObject({ mark: "waiting", say: "You check 1 requirement." });
     expect(listOf("machine-done").answer).toBe("not-yet");
     expect((await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`)).body).toContain('"youCheck":{');
-    const requirements = (id: string) => statusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
+    const requirements = (id: string) => taskStatusOf(assignmentStatusFacts(assignmentOf(store, id, NOW, { principal: "operator", repos: [REPO] }, ev)!)).details.find(one => one.key === "requirements")?.text;
     expect(requirements("machine-done")).toBe("0 of 1 met · You check 1");
     // The person's own Accept on it (offered on the result, review round 2) records their yes to this exact receipt.
     const page = await http(`/t/machine-done?tab=result&run=${runs["machine-done"]}`);
     expect(page.body).toContain('"action":"/t/machine-done/complete"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page.body)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)![1]!;
     const posted = await http("/t/machine-done/complete", { method: "POST", body: new URLSearchParams({ csrf, run: String(runs["machine-done"]), receipt: read.receipt!.digest, accept: "1" }).toString() });
     expect(posted.status).toBe(303);
     const confirmed = assignmentOf(store, "machine-done", NOW, { principal: "operator", repos: [REPO] }, ev)!;

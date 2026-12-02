@@ -403,9 +403,10 @@ describe("shared chat action lifecycle", () => {
       ...bareLegacy("build", "claude", null),
       now,
     });
+    store.recordOutcomeFacts(run, { headRevision: "a".repeat(40) });
+    expect(store.getRun(run)?.headRevision).toBe("a".repeat(40));
     store.finishRun(run, {
       outcome: "built",
-      headRevision: "a".repeat(40),
       now,
     });
     return run;
@@ -791,9 +792,10 @@ describe("shared chat action lifecycle", () => {
       now,
     });
     store.stampRun(run, { scopeDigest: scope.digest });
+    store.recordOutcomeFacts(run, { headRevision: "b".repeat(40) });
+    expect(store.getRun(run)?.headRevision).toBe("b".repeat(40));
     store.finishRun(run, {
       outcome: "built",
-      headRevision: "b".repeat(40),
       now,
     });
     storeEvidence(

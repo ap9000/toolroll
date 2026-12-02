@@ -15,9 +15,9 @@ export const MAX_REQUEST_CHUNKS = 5;
 export const MAX_LOGICAL_UNARY_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
 export const INITIAL_STREAM_CREDIT = 16;
 export const MAX_CONCURRENT_STREAMS = 8;
-export const MAX_CONCURRENT_WATCH_STREAMS = 2;
+const MAX_CONCURRENT_WATCH_STREAMS = 2;
 export const MAX_LIVE_WATCH_RECORDS = 32;
-export const MAX_LIVE_WATCH_BYTES = 256 * 1024; // 256 KiB
+const MAX_LIVE_WATCH_BYTES = 256 * 1024; // 256 KiB
 /** Everything held for one phone: request assembly, unary responses until they have gone out, and live-watch buffers. */
 export const MAX_SESSION_BUFFERED_BYTES = 1024 * 1024; // 1 MiB per phone
 /** The same, across every connected phone (a backstop: phones are also capped by link limits — 8 per relay link, 32
@@ -40,7 +40,7 @@ export const FrameType = {
   REQ_CHUNK: 0x0a,
 } as const;
 
-export type FrameTypeCode = (typeof FrameType)[keyof typeof FrameType];
+type FrameTypeCode = (typeof FrameType)[keyof typeof FrameType];
 
 const VALID_FRAME_TYPES = new Set<number>(Object.values(FrameType));
 

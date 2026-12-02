@@ -13,7 +13,7 @@ import type { TeamActor } from "./team-contract.js";
 
 const T0 = new Date("2026-10-04T23:00:00.000Z");
 const REPO = "/repo/team-stall";
-const SUB: ChatConfig = { provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
+const SUB: ChatConfig = { provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
 const reply = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
   ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
 
@@ -37,7 +37,8 @@ describe("a shared conversation's turn that never finishes", () => {
 
   test.each(['ended', 'generation', 'credential', 'ceiling', 'terms', 'daily', 'model', 'weekly', 'price', 'rotated-key', 'missing-key', 'missing-provider'])(
     'runtime and door reject the same stale team grant: %s', async change => {
-      let live: { config: ChatConfig; key: string | null } | null = { config: { provider: 'anthropic-api', model: 'claude-sonnet-5', dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, key: 'test-key' };
+      const granted = { config: { provider: 'anthropic-api', model: 'claude-sonnet-5', dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15, updatedAt: T0.toISOString(), updatedBy: 'alex' } satisfies ChatConfig, key: 'test-key' as string | null };
+      let live: typeof granted | null = granted;
       const provider = () => live;
       const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider, clock: () => T0 });
       const actor = { name: 'alex', generation: store.accountOf('alex')!.generation };
@@ -58,12 +59,12 @@ describe("a shared conversation's turn that never finishes", () => {
       if (change === 'credential') store.handle.prepare('UPDATE lead_session SET credential_key=? WHERE id=?').run(credentialKeyOf('anthropic-api', 'other-key'), session.id);
       if (change === 'ceiling') store.handle.prepare('UPDATE lead_session SET ceiling_digest=? WHERE id=?').run('different-projects', session.id);
       if (change === 'terms') store.handle.prepare('UPDATE lead_session SET terms_digest=? WHERE id=?').run('old-terms', session.id);
-      if (change === 'daily') live.config.dailyTurns++;
-      if (change === 'model') live.config.model = 'different-model';
-      if (change === 'weekly') live.config.weeklyCeilingMicrousd++;
-      if (change === 'price') live.config.priceOutMicrousd++;
-      if (change === 'rotated-key') live.key = 'rotated-key';
-      if (change === 'missing-key') live.key = null;
+      if (change === 'daily') granted.config.dailyTurns++;
+      if (change === 'model') granted.config.model = 'different-model';
+      if (change === 'weekly') granted.config.weeklyCeilingMicrousd++;
+      if (change === 'price') granted.config.priceOutMicrousd++;
+      if (change === 'rotated-key') granted.key = 'rotated-key';
+      if (change === 'missing-key') granted.key = null;
       if (change === 'missing-provider') live = null;
       expect((await grant()).snapshot!.chatAuthorization!.enabled).toBe(false);
       expect(proposalActGate(store, actor, conversation.threadId, T0, provider)).toEqual({ ok: false, reason: 'session-ended', said: PROPOSAL_CHAT_REASON });

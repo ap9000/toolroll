@@ -4,6 +4,7 @@
  * restore that refuses while Toolroll runs, checks the schema version
  * and the ledger chain, keeps the current database first, and dry-runs.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -318,10 +319,7 @@ test("Settings → Backups is an instance operator's: the last backup and its re
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", ["/repo/shop"], "alex", NOW)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/shop" });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -329,7 +327,7 @@ test("Settings → Backups is an instance operator's: the last backup and its re
     const page = async () => (await fetch(`${base}/settings/backups`, { headers: { cookie } })).text();
     const first = await page();
     expect(first).toContain('<h2 class="k-same">Backups</h2>');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(first)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(first)![1]!;
     const post = (path: string, fields: Record<string, string>) => fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
 
     expect((await post("/settings/backups/now", {})).headers.get("location")).toContain("said=");
@@ -404,8 +402,8 @@ test("restore rotates recovery_generation while preserving workspace_id, and ret
     role: "approver",
     generation: 1,
     csrf: "b".repeat(64),
-    createdAt: NOW.toISOString(),
-    lastSeen: NOW.toISOString(),
+    createdAt: NOW.getTime(),
+    lastSeen: NOW.getTime(),
     project: null,
     projectRevision: 0,
     ssoAt: null,

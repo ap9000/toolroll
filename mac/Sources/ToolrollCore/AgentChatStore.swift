@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case claude
@@ -114,46 +115,30 @@ public enum DirectChatEffortDisplay {
     }
 }
 
-public struct DirectChatUsage: Codable, Equatable, Sendable {
-    public let inputTokens: Int
-    public let outputTokens: Int
-    public let cacheReadTokens: Int
-    public let cacheCreationTokens: Int
-    public let thinkingTokens: Int
-    public let contextTokens: Int
-    public let contextWindow: Int?
-    public let costUsd: Double?
-
-    public init(
-        inputTokens: Int = 0,
-        outputTokens: Int = 0,
-        cacheReadTokens: Int = 0,
-        cacheCreationTokens: Int = 0,
-        thinkingTokens: Int = 0,
-        contextTokens: Int = 0,
-        contextWindow: Int? = nil,
-        costUsd: Double? = nil
-    ) {
-        self.inputTokens = inputTokens
-        self.outputTokens = outputTokens
-        self.cacheReadTokens = cacheReadTokens
-        self.cacheCreationTokens = cacheCreationTokens
-        self.thinkingTokens = thinkingTokens
-        self.contextTokens = contextTokens
-        self.contextWindow = contextWindow
-        self.costUsd = costUsd
+public extension DirectChatUsage {
+    init() {
+        self.init(
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheReadTokens: 0,
+            cacheCreationTokens: 0,
+            thinkingTokens: 0,
+            contextTokens: 0,
+            contextWindow: nil,
+            costUsd: nil
+        )
     }
 
-    public var contextFraction: Double? {
+    var contextFraction: Double? {
         guard let window = contextWindow, window > 0, contextTokens > 0 else { return nil }
         return min(1.0, Double(contextTokens) / Double(window))
     }
 
-    public var totalTokens: Int {
+    var totalTokens: Int {
         inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens
     }
 
-    public var compactContextLabel: String {
+    var compactContextLabel: String {
         let used = contextTokens > 0 ? contextTokens : totalTokens
         if let window = contextWindow, window > 0 {
             let pct = Int((Double(used) / Double(window) * 100.0).rounded())
@@ -203,18 +188,8 @@ public struct DirectChatModelOption: Codable, Equatable, Identifiable, Sendable 
     }
 }
 
-public struct DirectChatPosture: Codable, Equatable, Sendable {
-    public let summary: String
-    public let detail: String
-    public let sandboxed: Bool
-
-    public init(summary: String, detail: String, sandboxed: Bool) {
-        self.summary = summary
-        self.detail = detail
-        self.sandboxed = sandboxed
-    }
-
-    public static func defaultFor(_ provider: AgentChatProvider) -> DirectChatPosture {
+public extension DirectChatPosture {
+    static func defaultFor(_ provider: AgentChatProvider) -> DirectChatPosture {
         switch provider {
         case .claude:
             return DirectChatPosture(
@@ -263,37 +238,8 @@ public struct AgentChatToolEvent: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-public struct DirectChatArtifact: Codable, Equatable, Identifiable, Sendable {
-    public let id: String
-    public let kind: String
-    public let filename: String
-    public let mimeType: String
-    public let byteSize: Int
-    public let url: String
-    public let sourcePath: String?
-    public let createdAt: String
-
-    public init(
-        id: String,
-        kind: String,
-        filename: String,
-        mimeType: String,
-        byteSize: Int,
-        url: String,
-        sourcePath: String? = nil,
-        createdAt: String
-    ) {
-        self.id = id
-        self.kind = kind
-        self.filename = filename
-        self.mimeType = mimeType
-        self.byteSize = byteSize
-        self.url = url
-        self.sourcePath = sourcePath
-        self.createdAt = createdAt
-    }
-
-    public var isImage: Bool {
+public extension DirectChatArtifact {
+    var isImage: Bool {
         mimeType.lowercased().hasPrefix("image/")
     }
 }
@@ -455,15 +401,9 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-public struct DirectChatDiffDTO: Codable, Equatable, Sendable {
-    public let changedFiles: [String]
-    public let diffText: String
-    public let dirty: Bool
-
-    public init(changedFiles: [String] = [], diffText: String = "", dirty: Bool = false) {
-        self.changedFiles = changedFiles
-        self.diffText = diffText
-        self.dirty = dirty
+public extension DirectChatDiff {
+    init(changedFiles: [String] = [], diffText: String = "", dirty: Bool = false) {
+        self.init(changedFiles: changedFiles, diffText: diffText, dirty: dirty, unread: nil)
     }
 }
 
@@ -530,29 +470,6 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     }
 }
 
-public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
-    public let ok: Bool
-    public let threadId: String?
-    public let turnId: String?
-    public let room: String?
-    public let error: String?
-    public let code: String?
-}
-
-public struct DirectChatMutatedResponse: Codable, Equatable, Sendable {
-    public let ok: Bool
-    public let said: String?
-    public let error: String?
-    public let code: String?
-
-    public init(ok: Bool, said: String? = nil, error: String? = nil, code: String? = nil) {
-        self.ok = ok
-        self.said = said
-        self.error = error
-        self.code = code
-    }
-}
-
 public struct DirectChatShipPreview: Codable, Equatable, Sendable {
     public let version: Int
     public let threadId: String
@@ -611,13 +528,6 @@ public struct DirectChatShippedResponse: Codable, Equatable, Sendable {
     public let said: String?
     public let error: String?
     public let code: String?
-}
-
-public struct DirectChatAttachedResponse: Codable, Equatable, Sendable {
-    public let ok: Bool
-    public let artifact: DirectChatArtifact?
-    public let cloneRelativePath: String?
-    public let error: String?
 }
 
 public enum AgentChatRole: String, Codable, Sendable {

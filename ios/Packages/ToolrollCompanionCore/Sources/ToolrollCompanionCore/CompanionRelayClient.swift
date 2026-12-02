@@ -196,6 +196,9 @@ public actor CompanionRelayClient {
     private struct EmptyParams: Encodable, Sendable {}
 
     private let socketFactory: CompanionSocketFactory
+    /// The one Mac this client may ever connect to (nil: unpinned, used only for pairing). A pinned client refuses any
+    /// other Mac's record before opening a socket, and never pairs.
+    public nonisolated let pin: CompanionMacPin?
     private let healthProbe: CompanionHealthProbe
     private let discover: CompanionDirectDiscovery?
     private let sleep: CompanionSleep
@@ -240,21 +243,45 @@ public actor CompanionRelayClient {
     static let maxClockOffset: TimeInterval = 86_400
     /// Seconds to add to this iPhone's clock for relay tokens, learned once from a relay's `Date` header.
     public private(set) var clockOffset: TimeInterval = 0
+    private var lastConnect: CompanionConnectResult?
+    private var lastConnectGeneration: UInt64?
 
+    /// Every async function is passed explicitly, never as a default argument: on Swift 6.3.3 a default-argument async
+    /// function value here was miscompiled (AddressSanitizer: a WRITE into the binary's code from the task allocator,
+    /// "freed pointer was not the last allocation" without it), while the same function passed explicitly is clean.
+    /// The app uses `live(pinnedTo:discover:)`.
     public init(
+        pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
-        healthProbe: @escaping CompanionHealthProbe = URLSessionHealthProbe.probe,
+        healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
-        sleep: @escaping CompanionSleep = { try await Task.sleep(for: $0) },
+        sleep: @escaping CompanionSleep,
         now: @escaping CompanionNow = { Date() },
         socketFactory: @escaping CompanionSocketFactory = { URLSessionCompanionSocket(request: $0) }
     ) {
+        self.pin = pin
         self.timing = timing
         self.healthProbe = healthProbe
         self.discover = discover
         self.sleep = sleep
         self.now = now
         self.socketFactory = socketFactory
+    }
+
+    /// The app's client: the real health probe and timer, passed explicitly (see `init`).
+    public static func live(pinnedTo pin: CompanionMacPin? = nil, discover: CompanionDirectDiscovery?) -> CompanionRelayClient {
+        CompanionRelayClient(
+            pinnedTo: pin, healthProbe: { url, timeout in await URLSessionHealthProbe.probe(url, timeout: timeout) }, discover: discover,
+            sleep: { try await Task.sleep(for: $0) }
+        )
+    }
+
+    /// The session's verified connect result (the hello that passed the identity checks, its path and refreshed record)
+    /// while that session is live; nil otherwise. Lets a connection made for a background read be promoted to the
+    /// Mac on screen without dialing again.
+    public var liveSession: CompanionConnectResult? {
+        guard isConnected, let lastConnect, lastConnectGeneration == generation else { return nil }
+        return lastConnect
     }
 
     /// Called once per confirmed session when it ends on its own (not for `disconnect()`): lost, rekey or refused.
@@ -283,6 +310,7 @@ public actor CompanionRelayClient {
         onCodeReady: @Sendable (String) async -> Void,
         persist: @Sendable (CompanionPairingKeys) async throws -> Void
     ) async throws -> CompanionPairingCompletion {
+        guard pin == nil else { throw CompanionMacRoutingError.pinned }
         try qr.validate(now: now())
         guard let macStaticPub = CompanionRelayAuth.base64UrlDecode(qr.macStaticPub),
               let pairPsk = CompanionRelayAuth.base64UrlDecode(qr.pairPsk)
@@ -510,6 +538,20 @@ public actor CompanionRelayClient {
     /// `device_revoked`.
     @discardableResult
     public func connect(
+        record: PairedWorkspaceRecord,
+        devicePsk: Data,
+        phoneNoisePriv: Data,
+        deviceRelayPriv: Data
+    ) async throws -> CompanionConnectResult {
+        // Checked before anything else: another Mac's record never disturbs this client's session or opens a socket.
+        if let pin, pin != CompanionMacPin(record: record) { throw CompanionMacRoutingError.otherMac }
+        let result = try await dial(record: record, devicePsk: devicePsk, phoneNoisePriv: phoneNoisePriv, deviceRelayPriv: deviceRelayPriv)
+        lastConnect = result
+        lastConnectGeneration = generation
+        return result
+    }
+
+    private func dial(
         record: PairedWorkspaceRecord,
         devicePsk: Data,
         phoneNoisePriv: Data,
@@ -1245,6 +1287,8 @@ public actor CompanionRelayClient {
 
     private func teardown(_ error: Error) {
         generation &+= 1
+        lastConnect = nil
+        lastConnectGeneration = nil
         confirmedGeneration = nil
         readerTask?.cancel()
         writerTask?.cancel()

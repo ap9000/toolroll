@@ -2,9 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-// @ts-expect-error plain ESM script without declarations
 import { checkedEnv, codexJourneyModel } from "../scripts/e2e-kit.mjs";
-// @ts-expect-error plain ESM script without declarations
 import { makeTempRoot, removeRoot } from "../scripts/suite-lifecycle.mjs";
 
 // Before any world exists (this kit's own unit tests), scripts/e2e-kit.mjs checkedEnv still refuses the account's own

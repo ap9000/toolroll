@@ -1,7 +1,7 @@
 //! Every screen state, drawn on ratatui's TestBackend from the contract's fixtures (shaped by the fake console's
 //! scenario) and held as insta snapshots; and what each key asks the engine to do.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{code, key, pairs, parse};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
 use ratatui::style::Color;
@@ -15,17 +15,6 @@ use toolroll_tui::app::{
 
 /// 4 min 12 s after the fixtures' builds started.
 const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
 
 /// An app that has read the scenario's work list and the selected task's steps (and, when it has one, its live window).
 fn app_with(work: Value, select: &str) -> App {

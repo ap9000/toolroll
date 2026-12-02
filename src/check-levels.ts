@@ -28,7 +28,7 @@ export const CHECK_LEVEL_HINTS: Readonly<Record<CheckLevel, string>> = {
 };
 
 /** Ledger actions. The ledger is append-only, so the newest entry is the setting. */
-export const PROJECT_LEVEL_ACTION = "check level changed";
+const PROJECT_LEVEL_ACTION = "check level changed";
 export const TASK_LEVEL_ACTION = "task checks chosen";
 export const RUN_LEVEL_ACTION = "checks used";
 
@@ -164,7 +164,7 @@ export function suggestQuickCommand(repo: string): string | null {
   try {
     const parsed = JSON.parse(readFileSync(file, "utf8")) as { scripts?: Record<string, unknown>; devDependencies?: Record<string, unknown>; dependencies?: Record<string, unknown> };
     scripts = parsed.scripts ?? {};
-    deps = { ...(parsed.dependencies ?? {}), ...(parsed.devDependencies ?? {}) };
+    deps = { ...parsed.dependencies, ...parsed.devDependencies };
   } catch { return null; }
   const has = (name: string) => typeof scripts[name] === "string";
   const runner = existsSync(join(repo, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(repo, "yarn.lock")) ? "yarn" : "npm";

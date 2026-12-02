@@ -5,20 +5,22 @@
  * aborted, which is what lets such a page change in place.
  *
  * One controller per page shown. A re-read of the same page reconciles by key: an entry that is new starts; a region
- * whose entry left stops; `answer` and `result` are never restarted and stay until the page is replaced.
+ * whose entry left stops; every other kind is never restarted and stays until the page is replaced.
  */
 import { useEffect, useRef } from "react";
+import { whenHydrated } from "./render-env.js";
 import type { PageWork } from "../page-work-contract.js";
 import { answerWork } from "./work/answer.js";
 import { regionWork } from "./work/region.js";
 import { resultWork } from "./work/result.js";
+import { hubAnchorWork, modelFilterWork } from "./work/settings.js";
 
 const REGIONS: ReadonlySet<string> = new Set(["check-progress", "run-peek"]);
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 function knownEntry(entry: unknown): entry is PageWork {
   if (!record(entry)) return false;
-  if (entry["kind"] === "answer" || entry["kind"] === "result") return true;
+  if (entry["kind"] === "answer" || entry["kind"] === "result" || entry["kind"] === "hub-anchor" || entry["kind"] === "model-filter") return true;
   return entry["kind"] === "region" && typeof entry["region"] === "string" && REGIONS.has(entry["region"])
     && typeof entry["run"] === "number" && Number.isSafeInteger(entry["run"]) && entry["run"] > 0;
 }
@@ -32,6 +34,8 @@ export type WorkStarter = (entry: PageWork, signal: AbortSignal) => void;
 const start: WorkStarter = (entry, signal) => {
   if (entry.kind === "answer") answerWork(signal);
   else if (entry.kind === "result") resultWork(signal);
+  else if (entry.kind === "hub-anchor") hubAnchorWork(signal);
+  else if (entry.kind === "model-filter") modelFilterWork(signal);
   else regionWork(entry, signal);
 };
 
@@ -89,6 +93,10 @@ export function usePageWork(epoch: number, work: unknown, may: () => boolean, st
     if (!allowed.current()) { controller.current?.clear(); return; }
     // Work this app does not know (a newer server): nothing new starts; what runs keeps running.
     if (wanted === null) return;
-    controller.current?.reconcile(JSON.parse(wanted) as PageWork[]);
+    // Over a page the server drew, the work starts once React has adopted all of its markup (render-env.ts).
+    const mine = controller.current;
+    let gone = false;
+    whenHydrated(() => { if (!gone) mine?.reconcile(JSON.parse(wanted) as PageWork[]); });
+    return () => { gone = true; };
   }, [epoch, wanted, starter]);
 }

@@ -49,7 +49,7 @@ import { openLiveLog } from "./live.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { CLAUDE_LIMITS } from "./scope.js";
-import { projectToolsOf, toolLaunchFor, type ToolSpec } from "./project-tools.js";
+import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
 import { startScoutProxy } from "./scout-net.js";
 import * as browserCheck from "./scout-browser.js";
@@ -74,7 +74,7 @@ const SCOUT_BROWSER_TOOLS = ["browser_navigate", "browser_navigate_back", "brows
  * command, so the read-only posture holds by permission as well as by the
  * clean-tree proof.
  */
-export const SCOUT_ALLOWED_TOOLS: readonly string[] = ["WebSearch", "WebFetch", ...SCOUT_BROWSER_TOOLS.map(tool => `mcp__${SCOUT_BROWSER}__${tool}`)];
+const SCOUT_ALLOWED_TOOLS: readonly string[] = ["WebSearch", "WebFetch", ...SCOUT_BROWSER_TOOLS.map(tool => `mcp__${SCOUT_BROWSER}__${tool}`)];
 const SCOUT_RESEARCH_TOOLS: readonly string[] = ["WebSearch", "WebFetch"];
 
 /** The scout's browser launch, or null when this install has no Playwright entry (the scout then researches without
@@ -94,7 +94,7 @@ export function scoutBrowserLaunch(tool: { command: string | null; args: readonl
 }
 
 /** What the fenced scout gets: the running browser's loopback address, nothing it could launch itself. */
-export function scoutBrowser(url: string): Record<string, unknown> {
+function scoutBrowser(url: string): Record<string, unknown> {
   return { [SCOUT_BROWSER]: { type: "http", url } };
 }
 
@@ -149,7 +149,7 @@ export type ScoutRequest = {
   browserTool?: { command: string | null; args: readonly string[] } | null;
 };
 
-export type ReportArtifact = {
+type ReportArtifact = {
   key: string;
   bytesOriginal: number;
   bytesStored: number;
@@ -174,7 +174,6 @@ export type ScoutOutcome =
 
 /** One line of untrusted text made inert for the brief (audit IV-4). */
 function inert(text: string, cap = 300): string {
-  // eslint-disable-next-line no-control-regex
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/STANDING-ORDERS/g, "STANDING[quoted]-ORDERS")
@@ -830,7 +829,7 @@ function readReportFile(worktree: string, reportFile: string): { raw: string; pa
 const SHORTEN_TIMEOUT_MS = 5 * 60_000;
 
 /** The shorten turn's ask: the fields over their limits, and the same report again within them. */
-export function shortenReportBrief(over: readonly ReportProblem[], reportFile: string, structured: boolean): string {
+function shortenReportBrief(over: readonly ReportProblem[], reportFile: string, structured: boolean): string {
   return [
     "Your report is over its limits:",
     ...over.map(one => `- ${one.message}`),

@@ -8,18 +8,19 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BrowserProjectState, BrowserTasksView, BrowserWorkspace, BrowserWorkView } from "../browser-workspace.js";
-import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./kit/index.js";
-import { openMenu, openOverlay } from "./kit/behavior.js";
+import { KButton, KChip, KCount, KDockNeeds, KIcon, KNote } from "./ui/kit/index.js";
+import { openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
 import { chimeOn, setChime } from "./chime.js";
 import { ASK_LABEL } from "../needs-you.js";
 import { useLiveConnection } from "./live.js";
-import "./shell.css";
+import { ON_SERVER, useBrowserState } from "./render-env.js";
+import { keepNeedsOrder, NeedsOrderSelect, withNeedsOrder, workNeedGroups, type NeedsOrder } from "./needs-order.js";
 
 /** The one Needs-you count, its words and the list it opens. */
 export type Needs = { count: number; saturated: boolean; label: string; href: string; scope: string | null };
-export function needsOf(workspace: BrowserWorkspace): Needs {
+function needsOf(workspace: BrowserWorkspace): Needs {
   if (workspace.needsYou) return { ...workspace.needsYou };
   // A server without the field: the count the Work row carries (the same Tasks count).
   const work = workspace.navigation.find(item => item.label === "Work" || item.label === "Home" || item.label === "Tasks");
@@ -41,6 +42,8 @@ function publish(href: string, count: number): void {
   for (const listener of [...shared.listeners]) listener();
 }
 export function useNeeds(workspace: BrowserWorkspace): Needs {
+  // The server's render (ssr.tsx) keeps nothing between requests: the page's own count, never the shared one.
+  if (ON_SERVER) return needsOf(workspace);
   if (shared.from !== workspace.needsYou) { shared.from = workspace.needsYou; shared.value = needsOf(workspace); }
   const [, render] = useState(0);
   useEffect(() => {
@@ -62,7 +65,7 @@ export function publishNeeds(states: readonly BrowserProjectState[], total: numb
 
 const NAV_ICONS: Record<string, KitIcon> = { Work: "tasks", Home: "home", Tasks: "tasks", Flows: "flows", Agents: "agents", Projects: "projects", Settings: "settings" };
 export const OPEN_SEARCH_EVENT = "so:open-search";
-export const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
+const openSearch = (trigger?: HTMLElement | null): void => { window.dispatchEvent(new CustomEvent(OPEN_SEARCH_EVENT, { detail: trigger ?? null })); };
 
 function Brand() {
   return <a className="so-rail-brand" href="/"><span className="so-brand-mark" aria-hidden="true"><i /><i /><i /></span>Toolroll</a>;
@@ -103,7 +106,7 @@ function RailProjects({ workspace, states, current }: { workspace: BrowserWorksp
 function Account({ workspace }: { workspace: BrowserWorkspace }) {
   const signOut = useRef<HTMLFormElement>(null);
   const forget = useRef<HTMLFormElement>(null);
-  const [chime, setChimeState] = useState(chimeOn);
+  const [chime, setChimeState] = useBrowserState(() => false, chimeOn);
   // A remembered password is said in this menu, not on every page: only a password typed in this session makes one.
   const remembered = workspace.fresh && !workspace.sensitive ? workspace.fresh : null;
   const menu = (trigger: HTMLElement) => {
@@ -188,12 +191,13 @@ export function PhoneHeader({ workspace, title, back, states, current, trailing 
 }
 
 type SheetRow = { id: string; title: string; href: string; project: string | null; age: string; word: string; group: string };
-type SheetRead = { state: "loading" } | { state: "failed" } | { state: "ready"; rows: SheetRow[]; more: boolean };
+type SheetRead = { state: "loading" } | { state: "failed" } | { state: "ready"; rows: SheetRow[]; more: boolean; order: NeedsOrder };
 
 const ASK_WORD: Record<string, string> = { decide: "Decision", review: "Ready", unblock: "Blocked" };
-/** What the Needs-you list holds, read from the Tasks list it opens (the same rows, in the same groups). */
-async function readNeeds(href: string): Promise<{ rows: SheetRow[]; more: boolean }> {
-  const url = new URL(href, window.location.origin);
+/** What the Needs-you list holds, read from the Tasks list it opens (the same rows, in the same groups), in the order
+ * asked (null: this browser's own). */
+async function readNeeds(href: string, order: NeedsOrder | null): Promise<{ rows: SheetRow[]; more: boolean; order: NeedsOrder }> {
+  const url = new URL(order === null ? href : withNeedsOrder(href, order), window.location.origin);
   url.searchParams.set("format", "workspace");
   const response = await fetch(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" }, signal: AbortSignal.timeout(12_000) });
   if (!response.ok || response.redirected) throw new Error("unavailable");
@@ -202,8 +206,10 @@ async function readNeeds(href: string): Promise<{ rows: SheetRow[]; more: boolea
   // Work's Needs you: every ask it lists (tasks, held publications, flow cards, setup steps), in its groups.
   if (read?.kind === "work") {
     publish(href, read.list.needsYou);
-    return { rows: read.needs.flatMap(group => group.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: group.label,
-      word: ASK_WORD[group.key] ?? "Needs you" }))), more: read.needs.some(group => group.count > group.rows.length) };
+    // The waiting tasks ride the list's own rows (`need`), the other asks the groups: the sheet lists both.
+    const groups = workNeedGroups(read);
+    return { rows: groups.flatMap(group => group.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: group.label,
+      word: ASK_WORD[group.key] ?? "Needs you" }))), more: groups.some(group => group.count > group.rows.length), order: read.list.order ?? "newest" };
   }
   const view = read;
   if (!view || view.kind !== "tasks") throw new Error("unavailable");
@@ -213,18 +219,21 @@ async function readNeeds(href: string): Promise<{ rows: SheetRow[]; more: boolea
     rows: view.rows.map(row => ({ id: row.id, title: row.title, href: row.href, project: row.project, age: row.age, group: label(row.group),
       // The specific ask, never the list's own name again (the same words Home uses).
       word: row.chip ?? (row.status.label === "Needs you" ? ASK_WORD[row.group] ?? row.status.label : row.status.label) })),
-    more: view.pages.next !== null,
+    more: view.pages.next !== null, order: view.order ?? "newest",
   };
 }
 
 /** The phone's Needs-you list: one tap from anywhere, grouped by what each asks. */
 function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLElement | null; onClose: () => void }) {
   const [read, setRead] = useState<SheetRead>({ state: "loading" });
+  // The order chosen here (null: this browser's own, as the server reads it); the server sorts the list again.
+  const [asked, setAsked] = useState<NeedsOrder | null>(null);
   useEffect(() => {
     let live = true;
-    readNeeds(needs.href).then(found => { if (live) setRead({ state: "ready", ...found }); }, () => { if (live) setRead({ state: "failed" }); });
+    readNeeds(needs.href, asked).then(found => { if (live) setRead({ state: "ready", ...found }); }, () => { if (live) setRead({ state: "failed" }); });
     return () => { live = false; };
-  }, [needs.href]);
+  }, [needs.href, asked]);
+  const order = read.state === "ready" ? read.order : asked ?? "newest";
   const groups: { label: string; rows: SheetRow[] }[] = [];
   if (read.state === "ready") for (const row of read.rows) {
     const group = groups.find(one => one.label === row.group);
@@ -232,6 +241,7 @@ function NeedsSheet({ needs, trigger, onClose }: { needs: Needs; trigger: HTMLEl
   }
   return <ShellOverlay className="k-sheet so-needs-sheet" label="Needs you" trigger={trigger} onClose={onClose}>
     <div className="k-sheet-h"><div className="k-sheet-ht"><h2>Needs you <KCount n={needs.count} ink /></h2><KNote>{needs.label}</KNote></div>
+      {(read.state === "ready" ? read.rows.length > 1 : asked !== null) && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={next => { keepNeedsOrder(next); setAsked(next); setRead({ state: "loading" }); }} /></span>}
       <KButton variant="ghost" iconOnly="x" label="Close" data-k-close="" /></div>
     <div className="k-sheet-b">
       {read.state === "loading" && <p className="so-sheet-line" role="status">Loading…</p>}

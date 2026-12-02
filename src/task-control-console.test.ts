@@ -8,16 +8,15 @@
  * words and change nothing.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
+import { createTestWorld } from "../test/test-world.js";
+import { describe, test, expect, beforeEach } from "vitest";
+import { resolve } from "node:path";
+import { type Store } from "./store.js";
 import { acquire, finalize } from "./claim.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { nativePage } from "../test/native-page.js";
+import { workspaceOf } from "../test/serve-kit.js";
 
 const T0 = new Date("2026-09-12T10:00:00.000Z");
 
@@ -27,13 +26,13 @@ const presented = (store: Store, taskRef: number) => {
 };
 
 describe("the exact-run control on the console (v52)", () => {
+  const w = createTestWorld({ phases: false, approverAt: T0, serve: false });
+  const { url } = w;
   let store: Store;
-  let server: Server | null = null;
   let base: string;
   let approverToken: string;
   let viewerToken: string;
   let evidenceRoot: string;
-  const url = (path: string) => `${base}${path}`;
 
   const loginAs = async (name: string, token: string): Promise<string> => {
     const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -41,13 +40,14 @@ describe("the exact-run control on the console (v52)", () => {
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
   const csrfOf = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the page");
     return match[1] as string;
   };
-  const page = async (cookie: string, path: string): Promise<string> => (await fetch(url(path), { headers: { cookie } })).text();
+  // The native page (what a browser without script reads), where the task control is drawn as a server form.
+  const page = async (cookie: string, path: string): Promise<string> => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
-    fetch(url(path), { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields), redirect: "manual" });
+    w.postForm(path, cookie, fields);
   const controlOf = (html: string): string => /<section class="card task-control" id="task-control"(.*?)<\/section>/s.exec(html)?.[0] ?? "";
 
   const seed = (id: string, repo = resolve("/repo/main")): number => {
@@ -69,29 +69,16 @@ describe("the exact-run control on the console (v52)", () => {
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-stop-console-"));
+    ({ store, evidenceRoot, approverToken } = w);
     for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
     const viewer = addApprover(store, "vera", T0, { name: "alex", token: approverToken });
     if (!viewer.ok) throw new Error("viewer add");
     store.raw().prepare("UPDATE approver SET role = 'viewer' WHERE name = 'vera'").run();
     viewerToken = viewer.token;
     register(store, { name: "mac-mini", host: "here", capacity: 4, repos: [resolve("/repo/main"), resolve("/repo/other")], now: T0, newToken: () => "tok-mac-mini" });
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), repo: resolve("/repo/main") });
-    await new Promise<void>(resolve => (server as Server).listen(0, "127.0.0.1", resolve));
-    const address = (server as Server).address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
+    await w.boot({ clock: () => new Date(), repo: resolve("/repo/main") });
+    base = w.base;
 
-  afterEach(async () => {
-    if (server !== null) await new Promise<void>(resolve => (server as Server).close(() => resolve()));
-    server = null;
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
   });
 
   test("c7: the task page and the focused chat show the same exact-run Stop, then Stopping, then Resume; the chat fragment replaces only the live region", async () => {
@@ -104,8 +91,8 @@ describe("the exact-run control on the console (v52)", () => {
     const control = controlOf(taskHtml);
     expect(control).toContain('data-task-control="stop"');
     expect(control).toContain(`data-control-run="${runId}"`);
-    expect(control).toContain(`<input type="hidden" name="run" value="${runId}">`);
-    const chatHtml = await page(cookie, "/chat?task=payouts");
+    expect(control).toMatch(new RegExp(`<input type="hidden" name="run" value="${runId}"/?>`));
+    const chatHtml = await (await fetch(url("/chat?task=payouts"), { headers: { cookie } })).text();
     expect(controlOf(chatHtml)).toContain(`data-control-run="${runId}"`);
     expect(controlOf(chatHtml)).toContain('data-task-control="stop"');
     expect(chatHtml).toContain('<section id="task-chat-live"');
@@ -115,7 +102,8 @@ describe("the exact-run control on the console (v52)", () => {
     expect(fragment).toContain('id="task-control"');
     expect(fragment).not.toContain("<textarea");
     expect(fragment.startsWith('<section id="task-chat-live"')).toBe(true);
-    expect(chatHtml).toContain('data-poll="1"');
+    // While the attempt runs, the chat follows the task's room (focus.live): its control stays current.
+    expect(workspaceOf(chatHtml).focus?.live).toEqual({ room: "task:payouts" });
 
     // The post: durable, provenance recorded, redirect back to the control.
     const csrf = csrfOf(taskHtml);
@@ -146,9 +134,10 @@ describe("the exact-run control on the console (v52)", () => {
     finalize(store, leaseId, { kind: "interrupted", runId, taskId: "payouts", stopRun: runId, now: new Date() });
     const paused = controlOf(await page(cookie, "/t/payouts"));
     expect(paused).toContain('data-task-control="paused"');
-    expect(paused).toContain(`<input type="hidden" name="run" value="${runId}">`);
-    expect(paused).toContain("preserved");
-    expect(controlOf(await page(cookie, "/chat?task=payouts"))).toContain('data-task-control="paused"');
+    expect(paused).toMatch(new RegExp(`<input type="hidden" name="run" value="${runId}"/?>`));
+    // Clean cards (2026-12-01): the work is "saved in its project copy"; the folder itself sits under Details.
+    expect(paused).toContain("Any uncommitted work is saved in its project copy.");
+    expect(controlOf(await (await fetch(url("/chat?task=payouts"), { headers: { cookie } })).text())).toContain('data-task-control="paused"');
   });
 
   test("chat proposals stop once and resume once, on a person's own signed-in click, never a bearer's", async () => {
@@ -219,7 +208,7 @@ describe("the exact-run control on the console (v52)", () => {
     expect(veraStop.status).toBe(403);
     expect(await veraStop.text()).toContain("approver");
     // Bearer callers are machines; stopping is a session's act.
-    const bearer = await fetch(url("/t/payouts/stop"), { method: "POST", headers: { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ run: String(runId) }), redirect: "manual" });
+    const bearer = await w.postTo("/t/payouts/stop", { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" }, { run: String(runId) });
     expect(bearer.status).toBe(403);
     // A stale form (wrong csrf) is refused before anything is read.
     expect((await post(alex, "/t/payouts/stop", { csrf: "0".repeat(64), run: String(runId) })).status).toBe(403);
@@ -257,10 +246,10 @@ describe("the exact-run control on the console (v52)", () => {
     // Arm: the ceremony page restates the exact run and carries a fresh nonce.
     const armed = await post(alex, "/t/payouts/resume-arm", { csrf, run: String(runId) });
     expect(armed.status).toBe(200);
-    const ceremony = await armed.text();
+    const ceremony = nativePage(await armed.text());
     // One card, one button (docs/plans/plain-toolroll.md P1.3), over the same post and nonce.
     expect(ceremony).toContain(`Resume build #${runId}?`);
-    expect(ceremony).toContain('<label>Your password<input type="password" name="token" autocomplete="current-password"></label>');
+    expect(ceremony).toMatch(/<label>Your password<input(?=[^>]*type="password")(?=[^>]*name="token")(?=[^>]*autocomplete="current-password")[^>]*><\/label>/i);
     expect(ceremony).toContain("Resuming approves nothing new.");
     expect(ceremony.match(/<button type="submit">/g)).toHaveLength(1);
     const nonce = /name="nonce" value="([A-Za-z0-9_-]+)"/.exec(ceremony)?.[1];
@@ -320,7 +309,8 @@ describe("the exact-run control on the console (v52)", () => {
     store.finishRun(reviewRun, { outcome: "failed", reason: "interrupted", now: new Date(), stopSettlement: "interrupted" });
     const after = await page(alex, "/t/payouts");
     expect(after).toContain('data-task-control="review-stopped"');
-    expect(after).toContain(`Run #${reviewRun} was stopped by alex.`);
+    // Clean cards (2026-12-01) name every attempt Build #, never Run # (card-presentation.test.ts).
+    expect(after).toContain(`Build #${reviewRun} was stopped by alex.`);
     expect(after).not.toMatch(/Review again|action="[^"]*retry-review|>Resume<\/button>/);
     expect(after).toContain(`href="/r/${runId}"`);
     expect((await fetch(url(`/r/${runId}`), { headers: { cookie: alex } })).status).toBe(200);
@@ -368,7 +358,7 @@ describe("the exact-run control on the console (v52)", () => {
     // Refused: a viewer, a bearer caller, another run, and a build that stopped taking input.
     const vera = await loginAs("vera", viewerToken);
     expect((await post(vera, "/t/payouts/pause", { csrf: csrfOf(await page(vera, "/t/payouts")), run: String(runId), request: "web-viewer-request" })).status).toBe(403);
-    const bearer = await fetch(url("/t/payouts/pause"), { method: "POST", headers: { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ run: String(runId), request: "web-bearer-request" }), redirect: "manual" });
+    const bearer = await w.postTo("/t/payouts/pause", { authorization: `Bearer alex:${approverToken}`, "content-type": "application/x-www-form-urlencoded" }, { run: String(runId), request: "web-bearer-request" });
     expect(bearer.status).toBe(403);
     const wrongRun = await post(alex, "/t/payouts/pause", { csrf, run: String(runId + 99), request: "web-other-request" });
     expect(wrongRun.status).toBe(409);
@@ -397,7 +387,7 @@ describe("the exact-run control on the console (v52)", () => {
     const html = await page(alex, "/t/payouts");
     const control = controlOf(html);
     expect(control).toContain("Paused. It can wait until");
-    expect(control).toContain('datetime="2026-10-11T14:45:00.000Z"');
+    expect(control).toMatch(/datetime="2026-10-11T14:45:00\.000Z"/i);
     expect(control).toContain("(20 min) before it ends.");
     expect(control).toContain('data-task-control="resume"');
     expect(control).not.toContain('data-task-control="pause"');

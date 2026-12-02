@@ -7,6 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserAgentsView } from "../browser-workspace.js";
 import { AgentsView } from "./views/agents-view.js";
+import { LiveGrid } from "./views/agents-live-view.js";
 
 class Events extends EventTarget {
   static latest: Events | null = null;
@@ -60,7 +61,7 @@ test("tiles, nested subagents, Needs you, the terminals line, and no control tha
   tiles = [tile(1, { state: "needs-you", why: "quiet", quietSince: iso(300) }), tile(2)];
   sub[2] = [{ k: "child", s: 1, at: iso(100), parent: "s1", desc: "Reproduce the failure" }, { k: "say", s: 1, at: iso(90), t: ["child words"] },
     { k: "child", s: 2, at: iso(80), parent: "s1", desc: "Review the parser" }, { k: "end", s: 2, at: iso(5), ok: true }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect([...host.querySelectorAll("[data-live-tile]")].map(one => one.getAttribute("data-live-tile"))).toEqual(["1", "2"]);
   const quiet = host.querySelector('[data-live-tile="1"]')!;
@@ -87,7 +88,7 @@ test("tiles, nested subagents, Needs you, the terminals line, and no control tha
 
 test("nothing leaves while the grid is being looked at; it goes when focus leaves", async () => {
   tiles = [tile(1), tile(2), tile(3)];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const grid = host.querySelector("[data-live-grid] ul")!;
   const link = grid.querySelector("[role=log]")! as HTMLElement;
@@ -162,7 +163,7 @@ test("#5 #6 #9 each file keeps its own state; a restart starts that file over; s
 
 test("#7 one streamed set: the newest 24 local runs are read and shown live; the 25th says so and is never read", async () => {
   tiles = Array.from({ length: 25 }, (_, i) => tile(25 - i));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelector('[data-live-tile="1"]')?.textContent).toContain("Not shown live");
   expect(requests.some(one => one.url.startsWith("/agents/live/1?"))).toBe(false);
@@ -176,7 +177,7 @@ test("#8 an older answer to the tile list never replaces a newer one", async () 
     if (url === "/agents/live") return new Promise(resolve => held.push(resolve));
     return Promise.resolve({ ok: true, status: 200, json: async () => ({ records: [], more: false }) });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await act(async () => { Events.latest!.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ room: "agents-live", at: "x" }) })); });
   const answer = (runs: number[]) => ({ ok: true, json: async () => ({ tiles: runs.map(run => tile(run)) }) });
   await act(async () => { held[1]!(answer([2, 3])); });
@@ -188,7 +189,7 @@ test("#8 an older answer to the tile list never replaces a newer one", async () 
 test("#10 #11 pointer and focus hold the grid together; an expired subagent never comes back", async () => {
   tiles = [tile(1), tile(2)];
   sub[1] = [{ k: "child", s: 1, at: iso(100), desc: "old helper" }, { k: "end", s: 1, at: iso(40), ok: true }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelectorAll("[data-live-child]").length).toBe(0); // ended 40 s ago: already gone
   const grid = host.querySelector("[data-live-grid] ul")!;
@@ -208,7 +209,7 @@ test("#10 #11 pointer and focus hold the grid together; an expired subagent neve
 test("#12 repairs nest under their build; a subagent's subagent nests under it", async () => {
   tiles = [tile(1), tile(2, { role: "repair", parentRun: 1, title: "Fix the handoff" })];
   sub[1] = [{ k: "child", s: 1, at: iso(50), desc: "outer" }, { k: "child", s: 2, at: iso(40), desc: "inner", via: 1 }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const build = host.querySelector('[data-live-tile="1"]')!;
   expect(build.querySelector('[data-live-tile="2"]')?.textContent).toContain("Fix the handoff");
@@ -223,7 +224,7 @@ test("#13 #14 the well keeps every retained line (scrollable); chips print ink t
     if (url.includes("file=main")) return json({ records: Array.from({ length: 40 }, (_, i) => ({ k: "say", t: [`line ${i}`] })), more: false });
     return json({ records: [], more: false });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(host.querySelector("[data-live-lines]")?.textContent).toContain("line 0");
   expect(host.querySelector("[data-live-lines]")?.textContent).toContain("line 39");
@@ -269,7 +270,7 @@ test("r2 C an ended subagent whose time or outcome isn't known reads Ended, neut
 
 test("r2 #7 Show live swaps a run in; a run that leaves the streamed set is no longer read", async () => {
   tiles = Array.from({ length: 25 }, (_, i) => tile(25 - i));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const button = [...host.querySelectorAll('[data-live-tile="1"] button')].find(one => one.textContent === "Show live") as HTMLButtonElement;
   await act(async () => { button.click(); });
@@ -284,7 +285,7 @@ test("r2 #7 Show live swaps a run in; a run that leaves the streamed set is no l
 
 test("r2 E a held tile keeps its output; focus lost with its element lets the grid go", async () => {
   tiles = [tile(1), tile(2)];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const grid = host.querySelector("[data-live-grid] ul")!;
   const log = host.querySelector('[data-live-tile="2"] [role=log]') as HTMLElement;
@@ -326,7 +327,7 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
     return json({ records: sub[4], more: false });
   }));
   history.replaceState(null, "", "/agents?view=live");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const opener = host.querySelector('[data-live-open="4"]') as HTMLButtonElement;
   await act(async () => { opener.click(); });
@@ -336,7 +337,9 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
   expect(document.activeElement?.textContent).toBe("Close");
   expect(dialog.querySelector('a[href="/t/t-4"]')?.textContent).toBe("Open task");
   expect(dialog.querySelectorAll("[data-live-child]").length).toBe(2);
-  expect(dialog.querySelectorAll("form, textarea").length).toBe(0);
+  // Upgraded slide-over unified inspector exposes Live / Diff / Terminal tabs and an inline Steer composer.
+  expect([...dialog.querySelectorAll('[role="tab"]')].map(one => one.textContent)).toEqual(["Live", "Diff", "Terminal"]);
+  expect(dialog.querySelector("[data-inspector-steer] textarea")).not.toBeNull();
   // The open agent keeps more than a tile does (2,000): a fresh read of it keeps all 900 lines.
   await act(async () => { Events.latest!.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ room: "agents-live", at: "r" }) })); });
   await flush();
@@ -351,7 +354,7 @@ test("a tile opens full screen (?run=), keeps 2,000 lines, opens every subagent,
 test("reloading ?view=live&run= opens that agent straight away", async () => {
   tiles = [tile(5, { taskId: "t-5", title: "Reloaded one" })];
   history.replaceState(null, "", "/agents?view=live&run=5");
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   expect(document.querySelector('[role="dialog"] [data-live-full-title]')?.textContent).toBe("Reloaded one");
   history.replaceState(null, "", "/agents?view=live");
@@ -362,7 +365,7 @@ const openFull = async (run: number) => {
   await act(async () => { (host.querySelector(`[data-live-open="${run}"]`) as HTMLButtonElement).click(); });
   await flush();
 };
-const render7 = async () => { await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); }); await flush(); };
+const render7 = async () => { await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); }); await flush(); };
 
 test("av7 #1 the dialog is modal: the grid behind it is hidden from assistive tech and focus stays inside", async () => {
   tiles = [tile(1), tile(2)];
@@ -474,7 +477,7 @@ test("slice 8: the owner's lead turn is a tile, full screen with its chat and ta
   tiles = [tile(1)];
   leads = [{ thread: 9, turn: 4, scope: "task", title: "Fix the login", project: "/p/shop-web", state: "working", startedAt: iso(40), endedAt: null,
     stepAt: [iso(40), iso(20)], doing: "Reading the task", lines: ["· Reading the task…", "Looking at the login form."], earlier: false, chatHref: "/chat?task=t-1", taskHref: "/t/t-1" }];
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   const lead = host.querySelector('[data-live-lead="9"]')!;
   expect(lead.textContent).toContain("Fix the login");
@@ -628,7 +631,7 @@ test("a thread opens read-only: the person's messages marked You before the agen
     if (url === `/agents/live/thread/${T}/diff?file=0`) return json({ file: { hunks: [{ header: "@@ -0,0 +1 @@", lines: [{ kind: "addition", text: "<img src=x onerror=alert(2)>", oldLine: null, newLine: 1 }] }] } });
     return json({ sessions: [] });
   }));
-  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view })); });
+  await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
   await act(async () => { (host.querySelector(`[data-live-thread-open="${T}"]`) as HTMLButtonElement).click(); });
   await flush();
@@ -644,4 +647,168 @@ test("a thread opens read-only: the person's messages marked You before the agen
   expect(detail.textContent).toContain("<script>alert(3)</script>.ts");
   expect(host.querySelectorAll("img, script, b").length).toBe(0);
   expect(requests.every(one => one.method === "GET")).toBe(true);
+});
+
+// ---- P3b: actionable Live Grid tiles + Slide-Over Unified Inspector Drawer -------------------------------------------
+
+import { FormToken } from "./ui/index.js";
+
+test("P3b: active tiles show Now line, helper badge, touched-files pill, and inline Pause/Resume/Stop with CSRF", async () => {
+  const posted: { url: string; body: URLSearchParams }[] = [];
+  tiles = [tile(10, { taskId: "t-10", now: "Editing src/app.ts", changedFiles: 3, subagentCount: 2 })];
+  sub[10] = [
+    { k: "child", s: 1, at: iso(40), desc: "Investigate test flake" },
+    { k: "child", s: 2, at: iso(30), desc: "Inspect build logs" },
+  ];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (method === "POST") {
+      posted.push({ url, body: new URLSearchParams(String(init?.body ?? "")) });
+      return { ok: true, status: 200, type: "basic", json: async () => ({ ok: true }) };
+    }
+    const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+    if (url === "/agents/live") return json({ tiles, leads: [] });
+    if (url.includes("file=main")) return json({ records: [{ k: "say", at: iso(10), t: ["working on it"] }], cursor: "c", more: false });
+    if (url.includes("file=sub")) return json({ records: sub[10], cursor: "c", more: false });
+    return json({ sessions: [] });
+  }));
+  await act(async () => {
+    root = createRoot(host);
+    root.render(createElement(FormToken.Provider, { value: "csrf-live" }, createElement(AgentsView, { view, LiveGrid })));
+  });
+  await flush();
+  const card = host.querySelector('[data-live-tile="10"]')!;
+  expect(card.querySelector("[data-live-now]")?.textContent).toBe("Editing src/app.ts");
+  expect(card.querySelector("[data-live-helpers]")?.textContent).toBe("2 helpers");
+  expect(card.querySelector("[data-live-files]")?.textContent).toBe("+3 files");
+  // Pause posts with CSRF, then flips inline button to Resume.
+  await act(async () => { (card.querySelector('[data-live-action="pause"]') as HTMLButtonElement).click(); });
+  await flush();
+  expect(posted[0]!.url).toBe("/t/t-10/pause");
+  expect(posted[0]!.body.get("csrf")).toBe("csrf-live");
+  expect(posted[0]!.body.get("run")).toBe("10");
+  expect(card.querySelector('[data-live-action="resume"]')).not.toBeNull();
+  // Resume posts mode=resume with CSRF.
+  await act(async () => { (card.querySelector('[data-live-action="resume"]') as HTMLButtonElement).click(); });
+  await flush();
+  expect(posted[1]!.url).toBe("/t/t-10/pause");
+  expect(posted[1]!.body.get("mode")).toBe("resume");
+  expect(posted[1]!.body.get("csrf")).toBe("csrf-live");
+  // Stop posts to /t/<taskId>/stop with CSRF.
+  await act(async () => { (card.querySelector('[data-live-action="stop"]') as HTMLButtonElement).click(); });
+  await flush();
+  expect(posted[2]!.url).toBe("/t/t-10/stop");
+  expect(posted[2]!.body.get("csrf")).toBe("csrf-live");
+  expect(posted[2]!.body.get("run")).toBe("10");
+});
+
+test("P3b: slide-over inspector switches Live (with Steer), Diff (live worktree + expandable hunks), and Terminal tabs", async () => {
+  const posted: { url: string; body: URLSearchParams }[] = [];
+  let diffCalls = 0;
+  tiles = [tile(11, { taskId: "t-11", title: "Live inspector run" })];
+  sub[11] = [{ k: "child", s: 1, at: iso(20), desc: "Check API contract" }];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (method === "POST") {
+      posted.push({ url, body: new URLSearchParams(String(init?.body ?? "")) });
+      return { ok: true, status: 200, type: "basic", json: async () => ({ ok: true }) };
+    }
+    const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
+    if (url === "/agents/live") return json({ tiles, leads: [] });
+    if (url === "/agents/live/run/11/diff") {
+      diffCalls += 1;
+      return json({
+        version: 1,
+        live: true,
+        files: [{ index: 0, path: "src/browser/demo.ts", status: "M", added: 2, removed: 1 }],
+        totals: { files: 1, added: 2, removed: 1 },
+      });
+    }
+    if (url === "/agents/live/run/11/diff?file=0") {
+      return json({
+        version: 1,
+        live: true,
+        files: [{ index: 0, path: "src/browser/demo.ts", status: "M", added: 2, removed: 1 }],
+        file: {
+          path: "src/browser/demo.ts",
+          hunks: [{
+            header: "@@ -1,2 +1,3 @@",
+            lines: [
+              { kind: "context", oldLine: 1, newLine: 1, text: "const a = 1;" },
+              { kind: "deletion", oldLine: 2, newLine: null, text: "const b = 2;" },
+              { kind: "addition", oldLine: null, newLine: 2, text: "const b = 3;" },
+            ],
+          }],
+        },
+      });
+    }
+    if (url.includes("file=main")) return json({ records: [{ k: "say", at: iso(10), t: ["streaming output"] }], cursor: "c", more: false });
+    if (url.includes("file=sub")) return json({ records: sub[11], cursor: "c", more: false });
+    return json({ sessions: [] });
+  }));
+  history.replaceState(null, "", "/agents?view=live");
+  await act(async () => {
+    root = createRoot(host);
+    root.render(createElement(FormToken.Provider, { value: "csrf-insp" }, createElement(AgentsView, { view, LiveGrid })));
+  });
+  await flush();
+  await act(async () => { (host.querySelector('[data-live-open="11"]') as HTMLButtonElement).click(); });
+  await flush();
+
+  const drawer = document.querySelector('[data-live-inspector="11"]')!;
+  expect(drawer.className).toContain("agents-inspector-drawer");
+  // Live tab: inline Steer composer posts to /t/t-11/steer.
+  const steerBox = drawer.querySelector<HTMLTextAreaElement>("[data-inspector-steer] textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(steerBox, "Focus on the edge case");
+    steerBox.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => { (drawer.querySelector("[data-inspector-steer-send]") as HTMLButtonElement).click(); });
+  await flush();
+  expect(posted).toHaveLength(1);
+  expect(posted[0]!.url).toBe("/t/t-11/steer");
+  expect(posted[0]!.body.get("csrf")).toBe("csrf-insp");
+  expect(posted[0]!.body.get("note")).toBe("Focus on the edge case");
+  expect(drawer.querySelector("[data-inspector-steer-status]")?.textContent).toBe("Sent to agent.");
+
+  // Switch to Diff tab: renders "Live worktree" badge, changed file list, and expandable unified hunks.
+  const diffTab = drawer.querySelector<HTMLButtonElement>('[data-k-tab="diff"]')!;
+  await act(async () => { diffTab.click(); });
+  await flush();
+  expect(drawer.querySelector("[data-live-diff-badge]")?.textContent).toBe("Live worktree");
+  expect(drawer.querySelector('[data-live-diff-file="src/browser/demo.ts"]')?.textContent).toContain("+2");
+  await act(async () => { (drawer.querySelector('[data-live-diff-toggle="0"]') as HTMLButtonElement).click(); });
+  await flush();
+  const hunks = drawer.querySelector('[data-live-diff-hunks="0"]')!;
+  expect(hunks.textContent).toContain("@@ -1,2 +1,3 @@");
+  expect(hunks.textContent).toContain("const b = 3;");
+  // Gentle auto-refresh while running (5 s).
+  const beforePoll = diffCalls;
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_100); });
+  expect(diffCalls).toBeGreaterThan(beforePoll);
+
+  // Switch to Terminal tab: renders link to /term?task=t-11&run=11.
+  const termTab = drawer.querySelector<HTMLButtonElement>('[data-k-tab="terminal"]')!;
+  await act(async () => { termTab.click(); });
+  await flush();
+  const link = drawer.querySelector<HTMLAnchorElement>("[data-inspector-terminal-link]")!;
+  expect(link.getAttribute("href")).toBe("/term?task=t-11&run=11");
+  expect(link.textContent).toContain("Open interactive terminal");
+  history.replaceState(null, "", "/agents?view=live");
+});
+
+test("P3b: Diff tab gracefully shows 'No changes yet' on 404 or empty file list", async () => {
+  tiles = [tile(12, { taskId: "t-12" })];
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/agents/live") return { ok: true, status: 200, json: async () => ({ tiles, leads: [] }) };
+    if (url === "/agents/live/run/12/diff") return { ok: false, status: 404, json: async () => ({ error: "not_found" }) };
+    return { ok: true, status: 200, json: async () => ({ records: [], more: false }) };
+  }));
+  history.replaceState(null, "", "/agents?view=live&run=12");
+  await render7();
+  const drawer = document.querySelector('[data-live-inspector="12"]')!;
+  await act(async () => { (drawer.querySelector('[data-k-tab="diff"]') as HTMLButtonElement).click(); });
+  await flush();
+  expect(drawer.querySelector("[data-live-diff-empty]")?.textContent).toContain("No changes yet");
+  history.replaceState(null, "", "/agents?view=live");
 });

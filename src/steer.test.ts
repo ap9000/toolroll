@@ -7,17 +7,13 @@
  */
 
 import { describe, test, expect, beforeEach } from "vitest";
-import { openStore, type Store } from "./store.js";
+import { openStore, verifiedAuthor, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire, release } from "./claim.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-23T05:00:00Z");
+const ALEX = verifiedAuthor("alex");
 const later = (ms: number) => new Date(T0.getTime() + ms);
 const BUILT_IN = "built-in";
 
@@ -55,25 +51,25 @@ const claimIt = (at: Date, lease: string, ttlMs = 60 * 60_000) => {
 
 describe("filing", () => {
   test("a note files against a queued task and is refused on finished ones", () => {
-    const filed = store.fileSteerNote("t-1", "alex", "prefer the parser fix first", T0);
+    const filed = store.fileSteerNote("t-1", ALEX, "prefer the parser fix first", T0);
     expect(filed).toMatchObject({ ok: true });
     store.setTaskState("t-1", "done", later(1_000));
-    expect(store.fileSteerNote("t-1", "alex", "too late", later(2_000))).toMatchObject({
+    expect(store.fileSteerNote("t-1", ALEX, "too late", later(2_000))).toMatchObject({
       ok: false,
       reason: "task-finished",
     });
-    expect(store.fileSteerNote("t-9", "alex", "nobody home", T0)).toMatchObject({
+    expect(store.fileSteerNote("t-9", ALEX, "nobody home", T0)).toMatchObject({
       ok: false,
       reason: "unknown-task",
     });
   });
 
   test("validateNote is the rule: controls and oversized notes refuse", () => {
-    expect(store.fileSteerNote("t-1", "alex", "sneaky\u0007bell", T0)).toMatchObject({
+    expect(store.fileSteerNote("t-1", ALEX, "sneaky\u0007bell", T0)).toMatchObject({
       ok: false,
       reason: "invalid-note",
     });
-    expect(store.fileSteerNote("t-1", "alex", "x".repeat(4_001), T0)).toMatchObject({
+    expect(store.fileSteerNote("t-1", ALEX, "x".repeat(4_001), T0)).toMatchObject({
       ok: false,
       reason: "invalid-note",
       problem: "a note is at most 4000 characters",
@@ -82,13 +78,13 @@ describe("filing", () => {
 
   test("a steering note takes up to 4000 characters, whole", () => {
     const note = `${"prefer the parser fix first, then the totals. ".repeat(100)}`.slice(0, 4_000).trim();
-    const filed = store.fileSteerNote("t-1", "alex", note, T0);
+    const filed = store.fileSteerNote("t-1", ALEX, note, T0);
     expect(filed.ok).toBe(true);
     expect(store.listSteerNotes(store.refFor("built-in", "t-1").id).map(one => one.note)).toContain(note);
   });
 
   test("a finished task supersedes pending notes in the same transaction", () => {
-    store.fileSteerNote("t-1", "alex", "still pending when it ends", T0);
+    store.fileSteerNote("t-1", ALEX, "still pending when it ends", T0);
     store.setTaskState("t-1", "cancelled", later(5_000));
     const notes = store.listSteerNotes(refOf("t-1"));
     expect(notes[0]?.supersededAt).not.toBeNull();
@@ -98,8 +94,8 @@ describe("filing", () => {
 
 describe("the attach transaction (finding 9)", () => {
   test("attaches pending notes to the open run, in filing order, and the same call is idempotent-safe", () => {
-    store.fileSteerNote("t-1", "alex", "first note", T0);
-    store.fileSteerNote("t-1", "alex", "second note", later(100));
+    store.fileSteerNote("t-1", ALEX, "first note", T0);
+    store.fileSteerNote("t-1", ALEX, "second note", later(100));
     claimIt(T0, "lease-1");
     const runId = openRun("lease-1");
     const attached = store.attachSteerNotes(refOf("t-1"), runId, later(1_000));
@@ -117,7 +113,7 @@ describe("the attach transaction (finding 9)", () => {
   });
 
   test("a note attached to a CONCLUDED run re-attaches to the next build", () => {
-    store.fileSteerNote("t-1", "alex", "survives the failure", T0);
+    store.fileSteerNote("t-1", ALEX, "survives the failure", T0);
     claimIt(T0, "lease-1");
     const first = openRun("lease-1");
     store.attachSteerNotes(refOf("t-1"), first, later(1_000));
@@ -133,7 +129,7 @@ describe("the attach transaction (finding 9)", () => {
   });
 
   test("a CRASHED run — outcome NULL forever, lease expired — still releases its note (finding 12)", () => {
-    store.fileSteerNote("t-1", "alex", "survives the crash", T0);
+    store.fileSteerNote("t-1", ALEX, "survives the crash", T0);
     claimIt(T0, "lease-1", 60_000);
     const crashed = openRun("lease-1");
     store.attachSteerNotes(refOf("t-1"), crashed, later(1_000));
@@ -147,7 +143,7 @@ describe("the attach transaction (finding 9)", () => {
   });
 
   test("a note riding the CURRENT live run is not stolen by a stranger run id", () => {
-    store.fileSteerNote("t-1", "alex", "mid-flight", T0);
+    store.fileSteerNote("t-1", ALEX, "mid-flight", T0);
     claimIt(T0, "lease-1");
     const live = openRun("lease-1");
     store.attachSteerNotes(refOf("t-1"), live, later(1_000));
@@ -161,8 +157,8 @@ describe("the attach transaction (finding 9)", () => {
 
 describe("delivery and receipts (finding 8)", () => {
   test("the receipt settles every attached note once — first receipt wins, replays change nothing", () => {
-    store.fileSteerNote("t-1", "alex", "note a", T0);
-    store.fileSteerNote("t-1", "alex", "note b", later(100));
+    store.fileSteerNote("t-1", ALEX, "note a", T0);
+    store.fileSteerNote("t-1", ALEX, "note b", later(100));
     claimIt(T0, "lease-1");
     const runId = openRun("lease-1");
     store.attachSteerNotes(refOf("t-1"), runId, later(1_000));
@@ -174,7 +170,7 @@ describe("delivery and receipts (finding 8)", () => {
   });
 
   test("delivery survives the run failing AFTER the receipt", () => {
-    store.fileSteerNote("t-1", "alex", "reached the agent", T0);
+    store.fileSteerNote("t-1", ALEX, "reached the agent", T0);
     claimIt(T0, "lease-1");
     const runId = openRun("lease-1");
     store.attachSteerNotes(refOf("t-1"), runId, later(1_000));

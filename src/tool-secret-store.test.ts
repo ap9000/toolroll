@@ -9,6 +9,7 @@
  * leave no plaintext. A build that plants a folder, key, link or lock first
  * gets a refusal, never a secret.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import { createDecipheriv, createHash, randomBytes } from "node:crypto";
@@ -616,10 +617,7 @@ describe("through Settings, end to end", () => {
     if (!added.ok) throw new Error("bootstrap");
     token = added.token;
     server = createDecisionServer({ store, evidenceRoot: home, clock: () => new Date(), repos: [REPO], toolHome: state, codexToolList: async () => null } as Parameters<typeof createDecisionServer>[0]);
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => {
     vi.restoreAllMocks();
@@ -634,7 +632,7 @@ describe("through Settings, end to end", () => {
     expect(addToolTo(store, REPO, spec, "custom", "alex", T0, { home: state })).toMatchObject({ ok: true });
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
     const before = await (await fetch(`${base}/settings/tools?repo=${encodeURIComponent(REPO)}`, { headers: { cookie } })).text();
-    const csrf = /<input type="hidden" name="csrf" value="([^"]+)">/.exec(before)![1]!;
+    const csrf = /name="csrf" value="([^"]+)"/.exec(before)![1]!;
     const saved = await fetch(`${base}/settings/tools/change`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual",
       body: new URLSearchParams({ csrf, repo: REPO, shown: REPO, action: "secret", name: "sentry", secret: "SENTRY_ACCESS_TOKEN", value: CANARY, password: token }) });
     expect(saved.status).toBe(303);

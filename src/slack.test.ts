@@ -4,18 +4,12 @@ import { sizingOn } from "../test/sizing-on.js";
 import type { ChatCard } from "./contracts/chat-card.js";
 import { notifyPeople } from "./flow-people.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, afterEach, describe, expect, test, vi } from "vitest";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
-import {
-  mkdtempSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  readFileSync,
-  statSync,
-} from "node:fs";
+import { ChatAppPageView } from "./browser/views/settings-pages-view.js";
+import { buildSlackViewData } from "./server/settings.js";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -51,7 +45,6 @@ import { assignmentOf } from "./assignment.js";
 import { TeamLeads } from "./team-leads.js";
 import { ceilingDigestOf } from "./principal.js";
 import { telegramProgressCard } from "./telegram-progress.js";
-import { slackSettingsHtml } from "./slack-settings.js";
 import { effectivePrimary, savePrimary } from "./webhooks.js";
 import { createDecisionServer } from "./serve.js";
 import { ToolrollSlackSocket } from "./slack-socket.js";
@@ -337,7 +330,7 @@ describe("Slack shared chat", () => {
       member: MEMBER,
       ts: TS,
       thread: TS,
-      payload: "{}",
+      payload: {},
       created: now.toISOString(),
     });
     state.plan(event, [{ text: "", proposal: id }], now);
@@ -421,7 +414,7 @@ describe("Slack shared chat", () => {
       if (!next) throw Error("No scripted answer");
       next.before?.();
       return {
-        ok: true,
+        ok: true as const,
         answer: {
           text: next.text,
           calls: next.calls ?? [],
@@ -683,7 +676,7 @@ describe("Slack shared chat", () => {
         member: MEMBER,
         ts: TS,
         thread: TS,
-        payload: "{}",
+        payload: {},
         created: now.toISOString(),
       });
       state.plan(
@@ -768,7 +761,7 @@ describe("Slack shared chat", () => {
       expect(statSync(join(dir, "slack-connection.json")).mode & 0o777).toBe(
         0o600,
       );
-    const html = htmlString(withFormToken("csrf", () => slackSettingsHtml(store, dir)));
+    const html = renderToStaticMarkup(createElement(ChatAppPageView, { data: buildSlackViewData(store, dir, "alex"), said: null, problem: null }));
     expect(html).toContain("&lt;workspace&gt;");
     expect(html).not.toContain(credentials.botToken);
     expect(html).not.toContain(credentials.appToken);
@@ -1433,7 +1426,7 @@ describe("Slack shared chat", () => {
     const unit = buttonsOf(sends().at(-1)!)[0]!.value!;
     // A tap under a binding whose person is not the one the lead asked is ignored: nothing said, nothing used up.
     const binding = state.bindingFor(ID.installation, MEMBER)!;
-    state.enqueue({ id: "other-approver-tap", installation: ID.installation, binding: binding.id, kind: "action", channel: CHANNEL, member: MEMBER, ts: String(second.message), thread: THREAD, payload: "{}", created: now.toISOString() });
+    state.enqueue({ id: "other-approver-tap", installation: ID.installation, binding: binding.id, kind: "action", channel: CHANNEL, member: MEMBER, ts: String(second.message), thread: THREAD, payload: {}, created: now.toISOString() });
     expect(store.transact(() => applyChatAskTap({ store, state }, state.event("other-approver-tap")!, { ...binding, approver: "sam" }, unit, now))).toBe(true);
     expect(state.prepare("SELECT COUNT(*) AS n FROM chat_part WHERE provider=:provider AND event='other-approver-tap'").get()!.n).toBe(0);
     expect(state.event("other-approver-tap")!.state).toBe("done");
@@ -1484,11 +1477,11 @@ describe("Slack shared chat", () => {
 
   test("in a room the lead's question has no buttons: a tap there would not be the owner's own message", () => {
     const binding = state.bindingFor(ID.installation, MEMBER)!;
-    state.enqueue({ id: "room-event", installation: ID.installation, binding: binding.id, kind: "message", channel: "CROOM", member: MEMBER, ts: TS, thread: TS, payload: JSON.stringify({ text: "hi" }), created: now.toISOString() });
+    state.enqueue({ id: "room-event", installation: ID.installation, binding: binding.id, kind: "message", channel: "CROOM", member: MEMBER, ts: TS, thread: TS, payload: { text: "hi" }, created: now.toISOString() });
     state.plan("room-event", [{ text: "Which page first?", ask: { turn: 1, options: ["Login", "Signup"] } }], now);
     const part = Number(state.prepare("SELECT id FROM chat_part WHERE provider=:provider AND event='room-event'").get()!.id);
     expect(chatAskButtons(state, part, now)).toEqual([]);
-    state.enqueue({ id: "dm-event", installation: ID.installation, binding: binding.id, kind: "message", channel: CHANNEL, member: MEMBER, ts: TS, thread: TS, payload: JSON.stringify({ text: "hi" }), created: now.toISOString() });
+    state.enqueue({ id: "dm-event", installation: ID.installation, binding: binding.id, kind: "message", channel: CHANNEL, member: MEMBER, ts: TS, thread: TS, payload: { text: "hi" }, created: now.toISOString() });
     state.plan("dm-event", [{ text: "Which page first?", ask: { turn: 1, options: ["Login", "Signup"] } }], now);
     const own = Number(state.prepare("SELECT id FROM chat_part WHERE provider=:provider AND event='dm-event'").get()!.id);
     expect(chatAskButtons(state, own, now).map(one => one.label)).toEqual(["Login", "Signup", "Something else"]);

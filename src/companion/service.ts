@@ -20,6 +20,9 @@ import { WebSocket } from "ws";
 import { CompanionDaemonEngine, relayEnvelopeLink, type CompanionReadHandlers, type PairingQrPayload, type PeerLink } from "./daemon.js";
 import type { CompanionActionHandlers } from "./actions.js";
 import type { CompanionChatHandlers } from "./chat.js";
+import type { CompanionWorkHandlers } from "./work.js";
+import type { CompanionBrowserHandlers } from "./browser.js";
+import type { CompanionPushHandlers } from "./push.js";
 import { startDirectServer, type RunningDirectServer } from "./direct-server.js";
 import { startBonjour, type BonjourAdvert, type Spawner } from "./bonjour.js";
 import { PACING_PER_HOSTED_LINK, TokenBucket } from "./framing.js";
@@ -57,6 +60,12 @@ export interface CompanionServiceOptions {
   actions?: CompanionActionHandlers;
   /** Lead chat (ADR 0006), when the console serves it. */
   chat?: CompanionChatHandlers;
+  /** New task and send-back from the phone (companion/work.ts), when the console serves them. */
+  work?: CompanionWorkHandlers;
+  /** Shared browser control & remote takeover (companion/browser.ts), when the console serves it. */
+  browser?: CompanionBrowserHandlers;
+  /** APNs alert & Live Activity push token registration (companion/push.ts). */
+  push?: CompanionPushHandlers;
   /** The direct listener (null: no direct path): the configured port, then `fallbackPorts` in order if it is taken.
    * `preferredPort` (the last bound one) is tried first when it is one of those; `onBound` hears the port it got. */
   direct: { port: number; host?: string; fallbackPorts?: readonly number[]; preferredPort?: number | null; onBound?: (port: number) => void } | null;
@@ -113,7 +122,7 @@ const RELAY_CALL_MS = 10_000;
 const FORGET_MACHINE_MS = 5_000;
 
 /** A relay's refusal, with its code (`Toolroll-Relay-Error`, protocol §3.1). */
-export class RelayHttpError extends Error {
+class RelayHttpError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryAfterMs: number | null) {
     super(`the relay answered ${status}: ${describeRelayCode(code)}`);
   }
@@ -159,7 +168,7 @@ const machineUnknown = (error: unknown): boolean =>
 
 /** A daemon token for a relay: `aud` its host; an HTTP admission call's also names its method and exact path. */
 function daemonTokenFor(keys: CompanionHostKeys, aud: string, call?: { htm: "PUT" | "POST" | "DELETE"; htu: string }): string {
-  return signRelayToken(keys.relayPriv, { role: "daemon", machineId: keys.machineId, aud, ...(call ?? {}), ttlSec: 60 });
+  return signRelayToken(keys.relayPriv, { role: "daemon", machineId: keys.machineId, aud, ...call, ttlSec: 60 });
 }
 
 /**
@@ -231,6 +240,9 @@ export class CompanionService {
       handlers: opts.reads,
       ...(opts.actions === undefined ? {} : { actions: opts.actions }),
       ...(opts.chat === undefined ? {} : { chat: opts.chat }),
+      ...(opts.work === undefined ? {} : { work: opts.work }),
+      ...(opts.browser === undefined ? {} : { browser: opts.browser }),
+      ...(opts.push === undefined ? {} : { push: opts.push }),
       // A confirmed pairing: the connected hosted relay must admit the phone before the phone is told (a refusal fails
       // the pairing). A relay that isn't connected right now learns of it from the full PUT on its next connect.
       onDeviceRegistered: async (deviceId, deviceRelayPub) => {

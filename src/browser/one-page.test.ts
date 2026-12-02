@@ -6,11 +6,12 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserResultPanel, BrowserTaskView } from "../browser-workspace.js";
-import type { AssignmentCard } from "../assignment-ui.js";
+import type { RunEfficiency } from "../run-efficiency.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
 import { TaskView } from "./views/task-view.js";
 import { SelectedResult } from "./views/result-view.js";
 import { taskRoad } from "../first-run.js";
-import { stepRowsOf } from "../workspace-ui.js";
+import { stepRowsOf } from "../workspace-projection.js";
 
 type Selected = NonNullable<BrowserTaskView["result"]>["selected"];
 const selectedOf = (build: number, extra: Partial<Selected> = {}): Selected => ({
@@ -20,7 +21,8 @@ const selectedOf = (build: number, extra: Partial<Selected> = {}): Selected => (
 } as Selected);
 const viewOf = (extra: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Release check", project: null, scout: false, tabs: [], version: null,
-  status: null, statusHtml: "<p>Ready</p>", approval: "", lead: [], questions: "", facts: [], sections: [{ id: "scope", title: "Scope", html: "<p id=\"scope-words\">Goal</p>", open: true, count: null }],
+  status: null, approval: null, lead: [], facts: [],
+  sections: [{ id: "scope", title: "Scope", content: { kind: "scope", noPlanNote: true, release: null, reuseRecipeHref: null, auditHref: "/t/t-1/evidence", agents: null, revision: null, repairChain: null, form: null }, open: true, count: null }],
   manage: [], cancel: null, thread: [], ...extra,
 });
 const shown = (selected: Selected) => createElement("div", { "data-shown": selected.build });
@@ -40,7 +42,7 @@ const panel = (key: string) => host.querySelector<HTMLElement>(`[data-task-panel
 const withRows = (stage: "building" | "review", extra: Partial<BrowserTaskView> = {}): BrowserTaskView => {
   const journey = stage === "building" ? taskRoad({ stage: "building" }, true, false, {}) : taskRoad({ stage: "needs-you", need: "review-result" }, true, true, { checks: "passed" });
   const view = viewOf({ journey, approved: { by: "alex", at: "2026-11-10T09:00:00.000Z", automatic: false, rule: null, how: "", version: "v" },
-    plan: { lead: "Add subtract next to add.", by: null, at: "2026-11-10T08:00:00.000Z", html: '<details id="plan-edit"><summary>Edit plan</summary><textarea></textarea></details>', planning: false, key: "sheet:v" },
+    plan: { lead: "Add subtract next to add.", by: null, at: "2026-11-10T08:00:00.000Z", planning: false, key: "sheet:v", docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Step 1" } },
     ...extra });
   return { ...view, steps: stepRowsOf(view) };
 };
@@ -67,7 +69,7 @@ test("the steps are the page: the current row is open, finished rows open on pre
   expect(row("checks").querySelector("button")).toBeNull();
   expect(body("checks")).toBeNull();
   // Under the rows, More about this task keeps the old Plan tab's sections.
-  expect(host.querySelector("[data-task-more-about] #scope-words")).not.toBeNull();
+  expect(host.querySelector('[data-task-more-about] [data-task-section="scope"]')).not.toBeNull();
 });
 
 test("the address keeps its tab: activity opens the panel, result opens Ready, attempts opens Build", () => {
@@ -163,7 +165,7 @@ test("How it ran stays whenever it has a number or a reason: only a run that kep
   const none = { version: 1, time: { waitMs: null, agentMs: null }, turns: null,
     usage: { in: null, out: null, cacheRead: null, cacheWrite: null, cacheShare: null, provider: "claude", model: null },
     steps: { state: "absent" as const, reason: "No step records were kept for this run.", total: null, failed: null, unknownDuration: null, byKind: {}, longest: [], repeats: null, repeatsReason: null } };
-  const shown = (efficiency: typeof none | Omit<typeof none, "steps"> & { steps: Omit<typeof none["steps"], "state"> & { state: "truncated" | "expired" | "absent" } }) => {
+  const shown = (efficiency: RunEfficiency) => {
     act(() => root!.render(createElement(SelectedResult, { selected: selectedOf(7, { efficiency }), csrf: "c" })));
     return host.querySelector("#how-it-ran");
   };
@@ -197,7 +199,16 @@ test("the whole task page: the Ready status box holds the one completion, moved 
   expect(host.querySelectorAll("[data-ink-act], [data-review-and-accept]").length).toBe(1);
 
   // Your own check waits: the status box points to it and posts nothing; Accept waits, outline, below.
-  const panel = { attributes: {}, heading: "", outcome: "", status: null, reviewHistory: null, attention: [], limits: [], tabs: [], views: [], history: "", learning: "",
+  const emptyTabs = [
+    { key: "summary" as const, label: "Summary", count: "", href: "#s", active: true },
+    { key: "changes" as const, label: "Changes", count: "", href: "#c", active: false },
+    { key: "checks" as const, label: "Checks", count: "", href: "#k", active: false },
+  ];
+  const emptySummary = { lead: "summary" as const, report: null, screenshots: [], unavailableShots: [], filesLead: null, noChangeNote: null, agentAccount: null, followUps: [],
+    details: { runId: 6, runner: "b", provider: "claude", agent: null, finishedAt: null, base: null, head: null, headSource: null, evidenceSources: [], publication: { state: "none", words: "", prNumber: null, prUrl: null, ciState: "none", lastCheckAt: null, ciFailing: false }, links: [] } };
+  const emptyChanges = { noTerminal: true, scout: false, stat: null, outsideTouches: [], files: [], canAnnotate: false, hasEditorLinks: false, diff: { kind: "none" as const } };
+  const emptyChecks = { previousAssessment: [], noChangeNoDirect: false, hasProof: false, verdictLine: null, acceptedLine: null, signedCriteriaCount: 0, matrix: [], semanticCoverage: null, reviewConflict: false, repairChain: null, reviewerFindings: [], proofProblem: null, checkLog: null, agentChecks: null, screenshots: null, caveats: null, followUps: null, agentOwnAccount: [], reviewRetry: null };
+  const panel = { attributes: {}, heading: "", outcome: "", status: null, reviewHistory: null, attention: [], limits: [], tabs: emptyTabs, summary: emptySummary, changes: emptyChanges, checks: emptyChecks, history: null, learning: null,
     request: null, canRequest: false, need: null, requestQuiet: false, requirements: null,
     youCheck: { lines: [], accept: null, items: [{ id: "c1", statement: "The copy reads clearly.", words: "", note: null, excerpts: [], shots: [] }] } } as unknown as BrowserResultPanel;
   page(selectedOf(6, { panel, complete: { action: "/t/t-1/complete", receipt: "r".repeat(64), run: 6, accept: { note: null }, returnTo: "/t/t-1" },

@@ -34,7 +34,7 @@ import { mergeRepairs, toolrollPackageRoot, trustFaults, trustFaultWords, trustR
 import { platformAcl, rootOwnedBinary, rootOwnedFolders, type AclReader } from "./trusted-path.js";
 
 /** The only folders the system programs are looked for in, in this order. */
-export const SANDBOX_TOOL_FOLDERS: readonly string[] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/run/current-system/sw/bin"];
+const SANDBOX_TOOL_FOLDERS: readonly string[] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local/bin", "/run/current-system/sw/bin"];
 const SYSTEM_TOOLS = [
   { key: "bwrap", command: "bwrap", words: "bubblewrap (bwrap)", install: "bubblewrap" },
   { key: "socat", command: "socat", words: "socat", install: "socat" },
@@ -47,13 +47,13 @@ const KEYS = [...SYSTEM_TOOLS.map(tool => tool.key), "seccomp"] as const;
 
 /** One program: its canonical path and the file it was when it was checked (device:inode:ctime in ns; Linux hands a
  * freed inode straight to the next new file, and only the kernel sets ctime, so a file put in its place differs). */
-export type SandboxTool = { real: string; id: string };
+type SandboxTool = { real: string; id: string };
 /** Every program, and for `which` the root-owned folder the runtime's PATH lookup goes through. */
 export type LinuxSandboxTools = Record<SystemKey | "seccomp", SandboxTool> & { whichFolder: string };
 /** Why not, as a kind: a program with no copy at all in the folders ("missing"), copies that all failed their check
  * ("untrusted", with those paths), no seccomp helper for this processor, one that failed its check, or a program that
  * changed since it was checked. */
-export type ToolFailure = "missing" | "untrusted" | "unsupported-arch" | "seccomp-untrusted" | "changed";
+type ToolFailure = "missing" | "untrusted" | "unsupported-arch" | "seccomp-untrusted" | "changed";
 export type LinuxSandboxToolsVerdict = { ok: true; tools: LinuxSandboxTools } | { ok: false; why: string; failure?: ToolFailure; rejected?: string[] };
 /** Who counts as root and as the owner of Toolroll's own code: the real ones, except where a test stands its uid in. */
 export type ToolTrust = { root?: readonly number[]; codeOwner?: number; acl?: AclReader | null; seccomp?: string | null };

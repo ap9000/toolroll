@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "session": {"kind": "run", "id": 41, "task": "t-live-watch"},
+  "room": "agent:41", "live": true, "file": "main",
+  "window": {
+    "ok": true,
+    "records": [
+      {"k": "open", "at": "2026-11-27T09:08:21.000Z", "detail": "base"},
+      {"k": "say", "at": "2026-11-27T09:08:24.000Z", "t": ["Reading the task page and the live sheet."]},
+      {"k": "step", "at": "2026-11-27T09:08:30.000Z", "id": "s1", "kind": "edit", "target": "ios/ToolrollCompanion/LiveWatchView.swift"},
+      {"k": "done", "at": "2026-11-27T09:09:02.000Z", "id": "s1", "ok": true},
+      {"k": "say", "at": "2026-11-27T09:09:05.000Z", "t": ["Added the watch sheet. Running the tests now."]}
+    ],
+    "cursor": "demo-cursor-1", "restarted": false, "earlier": false, "quarantined": 0, "skipped": 0, "more": false
+  }
+}

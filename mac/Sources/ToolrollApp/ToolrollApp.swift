@@ -128,8 +128,12 @@ struct ToolrollMacApp: App {
                 .modifier(WindowOpenerRegistrar())
                 .onAppear {
                     ToolrollAppDelegate.activeStore = store
+                    CardOverlayController.shared.bind(store: store)
+                    VoiceDictationController.shared.bind(store: store)
                 }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    VoiceDictationController.shared.teardown()
+                    CardOverlayController.shared.teardown()
                     store.previewServer.stopManagedServer()
                 }
         }
@@ -141,6 +145,11 @@ struct ToolrollMacApp: App {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                 }
                 .keyboardShortcut("0", modifiers: [.command])
+
+                Button("Toggle Floating Card Overlay") {
+                    CardOverlayController.shared.toggle()
+                }
+                .keyboardShortcut("o", modifiers: [.control, .shift])
 
                 Button("New Thread") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
@@ -201,6 +210,11 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("b", modifiers: [.command])
 
+                Button("Shared Browser") {
+                    store.isSharedBrowserSheetOpen.toggle()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .shift])
+
                 Button("Toggle Drawer") {
                     store.isInspectorVisible.toggle()
                 }
@@ -242,6 +256,15 @@ struct ToolrollMacApp: App {
                     store.toggleInspector(tab: .artifact)
                 }
                 .keyboardShortcut("4", modifiers: [.command])
+
+                Button("Live Fleet Grid") {
+                    if store.workspaceMode == .fleet {
+                        store.workspaceMode = .workbench
+                    } else {
+                        store.openLiveFleet()
+                    }
+                }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 Button("Toggle Lead Thread") {
                     store.toggleInspector(tab: .lead)
@@ -331,6 +354,9 @@ private struct ToolrollMenuBarContent: View {
             }
             if !store.needsRows.isEmpty {
                 Divider()
+            }
+            Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {
+                CardOverlayController.shared.toggle()
             }
             Button("Open Toolroll") { showMain() }
             Button("Refresh") {

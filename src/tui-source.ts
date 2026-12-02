@@ -238,7 +238,7 @@ export function createTuiSource(options: TuiSourceOptions): TuiSource & { close(
 /** The screen's one line about the learning loops: flaky tests and what waits in project memory, each with its command.
  * `advanced` false (Settings → Advanced off) leaves out flaky tests only: memory suggestions wait on a person and always
  * show. */
-export function learningLine(store: Store, repos: readonly string[], now: Date, advanced = true): string | null {
+function learningLine(store: Store, repos: readonly string[], now: Date, advanced = true): string | null {
   let flaky = 0, memory = 0;
   try {
     for (const repo of repos) {

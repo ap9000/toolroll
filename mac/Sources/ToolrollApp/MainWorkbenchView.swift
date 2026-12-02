@@ -39,7 +39,9 @@ public struct MainWorkbenchView: View {
                         }
 
                         Group {
-                            if store.workspaceMode == .canvas {
+                            if store.workspaceMode == .fleet {
+                                LiveFleetView(store: store)
+                            } else if store.workspaceMode == .canvas {
                                 CanvasWorkspaceView(store: store)
                             } else if store.workspaceMode == .automations {
                                 AutomationsView(store: store)
@@ -135,6 +137,10 @@ public struct MainWorkbenchView: View {
             DirectChatShipSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isSharedBrowserSheetOpen) {
+            SharedBrowserSheet(store: store)
+                .dismissSheetOnOutsideClick()
+        }
         .confirmationDialog(
             "Unmerged changes in \(store.chatDeleteConfirmationThread?.title ?? "this chat")",
             isPresented: Binding(
@@ -183,6 +189,7 @@ public struct MainWorkbenchView: View {
     private var breadcrumbTitle: String {
         if let chatThread = store.selectedChatThread { return chatThread.title }
         switch store.workspaceMode {
+        case .fleet: return "Live Fleet"
         case .canvas: return "Canvas"
         case .automations: return "Automations"
         case .workbench: break
@@ -196,7 +203,7 @@ public struct MainWorkbenchView: View {
 
     private var topChromeBar: some View {
         HStack(spacing: 8) {
-            Spacer().frame(width: 78)
+            Spacer().frame(width: 82)
 
             ChromeIconButton(systemName: "sidebar.left", isOn: store.isSidebarVisible, help: "Show or Hide Sidebar (⌘B)") {
                 withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isSidebarVisible.toggle() }
@@ -259,6 +266,14 @@ public struct MainWorkbenchView: View {
                 chatTopBarTrailing(chatThread)
             }
 
+            ChromeIconButton(
+                systemName: "globe",
+                isOn: store.isSharedBrowserSheetOpen || (store.sharedBrowserState?.activeSession != nil),
+                help: "Shared Browser (⌘⇧B)"
+            ) {
+                store.isSharedBrowserSheetOpen.toggle()
+            }
+
             Button {
                 store.isNotificationBellOpen.toggle()
             } label: {
@@ -266,8 +281,8 @@ public struct MainWorkbenchView: View {
                     Image(systemName: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell")
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundStyle(store.isNotificationBellOpen || store.notificationBellBadgeCount > 0 ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .frame(width: Self.chromeControlHeight, height: Self.chromeControlHeight)
-                        .contentShape(Circle())
+                        .frame(width: 32, height: Self.chromeControlHeight)
+                        .contentShape(Capsule())
                     if store.notificationBellBadgeCount > 0 {
                         Text("\(min(store.notificationBellBadgeCount, 99))")
                             .font(.system(size: 8.5, weight: .bold, design: .monospaced))
@@ -304,10 +319,10 @@ public struct MainWorkbenchView: View {
                 withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) { store.isInspectorVisible.toggle() }
             }
         }
-        .padding(.top, 2)
-        .padding(.bottom, 6)
-        .padding(.trailing, 10)
-        .frame(height: 36)
+        .padding(.top, 10)
+        .padding(.bottom, 8)
+        .padding(.trailing, 14)
+        .frame(height: 46)
     }
 
     @ViewBuilder
@@ -491,8 +506,14 @@ public struct MainWorkbenchView: View {
     }
 
     private var diffBadge: String? {
-        guard !store.isInspectorVisible, let added = store.diffResponse?.totals?.added, added > 0 else { return nil }
-        return "+\(added)"
+        guard !store.isInspectorVisible else { return nil }
+        if let added = store.effectiveDiffResponse?.totals?.added, added > 0 {
+            return "+\(added)"
+        }
+        if let count = store.effectiveDiffResponse?.files.count, count > 0 {
+            return "\(count)"
+        }
+        return nil
     }
 
     private func historyButton(_ systemName: String, enabled: Bool, help: String, action: @escaping () async -> Void) -> some View {
@@ -531,7 +552,7 @@ struct ChromeIconButton: View {
                 }
             }
             .padding(.horizontal, badge == nil ? 0 : 10)
-            .frame(minWidth: 34)
+            .frame(minWidth: 32)
             .frame(height: MainWorkbenchView.chromeControlHeight)
             .contentShape(Capsule())
         }

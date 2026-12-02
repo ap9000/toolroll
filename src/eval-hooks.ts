@@ -67,7 +67,7 @@ export const EVAL_HOOKS: readonly EvalHook[] = Object.freeze([
   { file: "src/flow-sort.ts", inside: "askJev", calls: "inEvalWorld", from: "./eval-gate.js", why: "flow sort steps make no unrecorded call in an eval world" },
 ]);
 
-export const EVAL_PINNED: readonly EvalPinned[] = Object.freeze([
+const EVAL_PINNED: readonly EvalPinned[] = Object.freeze([
   { file: "src/store.ts", fn: "runAccounting", why: "how a run's spending reads as API dollars, subscription usage or unknown" },
   { file: "src/store.ts", fn: "chatTurnAccounting", why: "how a chat request's spending reads" },
   { file: "src/store.ts", fn: "recordRunModelReported", why: "the exact model a run is held to its pin by" },
@@ -87,7 +87,7 @@ export const EVAL_PINNED: readonly EvalPinned[] = Object.freeze([
 ]);
 
 /** The Store methods pinned by body, which no file may write over (storeRewriteProblem, store.ts sealStoreMoneyMethods). */
-export const PINNED_STORE_METHODS: readonly string[] = Object.freeze(EVAL_PINNED.filter(pin => pin.fn.startsWith("Store#") && pin.fn !== "Store#static" && pin.fn !== "Store#constructor")
+const PINNED_STORE_METHODS: readonly string[] = Object.freeze(EVAL_PINNED.filter(pin => pin.fn.startsWith("Store#") && pin.fn !== "Store#static" && pin.fn !== "Store#constructor")
   .map(pin => pin.fn.slice("Store#".length)));
 
 type Parsed = { source: ts.SourceFile } | { problem: string };

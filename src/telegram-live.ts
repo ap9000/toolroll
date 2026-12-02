@@ -19,33 +19,33 @@ import { createLiveReply, createLiveSender, LIVE_STATUS, type LiveView } from ".
 import { privateValue, safeWords } from "./outbound-privacy.js";
 import { shapedWindow, telegramReply, type ShapeOptions, type TelegramEntity } from "./reply-shape.js";
 import type { Store } from "./store.js";
-import type { TelegramTransport } from "./telegram.js";
+import type { TelegramTransport } from "./telegram-api.js";
 
 /** The acknowledgement on the owner's message: "seen, working on it". Removed once the answer or the failure notice is
  * delivered; never replaced by a "done" mark (an answer isn't finished work). */
-export const ACK_EMOJI = "👀";
+const ACK_EMOJI = "👀";
 /** At most one reaction change per chat this often; a burst waits its turn, in order. */
-export const ACK_GAP_MS = 1_000;
+const ACK_GAP_MS = 1_000;
 /** A reaction change that meets Telegram's pause waits it out when it is this short; a longer pause skips it. */
 const ACK_MAX_WAIT_MS = 30_000;
 /** Drafts start this far apart and widen (doubling, up to the cap) whenever Telegram asks for a pause. */
-export const DRAFT_SPACING_MS = 1_200;
+const DRAFT_SPACING_MS = 1_200;
 const DRAFT_MAX_SPACING_MS = 10_000;
 /** Telegram keeps a draft about 30 seconds: one that has not changed is sent again after this long. */
-export const DRAFT_KEEPALIVE_MS = 25_000;
+const DRAFT_KEEPALIVE_MS = 25_000;
 /** Telegram's message limit, counted after entities (UTF-16 units, as JS strings are). */
 export const TELEGRAM_TEXT_MAX = 4_096;
 
 /** Test seams for the timings above (production uses the defaults). */
 export type TelegramLiveTiming = { ackGapMs?: number; draftSpacingMs?: number; keepAliveMs?: number };
 
-export type DraftEntity = TelegramEntity | { type: "italic"; offset: number; length: number };
+type DraftEntity = TelegramEntity | { type: "italic"; offset: number; length: number };
 export type DraftPayload = { text: string; entities: DraftEntity[] };
 
 /** The body of a writing draft within `budget` characters once rendered: cut at a safe place in the shaped text first
  * (never inside code, a link, a bold anchor or an emoji), rendered, measured, and cut smaller if it still doesn't fit.
  * A body that can't fit (a single link longer than the budget) shows nothing. */
-export function draftBody(shaped: string, budget: number): DraftPayload {
+function draftBody(shaped: string, budget: number): DraftPayload {
   if (budget <= 0) return { text: "", entities: [] };
   let size = budget;
   for (let attempt = 0; attempt < 8 && size >= 1; attempt += 1) {

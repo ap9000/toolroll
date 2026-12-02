@@ -17,10 +17,9 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { BrowserHomeRow, BrowserWorkspace } from "../../browser-workspace.js";
 import { mintedNonce, mintRead, offersApprove, postInPlace, REDRAW_HOLD_MS, selectionRead, sentence, snapshotOf, taskViewOf, type ApprovalSnapshot } from "../act.js";
-import { GuardedHtml } from "../guarded-html.js";
-import { KButton, KChip, KLinkButton, pressedByPerson } from "../kit/index.js";
-import { isPhone } from "../kit/behavior.js";
-import { FormToken } from "../ui/index.js";
+import { KButton, KChip, KLinkButton, pressedByPerson } from "../ui/kit/index.js";
+import { isPhone } from "../ui/kit/behavior.js";
+import { FormToken, PlanSheet } from "../ui/index.js";
 
 /** A selection read waits this long after the last move, so arrowing down a long list reads only where it stops. */
 export const SELECTION_SETTLE_MS = 150;
@@ -171,7 +170,7 @@ export function HomeApproval({ row, onApproved, onChanged, onSettled }: {
     <p className="so-open-chip"><KChip word="Needs you" tone="needs" /><span>{snapshot?.heading ?? "Approve a plan"}</span></p>
     {changed && <p className="so-home-changed" role="status" data-home-changed>The plan changed. Read it again.</p>}
     {shown.phase === "reading" && <p className="so-open-x so-home-reading">Reading the plan…</p>}
-    {snapshot?.planHtml != null && <GuardedHtml key={snapshot.digest} html={snapshot.planHtml} immutable className="so-home-plan" />}
+    {snapshot?.sheet != null && <PlanSheet key={snapshot.digest} sheet={snapshot.sheet} className="so-home-plan" />}
     {offer && snapshot !== null ? <div className="so-home-do">
       <p className="so-home-terms" data-home-terms>{[snapshot.text, snapshot.termsWords].filter(Boolean).join(" ")}</p>
       <div className="k-acts">

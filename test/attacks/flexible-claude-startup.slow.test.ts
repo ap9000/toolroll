@@ -24,11 +24,11 @@ import { createServer, type Server } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { flexibleAgentLaunch } from "../../src/flexible-agents.js";
+import { flexibleAgentLaunch } from "../../src/agent-thread/providers.js";
 import { SEATBELT_NO_KEYCHAIN } from "../../src/sandbox-runtime.js";
 import { needs } from "./harness.js";
 
-vi.mock("../../src/flexible-available.js", async original => ({ ...await original<typeof import("../../src/flexible-available.js")>(), flexibleAvailable: () => true }));
+vi.mock("../../src/agent-thread/guards.js", async original => ({ ...await original<typeof import("../../src/agent-thread/guards.js")>(), flexibleAvailable: () => true }));
 
 export const VERIFIED_CLAUDE = "2.1.321";
 

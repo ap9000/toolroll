@@ -32,9 +32,8 @@ import { spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
-import { envValue } from "./names.js";
+import { envValue, signInSlot } from "./names.js";
 import { sleep } from "./sleep.js";
-import { signInSlot } from "./flexible-sign-in-slot.js";
 
 export type SecretStoreKind = "macos-keychain" | "secret-service" | "files";
 /** One item's address: what the store lists, never a secret (a folder's or project's hash, a tool's name). */

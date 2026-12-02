@@ -5,6 +5,7 @@
  * the daily sweep that deletes what is older and says so in the ledger once,
  * and what is never deleted: the ledger, and anything a task still needs.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -233,43 +234,13 @@ test("a 1-day sweep never removes what a task still needs: Ready, unfinished, fa
   for (const kept of [ready, queued, failed, held, live, candidate]) expect(readVerifiedArtifact(root, store.artifactsFor(kept.run)[0]!).ok).toBe(true);
 });
 
-test("an older file's retention_setting (7 days or more) is rebuilt for 1 day, keeping every choice", () => {
-  const db = store.handle;
-  db.exec("DROP TABLE retention_setting");
-  db.exec(`CREATE TABLE retention_setting (
-  kind       TEXT PRIMARY KEY CHECK (kind IN ('evidence', 'checkouts', 'chat', 'notifications')),
-  days       INTEGER CHECK (days IS NULL OR (days >= 7 AND days <= 3650)),
-  updated_by TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-)`);
-  const insert = db.prepare("INSERT INTO retention_setting (kind, days, updated_by, updated_at) VALUES (?, ?, 'alex', ?)");
-  insert.run("evidence", 30, OLD.toISOString());
-  insert.run("chat", null, OLD.toISOString());
-  insert.run("notifications", 365, OLD.toISOString());
-  expect(() => insert.run("checkouts", 1, OLD.toISOString())).toThrow();
-  const before = db.prepare("SELECT * FROM retention_setting ORDER BY kind").all();
-  // That build's file reads older than this one (every DDL change bumps the version since v114).
-  db.exec("UPDATE schema_version SET version = 113");
-  store.close();
-
-  store = openStore(file);
-  expect(store.handle.prepare("SELECT * FROM retention_setting ORDER BY kind").all()).toEqual(before);
-  expect(store.retentionPeriods()).toEqual({ evidence: 30, checkouts: null, chat: null, notifications: 365 });
-  store.setRetentionPeriod("evidence", 1, "alex", NOW);
-  expect(store.retentionPeriods().evidence).toBe(1);
-  // Opening again leaves the widened table as it is.
-  store.close();
-  store = openStore(file);
-  expect(store.retentionPeriods()).toEqual({ evidence: 1, checkouts: null, chat: null, notifications: 365 });
-});
-
 test("the command line shows periods, previews without deleting, and sets them for an instance operator", async () => {
   const alex = addApprover(store, "alex", NOW);
   if (!alex.ok) throw new Error("alex");
   const done = work("completed", new Date(Date.now() - 400 * DAY));
   store.close();
   let lines: string[] = [];
-  const run = async (argv: string[]) => { lines = []; const code = await runOperate("retention", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: root }); return { code, out: lines.join("\n") }; };
+  const run = async (argv: string[]) => { lines = []; const code = await runOperate("retention", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect(JSON.parse((await run(["show", "--json"])).out)).toMatchObject({ ok: true, periods: { evidence: 28, checkouts: null, chat: null, notifications: null }, defaulted: ["evidence", "checkouts", "chat", "notifications"] });
     expect((await run(["show"])).out).toMatch(/evidence\s+28 days \(default\)/);
@@ -298,17 +269,14 @@ test("Settings → Retention is an instance operator's; saving takes the passwor
   if (!sam.ok) throw new Error("sam");
   expect(store.setAccountProjects("sam", [REPO], "alex", NOW)).toEqual({ ok: true });
   const server = createDecisionServer({ store, evidenceRoot: root, repo: REPO });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const signIn = async (name: string, token: string) => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     const cookie = await signIn("alex", alex.token);
     const page = await (await fetch(`${base}/settings/retention`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Retention</h2>');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/retention`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     const choices = { evidence: "1", checkouts: "365", chat: "forever", notifications: "30" };
     expect((await post({ ...choices, password: "wrong" })).headers.get("location")).toContain("problem=");

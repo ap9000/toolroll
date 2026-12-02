@@ -57,7 +57,7 @@ export function startMaintenance(args: {
 
 /** The quick retries after a pass failed because the database was busy: 5, 10 and 30 seconds, then the ordinary
  * interval. Any other failure waits for the interval, as before. */
-export const BUSY_RETRY_MS: readonly number[] = [5_000, 10_000, 30_000];
+const BUSY_RETRY_MS: readonly number[] = [5_000, 10_000, 30_000];
 export function busyRetryAfter(busy: boolean, failuresInARow: number, steps: readonly number[] = BUSY_RETRY_MS): number | null {
   return busy ? steps[failuresInARow - 1] ?? null : null;
 }

@@ -38,7 +38,7 @@ export type FormContract<K extends string> = {
 type Names<F extends readonly string[], P extends readonly string[], D extends boolean> = D extends true ? string : F[number] | `${P[number]}${string}`;
 
 /** A form's contract: a loose object of optional text fields (unknown fields ignored, as the handlers always did). */
-export function formContract<const F extends readonly string[], const P extends readonly string[] = readonly [], const D extends boolean = false>(
+function formContract<const F extends readonly string[], const P extends readonly string[] = readonly [], const D extends boolean = false>(
   route: string,
   fields: F,
   more: { prefixes?: P; dynamic?: D } = {},
@@ -214,6 +214,7 @@ export const CONSOLE_FORMS = {
   phonePair: formContract("POST /settings/phone/pair", ["password"]),
   phonePairing: formContract("POST /settings/phone/confirm, /settings/phone/cancel", ["pairing", "setup"]),
   phoneRemove: formContract("POST /settings/phone/remove", ["password", "device"]),
+  phoneApprovals: formContract("POST /settings/phone/approvals", ["password", "device", "minutes"]),
   phonePasskeyEnable: formContract("POST /settings/phone/passkey/enable", ["password"]),
   phonePasskeyRevoke: formContract("POST /settings/phone/passkey/revoke", ["password", "credential"]),
   phonePasskeyWindow: formContract("POST /settings/phone/passkey/window", ["password", "window"]),
@@ -273,13 +274,26 @@ export const CONSOLE_FORMS = {
   leadFollow: formContract("POST /chat/mate/follow", ["enabled", "return"]),
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
+  // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
+  leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
+  // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
+  // PATCH and DELETE rows, outside this POST inventory.
+  directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
+  // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
+  // 1Password item and field, never a secret.
+  browserOpen: formContract("POST /api/browser/open, /engine/browser/open", ["profile", "url", "takeover"]),
+  browserTakeover: formContract("POST /api/browser/takeover, /engine/browser/takeover", ["session", "profile", "active", "reason", "kind", "x", "y", "deltaY", "text", "secure", "key", "url"]),
+  browserFill: formContract("POST /api/browser/fill, /engine/browser/fill", ["session", "profile", "itemId", "field"]),
+  browserClose: formContract("POST /api/browser/close, /engine/browser/close", ["all", "session", "profile"]),
   // Easy-start C1 (N1): what a page load used to write, now a keyed POST from the shell.
   agentSeen: formContract("POST /agents/seen", ["run"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),
   leadProposal: formContract("POST /chat/proposal/<id>/confirm|dismiss", ["return", "nonce", "confirm", "token"]),
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
-  chat: formContract("POST /chat", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "instant", "token"]),
+  // The engine API's send is the same message, read the same way (a JSON body becomes these fields).
+  chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
+  chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
   chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),
   // A recipe's own answers and editor fields are read by recipes.ts from the whole form (`sent`; item 17).
@@ -374,14 +388,14 @@ const ledgerEntrySchema = z.looseObject({
 });
 
 /** `GET /ledger?format=json`: the chain's state, a page of entries (newest first) and the cursor for the next. */
-export const ledgerPageSchema = z.looseObject({
+const ledgerPageSchema = z.looseObject({
   chain: z.looseObject({ ok: z.boolean(), entries: z.number(), through: z.number().nullable(), head: z.string(), problem: z.looseObject({ id: z.number().nullable(), what: z.string() }).nullable() }),
   entries: z.array(ledgerEntrySchema),
   nextBefore: z.number().nullable(),
 });
 
 /** `GET /t/<task>/evidence?format=json`: a task's evidence pack, as `evidence-pack.ts` builds and digests it. */
-export const evidencePackSchema = z.looseObject({
+const evidencePackSchema = z.looseObject({
   format: z.string(),
   generatedAt: z.string(),
   generatedBy: z.string(),
@@ -427,7 +441,7 @@ export const flowViewSchema = z.looseObject({
 });
 
 /** `GET /settings/phone/pairings/<id>`: the session's own pairing in progress (contract §7 PairingView; no secrets). */
-export const phonePairingViewSchema = z.looseObject({
+const phonePairingViewSchema = z.looseObject({
   pairSessionId: z.string(),
   status: z.enum(["awaiting_scan", "awaiting_ready", "awaiting_confirm", "confirming", "finishing", "paired", "cancelled", "expired", "contested", "failed"]),
   expiresAtMs: z.number(),

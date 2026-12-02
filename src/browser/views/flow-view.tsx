@@ -7,22 +7,21 @@
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
 import { SteerControls, SteerNote } from "./steer-composer.js";
-import { GuardedHtml } from "../guarded-html.js";
+import { ChatCardView } from "../ui/chat-card-view.js";
 import { roomName, useLiveRoom } from "../live.js";
 import { NEEDS } from "../../needs-you.js";
 import { Background, BackgroundVariant, BaseEdge, EdgeLabelRenderer, Handle, MarkerType, NodeResizer, Position, ReactFlow, ReactFlowProvider, applyNodeChanges, getSmoothStepPath, useReactFlow, useViewport, type Connection, type Edge, type EdgeProps, type Node, type NodeChange, type NodeProps } from "@xyflow/react";
-import "@xyflow/react/dist/style.css";
-import "./flow-view.css";
-import { Bell, BellOff, Bot, CalendarClock, Download, Ellipsis, Hourglass, LineChart, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, Pencil, PenLine, Plus, Search, Send, Signpost, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
-import { threadWhen } from "./task-view.js";
-import { deadlineWords, shortWhen, viewerZone } from "../../when-html.js";
+import { Bell, BellOff, Bot, CalendarClock, Hourglass, ListChecks, MessageSquareReply, Copy, Flag, GitPullRequest, Hammer, Inbox, Megaphone, MessageSquare, MousePointerClick, PenLine, Plus, Search, Send, Signpost, Split, Globe, Mail, Wrench, SquareKanban, UserCheck, Webhook, Workflow, X, Zap } from "lucide-react";
+import { threadWhen } from "./when.js";
+import { deadlineWords, shortWhen } from "../../when.js";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import type { BrowserFlowCard, BrowserFlowSentItem, BrowserFlowStage, BrowserFlowTrigger, BrowserFlowView } from "../../browser-workspace.js";
 import { unattendedBudgetOf, unattendedCoverWords, unattendedEndAfterWords, unattendedLimitWords, unattendedRunsOf, untilDayWords } from "../../flow-unattended-words.js";
 import { Passwordless } from "../ui/post-form.js";
-import { Badge, Button, Input, Label, Textarea, cn } from "../components/ui/index.js";
-import { KActs, KApprove, KButton, KIcon, openOverlay, KChip, KCount, KDisclose, KDock, KEmpty, KField, KGroup, KInput, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KSeg, KSelect, KSlots, KStatus, useKMenu } from "../kit/index.js";
+import { Badge, Button, Input, Label, Textarea, cn } from "../ui/index.js";
+import { KActs, KApprove, KButton, KIcon, openOverlay, KChip, KCount, KDisclose, KDock, KEmpty, KField, KGroup, KInput, KLinkButton, KNotice, KOverlay, KPageHeader, KRow, KSeg, KSelect, KSlots, KStatus, useKMenu } from "../ui/kit/index.js";
 import { keyed } from "../mutation-key.js";
+import { renderMatches, renderNow, renderNowMs, renderZone, useBrowserState } from "../render-env.js";
 
 /** A person's initials in a small circle, the same colour for the same name everywhere. */
 function Face({ name, size = "sm" }: { name: string; size?: "sm" | "md" }) {
@@ -185,7 +184,7 @@ function ZoneNode({ data, selected }: NodeProps<Node<ZoneData, "zone">>) {
           </span>
           {card.sorted !== null && <span className="fl-card-l"><SortChip sorted={card.sorted} /></span>}
           {card.waiting !== null && <span className={cn("fl-card-l", card.canDecide || card.question?.mine ? "mine" : "")}><span>{card.canDecide ? NEEDS.card.sentence({}) : card.question?.mine ? `${card.question.from.split(" · ")[0]} asks you` : card.waiting}</span></span>}
-          {card.deadline != null && <span className="fl-card-l" data-card-deadline>{deadlineWords(card.deadline)}</span>}
+          {card.deadline != null && <span className="fl-card-l" data-card-deadline>{deadlineWords(card.deadline, renderNow(), renderZone())}</span>}
           {(card.owner !== null || card.comments.length > 0) && <span className="fl-card-foot">
             {card.owner !== null && <Face name={card.owner} />}
             <span className="k-grow" />
@@ -306,7 +305,7 @@ function slug(title: string, taken: Set<string>): string {
 /** The one formatter (when-html.ts), in the viewer's zone. */
 const when = (at: string) => threadWhen(at);
 /** The same, keeping the time of day on a date further out ("Sep 28 16:39"): a deadline or history line needs its hour. */
-const whenAt = (at: string, now = new Date()) => Number.isNaN(new Date(at).getTime()) ? "" : shortWhen(at, now, viewerZone(), true);
+const whenAt = (at: string, now = renderNow()) => Number.isNaN(new Date(at).getTime()) ? "" : shortWhen(at, now, renderZone(), true);
 /** Minutes as people say them: "45 min", "4 h", "3 days". */
 const minutesWords = (minutes: number) => minutes % 1440 === 0 ? `${minutes / 1440} day${minutes === 1440 ? "" : "s"}` : minutes % 60 === 0 ? `${minutes / 60} h` : `${minutes} min`;
 
@@ -401,7 +400,7 @@ function SentBox({ sent }: { sent: NonNullable<BrowserFlowCard["sent"]> }) {
       <p className="text-caption text-muted-foreground font-normal">{sent.title}</p>
       <p className="max-h-60 overflow-auto whitespace-pre-wrap break-words text-[12.5px]">{sent.summary}</p>
       {sent.items !== undefined && <SentItems items={sent.items} />}
-      {sent.cardHtml !== undefined && <GuardedHtml html={sent.cardHtml} immutable />}
+      {sent.card !== undefined && <ChatCardView card={sent.card} />}
       {sent.links.length > 0 && <SentLinks links={sent.links} />}
     </div>
   </details>;
@@ -459,15 +458,15 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
       : <p className="text-caption text-muted-foreground font-normal">From {card.source.url === null ? card.source.label
         : <a className="font-medium text-primary underline-offset-4 hover:underline" href={card.source.url} {...(card.source.url.startsWith("/") ? {} : { target: "_blank", rel: "noopener noreferrer" })}>{card.source.label}</a>}{card.source.proved === undefined ? null : ` (${card.source.proved})`}</p>)}
     {card.description !== null && <p className="whitespace-pre-wrap text-body">{card.description}</p>}
-    {card.waiting !== null && card.question == null && card.choose == null && card.state === "active" && <p className="rounded-md bg-muted px-3 py-2 text-body">{card.waiting}{card.deadline != null && <span className="block text-muted-foreground">{deadlineWords(card.deadline)}</span>}</p>}
+    {card.waiting !== null && card.question == null && card.choose == null && card.state === "active" && <p className="rounded-md bg-muted px-3 py-2 text-body">{card.waiting}{card.deadline != null && <span className="block text-muted-foreground">{deadlineWords(card.deadline, renderNow(), renderZone())}</span>}</p>}
     {card.browserWait === true && card.state === "active" && view.canEdit && view.browser?.canApprove !== false && (onAllowBrowser !== undefined
       ? <Button size="sm" variant="outline" className="self-start phone:min-h-11" onClick={onAllowBrowser} data-card-allow-browser>Allow browser</Button>
       : <a className="text-body font-medium text-primary underline-offset-4 hover:underline" href={`${view.flow.href}?browser=1`} data-card-allow-browser>Allow browser</a>)}
     {card.question != null && <SubagentQuestion question={card.question} csrf={csrf} apply={apply} />}
     {card.choose != null && <ChooseBox choose={card.choose} base={`${view.flow.href}/cards/${card.id}`} csrf={csrf} apply={apply} />}
     {card.sent != null && <SentBox sent={card.sent} />}
-    {card.resultHtml !== undefined && <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-body font-medium">What happened</summary><GuardedHtml html={card.resultHtml} immutable /></details>}
-    {card.question != null && card.deadline != null && <p className="text-caption text-muted-foreground font-normal">{deadlineWords(card.deadline)}</p>}
+    {card.result !== undefined && <details className="rounded-md border px-3 py-2"><summary className="cursor-pointer text-body font-medium">What happened</summary><ChatCardView card={card.result} /></details>}
+    {card.question != null && card.deadline != null && <p className="text-caption text-muted-foreground font-normal">{deadlineWords(card.deadline, renderNow(), renderZone())}</p>}
     <CardPeople card={card} view={view} csrf={csrf} apply={apply} />
     {card.task !== null && <a className="text-body text-primary underline-offset-4 hover:underline font-medium" href={card.task.href}>Open its task</a>}
     {card.task?.composer != null && <div className="flex flex-col gap-1" data-flow-task-composer>
@@ -564,7 +563,7 @@ function SortSettings({ sort, others, ready, set }: { sort: SortSettingsValue; o
         {[...new Set([...SURE_LEVELS, sort.sureAt])].sort((a, b) => b - a).map(level => <option key={level} value={String(level)}>{Math.round(level * 100)}% sure or more</option>)}
       </select>
     </Field>
-    <details className="rounded-md border px-3 py-2" open={sort.notes.length > 0}>
+    <details className="rounded-md border px-3 py-2" open={sort.notes.length > 0 || undefined}>
       <summary className="cursor-pointer text-body font-medium">Also note on the card{sort.notes.length > 0 ? ` (${sort.notes.length})` : ""}</summary>
       <div className="mt-2 grid gap-2">
         {sort.notes.map((one, index) => <div key={index} className="grid gap-1.5 rounded-md border p-2" data-sort-note={index}>
@@ -938,7 +937,7 @@ function NewCard({ view, csrf, apply }: { view: BrowserFlowView; csrf: string; a
 
 const ago = (at: string | null): string => {
   if (at === null) return "";
-  const minutes = Math.round((Date.now() - Date.parse(at)) / 60_000);
+  const minutes = Math.round((renderNowMs() - Date.parse(at)) / 60_000);
   return minutes < 1 ? "Just now" : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.round(minutes / 60)} h ago` : threadWhen(at);
 };
 
@@ -985,7 +984,7 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
   const [busy, setBusy] = useState(false);
   // A trigger that takes deliveries mints a webhook address: a credential act, so it asks for the password (passwordless.md).
   const [password, setPassword] = useState("");
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const timezone = renderZone();
   const defaults: Record<string, Record<string, string>> = {
     schedule: { schedule: `daily 09:00 ${timezone}` }, github: { repo: setup.githubRepo ?? "", watch: "issues", from: "team", delivery: "poll", branch: "main" },
     linear: { delivery: "poll" }, flow: { flow: String(setup.otherFlows[0]?.id ?? "") }, webhook: { title: "Webhook" }, email: { folder: "INBOX" },
@@ -1009,7 +1008,7 @@ function AddTrigger({ view, csrf, open, onResult }: { view: BrowserFlowView; csr
     onResult(result, kind);
     if (result.ok) setFields({});
   };
-  return <details className="rounded-lg border px-3 py-2" open={open}>
+  return <details className="rounded-lg border px-3 py-2" open={open || undefined}>
     <summary className="cursor-pointer text-body font-semibold">Add a trigger</summary>
     <form className="flex flex-col gap-3 pt-3" onSubmit={event => void submit(event)} data-add-trigger>
       <Field label="What starts cards">
@@ -1178,7 +1177,7 @@ function WebhookSigning({ trigger, view, csrf, apply, onReveal }: { trigger: Bro
   const changing = sender !== current;
   const words = SECRET_LABELS[current];
   const ready = stepUpReady(view, password);
-  return <details className="mt-2 rounded-md border px-2 py-1.5" open={!hook.ready || hook.warning !== null} data-trigger-signing={current}>
+  return <details className="mt-2 rounded-md border px-2 py-1.5" open={!hook.ready || hook.warning !== null || undefined} data-trigger-signing={current}>
     <summary className="cursor-pointer text-body font-medium">Signing{hook.ready && current !== "none" ? "" : " · needs you"}</summary>
     <div className="mt-2 flex flex-col gap-2">
       {hook.warning !== null && <p className={cn("text-caption font-normal", current === "none" || !hook.ready ? "text-foreground" : "text-muted-foreground")} data-trigger-signing-warning>{hook.warning}</p>}
@@ -1589,7 +1588,6 @@ function InsightsPanel({ view }: { view: BrowserFlowView }) {
         {data.sorts.map(one => <div key={one.zone} className="rounded-lg border p-2.5 text-[12.5px]" data-insights-sort={one.zone}>
           <p><span className="font-semibold">{one.title}</span>: {one.sorted} sorted · {one.alone} on its own · {one.notSure} for a person{one.corrected > 0 && <> · <span className="font-semibold text-attention">{one.corrected} moved elsewhere by people</span></>}</p>
           {one.bands.some(band => band.of > 0) && <p className="mt-1 text-muted-foreground">Right when {one.bands.filter(band => band.of > 0).map(band => `${band.from}–${band.to}% sure: ${band.right} of ${band.of}`).join(" · ")}</p>}
-          {one.suggestion !== null && <p className="mt-1">{one.suggestion}</p>}
           {one.costUsd > 0 && <p className="mt-1 text-muted-foreground">Cost: {one.costUsd < 0.01 ? "under 1¢" : `$${one.costUsd.toFixed(2)}`}</p>}
         </div>)}
       </section>}
@@ -1617,7 +1615,7 @@ function InsightsPanel({ view }: { view: BrowserFlowView }) {
 const PHONE_QUERY = "(max-width: 760px)";
 /** The console's one breakpoint (src/design/KIT.md): a phone gets the list, a one-column canvas and the dock. */
 function usePhone(): boolean {
-  const [phone, setPhone] = useState(() => typeof window !== "undefined" && window.matchMedia(PHONE_QUERY).matches);
+  const [phone, setPhone] = useState(() => renderMatches(PHONE_QUERY));
   useEffect(() => {
     const query = window.matchMedia(PHONE_QUERY);
     const change = () => setPhone(query.matches);
@@ -1981,7 +1979,7 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   const [draft, setDraft] = useState<Draft | null>(null);
   const [zone, setZone] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
-  const [mineOnly, setMineOnly] = useState(() => { try { return window.localStorage.getItem("so-flows-mine") === "1"; } catch { return false; } });
+  const [mineOnly, setMineOnly] = useBrowserState(() => false, () => { try { return window.localStorage.getItem("so-flows-mine") === "1"; } catch { return false; } });
   useEffect(() => { try { window.localStorage.setItem("so-flows-mine", mineOnly ? "1" : "0"); } catch { /* a private window keeps it for this visit */ } }, [mineOnly]);
   const menu = useKMenu();
   const browserTerms = useFrozenBrowser(view.browser);

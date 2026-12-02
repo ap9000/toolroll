@@ -21,14 +21,13 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { CLAUDE_CODE_GUIDES, CLAUDE_CODE_MANAGED_MARK, MANAGED_MARK, OPERATOR_SKILL_MARK, claudeCodeGuideContent, claudeCodeSkillContent } from "./skills.js";
-import type { ProviderConnection } from "./provider-connection.js";
-import { connectionWords } from "./control-ui.js";
+import { connectionWords, type ProviderConnection } from "./provider-connection.js";
 import { envelopeJson } from "./envelope.js";
 import type { StarterView, SwitchedOn } from "./flow-starters.js";
 
 export type OnboardAgent = "claude" | "codex";
-export const ONBOARD_AGENTS: readonly OnboardAgent[] = ["claude", "codex"];
-export const AGENT_NAMES: Record<OnboardAgent, string> = { claude: "Claude Code", codex: "Codex" };
+const ONBOARD_AGENTS: readonly OnboardAgent[] = ["claude", "codex"];
+const AGENT_NAMES: Record<OnboardAgent, string> = { claude: "Claude Code", codex: "Codex" };
 
 /** Each agent's user-level home: where its skills folder lives. A relative CODEX_HOME is under the home folder, never
  * wherever onboard happens to run. */
@@ -41,18 +40,18 @@ export function agentHome(agent: OnboardAgent, home: string, env: Record<string,
   return join(home, ".claude");
 }
 
-export function operatorSkillPath(agent: OnboardAgent, home: string, env: Record<string, string | undefined>): string {
+function operatorSkillPath(agent: OnboardAgent, home: string, env: Record<string, string | undefined>): string {
   return join(agentHome(agent, home, env), "skills", "toolroll", "SKILL.md");
 }
 
 /** The agents this person uses: those whose home folder exists, else Claude Code. */
-export function detectAgents(home: string, env: Record<string, string | undefined>): OnboardAgent[] {
+function detectAgents(home: string, env: Record<string, string | undefined>): OnboardAgent[] {
   const found = ONBOARD_AGENTS.filter(agent => existsSync(agentHome(agent, home, env)));
   return found.length > 0 ? found : ["claude"];
 }
 
 /** The line that adds Toolroll as tools, for every project. Printed, never run. */
-export function mcpLine(agent: OnboardAgent): string {
+function mcpLine(agent: OnboardAgent): string {
   return agent === "claude" ? "claude mcp add --scope user toolroll -- toolroll mcp" : `${agent} mcp add toolroll -- toolroll mcp`;
 }
 
@@ -136,7 +135,7 @@ function oldGuideCopies(folder: string): string[] {
   });
 }
 
-export type SkillStep = {
+type SkillStep = {
   agent: OnboardAgent;
   path: string;
   /** create/replace/remove change the file; current and absent change nothing; not-ours and edited refuse. */
@@ -146,7 +145,7 @@ export type SkillStep = {
 };
 
 /** What install (or --remove) would do, without writing anything. */
-export function planOperatorSkill(agents: readonly OnboardAgent[], options: { home: string; env: Record<string, string | undefined>; version: string; remove: boolean }): SkillStep[] {
+function planOperatorSkill(agents: readonly OnboardAgent[], options: { home: string; env: Record<string, string | undefined>; version: string; remove: boolean }): SkillStep[] {
   return agents.map(agent => {
     const path = operatorSkillPath(agent, options.home, options.env);
     const folder = join(path, "..");
@@ -175,7 +174,7 @@ function lstatExists(path: string): boolean {
 }
 
 /** Carry out a plan. Steps that are not ours, current, or absent change nothing. */
-export function applyOperatorSkill(steps: readonly SkillStep[], version: string): { wrote: string[]; removed: string[] } {
+function applyOperatorSkill(steps: readonly SkillStep[], version: string): { wrote: string[]; removed: string[] } {
   const wrote: string[] = [];
   const removed: string[] = [];
   for (const step of steps) {
@@ -215,7 +214,7 @@ export type Handoff = {
   next: readonly string[];
 };
 
-export const NEXT_THINGS = ["queue these bugs overnight", "what needs me?", "open the result"] as const;
+const NEXT_THINGS = ["queue these bugs overnight", "what needs me?", "open the result"] as const;
 
 export function buildHandoff(input: { url: string; login: HandoffLogin | null }): Handoff {
   return {
@@ -300,7 +299,7 @@ export type OnboardIo = {
   starters?: { list: (repo: string) => Promise<StarterView[]>; switchOn: (repo: string, id: string) => Promise<SwitchedOn> };
 };
 
-export type StarterAnswer = { id: string; name: string; summary: string; does: string[]; never: string; state: "on" | "switched-on" | "off" | "unavailable" | "failed"; flow?: number; said?: string };
+type StarterAnswer = { id: string; name: string; summary: string; does: string[]; never: string; state: "on" | "switched-on" | "off" | "unavailable" | "failed"; flow?: number; said?: string };
 
 /** Offer each starter flow: switch on the ones --starter names, or ask one yes each at a terminal. */
 async function offerStarters(io: OnboardIo, repo: string): Promise<StarterAnswer[] | { usage: string }> {
@@ -353,7 +352,7 @@ const real = (path: string): string => {
 const within = (path: string, folder: string): boolean => path === folder || path.startsWith(folder.endsWith(sep) ? folder : `${folder}${sep}`);
 
 /** Why a found repository cannot be the project, or null when it can. */
-export function projectRefusal(found: { top: string; main: string }, where: { cwd: string; home: string; worktrees: string }): string | null {
+function projectRefusal(found: { top: string; main: string }, where: { cwd: string; home: string; worktrees: string }): string | null {
   const worktrees = real(where.worktrees);
   if ([where.cwd, found.top, found.main].some(path => within(real(path), worktrees))) {
     return `${found.top} is one of Toolroll's own worktrees, not a project: run onboard inside your own checkout`;

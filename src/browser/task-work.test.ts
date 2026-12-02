@@ -7,17 +7,17 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import type { AssignmentCard } from "../assignment-ui.js";
+import type { AssignmentCard } from "../assignment-presentation.js";
 import type { BrowserAgentControls, BrowserTaskView } from "../browser-workspace.js";
-import { installKitBehavior, useConversation } from "./kit/index.js";
+import { installKitBehavior, useConversation } from "./ui/kit/index.js";
 import { TaskView, type ThreadChat } from "./views/task-view.js";
 import { saveDraft } from "./views/steer-composer.js";
 
 const NOW = Date.parse("2026-11-10T12:00:00.000Z");
 const at = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
 const card: AssignmentCard = {
-  token: "assignment-working", tone: "info", label: "Building",
-  status: { headline: "Building", tone: "info", sentence: "Step 2 of 3: Add the test", details: [], primaryAction: null, why: [] },
+  token: "assignment-working", tone: "live", label: "Building",
+  status: { headline: "Building", tone: "live", sentence: "Step 2 of 3: Add the test", details: [], primaryAction: null, why: [] },
   action: null, reasons: [], diagnostics: [], notices: null, attempts: [], lead: null,
 };
 const RECORDS = "/r/5?fragment=transcript&shape=records";
@@ -26,8 +26,8 @@ const controls = (over: Partial<BrowserAgentControls> = {}): BrowserAgentControl
 /** A live build of run 5 by Claude Sonnet, with the panel asked for by the address. */
 const liveView = (over: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
   kind: "task", id: "t-1", title: "Add subtract", project: null, scout: false, tabs: [], version: null,
-  status: card, statusHtml: "", approval: "", lead: [], questions: "", facts: [], sections: [], manage: [], cancel: null, tab: "activity",
-  thread: [{ key: "filed", at: at(-600), kind: "filed", who: "person", author: "alex", title: "Filed the task", text: "Add subtract", link: null, html: "", more: null }],
+  status: card, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, tab: "activity",
+  thread: [{ key: "filed", at: at(-600), kind: "filed", who: "person", author: "alex", title: "Filed the task", text: "Add subtract", link: null, more: null }],
   work: { run: 5, live: true, agent: "Claude Sonnet", transcript: RECORDS },
   stop: { action: "/t/t-1/stop", run: 5 },
   steering: { controls: controls(), steer: { action: "/t/t-1/steer", run: 5 } },
@@ -37,6 +37,8 @@ const liveView = (over: Partial<BrowserTaskView> = {}): BrowserTaskView => ({
 const ended = (over: Partial<BrowserTaskView> = {}): BrowserTaskView => liveView({
   work: { run: 5, live: false, agent: "Claude Sonnet", transcript: RECORDS }, stop: null, steering: null, steerRecent: [5], activity: null, ...over,
 });
+/** The view with no panel asked for by the address. */
+const untabbed = ({ tab: _tab, ...view }: BrowserTaskView): BrowserTaskView => view;
 const leadChat: ThreadChat = { entries: [], footer: createElement("form", { "data-lead-box": "", action: "/chat" },
   createElement("label", { htmlFor: "lead" }, "Message the lead"), createElement("textarea", { id: "lead", name: "message" })) };
 
@@ -56,6 +58,20 @@ const screen = (narrow: boolean, phone = false) => vi.spyOn(window, "matchMedia"
   onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList);
 const frame = () => act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(null))); await vi.advanceTimersByTimeAsync(0); });
 
+const makeStorage = (): Storage => {
+  const data = new Map<string, string>();
+  const store = Object.create(Storage.prototype) as Storage;
+  Object.defineProperties(store, {
+    length: { get: () => data.size },
+    clear: { value: () => data.clear() },
+    getItem: { value: (k: string) => data.get(k) ?? null },
+    key: { value: (i: number) => [...data.keys()][i] ?? null },
+    removeItem: { value: (k: string) => { data.delete(k); } },
+    setItem: { value: (k: string, v: string) => { data.set(k, String(v)); } },
+  });
+  return store;
+};
+
 let root: Root | null = null, host: HTMLElement, fetched: string[];
 beforeAll(() => installKitBehavior());
 beforeEach(() => {
@@ -65,8 +81,13 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(NOW);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  if (window.localStorage === undefined) {
+    const store = makeStorage();
+    vi.stubGlobal("localStorage", store);
+    Object.defineProperty(window, "localStorage", { configurable: true, value: store });
+  }
   sessionStorage.clear();
-  try { localStorage.clear(); } catch { /* none */ }
+  window.localStorage.clear();
   history.replaceState(null, "", "/t/t-1");
   fetched = [];
   vi.stubGlobal("fetch", vi.fn(async (input: string) => { fetched.push(input); return answer(fetched.length === 1 ? window1 : { records: [], nextOffset: 300, gen: "records:1:2", final: false, older: 0, notes: window1.notes }); }));
@@ -157,31 +178,31 @@ describe("the work panel's states", () => {
   });
 
   test("open or closed is this viewer's, kept when it can be, and the page works when storage refuses", async () => {
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     // A closed panel reads nothing.
     expect(fetched).toEqual([]);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-open-activity]")!.click());
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(panel().hidden).toBe(false);
-    expect(localStorage.getItem("toolroll.task.work")).toBe("open");
+    expect(window.localStorage.getItem("toolroll.task.work")).toBe("open");
     expect(fetched.length).toBeGreaterThan(0);
     await act(async () => panel().querySelector<HTMLButtonElement>("[data-close-activity]")!.click());
     expect(panel().hidden).toBe(true);
-    expect(localStorage.getItem("toolroll.task.work")).toBe("closed");
+    expect(window.localStorage.getItem("toolroll.task.work")).toBe("closed");
     await act(async () => root!.unmount());
     // Left open: it comes back open beside the rows, never as a sheet over the page on a narrower screen.
-    localStorage.setItem("toolroll.task.work", "open");
+    window.localStorage.setItem("toolroll.task.work", "open");
     const wide = (matches: boolean) => vi.spyOn(window, "matchMedia").mockImplementation(query => ({ matches: matches && query.includes("min-width"), media: query,
       onchange: null, addListener: () => {}, removeListener: () => {}, addEventListener: () => {}, removeEventListener: () => {}, dispatchEvent: () => false }) as MediaQueryList);
     wide(true);
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(false);
     await act(async () => root!.unmount());
     wide(false);
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     await act(async () => root!.unmount());
     vi.restoreAllMocks();
@@ -189,22 +210,19 @@ describe("the work panel's states", () => {
     vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("blocked"); });
     root = createRoot(host);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     expect(panel().hidden).toBe(true);
     await act(async () => host.querySelector<HTMLButtonElement>("[data-open-activity]")!.click());
     expect(panel().hidden).toBe(false);
   });
 
   test("a card with a control never renders inside the panel, password or not: a link to the page stands in for it", async () => {
-    const entry = (key: string, kind: "question" | "result" | "progress", html: string, more: string | null = null, link: { label: string; href: string } | null = null) =>
-      ({ key, at: at(-60), kind, who: "agent" as const, author: "", title: key, text: null, link, html, more: more === null ? null : { summary: "More", html: more } });
     await show(liveView({ thread: [
-      entry("asks", "question", '<form method="post" action="/x"><input type="password" name="token"></form>'),
-      // Passwordless: an approval with no password field is still a decision.
-      entry("approves", "progress", '<div class="card"><form method="post" action="/t/t-1/accept-revision"><button type="submit">Approve changes &amp; continue</button></form></div>'),
-      entry("folded", "result", "<p>Built.</p>", '<form method="post" action="/t/t-1/merge"><button>Merge</button></form>'),
-      entry("linked", "progress", "<button type=\"button\">Retry</button>", null, { label: "Decide on the task page", href: "#plan-revisions" }),
-      entry("plain", "progress", '<p data-plain="">Step 2 of 3</p>'),
+      { key: "asks", at: at(-60), kind: "question", who: "agent", author: "", title: "asks", text: null, link: { label: "Open it on the task page", href: "/t/t-1" }, more: null },
+      { key: "approves", at: at(-60), kind: "progress", who: "agent", author: "", title: "approves", text: null, link: { label: "Open it on the task page", href: "/t/t-1" }, more: null },
+      { key: "folded", at: at(-60), kind: "result", who: "agent", author: "", title: "folded", text: null, link: { label: "Open it on the task page", href: "/t/t-1?tab=result" }, more: null },
+      { key: "linked", at: at(-60), kind: "progress", who: "agent", author: "", title: "linked", text: null, link: { label: "Decide on the task page", href: "#plan-revisions" }, more: null },
+      { key: "plain", at: at(-60), kind: "progress", who: "agent", author: "", title: "plain", text: null, link: null, progress: [{ id: "m1", description: "Step 2 of 3", state: "current", note: null }], more: null },
     ] }));
     const work = panel();
     expect(work.querySelector('[data-task-thread] :is(form, button, input, select, textarea)')).toBeNull();
@@ -215,22 +233,32 @@ describe("the work panel's states", () => {
     expect(link("folded")).toEqual(["Open it on the task page", "/t/t-1?tab=result"]);
     // The server's own link is kept.
     expect(link("linked")).toEqual(["Decide on the task page", "#plan-revisions"]);
-    // A card with nothing to press stays.
-    expect(work.querySelector('[data-thread-entry="plain"] [data-plain]')?.textContent).toBe("Step 2 of 3");
+    // A progress card with nothing to press stays.
+    expect(work.querySelector('[data-thread-entry="plain"] .milestone-list')?.textContent).toContain("Step 2 of 3");
   });
 });
 
 describe("below 1100px the panel lies over the page", () => {
-  const decision = '<div class="card" id="plan-revisions"><h2>Plan change</h2><form method="post" action="/t/t-1/accept-revision"><button type="submit">Approve changes &amp; continue</button></form></div>';
-  const asksToDecide = () => liveView({ lead: [{ key: "plan-revisions", html: decision }], thread: [
-    { key: "plan-revisions", at: at(-60), kind: "progress", who: "agent", author: "", title: "Recommends a plan change", text: "Use the read replica.", link: { label: "Decide on the task page", href: "#plan-revisions" }, html: "", more: null }] });
+  const asksToDecide = () => liveView({
+    lead: [{
+      key: "plan-revisions",
+      ledger: {
+        taskId: "t-1", canAct: true, currentRevision: 1, currentReason: "Initial plan", currentEvidenceLink: null,
+        pending: { id: 2, revision: 2, reason: "Use the read replica.", authorityKind: "route-only", changedAuthorityWords: "", evidenceLink: null, document: "Steps", parsed: null, requiresPassword: false },
+        history: [{ revision: 1, status: "accepted", author: "alex", createdAt: at(-120), reason: "Initial plan" }],
+      },
+    }],
+    thread: [
+      { key: "plan-revisions", at: at(-60), kind: "progress", who: "agent", author: "", title: "Recommends a plan change", text: "Use the read replica.", link: { label: "Decide on the task page", href: "#plan-revisions" }, more: null },
+    ],
+  });
   const closedState = (doc: HTMLElement) => ({ hidden: panel().hidden, scrim: host.querySelector(".k-scrim") !== null, inert: doc.inert, modal: panel().hasAttribute("aria-modal") });
 
   test("it is an overlay: a scrim, the page under it inert, and Escape, the scrim and Close each close it and give the focus back", async () => {
     screen(true);
     // happy-dom lays nothing out; the kit asks for an element's boxes to know it can take the focus back.
     vi.spyOn(HTMLElement.prototype, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
-    await show(liveView({ tab: undefined }));
+    await show(untabbed(liveView()));
     const open = host.querySelector<HTMLButtonElement>("[data-open-activity]")!;
     const doc = host.querySelector<HTMLElement>(".k-doc")!;
     expect(closedState(doc)).toEqual({ hidden: true, scrim: false, inert: false, modal: false });
@@ -258,7 +286,7 @@ describe("below 1100px the panel lies over the page", () => {
     await opened();
     await act(async () => panel().querySelector<HTMLButtonElement>("[data-close-activity]")!.click());
     closed();
-    expect(localStorage.getItem("toolroll.task.work")).toBe("closed");
+    expect(window.localStorage.getItem("toolroll.task.work")).toBe("closed");
   });
 
   test("beside the rows it is part of the page: no scrim, nothing inert, no dialog", async () => {
@@ -300,8 +328,8 @@ describe("below 1100px the panel lies over the page", () => {
 
   test("the link that stands in for a card kept out of the panel closes it too: the page it names is this one", async () => {
     screen(true);
-    await show(liveView({ thread: [{ key: "approves", at: at(-60), kind: "progress", who: "agent", author: "", title: "Plan change", text: null, link: null,
-      html: '<form method="post" action="/t/t-1/accept-revision"><button type="submit">Approve</button></form>', more: null }] }));
+    await show(liveView({ thread: [{ key: "approves", at: at(-60), kind: "progress", who: "agent", author: "", title: "Plan change", text: null, link: { label: "Open it on the task page", href: "/t/t-1" },
+      more: null }] }));
     expect(panel().hidden).toBe(false);
     await act(async () => panel().querySelector<HTMLAnchorElement>('[data-thread-entry="approves"] a')!.click());
     await frame();
@@ -313,8 +341,8 @@ describe("below 1100px the panel lies over the page", () => {
   test("a link in the panel to another version of this task is another page: it is left to load, and nothing closes", async () => {
     screen(true);
     await show(liveView({ thread: [
-      { key: "older", at: at(-60), kind: "progress", who: "agent", author: "", title: "Earlier version", text: null, html: "", more: null, link: { label: "Version 1", href: "/t/t-1?version=1" } },
-      { key: "same", at: at(-50), kind: "progress", who: "agent", author: "", title: "This page", text: null, html: "", more: null, link: { label: "The task page", href: "/t/t-1" } }] }));
+      { key: "older", at: at(-60), kind: "progress", who: "agent", author: "", title: "Earlier version", text: null, more: null, link: { label: "Version 1", href: "/t/t-1?version=1" } },
+      { key: "same", at: at(-50), kind: "progress", who: "agent", author: "", title: "This page", text: null, more: null, link: { label: "The task page", href: "/t/t-1" } }] }));
     // What the page's own handler decided, read after it ran; the test then stops the load itself.
     const taken: boolean[] = [];
     const after = (event: Event) => { taken.push(event.defaultPrevented); event.preventDefault(); };
@@ -414,7 +442,7 @@ test("a draft outlives its attempt: never sent to the lead, kept as that attempt
 
 test("a note saved for an earlier attempt shows in the status box while the panel is closed", async () => {
   saveDraft(4, { text: "use the read replica", key: "k-unsent-0004", submitted: true });
-  await show(ended({ tab: undefined, steerRecent: [5, 4] }));
+  await show(untabbed(ended({ steerRecent: [5, 4] })));
   expect(panel().hidden).toBe(true);
   expect(host.querySelectorAll('[data-steer-unsent="4"]')).toHaveLength(1);
   expect(panel().querySelector("[data-steer-unsent]")).toBeNull();

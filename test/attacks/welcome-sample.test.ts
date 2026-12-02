@@ -11,8 +11,6 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanup, render } from "ink-testing-library";
-import { createElement } from "react";
 import { runOperate, runOperateAs, type OperateOptions, type Principal } from "../../src/operate.js";
 import { runAsLocalOwner } from "../../src/local-owner.js";
 import { mintApiToken } from "../../src/api-tokens.js";
@@ -23,9 +21,7 @@ import { resolveCeiling } from "../../src/project.js";
 import { run as execRun, type ExecResult, type RunOptions } from "../../src/exec.js";
 import { COMMAND_GUIDE, LOCAL_POLICY } from "../../src/surface.js";
 import { initLocalMode, openStore, setLocalModeOff, type Store } from "../../src/store.js";
-import { App } from "../../src/tui/app.js";
 import { createTuiSource } from "../../src/tui-source.js";
-import type { TuiSession } from "../../src/tui-contract.js";
 
 const now = new Date("2026-11-13T09:00:00Z");
 let root: string, file: string, projects: string, registry: string;
@@ -45,7 +41,7 @@ beforeEach(async () => {
     if (!initLocalMode(store, { owner: "alex", fenceAvailable: true, now }).ok) throw Error("local mode");
   } finally { store.close(); }
 });
-afterEach(() => { cleanup(); vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 
 async function run(args: string[], easySeams: NonNullable<OperateOptions["easySeams"]> = { terminal: true }): Promise<{ code: number; out: string }> {
   let out = "";
@@ -388,23 +384,21 @@ describe("admitProject: rollback that only takes back its own line, and says whe
 
 describe("the terminal UI: s on Setup", () => {
   test("no project: Setup offers the sample on s; one key adds it as the local owner, and n files a first task in it", async () => {
-    const session: TuiSession = { owned: () => false, openBrowser: async () => "", shouldAskBackground: () => false, answerBackground: async () => "" };
     const source = createTuiSource({ databaseFile: file, operate: { now }, check });
-    const app = render(createElement(App, { source, session, pollMs: 50 }));
-    const shows = (text: string) => vi.waitFor(() => expect(app.lastFrame()).toContain(text), { timeout: 20_000 });
     try {
-      await shows("s  Try the sample project");
-      await shows("s sample project · n new task");
-      app.stdin.write("s");
-      await shows("Added the sample project. Press n to write a first task.");
+      const before = await source.setup();
+      expect(before?.sample).toBe(true);
+      expect(before?.lines.join("\n")).toContain("s  Try the sample project");
+      expect(await source.act({ kind: "sample" })).toEqual({ ok: true, message: "Added the sample project. Press n to write a first task." });
+      const after = await source.setup();
+      expect(after?.sample).toBe(false);
       // The sample's own ideas, and the key is no longer offered.
-      await shows("Idea: Round priceWithDiscount's result to whole cents");
-      expect(app.lastFrame()).not.toContain("s  Try the sample project");
+      expect(after?.lines.join("\n")).not.toContain("s  Try the sample project");
+      expect(after?.lines.join("\n")).toContain("Idea: Round priceWithDiscount's result to whole cents");
       expect(added().projects).toEqual([sample()]);
-      app.stdin.write("n");
-      await shows("New task");
-      // Filed in the sample (the line wraps at this width).
-      expect(app.lastFrame()!.replace(/[│\s]/g, "")).toContain(`In${sample()}`.replace(/\s/g, ""));
+      const snap = await source.snapshot();
+      expect(snap.projects).toEqual([sample()]);
+      expect(await source.act({ kind: "new", text: "Check totals", repo: snap.projects[0]! })).toMatchObject({ ok: true });
     } finally { source.close(); }
   }, 40_000);
 

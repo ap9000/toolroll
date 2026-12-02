@@ -1,0 +1,890 @@
+import SwiftUI
+import ToolrollCompanionCore
+import ToolrollSharedUI
+import UniformTypeIdentifiers
+
+// The iPad (and any regular-width window: full screen, Stage Manager, the wider side of Split View): a sidebar with the
+// Work inbox and the Lead threads, and the task, its diff or the conversation beside it. A compact window (Slide Over,
+// a narrow split) uses the iPhone's tabs. Every act is the same one the iPhone has; only the layout differs.
+
+/// What the detail column shows.
+enum IPadSelection: Hashable {
+    case task(String)
+    case thread(ChatThread)
+    case allMacs
+}
+
+/// Keyboard commands from the menu bar (iPadOS) or a hardware keyboard, handled by whichever root is on screen.
+@MainActor
+@Observable
+final class AppCommands {
+    static let shared = AppCommands()
+
+    enum Command: Equatable {
+        case newTask
+        case jump
+        case refresh
+        case settings
+        case filter(WorkFilter)
+        case lead
+        case allMacs
+    }
+
+    private(set) var last: Command?
+    private(set) var generation = 0
+
+    func send(_ command: Command) {
+        last = command
+        generation += 1
+    }
+}
+
+/// The menu bar's Toolroll commands (shown on iPadOS; on iPhone a hardware keyboard reaches them too).
+struct ToolrollCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Task") { AppCommands.shared.send(.newTask) }
+                .keyboardShortcut("n", modifiers: .command)
+        }
+        CommandMenu("Go") {
+            Button("Jump to…") { AppCommands.shared.send(.jump) }
+                .keyboardShortcut("k", modifiers: .command)
+            Divider()
+            Button("Needs You") { AppCommands.shared.send(.filter(.needsYou)) }
+                .keyboardShortcut("1", modifiers: .command)
+            Button("Running") { AppCommands.shared.send(.filter(.running)) }
+                .keyboardShortcut("2", modifiers: .command)
+            Button("Done") { AppCommands.shared.send(.filter(.done)) }
+                .keyboardShortcut("3", modifiers: .command)
+            Button("All Work") { AppCommands.shared.send(.filter(.all)) }
+                .keyboardShortcut("4", modifiers: .command)
+            Divider()
+            Button("Lead") { AppCommands.shared.send(.lead) }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+            Button("All Macs") { AppCommands.shared.send(.allMacs) }
+                .keyboardShortcut("m", modifiers: [.command, .shift])
+            Divider()
+            Button("Refresh") { AppCommands.shared.send(.refresh) }
+                .keyboardShortcut("r", modifiers: .command)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { AppCommands.shared.send(.settings) }
+                .keyboardShortcut(",", modifiers: .command)
+        }
+    }
+}
+
+struct IPadRootView: View {
+    let appState: CompanionAppState
+    @Bindable var chat: LeadChatModel
+    @State private var selection: IPadSelection?
+    @State private var filter: WorkFilter = .needsYou
+    @State private var path: [Route] = []
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var showSettings = false
+    @State private var showNewTask = false
+    @State private var showCanvas = false
+    @State private var showBrowser = false
+    @State private var showJump = false
+    @State private var showScanner = false
+    @State private var confirmRemove = false
+    @State private var refreshed = 0
+    @State private var watchTarget: WorkInboxView.LiveWatchTarget?
+    @Bindable private var commands = AppCommands.shared
+    @Bindable private var router = SystemRouter.shared
+
+    init(appState: CompanionAppState) {
+        self.appState = appState
+        chat = appState.leadChat
+    }
+
+    var body: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            IPadSidebar(
+                appState: appState, chat: chat, selection: $selection, filter: $filter,
+                newTask: { showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { showSettings = true },
+                jump: { showJump = true }, pairAnother: { showScanner = true }, pairAgain: { showScanner = true },
+                remove: { confirmRemove = true },
+                watchLive: { taskId, runId, title in
+                    watchTarget = WorkInboxView.LiveWatchTarget(taskId: taskId, run: runId, title: title)
+                }
+            )
+            .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
+            .toolbar(.hidden, for: .navigationBar)
+        } detail: {
+            detail
+        }
+        .navigationSplitViewStyle(.balanced)
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .sheet(isPresented: $showSettings) { SettingsView(appState: appState) }
+        .sheet(isPresented: $showNewTask) {
+            NewTaskView(appState: appState) { made in
+                select(.task(made.task))
+                Task { await appState.loadInbox(filter.view, quiet: true) }
+            }
+        }
+        .sheet(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
+        .sheet(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
+        .sheet(isPresented: $showJump) {
+            JumpView(appState: appState, chat: chat) { target in
+                showJump = false
+                switch target {
+                case .select(let selection): select(selection)
+                case .mac(let id): appState.switchMac(to: id)
+                }
+            }
+        }
+        .sheet(isPresented: $showScanner) {
+            PairingScannerSheet(deviceName: Binding(get: { appState.deviceName }, set: { appState.deviceName = $0 })) { payload in
+                showScanner = false
+                appState.startPairing(payload: payload)
+            }
+        }
+        .sheet(item: $watchTarget) { target in
+            LiveWatchView(
+                appState: appState,
+                taskId: target.taskId,
+                run: target.run,
+                title: target.title,
+                steer: appState.steps(target.taskId).value?.steer
+            )
+        }
+        .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
+        .confirmationDialog("Remove from this \(CompanionDeviceName.current)?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { Task { await appState.unpairThisPhone() } }
+        } message: {
+            Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
+        }
+        .onChange(of: commands.generation) { _, _ in handle(commands.last) }
+        .onChange(of: router.generation) { _, _ in takeRoutes() }
+        .onChange(of: chat.tab) { _, tab in
+            // Siri's "Ask the lead" and the Lead route pick the Lead tab on iPhone; here they open the conversation.
+            if tab == .lead, !isThread { select(.thread(chat.thread)) }
+        }
+        .onChange(of: chat.thread) { _, thread in
+            if isThread { selection = .thread(thread) }
+        }
+        .onAppear {
+            takeRoutes()
+            applyDebugScreen()
+        }
+        .sensoryFeedback(.selection, trigger: selection)
+        .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
+            path.append(route)
+        })
+        .discardingLinks()
+    }
+
+    private var isThread: Bool {
+        if case .thread = selection { return true }
+        return false
+    }
+
+    @ViewBuilder
+    private var detail: some View {
+        switch selection {
+        case .thread:
+            // The conversation keeps its own navigation; files dropped on it go into the composer.
+            // A readable measure on a wide window; the paper runs edge to edge.
+            LeadChatView(appState: appState, chat: chat)
+                .frame(maxWidth: 860)
+                .frame(maxWidth: .infinity)
+                .background(ToolrollTheme.paper.ignoresSafeArea())
+                .modifier(ComposerDropTarget(chat: chat, enabled: appState.canRunActions))
+        case .task(let id):
+            NavigationStack(path: $path) {
+                TaskDetailView(appState: appState, taskId: id)
+                    .navigationDestination(for: Route.self) { route in
+                        switch route {
+                        case .task(let other): TaskDetailView(appState: appState, taskId: other)
+                        case .diff(let diff): DiffFileView(appState: appState, route: diff)
+                        }
+                    }
+            }
+            .id(id)
+        case .allMacs:
+            NavigationStack {
+                AllMacsView(appState: appState)
+            }
+        case nil:
+            IPadEmptyDetail(appState: appState, newTask: { showNewTask = true })
+        }
+    }
+
+    private func select(_ next: IPadSelection) {
+        path = []
+        selection = next
+        switch next {
+        case .thread(let thread):
+            if chat.thread != thread { chat.open(thread) }
+            chat.tab = .lead
+        case .task, .allMacs:
+            chat.tab = .work
+        }
+    }
+
+    private func handle(_ command: AppCommands.Command?) {
+        switch command {
+        case .newTask?:
+            if appState.canRunActions || appState.isDemoMode { showNewTask = true }
+        case .jump?: showJump = true
+        case .refresh?:
+            Task {
+                await appState.loadInbox(filter.view)
+                if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                refreshed += 1
+            }
+            appState.refreshOtherMacs(force: true)
+        case .settings?: showSettings = true
+        case .filter(let next)?: filter = next
+        case .lead?: select(.thread(chat.thread))
+        case .allMacs?: if appState.hasSeveralMacs { select(.allMacs) }
+        case nil: break
+        }
+    }
+
+    /// Widgets, the Live Activity, Siri: the Work routes pick the filter or open the task here.
+    private func takeRoutes() {
+        let route = router.take {
+            switch $0 {
+            case .needsYou, .running, .task: return true
+            case .lead, .macTask: return false
+            }
+        }.last
+        switch route {
+        case .needsYou: filter = .needsYou
+        case .running: filter = .running
+        case .task(let id): select(.task(id))
+        default: break
+        }
+    }
+
+    private func applyDebugScreen() {
+        #if DEBUG
+        guard let screen = appState.debugScreen else { return }
+        appState.debugScreen = nil
+        let parts = screen.split(separator: ":").map(String.init)
+        switch parts.first {
+        case "task" where parts.count >= 2: select(.task(parts[1]))
+        case "lead": select(.thread(.lead))
+        case "allmacs": select(.allMacs)
+        case "jump": showJump = true
+        case "settings": showSettings = true
+        case "diff" where parts.count >= 3:
+            let task = parts[1], file = Int(parts[2]) ?? 0
+            select(.task(task))
+            Task {
+                await appState.loadDiff(task)
+                if let diff = appState.diff(task).value, let run = diff.run, let entry = diff.files.first(where: { $0.file == file }) {
+                    path = [.diff(DiffRoute(task: task, run: run, file: entry.file, path: entry.path, additions: entry.additions, deletions: entry.deletions))]
+                }
+            }
+        default: break
+        }
+        #endif
+    }
+}
+
+// MARK: - Sidebar
+
+private struct IPadSidebar: View {
+    let appState: CompanionAppState
+    @Bindable var chat: LeadChatModel
+    @Binding var selection: IPadSelection?
+    @Binding var filter: WorkFilter
+    let newTask: () -> Void
+    let canvas: () -> Void
+    let browser: () -> Void
+    let settings: () -> Void
+    let jump: () -> Void
+    let pairAnother: () -> Void
+    let pairAgain: () -> Void
+    let remove: () -> Void
+    let watchLive: (String, Int, String) -> Void
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    private var page: Loadable<InboxPage> { appState.inbox(filter.view) }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 8) {
+                header.padding(.bottom, 4)
+                if let notice = appState.notice, appState.isPaired {
+                    MacNoticeCard(text: notice) { appState.notice = nil }
+                }
+                if case .unreachable(let hint) = appState.connection {
+                    if appState.localNetworkDenied { LocalNetworkCard() } else { OfflineCard(appState: appState, hint: hint, pairAgain: pairAgain) }
+                }
+                if appState.isTerminal {
+                    terminalCard
+                } else {
+                    if appState.hasSeveralMacs { allMacsRow }
+                    if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
+                    if !appState.isOffline {
+                        // Newest / Oldest first beside the filters while two or more wait (never a row of its own).
+                        HStack(spacing: 8) {
+                            filterPicker
+                            if sortable { NeedsOrderMenu(order: Binding(get: { appState.needsOrder }, set: { appState.needsOrder = $0 }), compact: true) }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    rows
+                    leadSection.padding(.top, 14)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 24)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .environment(\.showsStaleData, appState.isOffline)
+        .refreshable {
+            guard !appState.isTerminal else { return }
+            await appState.loadInbox(filter.view)
+            if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            await appState.loadLiveFleet(quiet: true)
+            appState.refreshOtherMacs(force: true)
+        }
+        .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)") {
+            await appState.loadInbox(filter.view)
+            if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
+            await appState.loadLiveFleet(quiet: true)
+            await prefetch()
+        }
+        .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(filter == .running ? 5 : 15))
+                guard !Task.isCancelled else { return }
+                if appState.canAutoRefresh {
+                    await appState.loadInbox(filter.view, quiet: true)
+                    if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                    await appState.loadLiveFleet(quiet: true)
+                }
+            }
+        }
+        .sensoryFeedback(.selection, trigger: filter)
+    }
+
+    private func prefetch() async {
+        guard !appState.isOffline else { return }
+        let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
+        for row in rows.filter({ $0.kind.isNeedsYou || $0.kind == .running }).prefix(6) where appState.steps(row.id).value == nil {
+            await appState.loadSteps(row.id, quiet: true)
+        }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                BrandMark(size: 34)
+                MacSwitcherMenu(appState: appState, showAllMacs: { selection = .allMacs }, pairAnother: pairAnother) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(macName)
+                            .font(.system(size: 17, weight: .semibold))
+                            .tracking(-0.2)
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            if appState.isReconnecting {
+                                ProgressView().controlSize(.mini).accessibilityHidden(true)
+                            } else {
+                                Circle().fill(appState.connection.dotColor).frame(width: 7, height: 7).accessibilityHidden(true)
+                            }
+                            Text(appState.connection.shortStatus(hosted: appState.connectedPath?.kind == .hosted, reconnecting: appState.isReconnecting))
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .lineLimit(1)
+                            if appState.hasSeveralMacs {
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .accessibilityHidden(true)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .hoverEffect(.highlight)
+                }
+                .buttonStyle(.plain)
+                if !canStartWork { tools }
+                iconButton("slider.horizontal.3", label: "Settings", hint: "⌘,", action: settings)
+            }
+            // The one ink act of the sidebar, as on the Mac's console; search and Canvas beside it.
+            if canStartWork {
+                HStack(spacing: 8) {
+                    Button(action: newTask) {
+                        Label("New task", systemImage: "square.and.pencil")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(SignalButtonStyle(compact: true))
+                    .hoverEffect(.lift)
+                    .help("New task (⌘N)")
+                    tools
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tools: some View {
+        iconButton("magnifyingglass", label: "Jump to", hint: "⌘K", action: jump)
+        if !appState.isTerminal {
+            iconButton("globe", label: "Browser", hint: nil, action: browser)
+            iconButton("square.grid.2x2", label: "Canvas", hint: nil, action: canvas)
+        }
+    }
+
+    private var macName: String { appState.isDemoMode ? "Demo workspace" : appState.workspaceLabel }
+
+    private var canStartWork: Bool {
+        guard !appState.isTerminal, !appState.isOffline else { return false }
+        return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
+    }
+
+    private func iconButton(_ symbol: String, label: String, hint: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: symbol) }
+            .buttonStyle(RoundIconButtonStyle())
+            .hoverEffect(.highlight)
+            .accessibilityLabel(label)
+            .help(hint.map { "\(label) (\($0))" } ?? label)
+    }
+
+    private var allMacsRow: some View {
+        let summaries = appState.macSummaries
+        return sidebarRow(selected: selection == .allMacs) {
+            selection = .allMacs
+        } content: {
+            Image(systemName: "square.stack").frame(width: 22).foregroundStyle(ToolrollTheme.ink)
+            Text("All Macs").font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
+            Spacer(minLength: 6)
+            Text(MacWords.total(summaries)).font(.footnote).foregroundStyle(ToolrollTheme.muted).lineLimit(1)
+        }
+    }
+
+    // MARK: Filter
+
+    /// Needs you lists two or more: the sort is offered.
+    private var sortable: Bool {
+        guard filter == .needsYou, let value = page.value else { return false }
+        return value.rows.filter { $0.kind.isNeedsYou }.count + value.otherNeeds.count > 1
+    }
+
+    @ViewBuilder
+    private var filterPicker: some View {
+        Picker("Show", selection: $filter) {
+            ForEach(WorkFilter.allCases) { item in
+                Text(label(item)).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityLabel("Show")
+    }
+
+    private func label(_ item: WorkFilter) -> String {
+        let count: Int? = switch item {
+        case .needsYou: appState.needsCount
+        case .running: appState.inbox(.running).value?.rows.count
+        default: nil
+        }
+        // The sidebar is narrow: the short words, with the count.
+        let title = item.compactTitle
+        if let count, count > 0 { return "\(title) \(count)" }
+        return title
+    }
+
+    // MARK: Rows
+
+    @ViewBuilder
+    private var rows: some View {
+        if let value = page.value {
+            let shown = filter == .needsYou ? value.rows.filter { $0.kind.isNeedsYou } : value.rows
+            let running = filter == .needsYou ? (appState.inbox(.running).value?.rows ?? []).filter { $0.kind == .running } : []
+            if shown.isEmpty && value.otherNeeds.isEmpty && running.isEmpty {
+                if let failure = page.failure, !appState.isOffline {
+                    message("Couldn't load your work", failure, retry: true)
+                } else if page.phase == .loaded {
+                    message(emptyTitle, nil, retry: false)
+                } else {
+                    ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
+                }
+            } else {
+                if appState.isOffline, let saved = appState.lastUpdated {
+                    SectionLabel("Saved · \(saved.formatted(date: .omitted, time: .shortened))").padding(.horizontal, 4).padding(.top, 4)
+                }
+                if filter == .needsYou {
+                    ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
+                        switch entry {
+                        case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
+                        case .ask(let need): NeedOnlyRow(need: need)
+                        }
+                    }
+                } else {
+                    ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
+                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need) }
+                }
+                if !running.isEmpty {
+                    SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)
+                    ForEach(running) { row in taskRow(row, diff: nil) }
+                }
+                if value.next != nil {
+                    Button(value.moreFailure == nil ? "Load more" : "Try loading more") { Task { await appState.loadMore(filter.view) } }
+                        .buttonStyle(PillButtonStyle())
+                        .frame(maxWidth: .infinity)
+                        .disabled(page.isLoading)
+                }
+            }
+        } else if let failure = page.failure {
+            message("Couldn't load your work", failure, retry: !appState.isOffline)
+        } else {
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
+        }
+    }
+
+    private func taskRow(_ row: WorkRow, diff: ResultDiff?) -> some View {
+        let selected = selection == .task(row.id)
+        let steps = appState.steps(row.id).value
+        let tile = appState.liveTile(for: row.id)
+        return Button {
+            selection = .task(row.id)
+            chat.tab = .work
+        } label: {
+            WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline)
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.lift)
+        .opacity(appState.isOffline ? 0.72 : 1)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState,
+            row: row,
+            steps: steps,
+            liveTile: tile,
+            onOpen: {
+                selection = .task(row.id)
+                chat.tab = .work
+            },
+            onWatchLive: { runId in
+                watchLive(row.id, runId, row.title)
+            }
+        ))
+    }
+
+    private var emptyTitle: String {
+        switch filter {
+        case .needsYou: return "Nothing waiting on you"
+        case .all: return "No tasks yet"
+        case .running: return "Nothing running"
+        case .done: return "Nothing finished yet"
+        }
+    }
+
+    private func message(_ title: String, _ detail: String?, retry: Bool) -> some View {
+        VStack(spacing: 8) {
+            Text(title).font(.headline).foregroundStyle(ToolrollTheme.ink)
+            if let detail { Text(detail).font(.subheadline).foregroundStyle(ToolrollTheme.muted).multilineTextAlignment(.center) }
+            if retry {
+                Button("Try again") { Task { await appState.loadInbox(filter.view) } }.buttonStyle(PillButtonStyle(filled: true))
+            }
+        }
+        .padding(20)
+        .frame(maxWidth: .infinity)
+        .card()
+    }
+
+    // MARK: Lead
+
+    private var leadSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SectionLabel("Lead").padding(.horizontal, 4)
+            threadRow(.lead, title: "Lead", symbol: "bubble.left.and.bubble.right")
+            ForEach(chat.recents) { recent in
+                threadRow(recent.thread, title: recent.title, symbol: "text.bubble")
+            }
+        }
+    }
+
+    private func threadRow(_ thread: ChatThread, title: String, symbol: String) -> some View {
+        sidebarRow(selected: selection == .thread(thread)) {
+            if chat.thread != thread { chat.open(thread, title: title) }
+            selection = .thread(thread)
+            chat.tab = .lead
+        } content: {
+            Image(systemName: symbol).frame(width: 22).foregroundStyle(ToolrollTheme.ink)
+            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink).lineLimit(1)
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func sidebarRow<Content: View>(selected: Bool, action: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) { content() }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+                .background {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(selected ? ToolrollTheme.surface : Color.clear)
+                }
+                .overlay {
+                    if selected { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1) }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverEffect(.highlight)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: Terminal
+
+    private var terminalCard: some View {
+        let copy: (title: String, body: String)
+        if case .refused(let reason) = appState.connection {
+            copy = CompanionConnectionPolicy.refusedMessage(reason: reason)
+        } else {
+            copy = CompanionConnectionPolicy.damagedMessage
+        }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(copy.title).font(.headline).foregroundStyle(ToolrollTheme.ink).accessibilityAddTraits(.isHeader)
+            Text(copy.body).font(.callout).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
+            Button("Pair again", action: pairAgain).buttonStyle(SignalButtonStyle(compact: true))
+            Button("Remove from this iPad", action: remove)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.danger)
+                .frame(maxWidth: .infinity, minHeight: 40)
+        }
+        .padding(16)
+        .card()
+    }
+}
+
+extension CompanionConnectionState {
+    var dotColor: Color {
+        switch self {
+        case .connected: return ToolrollTheme.success
+        case .unreachable, .refused, .damaged: return ToolrollTheme.danger
+        default: return ToolrollTheme.subtle
+        }
+    }
+
+    func shortStatus(hosted: Bool, reconnecting: Bool) -> String {
+        if reconnecting, self != .demo { return "Reconnecting…" }
+        switch self {
+        case .demo: return "Sample data"
+        case .connecting: return "Connecting…"
+        case .connected: return hosted ? "Connected through the relay" : "Connected"
+        case .unreachable: return "Can't reach"
+        case .refused, .damaged: return "Not connected"
+        case .unpaired: return "Not paired"
+        }
+    }
+}
+
+// MARK: - Empty detail
+
+private struct IPadEmptyDetail: View {
+    let appState: CompanionAppState
+    let newTask: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            BrandMark(size: 44)
+            Text(title).font(.title3.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+            Text("Pick a task or a conversation. ⌘K jumps to anything.")
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+    }
+
+    private var title: String {
+        if let count = appState.needsCount, count > 0 { return count == 1 ? "1 thing needs you" : "\(count) things need you" }
+        return "Nothing waiting on you"
+    }
+}
+
+// MARK: - Jump (⌘K)
+
+private struct JumpView: View {
+    enum Target {
+        case select(IPadSelection)
+        case mac(String)
+    }
+
+    let appState: CompanionAppState
+    let chat: LeadChatModel
+    let go: (Target) -> Void
+    @State private var query = ""
+    @FocusState private var focused: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    private struct Item: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+        let symbol: String
+        let target: Target
+    }
+
+    private var items: [Item] {
+        var seen = Set<String>()
+        var out: [Item] = []
+        for view in [WorkView.needsYou, .running, .all, .completed] {
+            for row in appState.inbox(view).value?.rows ?? [] where seen.insert(row.id).inserted {
+                out.append(Item(id: "t:\(row.id)", title: row.title, detail: [row.project, row.status.label].compactMap { $0 }.joined(separator: " · "),
+                                symbol: row.kind.isNeedsYou ? "exclamationmark.circle" : "doc.text", target: .select(.task(row.id))))
+            }
+        }
+        out.append(Item(id: "c:lead", title: "Lead", detail: "Conversation", symbol: "bubble.left.and.bubble.right", target: .select(.thread(.lead))))
+        for recent in chat.recents {
+            out.append(Item(id: "c:\(recent.id)", title: recent.title, detail: "Conversation", symbol: "text.bubble", target: .select(.thread(recent.thread))))
+        }
+        if appState.hasSeveralMacs {
+            out.append(Item(id: "m:all", title: "All Macs", detail: MacWords.total(appState.macSummaries), symbol: "square.stack", target: .select(.allMacs)))
+            for mac in appState.macs where mac.id != appState.activeMacID {
+                out.append(Item(id: "m:\(mac.id)", title: mac.displayLabel, detail: "Switch to this Mac", symbol: "laptopcomputer", target: .mac(mac.id)))
+            }
+        }
+        let q = query.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return out }
+        return out.filter { $0.title.localizedCaseInsensitiveContains(q) || $0.detail.localizedCaseInsensitiveContains(q) }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List(items) { item in
+                Button {
+                    go(item.target)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: item.symbol).frame(width: 22).foregroundStyle(ToolrollTheme.ink)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.body).foregroundStyle(ToolrollTheme.ink).lineLimit(1)
+                            if !item.detail.isEmpty {
+                                Text(item.detail).font(.footnote).foregroundStyle(ToolrollTheme.muted).lineLimit(1)
+                            }
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hoverEffect(.highlight)
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, conversations, Macs")
+            .modifier(SearchFocus(focused: $focused))
+            .onSubmit(of: .search) { if let first = items.first { go(first.target) } }
+            .navigationTitle("Jump to")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
+            .onAppear { focused = true }
+        }
+    }
+}
+
+/// Puts the cursor in the search field on iOS 18 and later (⌘K, then type).
+private struct SearchFocus: ViewModifier {
+    var focused: FocusState<Bool>.Binding
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.searchFocused(focused)
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Dropping files into the Lead composer
+
+/// Files and images dropped on the conversation go into the composer through the same preparation and upload as the
+/// + menu (photos re-encoded and stripped, files checked and bounded); nothing is sent until Send.
+struct ComposerDropTarget: ViewModifier {
+    let chat: LeadChatModel
+    let enabled: Bool
+    @State private var targeted = false
+
+    static let types: [UTType] = [.image, .pdf, .plainText, .json, .text, .fileURL]
+        + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
+
+    func body(content: Content) -> some View {
+        content
+            .onDrop(of: Self.types, isTargeted: $targeted) { providers in
+                guard enabled else { return false }
+                accept(providers)
+                return true
+            }
+            .overlay {
+                if targeted && enabled {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(ToolrollTheme.ink, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                        .background(ToolrollTheme.paper.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay {
+                            Label("Drop to attach", systemImage: "paperclip")
+                                .font(.headline)
+                                .foregroundStyle(ToolrollTheme.ink)
+                        }
+                        .padding(12)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: targeted)
+    }
+
+    /// Room is reserved first (the composer's photos and files left); each item's bytes are read in place, bounded, and
+    /// added only if the conversation they were dropped on is still the one on screen (same Mac, same thread, same
+    /// generation). Nothing is copied to disk.
+    private func accept(_ providers: [NSItemProvider]) {
+        let ticket = chat.ticket()
+        let thread = chat.thread
+        let images = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        let files = providers.filter { !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+        let plan = ChatDrops.plan(photos: images.count, files: files.count, photoRoom: chat.photosLeft, fileRoom: chat.filesLeft)
+        if plan.refused > 0 { chat.notice = "A message takes up to \(ChatLimits.maxImages) photos and \(ChatLimits.maxFiles) files." }
+        let chat = self.chat
+        let admit: @MainActor () -> Bool = { chat.admits(ticket) && chat.thread == thread }
+        for provider in images.prefix(plan.photos) {
+            let name = provider.suggestedName ?? "photo"
+            _ = provider.loadFileRepresentation(for: .image, openInPlace: false) { url, _, _ in
+                // Bounded before anything is loaded: the size is checked on the file, then read with the bound.
+                guard let url, let data = try? ChatDrops.read(url, limit: ChatDrops.maxPhotoBytes) else { return }
+                Task { @MainActor in
+                    guard admit() else { return }
+                    chat.addPhotos([(data, name)])
+                }
+            }
+        }
+        for provider in files.prefix(plan.files) {
+            let type = [UTType.pdf, .json, .plainText, .text].first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
+                ?? Self.types.first { provider.hasItemConformingToTypeIdentifier($0.identifier) }
+            guard let type else { continue }
+            let suggested = provider.suggestedName
+            _ = provider.loadFileRepresentation(for: type, openInPlace: false) { url, _, _ in
+                // The system's copy lives only for this callback: read it here, bounded; nothing is kept on disk.
+                guard let url, let data = try? ChatDrops.read(url, limit: ChatAttachmentLimits.pdfBytes) else { return }
+                let name = url.lastPathComponent.isEmpty ? (suggested ?? "file") : url.lastPathComponent
+                Task { @MainActor in
+                    guard admit() else { return }
+                    chat.addFileData([(data, name)])
+                }
+            }
+        }
+    }
+}

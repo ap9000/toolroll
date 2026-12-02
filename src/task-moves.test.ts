@@ -159,8 +159,8 @@ describe("one door for task state (source)", () => {
   /** Literal task-state writes allowed outside task-moves.ts, counted by file. */
   const ALLOWED: Record<string, { count: number; why: string }> = {
     "store.ts": {
-      count: 4,
-      why: "applyCancellationLocked (cancellation has its own door) and three requeue statements inside the v115 migration (frozen history)",
+      count: 1,
+      why: "applyCancellationLocked (cancellation has its own door)",
     },
   };
 
@@ -209,15 +209,14 @@ describe("one door for task state (source)", () => {
     expect("UPDATE task SET title = ?;".match(WRITER)).toBeNull();
   });
 
-  test("the allowed store.ts statements are the cancellation write and the migration statements", () => {
+  test("the allowed store.ts statement is the cancellation write", () => {
     const text = readFileSync(join(SRC, "store.ts"), "utf8");
     const at = [...text.matchAll(WRITER)].map(match => match.index);
-    const inside = (from: string, to: string) => (index: number) => index > text.indexOf(from) && index < text.indexOf(to, text.indexOf(from));
-    const inMigration = inside("function settleContestsForV115(", "\nfunction settleFallbackChainsForV115(");
-    const inFallbackMigration = inside("function settleFallbackChainsForV115(", "\n}\n");
-    const inCancellation = inside("private applyCancellationLocked(", "\n  }\n");
-    expect(at.filter(i => inMigration(i) || inFallbackMigration(i))).toHaveLength(3);
-    expect(at.filter(inCancellation)).toHaveLength(1);
-    expect(text.slice(at.find(inCancellation)!, at.find(inCancellation)! + 40)).toContain("state = 'cancelled'");
+    const start = text.indexOf("private applyCancellationLocked(");
+    const end = text.indexOf("\n  }\n", start);
+    expect(at).toHaveLength(1);
+    expect(at[0]!).toBeGreaterThan(start);
+    expect(at[0]!).toBeLessThan(end);
+    expect(text.slice(at[0]!, at[0]! + 40)).toContain("state = 'cancelled'");
   });
 });

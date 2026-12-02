@@ -27,7 +27,9 @@ export const REMOTE_TUI_READ_ROUTES: ReadonlySet<string> = new Set([
   "work.rows",
   "task.steps",
   "task.diff",
+  "agents.live",
   "agents.live.run",
+  "agents.live.run.diff",
   "engine.chat",
 ]);
 

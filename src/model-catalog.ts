@@ -16,40 +16,8 @@ import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models
 import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./contracts/model-catalog.js";
 import { readCappedBody } from "./converse.js";
 import { type ProviderId } from "./provider.js";
-import { activeUpdateWork } from "./desktop-update-gate.js";
+import { activeUpdateWork } from "./update-gate.js";
 
-export const MODELS_SCHEMA = `
-CREATE TABLE IF NOT EXISTS model_seen (
-  source        TEXT NOT NULL CHECK (source IN ('claude','codex','gemini','openrouter')),
-  id            TEXT NOT NULL,
-  name          TEXT NOT NULL,
-  input_usd     REAL,
-  output_usd    REAL,
-  context       INTEGER,
-  tools         INTEGER NOT NULL DEFAULT 0,
-  released_at   TEXT,
-  first_seen_at TEXT NOT NULL,
-  last_seen_at  TEXT NOT NULL,
-  PRIMARY KEY (source, id)
-);
-CREATE TABLE IF NOT EXISTS runtime_check (
-  tool           TEXT PRIMARY KEY CHECK (tool IN ('claude','codex','gemini')),
-  installed      TEXT,
-  latest         TEXT,
-  update_command TEXT,
-  problem        TEXT,
-  checked_at     TEXT NOT NULL,
-  updated_at     TEXT,
-  updated_by     TEXT
-);
-CREATE TABLE IF NOT EXISTS model_watch (
-  id         INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled    INTEGER NOT NULL DEFAULT 0,
-  checked_at TEXT,
-  problem    TEXT,
-  changed_by TEXT,
-  changed_at TEXT
-);`;
 
 export type ModelSource = "claude" | "codex" | "gemini" | "openrouter";
 export type SeenModel = {
@@ -70,7 +38,7 @@ export const RUNTIME_TOOLS: Record<RuntimeTool, { name: string; command: string;
   codex: { name: "Codex", command: "codex", pkg: "@openai/codex" },
   gemini: { name: "Gemini CLI", command: "gemini", pkg: "@google/gemini-cli" },
 };
-export const WATCH_EVERY_MS = 6 * 3_600_000;
+const WATCH_EVERY_MS = 6 * 3_600_000;
 /** A model counts as new for two weeks after its release. */
 const NEW_FOR_MS = 14 * 86_400_000;
 const FAMILIES = ["opus", "sonnet", "haiku", "fable"] as const;
@@ -86,7 +54,7 @@ const title = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 const stripVendor = (name: string) => name.replace(/^(Anthropic|OpenAI|Google): /, "");
 
 /** `anthropic/claude-opus-5.5` → `claude-opus-5-5`, the name the Claude CLI and API use. */
-export function claudeIdOf(openrouterId: string): string | null {
+function claudeIdOf(openrouterId: string): string | null {
   const hit = /^anthropic\/(claude-(?:opus|sonnet|haiku|fable)-[0-9][0-9.]*)$/.exec(openrouterId);
   return hit === null ? null : hit[1]!.replaceAll(".", "-");
 }
@@ -110,7 +78,7 @@ export function codexCatalog(home = homedir()): { id: string; name: string }[] {
 
 type Row = Omit<SeenModel, "firstSeenAt">;
 /** Pure: the catalog rows each source should hold after a fetch. */
-export function catalogRows(openrouter: OpenRouterModel[], codex: { id: string; name: string }[]): Row[] {
+function catalogRows(openrouter: OpenRouterModel[], codex: { id: string; name: string }[]): Row[] {
   const released = (model: OpenRouterModel) => model.created === null ? null : new Date(model.created * 1000).toISOString();
   const base = (model: OpenRouterModel) => ({ inputUsd: model.input, outputUsd: model.output, context: model.context, tools: model.tools, releasedAt: released(model) });
   const rows: Row[] = [];
@@ -242,7 +210,7 @@ export function livePin(store: Store, chatProvider: string, model: string): { in
 
 // ---------------------------------------------------------------- runtimes
 
-export function compareVersions(a: string, b: string): number {
+function compareVersions(a: string, b: string): number {
   const parts = (v: string) => v.split(/[.-]/).slice(0, 3).map(part => Number.parseInt(part, 10) || 0);
   const [x, y] = [parts(a), parts(b)];
   for (let i = 0; i < 3; i += 1) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) - (y[i] ?? 0);
@@ -266,7 +234,7 @@ function onPath(command: string, path: string): string | null {
   return null;
 }
 /** How this copy was installed decides the one safe update command. */
-export function updateCommandFor(tool: RuntimeTool, resolved: string): string[] | null {
+function updateCommandFor(tool: RuntimeTool, resolved: string): string[] | null {
   const pkg = RUNTIME_TOOLS[tool].pkg;
   if (tool === "claude" && /\/\.local\/share\/claude\/versions\//.test(resolved)) return ["claude", "update"];
   if (resolved.includes(`/node_modules/${pkg}/`)) return ["npm", "install", "-g", `${pkg}@latest`];
@@ -301,7 +269,7 @@ export function runtimeStates(store: Store): RuntimeState[] {
   return (store.handle.prepare("SELECT * FROM runtime_check WHERE installed IS NOT NULL ORDER BY CASE tool WHEN 'claude' THEN 0 WHEN 'codex' THEN 1 ELSE 2 END").all() as Record<string, unknown>[]).map(readRuntime);
 }
 
-export async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
+async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
   const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? process.env["PATH"] ?? "";
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
     const spec = RUNTIME_TOOLS[tool];

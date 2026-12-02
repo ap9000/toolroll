@@ -7,10 +7,10 @@
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-export type InstallKind = "npm" | "pnpm" | "bun" | "yarn" | "homebrew" | "npx" | "source" | "managed" | "desktop";
+type InstallKind = "npm" | "pnpm" | "bun" | "yarn" | "homebrew" | "npx" | "source" | "managed" | "desktop";
 export type InstallMethod = { kind: InstallKind; updateCommand: string };
 
-export const UPDATE_COMMANDS: Record<InstallKind, string> = {
+const UPDATE_COMMANDS: Record<InstallKind, string> = {
   npm: "npm install -g toolroll@latest",
   pnpm: "pnpm add -g toolroll@latest",
   bun: "bun add -g toolroll@latest",

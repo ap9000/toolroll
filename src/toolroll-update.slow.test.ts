@@ -1,23 +1,20 @@
+import { listenLocal } from "../test/test-world.js";
 import { test, expect } from "vitest";
-import { spawn, spawnSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import fs, { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
-import { updateAdmissionPaused, UPDATE_PAUSED } from "./desktop-update-gate.js";
-import {
-  abandonRuntimeUpdate, checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen,
-  startRuntimeRollback, startRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type RuntimePhase, type UpdateSystem,
-} from "./toolroll-update.js";
+import { UPDATE_PAUSED } from "./update-gate.js";
+import { abandonRuntimeUpdate, checkProvenance, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
-import { updatesHtml } from "./toolroll-update-ui.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { TARBALL, sha512, der, seq, oid, utf8, extension, SIGNING, OTHER_KEY, signingCertificate, provenance, fixture, scriptedLaunchctl, scriptedNpm, failingHealth, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
 
 test("c1: a scripted update runs verify, drain, backup, rehearse, switch, restart and health in order", async () => {
@@ -275,10 +272,7 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     // The job resumes the journal the console prepared, by id.
     launch: async args => { launched.push(args); await resumeRuntimeUpdate(f.stateDir, f.system, args.id); },
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -286,12 +280,12 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     // The page shows the last check (docs/plans/get-side-effects.md): none yet, so Check now asks npm.
     let page = await get();
     expect(page).toContain("Not checked for a newer release yet.");
-    const checkedNow = await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]! }), redirect: "manual" });
+    const checkedNow = await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]! }), redirect: "manual" });
     expect(checkedNow.headers.get("location")).toBe("/settings/updates");
     page = await get();
     expect(page).toContain("Toolroll 0.7.0 is available");
-    expect(page).toContain('type="password" name="password"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    expect(page).toMatch(/<input[^>]*type="password"[^>]*name="password"/);
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = async (fields: Record<string, string>, path = "/settings/updates") => decodeURIComponent((await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, version: "0.7.0", ...fields }), redirect: "manual" })).headers.get("location") ?? "");
     expect(await post({ when: "now", password: "wrong" })).toContain("problem=Enter your Toolroll password");
     const run = f.startRun();
@@ -691,10 +685,7 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
   const server = createDecisionServer({ store, evidenceRoot: join(f.root, "evidence"), configDir, updates: {
     latest: async () => { asked++; return { version: "0.7.0" }; }, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, current: "0.6.0", dist: f.oldDist, launch: async () => {},
   } });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -706,7 +697,7 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
     // A query string checks nothing; Check now is a POST with the form token.
     await get("/settings/updates?check=now");
     expect(asked).toBe(0);
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(off)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(off)![1]!;
     expect((await fetch(`${base}/settings/updates/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf }), redirect: "manual" })).status).toBe(303);
     const checked = await get("/settings/updates");
     expect(asked).toBe(1);

@@ -3,6 +3,7 @@
  * project's own row first, never lapsing by date but ending with the account's generation, and every change ledgered.
  * Turned on from Settings with the nonce and password; off in one step; and from the CLI with --as/--token.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -12,7 +13,7 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { ALL_PROJECTS, chatApprovalSettings, effectiveChatApproval, setChatApproval } from "./chat-approval.js";
+import { ALL_PROJECTS, chatApprovalSettings, effectiveChatApproval, setChatApproval, type ChatApprovalLimits } from "./chat-approval.js";
 import { chatApproveMode, planInChat } from "./chat-decide.js";
 import { register } from "./runner.js";
 
@@ -35,7 +36,7 @@ beforeEach(() => {
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 const ledger = () => store.handle.prepare("SELECT actor, repo, action, outcome, detail FROM action_ledger WHERE action = 'chat approval setting' ORDER BY id").all();
-const on = (scope: string, limits = { fullAccess: false, capMicrousd: 5_000_000 }) => setChatApproval(store, { approver: "owner", scope, enabled: true, limits, via: "test" }, NOW);
+const on = (scope: string, limits: ChatApprovalLimits = { fullAccess: false, capMicrousd: 5_000_000 }) => setChatApproval(store, { approver: "owner", scope, enabled: true, limits, via: "test" }, NOW);
 
 describe("the lasting setting", () => {
   test("is on with no limits until a person says otherwise (owner's decision); a project's own row outranks all projects; it still holds weeks later", () => {
@@ -117,10 +118,7 @@ describe("turning it on and off", () => {
   let server: Server, base: string;
   beforeEach(async () => {
     server = createDecisionServer({ store, evidenceRoot: root, repos: [alpha, beta], clock: () => NOW });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
   afterEach(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
 
@@ -136,7 +134,7 @@ describe("turning it on and off", () => {
       expect(response.status).toBe(200);
       const html = await response.text();
       expect(html).toContain("Limits: plans that ask for full access open in Toolroll · attempts up to $5.00.");
-      return new URLSearchParams([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map(one => [one[1]!, one[2]!]));
+      return new URLSearchParams([...html.matchAll(/<input(?=[^>]*type="hidden")(?=[^>]*name="([^"]+)")(?=[^>]*value="([^"]*)")[^>]*>/g)].map(one => [one[1]!, one[2]!]));
     };
     // Without the password, nothing changes.
     const bare = await confirm({ scope: alpha, "cap-usd": "5" });

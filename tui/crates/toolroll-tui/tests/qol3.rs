@@ -1,13 +1,12 @@
 //! The workbench's third quality-of-life slice (herdr-inspired), drawn from the fake console's scenario: the view kept
 //! per project, resizing and collapsing the list, zoom, the list's side, the narrow layout, jumping to what needs you
 //! and back, unread marks, searching a pane, opening it in an editor, and focus following the mouse.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{answer, code, ctrl, draw_no_amber as draw, key, parse, status as said};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::backend::TestBackend;
-use ratatui::style::{Color, Modifier};
+use ratatui::style::Modifier;
 use ratatui::Terminal;
-use serde_json::Value;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Effect, Filter, Mode, Msg, Section, Tab};
 use toolroll_tui::keys::Action;
@@ -18,92 +17,12 @@ use toolroll_tui::viewstate::{self, ListState, Side, View, ViewFile};
 
 const NOW: i64 = 1_794_657_852;
 
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-
-/// Answer the reads an update asked for from the scenario (steps, live windows), and the reads those answers ask.
-fn answer(app: &mut App, fx: Vec<Effect>) {
-    let state = fake::scenario();
-    let mut todo = fx;
-    for _ in 0..8 {
-        let mut next = vec![];
-        for e in todo.drain(..) {
-            match e {
-                Effect::FetchSteps(task) => {
-                    if let Some(steps) = state.steps.get(&task) {
-                        next.extend(app.update(Msg::Steps(task, Ok(parse(steps.clone())))));
-                    }
-                }
-                Effect::FetchLive {
-                    run,
-                    file,
-                    cursor: None,
-                } => {
-                    let records = if file == "main" {
-                        state.live.get(&run).map(|(r, _)| r.clone())
-                    } else {
-                        state.sub.get(&run).cloned()
-                    };
-                    if let Some(records) = records {
-                        let window = serde_json::json!({ "version": 1, "session": { "kind": "run", "id": run, "task": null }, "room": format!("agent:{run}"), "live": true, "file": file,
-                            "window": { "ok": true, "records": records, "cursor": "c1", "restarted": false, "earlier": false, "quarantined": 0, "skipped": 0, "more": false } });
-                        next.extend(app.update(Msg::Live(run, file, Ok(parse(window)))));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if next.is_empty() {
-            return;
-        }
-        todo = next;
-    }
-}
-
 fn app_with(prefs: Prefs, select: &str) -> App {
-    let mut app = App::new(false, Some("/home/me/shop".into()));
-    app.prefs = prefs;
-    app.now = NOW;
-    let fx = app.update(Msg::Work(Ok(parse(fake::scenario_work()))));
-    answer(&mut app, fx);
-    if let Some(i) = app.items.iter().position(|i| i.id == select) {
-        for _ in 0..i {
-            let fx = app.key(key('j'));
-            answer(&mut app, fx);
-        }
-    }
-    app
+    common::app_with_prefs(prefs, None, select)
 }
 
 fn on(select: &str) -> App {
     app_with(Prefs::default(), select)
-}
-
-fn draw(app: &mut App, w: u16, h: u16) -> Terminal<TestBackend> {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    for cell in term.backend().buffer().content() {
-        assert!(
-            !matches!(
-                cell.fg,
-                Color::Yellow | Color::LightYellow | Color::Rgb(245, 165, 36)
-            ),
-            "amber at {:?}",
-            cell.symbol()
-        );
-    }
-    term
 }
 
 fn screen(app: &mut App, w: u16, h: u16) -> String {
@@ -116,10 +35,6 @@ fn ids(app: &App) -> Vec<String> {
 
 fn selected(app: &App) -> String {
     app.selected_item().unwrap().id.clone()
-}
-
-fn said(app: &App) -> String {
-    app.status.as_ref().map(|s| s.1.clone()).unwrap_or_default()
 }
 
 fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) -> Vec<Effect> {
@@ -338,7 +253,7 @@ fn resize_the_list_or_the_focused_split_and_even_them() {
     app.key(key('='));
     assert_eq!(app.split, usual);
     // Side by side: the same keys move the split the focused panel shares.
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('>'));
     assert_eq!(app.panes.ratio_x, 55);
@@ -363,9 +278,9 @@ fn resize_the_list_or_the_focused_split_and_even_them() {
 #[test]
 fn zoom_shows_the_focused_panel_alone_and_comes_back() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     assert_eq!(app.panes.layout, Layout::Grid);
     app.key(key('z'));
@@ -438,7 +353,7 @@ fn a_double_click_on_the_divider_resets_the_width() {
 #[test]
 fn a_narrow_window_is_one_column() {
     let mut app = on("t-live");
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     let shown = screen(&mut app, 60, 26);
     assert!(shown.lines().next().unwrap().contains("NARROW"), "{shown}");
@@ -491,7 +406,7 @@ fn the_view_round_trips_through_the_file_per_project() {
     let mut app = on("t-live");
     app.key(key('>'));
     app.key(key('b'));
-    let fx = app.key(key('L'));
+    let fx = app.key(key('V'));
     answer(&mut app, fx);
     app.key(key('>'));
     app.unread.insert("t-old".into());
@@ -639,7 +554,7 @@ fn focus_follows_the_mouse_only_when_set() {
         let mut prefs = Prefs::default();
         prefs.settings.focus_follows_mouse = on_setting;
         let mut app = app_with(prefs, "t-live");
-        let fx = app.key(key('L'));
+        let fx = app.key(key('V'));
         answer(&mut app, fx);
         screen(&mut app, 160, 34);
         let b = app.panes.areas[1];

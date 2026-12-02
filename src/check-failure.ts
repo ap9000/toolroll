@@ -23,7 +23,7 @@ import { CHECK_REPORT_CAPTURE, readSealedJson } from "./check-report.js";
 import { readCheckReport, type CheckReport } from "./contracts/release-check.js";
 import { busyMachineTimeout, CHECK_LOAD_CAPTURE, readCheckLoad, type CheckLoadRecord } from "./check-load.js";
 import { regateTask } from "./dispose.js";
-import { INFRA_RERUNS_PER_CANDIDATE, INFRA_RERUNS_PER_INCIDENT, type FailureClassName } from "./release.js";
+import { INFRA_RERUNS_PER_CANDIDATE, type FailureClassName } from "./release.js";
 import { releaseCheckScope, type Scope } from "./scope.js";
 import type { Store } from "./store.js";
 import { coveragePasses, isVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
@@ -34,7 +34,7 @@ export type FailureClass = FailureClassName;
 export type ClassifiedFailure = { class: FailureClass; why: string };
 
 /** The plane's limits for confirmed infrastructure failures (one rerun per incident, two per candidate). */
-export { INFRA_RERUNS_PER_CANDIDATE, INFRA_RERUNS_PER_INCIDENT };
+export { INFRA_RERUNS_PER_CANDIDATE };
 /** The ledger action that records each rerun the release asked for, and why. */
 export const RELEASE_RECHECK_ACTION = "release check rerun";
 
@@ -271,7 +271,7 @@ export function releaseCheckStanding(store: Store, root: string, input: { taskId
   return { ok: true, earlier, retried };
 }
 
-export const classWords = (kind: FailureClass): string => ({
+const classWords = (kind: FailureClass): string => ({
   deterministic: "a failure in the code or its tests: fix the branch",
   infrastructure: "confirmed infrastructure",
   unknown: "unexplained: a person decides",

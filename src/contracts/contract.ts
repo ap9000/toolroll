@@ -7,7 +7,7 @@
  * transforms; those checks run in plain code after parsing, with a named error).
  */
 
-import { z } from "zod";
+import * as z from "zod";
 import { limitRule, TEXT_LIMITS, type TextLimitKey } from "../text-limits.js";
 import { isRecord } from "../is-record.js";
 
@@ -149,7 +149,7 @@ function issuesOf(issue: z.core.$ZodIssue, where: Where = {}): ContractIssue[] {
       });
     }
     case "invalid_type": {
-      const missing = "input" in issue ? issue.input === undefined : / received undefined$/.test(issue.message);
+      const missing = "input" in issue ? issue.input === undefined : issue.message.endsWith(" received undefined");
       // Keep required-null wording for required fields; an optional field given null has the wrong type, and so does
       // any null when the caller distinguishes null from missing.
       const optional = where.schema !== undefined && nodeAt(where.schema as unknown as Node, where.input, issue.path)?.optional === true;
@@ -192,7 +192,7 @@ function issuesOf(issue: z.core.$ZodIssue, where: Where = {}): ContractIssue[] {
  * A Zod error as path-named issues, in the error's own order. Given the schema and input it came from, an unknown key
  * also says which allowed key it most likely meant (`unknown key 'onFail' (did you mean ifFails?)`).
  */
-export function contractIssues(error: z.ZodError, where: Where = {}): ContractIssue[] {
+function contractIssues(error: z.ZodError, where: Where = {}): ContractIssue[] {
   return error.issues.flatMap(issue => issuesOf(issue, where));
 }
 
@@ -233,6 +233,20 @@ export function contractProblemOf(issue: ContractIssue): ContractProblem {
 }
 
 export type ContractResult<T> = { ok: true; value: T } | { ok: false; issues: ContractIssue[] };
+
+/** An old saved body's known fields onto `out` (an upgrade keeps exactly what its schema knows). `keepUndefined`: a field
+ * present as undefined is copied too, as the hasOwn-only upgrades always did. */
+export function pickKnown(body: Record<string, unknown>, fields: readonly string[], out: Record<string, unknown> = {}, keepUndefined = false): Record<string, unknown> {
+  for (const field of fields) if (Object.hasOwn(body, field) && (keepUndefined || body[field] !== undefined)) out[field] = body[field];
+  return out;
+}
+
+/** JSON text, then the schema; `payload: not JSON` for bytes that aren't. */
+export function readJson<T>(raw: string, read: (body: unknown) => ContractResult<T>): ContractResult<T> {
+  let body: unknown;
+  try { body = JSON.parse(raw); } catch { return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] }; }
+  return read(body);
+}
 
 /** Parse with the input reported, so a missing field reads `required` rather than a wrong type. */
 export function parseContract<T>(schema: z.ZodType<T>, input: unknown, options: ContractOptions = {}): ContractResult<T> {

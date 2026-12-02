@@ -17,25 +17,6 @@ import { personProof } from "./person-proof.js";
 import { flowDigest, validateFlowDefinition, type FlowDefinition } from "./flows.js";
 import type { FlowRow, FlowScriptRow, Store } from "./store.js";
 
-/** v144: each approval of browser use, live or ended. `digest` is browserApprovalDigest of what was approved. Additive only. */
-export const FLOW_BROWSER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS flow_browser_grant (
-  id            INTEGER PRIMARY KEY AUTOINCREMENT,
-  flow          INTEGER NOT NULL,
-  repo          TEXT NOT NULL,
-  flow_revision INTEGER NOT NULL,
-  flow_digest   TEXT NOT NULL,
-  digest        TEXT NOT NULL,
-  zones_json    TEXT NOT NULL,
-  signed_by     TEXT NOT NULL,
-  signed_at     TEXT NOT NULL,
-  proof         TEXT NOT NULL,
-  revoked_at    TEXT,
-  revoked_by    TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS flow_browser_live ON flow_browser_grant (flow) WHERE revoked_at IS NULL;
-`;
-
 /** One zone an approval covers: the zone, and the script it runs (name, version and content digest). */
 export type BrowserZone = { zone: string; script: string; version: number; digest: string };
 /** Everything an approval is about: the flow, its project, the drawing (revision and digest) and every browser zone. */
@@ -55,7 +36,7 @@ export function browserApprovalDigest(terms: BrowserTerms): string {
 /** The flow's script zones that say they start a browser, each with the script it runs now; null when one's script is
  * missing, waiting for approval, or runs a project file (an approval seals the script's own text, never a file the
  * project can change). */
-export function browserZonesOf(store: Store, flow: FlowRow, definition: FlowDefinition): BrowserZone[] | null {
+function browserZonesOf(store: Store, flow: FlowRow, definition: FlowDefinition): BrowserZone[] | null {
   const out: BrowserZone[] = [];
   for (const stage of definition.stages) {
     if (stage.kind !== "check" || stage.browser !== true) continue;

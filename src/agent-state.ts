@@ -16,7 +16,7 @@ import { workReadsOf } from "./work-reads.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { DISPLAY_STATES, NO_COUNTS, rollUp, type DisplayState, type StateCounts } from "./agent-state-words.js";
 
-export { DISPLAY_STATES, NEEDS_SOMEONE, NO_COUNTS, rollUp, STATE_TONE, STATE_WORDS, type DisplayState, type StateCounts } from "./agent-state-words.js";
+export { NO_COUNTS, rollUp, STATE_WORDS, type DisplayState } from "./agent-state-words.js";
 
 /** What an attempt is doing. */
 export type Activity = "queued" | "waiting" | "running" | "stuck" | "pausing" | "paused" | "stopping" | "stopped" | "finished";
@@ -73,12 +73,12 @@ export function factsOfAttempt(facts: AgentFacts, activityAt: string | null, pau
  * on a person (a result to accept included), work waiting its turn; a complete result is news only until this person
  * has seen it. Running work is counted by its attempts instead. The Tasks list's rules are the rules here — where it
  * says a task waits on a person, so does this — so the two never disagree. */
-const WAITING_CODES = new Set(["queued", "planning-ready", "scouting-ready", "updating", "retry-scheduled", "waiting-dependency", "worker-at-capacity", "watch-stalled"]);
+const WAITING_CODES = new Set(["queued", "planning-ready", "scouting-ready", "updating", "retry-scheduled", "waiting-dependency", "worker-at-capacity", "watch-stalled", "release-check-quiet"]);
 /** Codes whose family is at work: its attempts say how. */
 const AT_WORK = new Set(["running", "stopping"]);
 
 /** One task family's strongest state in a project, and its one line when an agent is at work on it. */
-export type FamilyState = { rootId: string; state: DisplayState; line: string | null;
+type FamilyState = { rootId: string; state: DisplayState; line: string | null;
   /** What it needs a person for, as an identity (task, question, hold, result…), and the agent it is about. */
   ask?: { version: string; run: number | null; at: string } };
 export type ProjectState = { repo: string | null; state: DisplayState; counts: StateCounts;

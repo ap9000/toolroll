@@ -366,6 +366,171 @@ fn wait_for(screen: &Arc<Mutex<Screen>>, what: &str, secs: u64) -> Result<()> {
     Ok(())
 }
 
+struct PtySession {
+    scratch: std::path::PathBuf,
+    link_file: std::path::PathBuf,
+    rt: tokio::runtime::Runtime,
+    engine: Arc<toolroll_fake_engine::FakeEngine>,
+    master: Box<dyn portable_pty::MasterPty + Send>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    writer: Box<dyn Write + Send>,
+    screen: Arc<Mutex<Screen>>,
+    reader_thread: std::thread::JoinHandle<()>,
+    started: Instant,
+}
+
+impl PtySession {
+    fn spawn(
+        bin: &str,
+        extra_args: &[&str],
+        scratch_prefix: &str,
+        cols: u16,
+        rows: u16,
+        state: toolroll_fake_engine::State,
+        expect_anywhere: bool,
+    ) -> Result<Self> {
+        let scratch = std::env::temp_dir().join(format!("{scratch_prefix}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch)?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()?;
+        let engine = Arc::new(rt.block_on(toolroll_fake_engine::FakeEngine::start(state, 0)));
+        let link_file = scratch.join("link");
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .mode(0o600)
+                .open(&link_file)?;
+            writeln!(f, "{}", engine.link())?;
+        }
+        let pty = native_pty_system().openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        let mut c = CommandBuilder::new("/bin/sh");
+        c.args(["-c", "exec \"$0\" \"$@\" 3<\"$TR_LINK_FILE\""]);
+        c.arg(bin);
+        c.args(extra_args);
+        c.env("TERM", "xterm-256color");
+        c.env("TR_LINK_FILE", &link_file);
+        // A home of its own: the binary reads its settings from there, never from the person's.
+        std::fs::create_dir_all(scratch.join("home"))?;
+        c.env("HOME", scratch.join("home"));
+        c.env("XDG_CONFIG_HOME", scratch.join("home").join(".config"));
+        c.env(
+            "XDG_STATE_HOME",
+            scratch.join("home").join(".local").join("state"),
+        );
+        let child = pty.slave.spawn_command(c)?;
+        drop(pty.slave);
+        let mut reader = pty.master.try_clone_reader()?;
+        let writer = pty.master.take_writer()?;
+        let screen = Arc::new(Mutex::new(Screen {
+            parser: vt100::Parser::new(rows, cols, 0),
+            size: (rows, cols),
+            bsu: 0,
+            esu: 0,
+            bytes: 0,
+            frames_checked: 0,
+            frames_old_size: 0,
+            torn: vec![],
+            expect: None,
+            expect_anywhere,
+            echo_ms: vec![],
+            echo_at: vec![],
+            tail: vec![],
+        }));
+        let s2 = screen.clone();
+        let reader_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => s2.lock().unwrap().feed(&buf[..n]),
+                }
+            }
+        });
+        Ok(Self {
+            scratch,
+            link_file,
+            rt,
+            engine,
+            master: pty.master,
+            child,
+            writer,
+            screen,
+            reader_thread,
+            started: Instant::now(),
+        })
+    }
+
+    fn send(&mut self, bytes: &[u8]) -> Result<()> {
+        self.writer.write_all(bytes)?;
+        self.writer.flush()?;
+        Ok(())
+    }
+
+    fn wait_echo(&mut self, expected: String) -> Result<(bool, Instant)> {
+        let mut s = self.screen.lock().unwrap();
+        s.expect = Some((expected, Instant::now()));
+        let byte = s
+            .expect
+            .as_ref()
+            .unwrap()
+            .0
+            .as_bytes()
+            .last()
+            .copied()
+            .unwrap_or(b'a');
+        self.writer.write_all(&[byte])?;
+        self.writer.flush()?;
+        let sent_at = Instant::now();
+        drop(s);
+        let until = Instant::now() + Duration::from_secs(1);
+        while self.screen.lock().unwrap().expect.is_some() {
+            if Instant::now() > until {
+                self.screen.lock().unwrap().expect = None;
+                return Ok((false, sent_at));
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        Ok((true, sent_at))
+    }
+
+    fn finish(
+        mut self,
+        stats_path: Option<&std::path::Path>,
+    ) -> Result<(String, f64, serde_json::Value)> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(st) = self.child.try_wait()? {
+                break format!("{st:?}");
+            }
+            if Instant::now() > deadline {
+                self.child.kill()?;
+                break "killed".into();
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        drop(self.writer);
+        drop(self.master);
+        let _ = self.reader_thread.join();
+        let elapsed = self.started.elapsed().as_secs_f64();
+        let own = stats_path
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or(json!(null));
+        let _ = std::fs::remove_dir_all(&self.scratch);
+        Ok((status, elapsed, own))
+    }
+}
+
 fn drive(args: &[String]) -> Result<()> {
     let bin = arg(args, "--bin").context("--bin")?;
     let cols: u16 = num(args, "--cols", 200);
@@ -375,14 +540,8 @@ fn drive(args: &[String]) -> Result<()> {
     let resizes: usize = num(args, "--resizes", 0);
     let records: usize = num(args, "--records", 20_000);
     let rate: u64 = num(args, "--rate", 200);
-    let scratch = std::env::temp_dir().join(format!("toolroll-harness-{}", std::process::id()));
-    std::fs::create_dir_all(&scratch)?;
 
     // The fake console, in this process, with a long transcript growing at `rate` records a second.
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
     let mut state = toolroll_fake_engine::scenario();
     state
         .live
@@ -390,21 +549,16 @@ fn drive(args: &[String]) -> Result<()> {
         .unwrap()
         .0
         .extend(toolroll_fake_engine::busy_records(0, records));
-    let engine = Arc::new(rt.block_on(toolroll_fake_engine::FakeEngine::start(state, 0)));
-    let link_file = scratch.join("link");
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&link_file)?;
-        writeln!(f, "{}", engine.link())?;
-    }
+    let out_arg = arg(args, "--stats-out");
+    let extra: Vec<&str> = out_arg
+        .as_deref()
+        .map(|out| vec!["--stats-out", out])
+        .unwrap_or_default();
+    let mut pty = PtySession::spawn(&bin, &extra, "toolroll-harness", cols, rows, state, false)?;
     let feeding = Arc::new(std::sync::atomic::AtomicBool::new(true));
     if rate > 0 {
-        let (e2, on) = (engine.clone(), feeding.clone());
-        rt.spawn(async move {
+        let (e2, on) = (pty.engine.clone(), feeding.clone());
+        pty.rt.spawn(async move {
             let mut n = records;
             let every = Duration::from_micros(1_000_000 / rate);
             while on.load(std::sync::atomic::Ordering::Relaxed) {
@@ -418,86 +572,29 @@ fn drive(args: &[String]) -> Result<()> {
         });
     }
 
-    let pty = native_pty_system().openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-    let mut c = CommandBuilder::new("/bin/sh");
-    c.args(["-c", "exec \"$0\" \"$@\" 3<\"$TR_LINK_FILE\""]);
-    c.arg(&bin);
-    if let Some(out) = arg(args, "--stats-out") {
-        c.args(["--stats-out", &out]);
-    }
-    c.env("TERM", "xterm-256color");
-    c.env("TR_LINK_FILE", &link_file);
-    // A home of its own: the binary reads its settings from there, never from the person's.
-    std::fs::create_dir_all(scratch.join("home"))?;
-    c.env("HOME", scratch.join("home"));
-    c.env("XDG_CONFIG_HOME", scratch.join("home").join(".config"));
-    c.env(
-        "XDG_STATE_HOME",
-        scratch.join("home").join(".local").join("state"),
-    );
-    let mut child = pty.slave.spawn_command(c)?;
-    drop(pty.slave);
-    let mut reader = pty.master.try_clone_reader()?;
-    let mut writer = pty.master.take_writer()?;
-    let screen = Arc::new(Mutex::new(Screen {
-        parser: vt100::Parser::new(rows, cols, 0),
-        size: (rows, cols),
-        bsu: 0,
-        esu: 0,
-        bytes: 0,
-        frames_checked: 0,
-        frames_old_size: 0,
-        torn: vec![],
-        expect: None,
-        expect_anywhere: false,
-        echo_ms: vec![],
-        echo_at: vec![],
-        tail: vec![],
-    }));
-    let s2 = screen.clone();
-    let t = std::thread::spawn(move || {
-        let mut buf = [0u8; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => s2.lock().unwrap().feed(&buf[..n]),
-            }
-        }
-    });
-    let start = Instant::now();
-    wait_for(&screen, "Upgrade the test runner", 15)?;
-    let ready_ms = start.elapsed().as_secs_f64() * 1000.0;
+    wait_for(&pty.screen, "Upgrade the test runner", 15)?;
+    let ready_ms = pty.started.elapsed().as_secs_f64() * 1000.0;
     // The link file is gone once read: nothing on disk holds it.
-    std::fs::remove_file(&link_file)?;
+    std::fs::remove_file(&pty.link_file)?;
     // To the live build (third row), then open the steer box.
-    writer.write_all(b"jj")?;
-    writer.flush()?;
+    pty.send(b"jj")?;
     // (The live build's own header, then its steps read: the steer box names its attempt.)
-    wait_for(&screen, "Upgrade the test runner   Building", 10)?;
-    wait_for(&screen, "(it goes to attempt", 10)?;
-    writer.write_all(b"s")?;
-    writer.flush()?;
-    wait_for(&screen, STEER, 5)?;
+    wait_for(&pty.screen, "Upgrade the test runner   Building", 10)?;
+    wait_for(&pty.screen, "(it goes to attempt", 10)?;
+    pty.send(b"s")?;
+    wait_for(&pty.screen, STEER, 5)?;
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut typed = String::new();
     let mut missed = 0;
-    let mut written: Vec<Instant> = vec![];
     for i in 0..keys {
         if typed.len() >= 60 {
             // Esc closes the box (nothing sent); s opens an empty one.
-            writer.write_all(b"\x1b")?;
-            writer.flush()?;
+            pty.send(b"\x1b")?;
             std::thread::sleep(Duration::from_millis(30));
-            writer.write_all(b"s")?;
-            writer.flush()?;
+            pty.send(b"s")?;
             typed.clear();
             let until = Instant::now() + Duration::from_secs(2);
-            while screen.lock().unwrap().steer_text().as_deref() != Some("")
+            while pty.screen.lock().unwrap().steer_text().as_deref() != Some("")
                 && Instant::now() < until
             {
                 std::thread::sleep(Duration::from_millis(2));
@@ -505,21 +602,8 @@ fn drive(args: &[String]) -> Result<()> {
         }
         let ch = alphabet[i % alphabet.len()] as char;
         typed.push(ch);
-        {
-            let mut s = screen.lock().unwrap();
-            s.expect = Some((typed.clone(), Instant::now()));
-            writer.write_all(&[ch as u8])?;
-            writer.flush()?;
-            written.push(Instant::now());
-        }
-        let until = Instant::now() + Duration::from_secs(1);
-        while screen.lock().unwrap().expect.is_some() {
-            if Instant::now() > until {
-                missed += 1;
-                screen.lock().unwrap().expect = None;
-                break;
-            }
-            std::thread::sleep(Duration::from_micros(200));
+        if !pty.wait_echo(typed.clone())?.0 {
+            missed += 1;
         }
         std::thread::sleep(Duration::from_millis(interval));
     }
@@ -533,7 +617,7 @@ fn drive(args: &[String]) -> Result<()> {
     ];
     for i in 0..resizes {
         let (r, cc) = sizes[(i + 1) % sizes.len()];
-        let mut s = screen.lock().unwrap();
+        let mut s = pty.screen.lock().unwrap();
         pty.master.resize(PtySize {
             rows: r,
             cols: cc,
@@ -546,33 +630,18 @@ fn drive(args: &[String]) -> Result<()> {
         std::thread::sleep(Duration::from_millis(250));
     }
     if let Some(path) = arg(args, "--screen-out") {
-        std::fs::write(path, screen.lock().unwrap().parser.screen().contents())?;
+        std::fs::write(path, pty.screen.lock().unwrap().parser.screen().contents())?;
     }
     // Esc closes the box; Ctrl-C quits (stats written on the way out).
-    writer.write_all(b"\x1b")?;
-    writer.flush()?;
+    pty.send(b"\x1b")?;
     std::thread::sleep(Duration::from_millis(100));
-    writer.write_all(b"\x03")?;
-    writer.flush()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break format!("{st:?}");
-        }
-        if Instant::now() > deadline {
-            child.kill()?;
-            break "killed".into();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    pty.send(b"\x03")?;
     feeding.store(false, std::sync::atomic::Ordering::Relaxed);
-    drop(writer);
-    drop(pty.master);
-    let _ = t.join();
+    let engine = pty.engine.clone();
+    let screen = pty.screen.clone();
+    let (status, elapsed, _) = pty.finish(None)?;
     let acts = engine.acts();
     let s = screen.lock().unwrap();
-    let elapsed = start.elapsed().as_secs_f64();
-    let _ = std::fs::remove_dir_all(&scratch);
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
@@ -761,14 +830,6 @@ fn drive_term_once(args: &[String]) -> Result<serde_json::Value> {
     let gap: u64 = num(args, "--gap-us", 1000);
     // Paced at this many MB/s (10^6 bytes) instead of the gap; 0: no output but the echo.
     let rate: Option<f64> = arg(args, "--rate-mb").and_then(|v| v.parse().ok());
-    let scratch =
-        std::env::temp_dir().join(format!("toolroll-harness-term-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&scratch);
-    std::fs::create_dir_all(&scratch)?;
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
     let mut state = toolroll_fake_engine::scenario();
     // Enough of the busy stream to outlast the typing (keys × interval), at about chunk / gap.
     let seconds = (keys as u64 * (interval + 20)) / 1000 + 10;
@@ -790,86 +851,37 @@ fn drive_term_once(args: &[String]) -> Result<serde_json::Value> {
             state.term_stream_gap_us = gap;
         }
     }
-    let engine = rt.block_on(toolroll_fake_engine::FakeEngine::start(state, 0));
-    let link_file = scratch.join("link");
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .mode(0o600)
-            .open(&link_file)?;
-        writeln!(f, "{}", engine.link())?;
-    }
-    let pty = native_pty_system().openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-    let mut c = CommandBuilder::new("/bin/sh");
-    c.args(["-c", "exec \"$0\" \"$@\" 3<\"$TR_LINK_FILE\""]);
-    c.arg(&bin);
     let stats = arg(args, "--stats-out")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| scratch.join("stats.json"));
-    c.args(["--stats-out", &stats.to_string_lossy()]);
-    c.env("TERM", "xterm-256color");
-    c.env("TR_LINK_FILE", &link_file);
-    std::fs::create_dir_all(scratch.join("home"))?;
-    c.env("HOME", scratch.join("home"));
-    c.env("XDG_CONFIG_HOME", scratch.join("home").join(".config"));
-    c.env(
-        "XDG_STATE_HOME",
-        scratch.join("home").join(".local").join("state"),
-    );
-    let mut child = pty.slave.spawn_command(c)?;
-    drop(pty.slave);
-    let mut reader = pty.master.try_clone_reader()?;
-    let mut writer = pty.master.take_writer()?;
-    let screen = Arc::new(Mutex::new(Screen {
-        parser: vt100::Parser::new(rows, cols, 0),
-        size: (rows, cols),
-        bsu: 0,
-        esu: 0,
-        bytes: 0,
-        frames_checked: 0,
-        frames_old_size: 0,
-        torn: vec![],
-        expect: None,
-        expect_anywhere: true,
-        echo_ms: vec![],
-        echo_at: vec![],
-        tail: vec![],
-    }));
-    let s2 = screen.clone();
-    let t = std::thread::spawn(move || {
-        let mut buf = [0u8; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => s2.lock().unwrap().feed(&buf[..n]),
-            }
-        }
-    });
-    let start = Instant::now();
-    wait_for(&screen, "Add CSV export", 15)?;
-    std::fs::remove_file(&link_file)?;
+        .unwrap_or_else(|| {
+            std::env::temp_dir()
+                .join(format!("toolroll-harness-term-{}", std::process::id()))
+                .join("stats.json")
+        });
+    let stats_str = stats.to_string_lossy().into_owned();
+    let mut pty = PtySession::spawn(
+        &bin,
+        &["--stats-out", &stats_str],
+        "toolroll-harness-term",
+        cols,
+        rows,
+        state,
+        true,
+    )?;
+    wait_for(&pty.screen, "Add CSV export", 15)?;
+    std::fs::remove_file(&pty.link_file)?;
     // The result waiting (second row): take over, and wait for the busy program to be on screen.
-    writer.write_all(b"j")?;
-    writer.flush()?;
+    pty.send(b"j")?;
     // (The result's own header: its title, then its chip.)
-    wait_for(&screen, "Add CSV export   Result", 10)?;
+    wait_for(&pty.screen, "Add CSV export   Result", 10)?;
     // (Its steps read: the finished build's line.)
-    wait_for(&screen, "The build finished", 10)?;
-    writer.write_all(b"t")?;
-    writer.flush()?;
-    wait_for(&screen, "A shell in a separate copy", 10)?;
-    writer.write_all(b"t")?;
-    writer.flush()?;
-    wait_for(&screen, "Typing", 10)?;
+    wait_for(&pty.screen, "The build finished", 10)?;
+    pty.send(b"t")?;
+    wait_for(&pty.screen, "A shell in a separate copy", 10)?;
+    pty.send(b"t")?;
+    wait_for(&pty.screen, "Typing", 10)?;
     if rate != Some(0.0) {
-        wait_for(&screen, "Compiling", 15)?;
+        wait_for(&pty.screen, "Compiling", 15)?;
     }
     let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
     let mut typed = String::new();
@@ -881,55 +893,25 @@ fn drive_term_once(args: &[String]) -> Result<serde_json::Value> {
         if typed.len() > 80 {
             typed.drain(..1);
         }
-        {
-            let mut s = screen.lock().unwrap();
-            // The program redraws everything typed so far; the newest 80 characters are what is looked for.
-            s.expect = Some((typed.clone(), Instant::now()));
-            writer.write_all(&[ch as u8])?;
-            writer.flush()?;
-            written.push(Instant::now());
-        }
-        let until = Instant::now() + Duration::from_secs(1);
-        while screen.lock().unwrap().expect.is_some() {
-            if Instant::now() > until {
-                missed += 1;
-                screen.lock().unwrap().expect = None;
-                break;
-            }
-            std::thread::sleep(Duration::from_micros(200));
+        let (ok, sent_at) = pty.wait_echo(typed.clone())?;
+        written.push(sent_at);
+        if !ok {
+            missed += 1;
         }
         std::thread::sleep(Duration::from_millis(interval));
     }
     // A paced stream is stopped, and its end waited for: everything the console sent is then on its way, in order.
     if rate.is_some() {
-        engine.state.lock().unwrap().term_stream_stop = true;
-        wait_for(&screen, STREAM_END, 30)?;
+        pty.engine.state.lock().unwrap().term_stream_stop = true;
+        wait_for(&pty.screen, STREAM_END, 30)?;
     }
     // Ctrl-] back, then q quits (its frame times are written on the way out).
-    writer.write_all(b"\x1d")?;
-    writer.flush()?;
+    pty.send(b"\x1d")?;
     std::thread::sleep(Duration::from_millis(150));
-    writer.write_all(b"q")?;
-    writer.flush()?;
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break format!("{st:?}");
-        }
-        if Instant::now() > deadline {
-            child.kill()?;
-            break "killed".into();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    drop(writer);
-    drop(pty.master);
-    let _ = t.join();
-    let elapsed = start.elapsed().as_secs_f64();
-    let own: serde_json::Value = std::fs::read_to_string(&stats)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(json!(null));
+    pty.send(b"q")?;
+    let engine = pty.engine.clone();
+    let screen = pty.screen.clone();
+    let (status, elapsed, own) = pty.finish(Some(&stats))?;
     let s = screen.lock().unwrap();
     let st = engine.state.lock().unwrap();
     let typed_frames = st
@@ -937,7 +919,6 @@ fn drive_term_once(args: &[String]) -> Result<serde_json::Value> {
         .iter()
         .filter(|f| f.contains("\"in\""))
         .count();
-    let _ = std::fs::remove_dir_all(&scratch);
     // The program's own output rate (the stream as the console sent it, held back when the screen wasn't reading).
     let program = match (st.term_stream_started, st.term_stream_ended) {
         (Some(a), Some(b)) if b > a => {

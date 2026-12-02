@@ -17,7 +17,7 @@ import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { CANVAS_CHUNK_BYTES, canvasProjectId, CanvasReadError, imageMime, resetCanvasCachesForTest, ThumbnailPool } from "../canvas-reads.js";
 import { CanvasFreshness, stopCanvasStateWorker } from "../canvas-freshness.js";
-import { CANVAS_FEATURE, CompanionDaemonEngine, PAIRED_DEVICE_CANVAS_ROUTES, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
+import { CANVAS_FEATURE, CANVAS_WRITE_FEATURE, CompanionDaemonEngine, PAIRED_DEVICE_CANVAS_ROUTES, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
 import { canvasIdKey, CanvasLimiter, createCompanionCanvas } from "./canvas.js";
 import { FrameType, MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
@@ -157,10 +157,10 @@ describe("over the daemon's wire", () => {
     for (const method of PAIRED_DEVICE_CANVAS_ROUTES) expect(await s.call(method, {})).toEqual({ ok: false, code: "route_not_allowed" });
   });
 
-  test("with them, hello says canvas.v1 and a full capture read in pieces over the wire matches its digest", async () => {
+  test("with them, hello says canvas.v1 and canvas.v2, and a full capture read in pieces over the wire matches its digest", async () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-dark.png"), png(500, 520, [0, 0, 0], true));
     const { s, hello } = await phoneFor(reads);
-    expect(hello["features"]).toEqual([CANVAS_FEATURE]);
+    expect(hello["features"]).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE]);
     const project = idOf(mine.repo);
     const list = await s.call("canvas.list", { project });
     expect(list.ok).toBe(true);
@@ -180,6 +180,102 @@ describe("over the daemon's wire", () => {
     expect(createHash("sha256").update(Buffer.concat(parts)).digest("hex")).toBe(digest);
     // A hidden project over the wire: the same not_found as a missing one.
     expect(await s.call("canvas.list", { project: idOf(hidden.repo) })).toEqual({ ok: false, code: "not_found" });
+  });
+
+  test("canvas.v2: approvers can drop pins, file a task from a pin idempotently, and mark pins done/open; secrets are refused", async () => {
+    const { s } = await phoneFor(reads);
+    const project = idOf(mine.repo);
+    // 1. Secret refusal
+    const secret = await s.call("canvas.pin.create", {
+      project, screen: "app:ios/inbox", variant: "dark", kind: "change",
+      body: "Use key sk-ant-api03-1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef",
+      x: 0.4, y: 0.5, createTask: false,
+    });
+    expect(secret).toMatchObject({ ok: false, code: "secret_refused" });
+
+    // 2. Create open pin without filing a task yet
+    const created = await s.call("canvas.pin.create", {
+      project, screen: "app:ios/inbox", variant: "dark", kind: "change",
+      body: "Tighten the spacing above the hero headline",
+      x: 0.42, y: 0.31, createTask: false,
+    });
+    expect(created.ok).toBe(true);
+    const pin = (created as { ok: true; result: { pin: { id: string; status: string; screen: string; variant: string; x: number; y: number } } }).result.pin;
+    expect(pin.id).toMatch(/^r-[0-9a-f]{10}$/);
+    expect(pin.status).toBe("open");
+    expect(pin.screen).toBe("app:ios/inbox");
+    expect(pin.variant).toBe("dark");
+    expect(pin.x).toBeCloseTo(0.42, 3);
+    expect(pin.y).toBeCloseTo(0.31, 3);
+
+    // 3. Create task from that pin (and prove second call returns the same task without double-filing)
+    const filed1 = await s.call("canvas.pin.task", { project, pin: pin.id });
+    expect(filed1.ok).toBe(true);
+    const task1 = (filed1 as { ok: true; result: { pin: { status: string; task: { id: string } }; task: { id: string } } }).result;
+    expect(task1.task.id).toBeTruthy();
+    expect(task1.pin.status).toBe("filed");
+    expect(task1.pin.task.id).toBe(task1.task.id);
+
+    const filed2 = await s.call("canvas.pin.task", { project, pin: pin.id });
+    expect(filed2.ok).toBe(true);
+    expect((filed2 as { ok: true; result: { task: { id: string } } }).result.task.id).toBe(task1.task.id);
+
+    // 4. Mark pin done and reopen
+    const done = await s.call("canvas.pin.status", { project, pin: pin.id, status: "addressed" });
+    expect(done.ok).toBe(true);
+    expect((done as { ok: true; result: { pin: { status: string } } }).result.pin.status).toBe("done");
+
+    const reopened = await s.call("canvas.pin.status", { project, pin: pin.id, status: "open" });
+    expect(reopened.ok).toBe(true);
+    expect((reopened as { ok: true; result: { pin: { status: string } } }).result.pin.status).toBe("filed");
+
+    // 5. Create pin + task in one step
+    const oneStep = await s.call("canvas.pin.create", {
+      project, screen: "app:ios/inbox", variant: "light", kind: "change",
+      body: "Align the filter pills with the card edge",
+      x: 0.25, y: 0.6, createTask: true,
+    });
+    expect(oneStep.ok).toBe(true);
+    const oneResult = (oneStep as { ok: true; result: { pin: { status: string; task: { id: string } }; task: { id: string } } }).result;
+    expect(oneResult.pin.status).toBe("filed");
+    expect(oneResult.pin.task.id).toBe(oneResult.task.id);
+  });
+
+  test("canvas.v2: approvers can remotely start and poll a Canvas capture job for any visible project", async () => {
+    let releaseCapture!: () => void;
+    const canvas = createCompanionCanvas({
+      runtime: { store, visible: () => true, managedRepos: () => [mine.repo], familyOf: () => null, clock: () => T0 },
+      reads: { home: () => mine.home },
+      capture: {
+        execute: async (_input, progress) => {
+          progress("Capturing /work (1 of 2)…");
+          await new Promise<void>(resolve => { releaseCapture = resolve; });
+          return 2;
+        },
+      },
+    });
+    const { canvas: _canvas, ...plain } = reads;
+    const { s } = await phoneFor({ ...plain, canvas });
+    const project = idOf(mine.repo);
+
+    const before = await s.call("canvas.capture.status", { project });
+    expect(before).toMatchObject({ ok: true, result: { status: { project, state: "idle", capturedCount: 0 } } });
+
+    const started = await s.call("canvas.capture.start", { project, target: "all" });
+    expect(started).toMatchObject({ ok: true, result: { status: { project, state: "running" } } });
+
+    // Wait a tick for progress callback
+    await new Promise(r => setImmediate(r));
+    const mid = await s.call("canvas.capture.status", { project });
+    expect(mid).toMatchObject({ ok: true, result: { status: { project, state: "running", progress: "Capturing /work (1 of 2)…" } } });
+
+    releaseCapture();
+    await new Promise(r => setImmediate(r));
+    const after = await s.call("canvas.capture.status", { project });
+    expect(after).toMatchObject({ ok: true, result: { status: { project, state: "done", capturedCount: 2 } } });
+
+    // Hidden project is refused as not_found
+    expect(await s.call("canvas.capture.start", { project: idOf(hidden.repo) })).toEqual({ ok: false, code: "not_found" });
   });
 });
 

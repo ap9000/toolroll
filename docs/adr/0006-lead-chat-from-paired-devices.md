@@ -68,9 +68,73 @@ the Mac.
    - `executeSharedAction` refuses approvals, challenge acts (`result_accept`), credential acts and anything needing
      review from a phone.
 
-   Until Slice 3, `PHONE_CARDS_LIVE` is off and every phone confirmation waits for the Mac.
+   Slice 3 turns them on (item 11).
 9. **Drafts need a tap.** Offline, the app keeps what was typed as a draft and never sends it without the person
    tapping Send (threat model invariant 8, unchanged).
+10. **Attachments both ways (Slice 2, schema v191).** `device.hello` adds `chat.attach.v1` when this Mac keeps
+    attachments (a file database).
+    - *Upload first, send second.* The phone uploads each file with `chat.upload.begin|part|finish`
+      (`src/companion/attachments.ts`): resumable and idempotent per device and key, quotas reserved at begin against
+      the declared size, each part appended and fsynced only at the committed offset. Finish hashes the file, sniffs its
+      type and checks it: photos (JPEG, PNG; ≤ 4 MiB, ≤ 8,192 px a side) must carry no Exif, XMP, IPTC, comments or
+      PNG text chunks anywhere in the file — every scan is walked to the end of the image, and nothing may follow it
+      (the phone re-encodes and strips them; the Mac refuses any that remain); text, Markdown, JSON and logs (≤ 1 MiB)
+      must be UTF-8 with no NUL and no secret; PDFs (≤ 10 MiB) must not be encrypted, every non-image stream must decode
+      within the limits through filters the Mac reads (Flate, ASCIIHex, ASCII85; names read with their #xx escapes; an
+      indirect /Filter only when it points at plain names; anything else, a predictor on a text stream, or a stream past
+      the limit, refuses the file), text is read with the font it is drawn in — only through that font's own ToUnicode
+      map, every code mapped, CID fonts with a map — and the decoded text (literal and hex strings, UTF-16, pieces joined
+      across kerning and ligature spans) must hold no secret. That scan is a safeguard,
+      not a proof: it can't read text drawn as pixels. A refused file is deleted with its upload.
+    - *Then the send names them.* `chat.send` takes `attachments: [id…]`. The request hash includes the ids in order, so
+      the receipt is looked up **before** their readiness: a replay after the first send consumed them is still the same
+      message. A new send's attachments must be this device's own, finished and unsent (`ready`, under 24 hours), at
+      most 4 photos and 3 files, and a PDF's pages (rendered on the phone, `kind = 'page'`, bound to the PDF by its
+      hash) only beside that PDF. They become the message's in the queue transaction; a race for one loses the whole send.
+      Words are optional beside an attachment.
+    - *Into the turn.* The queue runtime gives the turn its images (photos, then PDF pages, at most 4) and puts its
+      files' contents in DATA, redacted with the lead's view (paths, project names, digests, people) and framed as
+      untrusted file contents (each text file's and PDF's decoded text, the first 32 KB; for a PDF, how many pages are
+      shown and that they are an unverified preview rendered on the iPhone), never in the operator's words. The lead
+      reads on with `get_attachment {file, offset}` (a deferred read tool): only a file attached to a message in the
+      turn's own thread, by its handle `<message>.<n>`, in pieces under the tool result cap, redacted like every tool
+      result. Later turns
+      see only counts in the operator's words (`[attached: 2 images, 1 file]`): a filename is text anyone can shape,
+      so names and contents reach the lead only inside the DATA framing. A console message that had to wait in the queue now keeps its images the same
+      way (`origin = 'console'`): the queue used to drop them.
+    - *Reading back.* `chat.read` lists each message's attachments and the lead's result images. `chat.attachment.read`
+      returns one in pieces only through its row: this account's, attached in a live thread it may see now, or this very
+      device's unsent upload. Result images are re-verified from their saved record on every read.
+    - *Storage and retention.* Bytes live at `<dataDir>/chat-attachments/blobs/<aa>/<sha256>` (0600 files, 0700
+      folders, no links followed, hashed before use). Unsent uploads go after 24 hours or when their device stops
+      standing; a message that never ran keeps no attachments; attached ones go 30 days after their thread closed.
+      Retired rows are a durable deletion queue and count against the quotas until their bytes are freed (a row goes only
+      once its file is deleted or already gone; any other failure keeps it for the next pass, and is logged); files no row
+      names are found by a walk that carries on where the last one stopped. A console message's queued images count
+      against the account's space too. A restore retires every unsent attachment and wipes the uploads (ADR 0001).
+
+11. **Live cards (Slice 3; schemas v192 and v193).** `chat.read` marks each pending card with what it does on the phone,
+    derived on the Mac from the saved card, never from what the phone sends:
+    - *Tap cards* (`canConfirm`, the positive allowlist): `chat.card.confirm {card, idempotencyKey}` runs the shared door
+      with `via: "phone"`, the device and full authority. The door re-proves the live paired iPhone of the confirming
+      account on every install, before the CAS and in every executor (`soloChatSeatRefusal`, phone branch). A solo
+      install also needs the one active person. Stop and decision records name `'phone'` (v192). Pause and Resume
+      requests also name it (v193). Steering is allowlisted by mode. A steer Resume also needs this phone's approvals
+      unlocked (`unlock: true` on the read; `passkey_step_up_required` otherwise). A Stop card asks before it is sent.
+    - *Approval cards* (`act`: a plan approval, a result acceptance, or a resume in either shape) are never confirmed by a
+      tap. The phone asks the Mac for exactly the card's terms (`approval.challenge`). It refuses before showing
+      anything when the binding differs from the card, then shows the Mac's wording and bound facts beside the lead's
+      card. It confirms through the passkey verb (`task.approve`, `task.accept`, or `task.resume`, a Gate 2 verb bound to
+      the task, the stopped attempt and the stop as it stands). `chat.card.confirm` then only settles a card whose proof
+      exists for exactly that binding (`provedCardOf`). It never settles a card for a similar task, an older proof or
+      another digest.
+    - Everything else offers "Open task" or "Open on your Mac". A card cut short never acts.
+    - Each confirm and dismiss claims its receipt, acts and settles its answer in one transaction, durable and capped
+      per phone. Both are rate-limited.
+
+    Work routes from the phone (Wave 2): an unhold needs the exact hold id. An irreversible answer needs this phone's
+    approvals unlocked, re-proved in the write (`confirm: true` alone is refused). A retry needs the build and plan
+    digest it was pressed on, and never renews a fast start's window.
 
 ## Considered Options
 
@@ -89,6 +153,6 @@ the Mac.
   card waits for the Mac, and the lead's turn runs as the lead.
 - Removing a phone, changing a password or restoring a backup ends its waiting and running messages before their next
   step.
-- Slice 2 (attachments) and Slice 3 (cards) build on these rules. Slice 3 needs a migration that lets the stop and
+- Slice 2 (attachments, §10) is built on these rules; Slice 3 (cards) will be. Slice 3 needs a migration that lets the stop and
   decision records name the phone, the paired-device seat check for solo installs (in the shared door and in
   `applyChatTaskAction`), and typed card bindings for any passkey-backed card.

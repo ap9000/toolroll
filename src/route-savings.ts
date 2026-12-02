@@ -22,7 +22,7 @@ import type { Store } from "./store.js";
 const DAY = 24 * 60 * 60_000;
 /** The window on each side, the priced results each side needs before a median shows, and when an open result's
  * last evaluation reads as stale. */
-export const SAVINGS_TERMS = Object.freeze({ windowDays: 90, minPriced: 5, staleAfterHours: 24 });
+const SAVINGS_TERMS = Object.freeze({ windowDays: 90, minPriced: 5, staleAfterHours: 24 });
 export const SAVINGS_LABEL = "observed, not a promise";
 
 /** One result record as this view reads it. */
@@ -48,7 +48,7 @@ export type SavingsSide = {
   remediationRuns: number;
 };
 
-export type SavingsKind = "rule" | "trial" | "suggestion";
+type SavingsKind = "rule" | "trial" | "suggestion";
 export type SavingsRow = {
   kind: SavingsKind; id: string; repo: string; project: string; size: "small" | "medium";
   state: string; status: string;
@@ -146,7 +146,7 @@ const STATUS_WORDS: Record<string, string> = {
 export const statusWords = (state: string): string => STATUS_WORDS[state] ?? state;
 
 /** The row's own lines, as the command line prints them. */
-export function rowLines(row: SavingsRow): string[] {
+function rowLines(row: SavingsRow): string[] {
   const sideLine = (label: string, side: SavingsSide) => {
     const words = sideWords(side);
     return `    ${label.padEnd(10)} ${side.name}, ${day(side.from)} to ${day(side.to)}: median ${words.median} a task · ${words.parts.join(" · ")}`;

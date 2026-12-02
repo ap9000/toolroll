@@ -15,7 +15,7 @@ import type { FlowRow, Store } from "./store.js";
 import { folderAnswers } from "./folder-gate.js";
 
 export const STARTER_IDS = ["ci-fix", "issue-task", "overnight", "plane-review"] as const;
-export type StarterId = (typeof STARTER_IDS)[number];
+type StarterId = (typeof STARTER_IDS)[number];
 
 export type StarterFlow = {
   id: StarterId;

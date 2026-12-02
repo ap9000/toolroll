@@ -67,3 +67,21 @@
   /* Above the phone dock, where there is one. */
   .so-workspace:has(.so-dock, .k-dock) .so-live-state { bottom: calc(80px + env(safe-area-inset-bottom)); }
 }
+
+/* A page changed in place (src/browser/transition.ts): only the page content moves; the root, the sidebar, the phone
+   header and the message box swap where they stand. The same level fades through (80 ms out, 160 ms in); deeper, the
+   new page also moves 8px in from the right over 200 ms; shallower, from the left. Restored from the pre-M3 console
+   sheet (with its root fade and the names that hold still, ui/base.css). Reduced motion: none of it runs. */
+@view-transition { navigation: auto; }
+.so-sidebar { view-transition-name: so-nav-app; }
+.so-ph { view-transition-name: so-phone-header; }
+html.so-nav #workspace-main { view-transition-name: so-page; }
+html.so-nav::view-transition-old(root), html.so-nav::view-transition-new(root), html.so-nav::view-transition-group(so-page) { animation: none; }
+html.so-nav::view-transition-old(so-page) { animation: so-page-leave 80ms ease-in both; }
+html.so-nav-same::view-transition-new(so-page) { animation: so-page-arrive 160ms ease-out 60ms both; }
+html.so-nav-deeper::view-transition-new(so-page) { animation: so-page-deeper 200ms cubic-bezier(.2, .8, .2, 1) both; }
+html.so-nav-shallower::view-transition-new(so-page) { animation: so-page-shallower 200ms cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes so-page-leave { to { opacity: 0; } }
+@keyframes so-page-arrive { from { opacity: 0; } }
+@keyframes so-page-deeper { from { opacity: 0; transform: translateX(8px); } }
+@keyframes so-page-shallower { from { opacity: 0; transform: translateX(-8px); } }

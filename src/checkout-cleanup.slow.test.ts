@@ -3,6 +3,7 @@
  * says (by default when its task is complete or cancelled), its branch stays, Toolroll's own files don't count as a
  * person's work, a clean-up by hand previews first, and every removal is in the ledger.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +27,7 @@ const at = (ms: number) => new Date(T0.getTime() + ms);
 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "so-cleanup-"));
+  // The CLI derives its evidence directory beside databaseFile; seed and read that same directory.
   file = join(dir, "orders.db");
   repo = join(dir, "repo");
   mkdirSync(repo);
@@ -177,7 +179,7 @@ test("toolroll storage clean previews without removing anything, and --yes remov
     if (name !== "no-wt-fresh1") { utimesSync(join(temp, name, "file"), old, old); utimesSync(join(temp, name), old, old); }
   }
   let lines: string[] = [];
-  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: join(dir, "evidence"), tempRoots: [temp] }); return { code, out: lines.join("\n") }; };
+  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, tempRoots: [temp] }); return { code, out: lines.join("\n") }; };
   try {
     const preview = await cli(["clean"]);
     expect(preview.code).toBe(0);
@@ -232,7 +234,7 @@ test("toolroll storage lists shared dependencies and how many checkouts use each
   for (const key of ["1", "2"]) utimesSync(join(deps, key.repeat(24), "ready.json"), new Date(0), new Date(0));
   store.close();
   let lines: string[] = [];
-  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file, evidenceRoot: join(dir, "evidence") }); return { code, out: lines.join("\n") }; };
+  const cli = async (argv: string[]) => { lines = []; const code = await runOperate("storage", argv, line => { lines.push(line); }, { databaseFile: file }); return { code, out: lines.join("\n") }; };
   try {
     expect(JSON.parse((await cli(["--json"])).out).shared).toMatchObject([{ checkouts: 1 }, { checkouts: 1 }]);
     // The finished checkout goes, and with it the only use of the copy it linked.
@@ -265,22 +267,19 @@ test("Settings → Storage shows checkout space and what a clean-up frees; Clean
   const stays = await task("edited", "completed");
   writeFileSync(join(stays, "notes.txt"), "keep\n");
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo, poolRoot: join(dir, "worktrees") });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  const base = `http://127.0.0.1:${address.port}`;
+  const base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
     // Opening the page measures nothing (docs/plans/get-side-effects.md); Check now measures, then the page shows it.
     const unmeasured = await (await fetch(`${base}/settings/storage`, { headers: { cookie } })).text();
     expect(unmeasured).toContain("Task folders not measured yet");
-    const measured = await fetch(`${base}/settings/storage/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(unmeasured)![1]! }), redirect: "manual" });
+    const measured = await fetch(`${base}/settings/storage/check`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(unmeasured)![1]! }), redirect: "manual" });
     expect(measured.headers.get("location")).toBe("/settings/storage");
     const page = await (await fetch(`${base}/settings/storage`, { headers: { cookie } })).text();
     expect(page).toContain('<h2 class="k-same">Storage</h2>');
     expect(page).toContain(goes);
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const preview = /name="preview" value="([0-9a-f]+)"/.exec(page)![1]!;
     const post = (path: string, fields: Record<string, string>) => fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post("/settings/storage/clean", { preview, password: "wrong" })).headers.get("location")).toContain("problem=");

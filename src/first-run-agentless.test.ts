@@ -16,9 +16,7 @@ import { planSourceOf } from "./local-owner-acts.js";
 import { addApprover } from "./scope.js";
 import { GENERIC_FIRST_TASKS, welcomeModel } from "./first-run.js";
 import { welcomeLines } from "./welcome-facts.js";
-import { htmlString } from "./html.js";
-import { withFormToken } from "./server/request-context.js";
-import { welcomeBody } from "./server/welcome.js";
+import { welcomeViewData } from "./server/welcome.js";
 
 const T0 = new Date("2026-11-14T16:00:00.000Z");
 const INSTALL = /npm install -g @anthropic-ai\/claude-code(;| &&) claude auth login/;
@@ -171,9 +169,14 @@ describe("the welcome's first-task step while no agent is signed in", () => {
     expect(welcomeLines(model("connected"))).toContain("3. First task · Done");
   });
 
-  test("the browser's welcome page: the filed task's step wears Filed while it waits for step 1, Done after", () => {
+  test("the browser's welcome page: the filed task's step wears Filed while it waits for step 1, Done after", async () => {
+    const { createElement } = await import("react");
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { FormToken } = await import("./browser/ui/index.js");
+    const { WelcomeView } = await import("./browser/views/pages-extra-view.js");
     const taskStep = (agent: "not-installed" | "connected") => {
-      const page = htmlString(withFormToken("t0k", () => welcomeBody(model(agent), { canAdd: true, problem: null })).body);
+      const view = welcomeViewData(model(agent), { inventory: "full", canAdd: true, problem: null });
+      const page = renderToStaticMarkup(createElement(FormToken.Provider, { value: "t0k" }, createElement(WelcomeView, { view })));
       return page.slice(page.indexOf('data-step="task"'));
     };
     expect(taskStep("not-installed")).toMatch(/>Filed</);

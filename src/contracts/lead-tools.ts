@@ -29,9 +29,13 @@ import { proposeFlowInputSchema } from "./flow-propose.js";
 import { acceptanceCriterionSchema } from "./plan.js";
 
 const enumOf = (values: readonly string[]) => z.enum(values as [string, ...string[]]);
-const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
+export const text = (key: TextLimitKey) => z.string().max(TEXT_LIMITS[key]);
 const id = z.int().min(1);
 const offset = z.int().min(0);
+const planning = z.enum(["auto", "required", "skip"]);
+const dcChatId = z.string().min(1).max(80);
+const dcProvider = z.enum(["claude", "codex", "gemini"]);
+const dcEffort = z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]);
 
 /** Text a model is told is "refused with its length, not cut": the refusal says how long it was. */
 function overBy(limit: number, input: unknown): string {
@@ -58,7 +62,7 @@ const VIEW_THEME_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 /** The workbench's theme roles (tui/crates/toolroll-tui/src/theme.rs Role), each to a #rrggbb colour. */
 /** The roles an agent may colour: never a status's (needs-you, running, passed, failed and their -soft badges), whose
  * colours come from the themes only (view_cli.rs STATUS_ROLES refuses them too). */
-export const VIEW_ROLES = ["paper", "ink", "muted", "line", "selection", "selection-ink", "ground", "raised", "fill", "chat-bubble", "chat-bubble-ink"] as const;
+const VIEW_ROLES = ["paper", "ink", "muted", "line", "selection", "selection-ink", "ground", "raised", "fill", "chat-bubble", "chat-bubble-ink"] as const;
 const viewHex = z.string().regex(/^#[0-9a-fA-F]{6}$/);
 const viewColors = z.strictObject({
   paper: viewHex.optional(), ink: viewHex.optional(), muted: viewHex.optional(), line: viewHex.optional(), selection: viewHex.optional(),
@@ -147,6 +151,14 @@ export const LEAD_TOOL_INPUTS = {
     repo: repoId.optional(), kind: z.enum(["decision", "instruction", "about-you"]), text: text("rememberText").min(3), why: text("rememberWhy").optional(),
     source: text("rememberSource").optional(), revision: offset.optional(), replaces: z.int().min(1).max(20).optional(),
   }),
+  manage_standing_directions: z.strictObject({
+    action: z.enum(["list", "add", "toggle", "remove"]),
+    scope: z.string().max(256).optional(),
+    repo: repoId.optional(),
+    text: z.string().max(500).optional(),
+    id: z.string().max(64).optional(),
+    enabled: z.boolean().optional(),
+  }),
   get_person: z.strictObject({ id: z.string().regex(PERSON_ID).optional(), name: text("personName").min(1).optional() }),
   get_integrations: z.strictObject({}),
   get_capabilities: z.strictObject({ repo: repoId.optional() }),
@@ -164,7 +176,7 @@ export const LEAD_TOOL_INPUTS = {
     repo: repoId, title: text("taskTitle"), goal: scopeText,
     // Exclusions left as null read as none, as they always have.
     not: scopeText.nullable().optional(), touches: touches.optional(), acceptance,
-    planning: z.enum(["auto", "required", "skip"]).optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
+    planning: planning.optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
   }),
   // One-step start from chat (docs/plans/one-step-chat.md C3): one small change the person asked to be done now.
   propose_start: z.strictObject({ repo: repoId, title: text("taskTitle") }),
@@ -222,19 +234,19 @@ export const LEAD_TOOL_INPUTS = {
     limit: z.int().min(1).max(40).optional(),
   }),
   get_direct_chat: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     limit: z.int().min(1).max(30).optional(),
   }),
   get_direct_chat_diff: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     max_patch_chars: z.int().min(200).max(20_000).optional(),
   }),
   manage_direct_chat: z.strictObject({
-    chat: z.string().min(1).max(80),
+    chat: dcChatId,
     operation: z.enum(["stop", "archive", "unarchive", "set_model", "rename"]),
-    provider: z.enum(["claude", "codex", "gemini"]).optional(),
+    provider: dcProvider.optional(),
     model: z.string().min(1).max(120).optional(),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).nullable().optional(),
+    effort: dcEffort.nullable().optional(),
     title: z.string().min(1).max(160).optional(),
   }),
   get_usage_limits: z.strictObject({}),
@@ -243,23 +255,32 @@ export const LEAD_TOOL_INPUTS = {
     since: text("recapSince").optional(),
     hours: z.int().min(1).max(168).optional(),
   }),
+  // A file the operator attached to a message in this conversation, by the handle DATA names it with (`<message>.<n>`).
+  get_attachment: z.strictObject({ file: z.string().regex(/^[0-9]{1,15}\.[0-9]{1,2}$/), offset: z.int().min(0).max(100_000_000).optional() }),
   propose_direct_chat: z.strictObject({
     operation: z.enum(["start", "reply", "promote", "ship"]),
     repo: repoId.optional(),
-    chat: z.string().min(1).max(80).optional(),
+    chat: dcChatId.optional(),
     prompt: note.optional(),
-    provider: z.enum(["claude", "codex", "gemini"]).optional(),
+    provider: dcProvider.optional(),
     model: z.string().min(1).max(120).optional(),
-    effort: z.enum(["low", "medium", "high", "xhigh", "max", "ultra"]).nullable().optional(),
+    effort: dcEffort.nullable().optional(),
     mode: z.enum(["ship", "keep-branch"]).optional(),
     title: text("taskTitle").optional(),
     goal: scopeText.optional(),
-    planning: z.enum(["auto", "required", "skip"]).optional(),
+    planning: planning.optional(),
   }),
   propose_report_followups: z.strictObject({
     task: taskRef,
     indices: z.array(z.int().min(1).max(20)).min(1).max(5).optional(),
-    planning: z.enum(["auto", "required", "skip"]).optional(),
+    planning: planning.optional(),
+  }),
+  shared_browser: z.strictObject({
+    action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]),
+    profile: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/).optional(),
+    session: z.string().min(1).max(48).optional(),
+    url: z.string().min(1).max(2_000).optional(),
+    reason: z.string().min(1).max(120).optional(),
   }),
 } as const;
 
@@ -287,11 +308,12 @@ export const LEAD_TOOL_OPTIONS: Partial<Record<LeadToolName, ContractOptions>> =
 
 // ------------------------------------------------------------- outputs
 
-const str = z.string();
-const int = z.number().int();
-const list = z.array(z.unknown());
-const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
-const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
+// Output building blocks, shared with the CLI and gateway contracts.
+export const str = z.string();
+export const int = z.number().int();
+export const list = z.array(z.unknown());
+export const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
+export const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));
 
 /** A proposal drafted as a card the operator confirms (propose_action, propose_flow, propose_subagent). */
 const cardDrafted = z.looseObject({ proposal: int, label: str, awaiting: str, executed: z.literal(false) });
@@ -366,6 +388,12 @@ export const LEAD_TOOL_OUTPUTS = {
   commit_to: z.looseObject({ commitment: int, condition: str, expires: str, report: str }),
   release_commitment: z.looseObject({ commitment: int, state: z.literal("cancelled") }),
   remember: z.looseObject({ proposal: int, label: str, awaiting: str, executed: z.literal(false), next: str }),
+  manage_standing_directions: z.union([
+    z.looseObject({ action: z.literal("list"), directions: list }),
+    z.looseObject({ action: z.literal("add"), direction: z.looseObject({ id: str, scope: str, text: str, enabled: z.boolean() }) }),
+    z.looseObject({ action: z.literal("toggle"), direction: z.looseObject({ id: str, scope: str, text: str, enabled: z.boolean() }) }),
+    z.looseObject({ action: z.literal("remove"), removed: z.literal(true), id: str }),
+  ]),
   get_person: z.union([z.looseObject({ person: z.looseObject({}) }), z.looseObject({ several: list, next: str })]),
   get_integrations: z.looseObject({ integrations: rows({ name: str, kind: str, state: str }), settings: str }),
   get_capabilities: z.looseObject({ projects: rows({ repo: str }), workers: z.unknown(), integrations: z.unknown(), rule: str }),
@@ -405,8 +433,10 @@ export const LEAD_TOOL_OUTPUTS = {
   manage_direct_chat: z.looseObject({ chat: str, operation: str, said: str }),
   get_usage_limits: z.looseObject({ summary: nullable(str), windows: list, budgets: list }),
   get_recent_updates: z.looseObject({ since: str, headline: str, tasksReady: list, tasksCompleted: list, tasksFailed: list, directChatsUpdated: list, openDecisions: list }),
+  get_attachment: z.looseObject({ file: str, name: str, type: str, offset: int, total: int, text: str, nextOffset: nullable(int), notice: str }),
   propose_direct_chat: cardDrafted,
   propose_report_followups: z.looseObject({ task: str, reportTitle: str, drafted: rows({ index: int, proposal: int, title: str }), awaiting: str }),
+  shared_browser: z.looseObject({ action: z.enum(["status", "open", "screenshot", "request_human_takeover", "close"]) }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

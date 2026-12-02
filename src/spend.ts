@@ -87,7 +87,7 @@ export function priceFor(db: Database, provider: string, model: string | null): 
 
 /** The provider's highest listed price, for API work whose model the catalogue doesn't list (or that ran the CLI's
  * default): a budget that stops work must never see it as free. */
-export function ceilingPriceFor(db: Database, provider: string): Price | null {
+function ceilingPriceFor(db: Database, provider: string): Price | null {
   const source = catalogSource(provider);
   if (source === null) return null;
   const row = db.prepare(`SELECT MAX(input_usd) AS input_usd, MAX(output_usd) AS output_usd FROM model_seen WHERE source = ? AND input_usd IS NOT NULL AND output_usd IS NOT NULL
@@ -109,65 +109,6 @@ export function priceWork(db: Database, work: { provider: string; model: string 
   return { microusd: Math.round((work.tokensIn ?? 0) * price.inputUsd + (work.tokensOut ?? 0) * price.outputUsd), source: "estimated", price };
 }
 
-export const SPEND_SCHEMA = `
-CREATE TABLE IF NOT EXISTS run_spend (
-  run         INTEGER PRIMARY KEY,
-  microusd    INTEGER,
-  source      TEXT NOT NULL CHECK (source IN ('reported', 'estimated', 'unpriced', 'subscription')),
-  billing     TEXT NOT NULL CHECK (billing IN ('subscription', 'api-key')),
-  -- 1 once the run's own evidence set it (a key it was given, what its CLI said); a later turn can only make it a key.
-  billing_fixed INTEGER NOT NULL DEFAULT 0,
-  price_model TEXT,
-  input_usd   REAL,
-  output_usd  REAL,
-  priced_at   TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS budget (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  scope_kind  TEXT NOT NULL CHECK (scope_kind IN ('installation', 'project', 'person', 'subagent')),
-  scope_key   TEXT NOT NULL,
-  limit_microusd INTEGER NOT NULL CHECK (limit_microusd > 0),
-  hard_stop   INTEGER NOT NULL DEFAULT 1,
-  created_by  TEXT NOT NULL,
-  created_at  TEXT NOT NULL,
-  updated_by  TEXT NOT NULL,
-  updated_at  TEXT NOT NULL,
-  removed_by  TEXT,
-  removed_at  TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS budget_live ON budget (scope_kind, scope_key) WHERE removed_at IS NULL;
-CREATE TABLE IF NOT EXISTS provider_limit (
-  provider       TEXT NOT NULL,
-  window         TEXT NOT NULL,
-  used_percent   REAL NOT NULL,
-  window_minutes INTEGER,
-  resets_at      TEXT,
-  reached        INTEGER NOT NULL DEFAULT 0,
-  plan           TEXT,
-  observed_at    TEXT NOT NULL,
-  PRIMARY KEY (provider, window)
-);
--- Spend that isn't a run, a subagent turn or a chat: a flow's Claude draft.
-CREATE TABLE IF NOT EXISTS side_spend (
-  id        INTEGER PRIMARY KEY AUTOINCREMENT,
-  kind      TEXT NOT NULL CHECK (kind IN ('draft')),
-  repo      TEXT,
-  provider  TEXT NOT NULL,
-  model     TEXT,
-  cost_usd  REAL,
-  billing   TEXT NOT NULL CHECK (billing IN ('subscription', 'api-key')),
-  at        TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS side_spend_at ON side_spend (at);
-CREATE TABLE IF NOT EXISTS provider_account (
-  provider    TEXT PRIMARY KEY,
-  billing     TEXT NOT NULL CHECK (billing IN ('subscription', 'api-key')),
-  observed_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS chat_turn_created ON chat_turn (created_at);
-CREATE INDEX IF NOT EXISTS mate_turn_created ON mate_turn (created_at);
-CREATE INDEX IF NOT EXISTS subagent_turn_at ON subagent_turn (at);
-`;
 
 export type BudgetScope = "installation" | "project" | "person" | "subagent";
 export type Budget = { id: number; scope: BudgetScope; key: string; limitMicrousd: number; hardStop: boolean; updatedBy: string; updatedAt: string };
@@ -396,3 +337,16 @@ export function budgetLabel(budget: Pick<Budget, "scope" | "key">, subagentName?
 }
 
 export const usd = (microusd: number | null): string => microusd === null ? "unpriced" : `$${(microusd / 1_000_000).toFixed(microusd !== 0 && Math.abs(microusd) < 10_000_000 ? 2 : 0)}`;
+
+/** One row per piece of spend, for a spreadsheet (the command line's `spend --csv`). */
+export function spendCsv(items: readonly SpendItem[], subagentNames: Map<number, string>): string {
+  const cell = (value: unknown) => {
+    const text = value === null || value === undefined ? "" : String(value);
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  const head = ["time_utc", "kind", "project", "person", "subagent", "task", "run", "provider", "model", "tokens_in", "tokens_out", "cost_usd", "priced_by", "billing"];
+  const rows = items.map(item => [item.at, item.kind, item.project, item.person, item.subagent === null ? null : subagentNames.get(item.subagent) ?? item.subagent,
+    item.taskId, item.runId, item.provider, item.model, item.tokensIn, item.tokensOut, item.microusd === null ? null : (item.microusd / 1_000_000).toFixed(6), item.source, item.authMode].map(cell).join(","));
+  return `\uFEFF${head.join(",")}\r\n${rows.map(row => `${row}\r\n`).join("")}`;
+}

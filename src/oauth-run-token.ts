@@ -12,18 +12,9 @@
  * holds it, as it holds an API key.
  */
 import { SCOPE_TOKEN, readTokenResponse } from "./contracts/integration-metadata.js";
-import type { ToolSpec } from "./contracts/integration-metadata.js";
 
-/** The secrets a connected tool keeps: the bearer the MCP server takes, and what renewing it needs. */
-export const ACCESS = "OAUTH_ACCESS_TOKEN", REFRESH = "OAUTH_REFRESH_TOKEN", CLIENT = "OAUTH_CLIENT_ID", CLIENT_SECRET = "OAUTH_CLIENT_SECRET",
-  TOKEN_URL = "OAUTH_TOKEN_URL", EXPIRES = "OAUTH_EXPIRES_AT", RESOURCE = "OAUTH_RESOURCE";
-/** The scope the sign-in granted, kept beside its token. Not one of the spec's secrets, so it never reaches a launch. */
-export const GRANTED = "OAUTH_GRANTED_SCOPE";
-/** Where the service revokes a token (RFC 7009), when its sign-in said. Not one of the spec's secrets either. */
-export const REVOKE_URL = "OAUTH_REVOKE_URL";
-
-/** A tool connected by signing in: a web tool whose sign-in is the access token. */
-export const signedIn = (spec: Pick<ToolSpec, "transport" | "bearer">): boolean => spec.transport === "http" && spec.bearer === ACCESS;
+export { ACCESS, REFRESH, CLIENT, CLIENT_SECRET, TOKEN_URL, EXPIRES, RESOURCE, GRANTED, REVOKE_URL, signedIn } from "./oauth-names.js";
+import { CLIENT, CLIENT_SECRET, REFRESH, RESOURCE, REVOKE_URL, TOKEN_URL } from "./oauth-names.js";
 
 /** Whether runs of a signed-in tool get their own token: only when there is a refresh token to make one with. */
 export const mintsRunTokens = (values: Readonly<Record<string, string>> | readonly string[]): boolean => {
@@ -33,7 +24,7 @@ export const mintsRunTokens = (values: Readonly<Record<string, string>> | readon
 
 const loopback = (url: URL) => url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 /** A sign-in address Toolroll will send a token to: https, or a stand-in on this computer. */
-export const signInAddress = (value: unknown): value is string => {
+const signInAddress = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   try { const url = new URL(value); return url.protocol === "https:" || loopback(url); } catch { return false; }
 };

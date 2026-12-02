@@ -16,6 +16,7 @@ import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { createDemoSandbox } from "../demo.js";
 import { inPlaceRoute } from "./in-place.js";
+import { nativePage } from "../../test/native-page.js";
 
 let store: Store, server: Server, base: string, dir: string, repo: string, other: string, password = "", inesPassword = "", token = "";
 const sessions: Record<"operator" | "limited" | "viewer" | "approver", { cookie: string; csrf: string }> = {} as never;
@@ -70,7 +71,7 @@ const runnerRows = () => JSON.stringify(store.raw().prepare("SELECT * FROM runne
 
 describe("who reads what", () => {
   test("everyone reads Connect a builder; the computers as /fleet showed them, to a person with instance access", async () => {
-    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/computers", headers); expect(answer.status).toBe(200); return answer.text(); };
+    const read = async (headers: Record<string, string>) => { const answer = await get("/settings/computers", headers); expect(answer.status).toBe(200); return nativePage(await answer.text()); };
     expect(sectionsOf(await read({ cookie: sessions.operator.cookie }))).toEqual(["start", "builders"]);
     expect(sectionsOf(await read({ cookie: sessions.viewer.cookie }))).toEqual(["start", "builders"]);
     expect(sectionsOf(await read({ authorization: `Bearer ${token}` }))).toEqual(["start", "builders"]);
@@ -131,7 +132,7 @@ describe("registering a computer", () => {
     // The document shows the drafts back.
     const again = await (await get(back, { cookie: sessions.operator.cookie })).text();
     expect(again).toContain('value="attic"');
-    expect(again).toMatch(/<option value="4" selected>/);
+    expect(again).toMatch(/<option value="4" selected(?:="")?>/);
     expect(again).toContain("Registering a computer takes your password");
   });
   test("its form token is spent once: the post registers and shows the token once; the same post replayed registers nothing", async () => {
@@ -194,7 +195,7 @@ describe("the demo", () => {
       const at = `http://127.0.0.1:${(demo.address() as { port: number }).port}`;
       const signed = await fetch(at + demo.mintSignInLink(made.seed.login.name)!, { redirect: "manual" });
       const cookie = signed.headers.getSetCookie().map(one => one.split(";")[0]).join("; ");
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(`${at}/settings/general`, { headers: { cookie } })).text())![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(`${at}/settings/general`, { headers: { cookie } })).text())![1]!;
       made.store.saveRunner({ name: "demo-box", host: "here", capacity: 1, repos: [], agents: [], registeredAt: T0.toISOString(), heartbeatAt: T0.toISOString(), retiredAt: null }, "hash-demo");
       const rows = () => JSON.stringify(made.store.raw().prepare("SELECT * FROM runner ORDER BY name").all());
       const before = rows();
@@ -202,10 +203,11 @@ describe("the demo", () => {
         headers: { cookie, origin: at, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...form }) });
       const register = await send("/fleet/runner/register", { name: "sneaky", capacity: "1", token: "x", nonce: "0".repeat(32) });
       expect(register.status).toBe(403);
-      expect(await register.text()).toContain("The demo doesn&#39;t register computers.");
+      // Drawn by React inside the workspace, which escapes the apostrophe as &#x27;.
+      expect(await register.text()).toContain("The demo doesn&#x27;t register computers.");
       const retire = await send("/fleet/runner/retire", { name: "demo-box", token: "x" });
       expect(retire.status).toBe(403);
-      expect(await retire.text()).toContain("The demo doesn&#39;t retire computers.");
+      expect(await retire.text()).toContain("The demo doesn&#x27;t retire computers.");
       expect(rows()).toBe(before);
       // Its pages offer neither.
       expect((await fetch(`${at}/settings/change/register-computer`, { headers: { cookie } })).status).toBe(403);

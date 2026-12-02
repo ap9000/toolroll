@@ -1,0 +1,157 @@
+/**
+ * The workspace's views (views/bundle.ts), the task page, Settings, the flow pages, the other pages (views/pages-bundle.ts), the Flows
+ * canvas, a result, the Live grid and team chat load on their own
+ * (scripts/browser-build.mjs splits them into hashed chunks): the shell carries only what every page needs, and a page
+ * fetches its own view's chunks beside the bundle (browser-shell.ts preloads them, from browser-lazy-parts.ts). The app waits for them before it first renders a
+ * page (app.tsx) or shows one in place (navigate.ts), so a view is drawn at once, never through a fallback.
+ *
+ * The chunks load as module imports of the page's own module script, under the page's unchanged policy: a nonce'd
+ * module's imports carry its nonce (HTML: descendant script fetch options), so `script-src 'nonce-…'` admits them.
+ */
+import { use, useEffect, useState, type ComponentType } from "react";
+import { lazyPartsOf, type LazyPart } from "../browser-lazy-parts.js";
+import { KNotice } from "./ui/kit/index.js";
+import { TOAST_EVENT, type ToastAsk } from "./toast.js";
+
+const loaders = {
+  views: () => import("./views/bundle.js"),
+  task: () => import("./views/task-view.js"),
+  settings: () => import("./views/settings-view.js"),
+  flows: () => import("./views/flows-extra-view.js"),
+  pages: () => import("./views/pages-bundle.js"),
+  flow: () => import("./views/flow-view.js"),
+  result: () => import("./views/result-view.js"),
+  "agents-live": () => import("./views/agents-live-view.js"),
+  "team-chat": () => import("./team-chat.js"),
+  chat: () => import("./chat-parts.js"),
+} as const satisfies Record<LazyPart, () => Promise<unknown>>;
+export type Modules = { [P in LazyPart]: Awaited<ReturnType<(typeof loaders)[P]>> };
+
+/** The parts loaded so far, read synchronously so a loaded view renders in the same pass. */
+const loaded: Partial<Modules> = {};
+const loading = new Map<LazyPart, Promise<unknown>>();
+const failed = new Set<LazyPart>();
+/** One part's chunk, fetched once. A failed fetch resolves to null (the view says so until the next page asks again). */
+function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
+  let held = loading.get(part) as Promise<Modules[P] | null> | undefined;
+  if (held === undefined) {
+    held = (loaders[part]() as Promise<Modules[P]>).then(module => { loaded[part] = module; return module; }, () => { failed.add(part); return null; });
+    loading.set(part, held);
+  }
+  return held;
+}
+
+/** Every part given at once, for the server's render (ssr.tsx), which bundles them all and never suspends. */
+export function provideParts(modules: Modules): void { Object.assign(loaded, modules); }
+
+/** Resolves once every part `page` shows has loaded or failed to (a failed one says so where it would be). A part that
+ * failed before is fetched again. */
+export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0]): Promise<void> {
+  return Promise.all(lazyPartsOf(page).map(part => {
+    if (failed.delete(part)) loading.delete(part);
+    return load(part);
+  })).then(() => undefined);
+}
+
+/** The part's module, suspending (Suspense) until it has loaded; null when its chunk could not be fetched. */
+function usePart<P extends LazyPart>(part: P): Modules[P] | null {
+  return loaded[part] ?? use(load(part));
+}
+const Unavailable = () => <KNotice>This part of the page didn't load. Reload to try again.</KNotice>;
+
+/** A component of a part, drawn once the part has loaded. */
+function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K) {
+  type C = Modules[P][K] extends ComponentType<infer Props> ? Props & object : never;
+  return function Lazily(props: C) {
+    const View = usePart(part)?.[name] as ComponentType<object> | undefined;
+    return View === undefined ? <Unavailable /> : <View {...(props as object)} />;
+  };
+}
+
+export const WorkView = lazily("views", "WorkView");
+export const TasksView = lazily("views", "TasksView");
+export const TaskView = lazily("task", "TaskView");
+export const TaskDetails = lazily("task", "TaskDetails");
+export const ResultView = lazily("result", "ResultView");
+export const SelectedResult = lazily("result", "SelectedResult");
+export const WorkspaceResult = lazily("result", "WorkspaceResult");
+export const ProjectsView = lazily("views", "ProjectsView");
+export const FlowView = lazily("flow", "FlowView");
+export const AgentsView = lazily("views", "AgentsView");
+export const LiveGrid = lazily("agents-live", "LiveGrid");
+export const SearchView = lazily("views", "SearchView");
+export const SettingsView = lazily("settings", "SettingsView");
+export const CapsView = lazily("settings", "CapsView");
+export const PeopleView = lazily("settings", "PeopleView");
+export const SessionsView = lazily("settings", "SessionsView");
+export const FlowsListView = lazily("flows", "FlowsListView");
+export const FlowImportView = lazily("flows", "FlowImportView");
+export const NewFlowView = lazily("flows", "NewFlowView");
+export const GalleryUseView = lazily("flows", "GalleryUseView");
+export const KitView = lazily("flows", "KitView");
+export const SubagentsListView = lazily("flows", "SubagentsListView");
+export const SubagentDetailView = lazily("flows", "SubagentDetailView");
+export const RecipeRunView = lazily("flows", "RecipeRunView");
+export const RecipeEditorView = lazily("flows", "RecipeEditorView");
+export const RecipePreviewView = lazily("flows", "RecipePreviewView");
+export const LedgerView = lazily("pages", "LedgerView");
+export const MenuView = lazily("pages", "MenuView");
+export const NotFoundView = lazily("pages", "NotFoundView");
+export const NoticePageView = lazily("pages", "NoticePageView");
+export const RefusalView = lazily("pages", "RefusalView");
+export const ProjectDetailView = lazily("pages", "ProjectDetailView");
+export const ProjectBrowseView = lazily("pages", "ProjectBrowseView");
+export const ProjectGithubView = lazily("pages", "ProjectGithubView");
+export const ProjectPickView = lazily("pages", "ProjectPickView");
+export const ProjectOutsideAddView = lazily("pages", "ProjectOutsideAddView");
+export const CodeMapView = lazily("pages", "CodeMapView");
+export const FlakyTestsView = lazily("pages", "FlakyTestsView");
+export const ArchiveTasksView = lazily("pages", "ArchiveTasksView");
+export const NewTaskView = lazily("pages", "NewTaskView");
+export const FastStartView = lazily("pages", "FastStartView");
+export const ImportTaskView = lazily("pages", "ImportTaskView");
+export const RunView = lazily("pages", "RunView");
+export const DecisionView = lazily("pages", "DecisionView");
+export const EvidenceView = lazily("pages", "EvidenceView");
+export const ReleaseSheetView = lazily("pages", "ReleaseSheetView");
+export const TaskResumeView = lazily("pages", "TaskResumeView");
+export const QueueOrderView = lazily("pages", "QueueOrderView");
+export const TaskLandView = lazily("pages", "TaskLandView");
+export const TaskHistoryProblemView = lazily("pages", "TaskHistoryProblemView");
+export const DemoChatView = lazily("pages", "DemoChatView");
+export const ChatFallbackView = lazily("pages", "ChatFallbackView");
+export const ActionReviewView = lazily("pages", "ActionReviewView");
+export const SweepView = lazily("pages", "SweepView");
+export const WelcomeView = lazily("pages", "WelcomeView");
+export const CodeThreadView = lazily("pages", "CodeThreadView");
+export const CodeShippingView = lazily("pages", "CodeShippingView");
+export const CodeNoticeView = lazily("pages", "CodeNoticeView");
+export const DirectChatsListView = lazily("pages", "DirectChatsListView");
+export const DirectChatDetailView = lazily("pages", "DirectChatDetailView");
+export const DirectChatShipView = lazily("pages", "DirectChatShipView");
+export const TeamChat = lazily("team-chat", "TeamChat");
+export const LeadChat = lazily("chat", "LeadChat");
+export const ActionCards = lazily("chat", "ActionCards");
+export const LineSteer = lazily("chat", "LineSteer");
+export const FirstRun = lazily("chat", "FirstRun");
+export const FocusTaskCard = lazily("chat", "FocusTaskCard");
+
+/** The toasts' host (sonner), loaded after the page is drawn: no page needs it to show, only to report an act. Toasts
+ * are asked for by event (toast.ts); one asked before it loaded shows once it has. */
+export function Toaster() {
+  const [Host, setHost] = useState<ComponentType | null>(null);
+  useEffect(() => {
+    let live = true;
+    // Asked for in a task of its own, after the commit that hydrates the page (whose effects say it is drawn): never
+    // on a first visit's critical path, rather than racing the page's rendered event to get there.
+    const host = new Promise(resolve => setTimeout(resolve, 0)).then(() => import("./ui/sonner.js"));
+    void host.then(module => { if (live) setHost(() => module.Toaster); }, () => undefined);
+    const show = (event: Event) => {
+      const asked = (event as CustomEvent<ToastAsk>).detail;
+      void host.then(module => (asked.tone === "success" ? module.toast.success : module.toast.error)(asked.words), () => undefined);
+    };
+    window.addEventListener(TOAST_EVENT, show);
+    return () => { live = false; window.removeEventListener(TOAST_EVENT, show); };
+  }, []);
+  return Host === null ? null : <Host />;
+}

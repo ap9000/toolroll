@@ -1,0 +1,368 @@
+import XCTest
+
+/// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
+/// Mac), the passkey set up through the Mac's own checks (the authenticator is the DEBUG software passkey), then Wave 2
+/// acts and live cards on their real Mac paths. Ordered: each step starts from the pairing the first one made.
+final class CompanionJourneyUITests: JourneyCase {
+    func test01PairingAndApprovalsPolicy() throws {
+        let mac = try E2EMac.named("a")
+        let console = MacConsole(mac)
+        let payload = try onMac { try await console.signIn(); return try await console.startPairing() }
+        launch(["--pair-payload", payload])
+        waitFor("Check the code on your Mac", timeout: 30)
+        let pairing = try onMac { try await console.waitingPairing() }
+        // The code the phone shows is the Mac's: compare, as a person does, before clicking Codes match.
+        let phoneCode = element(containing: "Code:")
+        XCTAssertTrue(phoneCode.waitForExistence(timeout: 10))
+        let spokenCode = pairing.code.replacingOccurrences(of: "-", with: "")
+        let phoneDigits = phoneCode.label.replacingOccurrences(of: "Code:", with: "").filter { $0.isLetter || $0.isNumber }
+        XCTAssertEqual(phoneDigits.uppercased(), spokenCode.uppercased(), "the phone and the Mac show different codes")
+        shot("01-pair-codes")
+        try onMac { try await console.confirm(pairing.id) }
+        waitFor("Turn on approvals", timeout: 30)
+        shot("02-turn-on-approvals")
+        tap("Turn on approvals")
+        waitFor("How often should approvals ask?", timeout: 30)
+        shot("03-approvals-policy-choice")
+        XCTAssertTrue(button("Ask once, then 1 hour").isSelected, "1 hour is the preselected default")
+        tap("Ask once, then 15 minutes")
+        tap("Continue")
+        waitFor("Needs you", timeout: 30)
+        shot("04-paired-work")
+    }
+
+    /// Launch already paired, approvals NOT unlocked on open (so the journey decides when a passkey is asked for).
+    func launchLocked(_ extra: [String] = []) {
+        launch(["-approvals.unlockOnOpen.v1", "<false/>"] + extra)
+        waitFor("Needs you", timeout: 30)
+    }
+
+    func openTask(_ title: String) {
+        let row = element(containing: title)
+        if !row.waitForExistence(timeout: 20) { tap("All"); _ = row.waitForExistence(timeout: 10) }
+        row.scrollIntoViewIfNeeded(in: app)
+        row.tap()
+    }
+
+    func test02ReversibleAnswer() throws {
+        launchLocked()
+        openTask("Choose the webhook retry policy")
+        waitFor("How should webhook retries back off?")
+        tap("Fixed 5-minute retries")
+        shot("05-question-reversible")
+        tap("Send answer")
+        waitFor("Answered: Fixed 5-minute retries", timeout: 20)
+        shot("06-question-answered")
+    }
+
+    func test03IrreversibleRefusedThenAllowed() throws {
+        // The first passkey this launch is declined (as a person dismissing the sheet): locked approvals refuse it.
+        launchLocked(["--soft-passkey-decline-first"])
+        openTask("Retire the legacy sessions table")
+        waitFor("Drop the legacy sessions table?")
+        tap("Drop it now")
+        tap("Confirm irreversible answer")
+        waitFor("Confirm and send")
+        shot("07-irreversible-confirm")
+        tap("Confirm and send")
+        // Locked: the Mac refuses the answer until this iPhone's approvals are unlocked; the passkey was declined.
+        waitFor("Confirm irreversible answer", timeout: 20)
+        shot("08-irreversible-refused-locked")
+        XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
+        tap("Confirm irreversible answer")
+        tap("Confirm and send")
+        waitFor("Answered: Drop it now", timeout: 30)
+        shot("09-irreversible-allowed-after-unlock")
+    }
+
+    func test04ReleaseHold() throws {
+        launchLocked()
+        openTask("Migrate billing exports")
+        waitFor("Release hold")
+        shot("10-hold")
+        tap("Release hold")
+        // Lifting a hold needs approvals unlocked: the passkey is asked for, then the same request goes once more.
+        waitFor("Hold released", timeout: 30)
+        shot("11-hold-released")
+    }
+
+    func test05RetryWithDigestPin() throws {
+        launchLocked()
+        openTask("Fix the flaky refund test")
+        waitFor("Retry build")
+        shot("12-retry")
+        tap("Retry build")
+        // The Mac refuses a retry without the build and plan it was pressed on (invalid_params): this one carries them.
+        waitFor("Retrying build", timeout: 30)
+        shot("13-retried")
+    }
+
+    func test06PlanAgain() throws {
+        launchLocked()
+        openTask("Plan the invoices v2 page")
+        waitFor("Plan again")
+        shot("14-plan-stopped")
+        tap("Plan again")
+        waitFor("Planning again", timeout: 30)
+        shot("15-planning-again")
+    }
+
+    func test07SteerAndStop() throws {
+        launchLocked()
+        tap("Running")
+        openTask("Harden webhook delivery")
+        tap("Watch live output")
+        let field = app.textFields["Guide this agent…"].exists ? app.textFields["Guide this agent…"] : app.textViews.firstMatch
+        if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
+        field.tap()
+        field.typeText("Keep backward compatibility with v1 consumers.")
+        tap("Send steering note")
+        waitFor("Note sent to run", timeout: 30)
+        shot("16-steer-sent")
+        tap("Stop")
+        waitFor("Stop run #")
+        shot("17-stop-confirm")
+        tap("Stop run")
+        waitFor("Stop requested for run", timeout: 30)
+        shot("18-stop-requested")
+    }
+
+    func openLeadTab() {
+        let tab = app.tabBars.buttons["Lead"]
+        if tab.waitForExistence(timeout: 20) { tab.tap() } else { tap("Lead") }
+        waitFor("Conversation:")
+    }
+
+    func waitingCards() -> Int { app.staticTexts.matching(NSPredicate(format: "label == %@", "Waiting for you")).count }
+
+    func waitForWaitingCards(_ n: Int, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, waitingCards() != n { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+        if waitingCards() != n { dump("cards-\(n)"); XCTFail("expected \(n) cards waiting, see \(waitingCards())", file: file, line: line) }
+    }
+
+    func test08LeadCardsConfirmDismissStop() throws {
+        launchLocked()
+        openLeadTab()
+        reveal("A few things are ready for you", timeout: 30)
+        waitForWaitingCards(5)
+        shot("19-lead-cards")
+        // A tap card: this iPhone's own tap, through the Mac's shared door.
+        tap("Put away task: Put away Tidy the footer links")
+        waitForWaitingCards(4)
+        shot("20-card-confirmed")
+        // Dismiss.
+        tap("Dismiss: New task")
+        waitForWaitingCards(3)
+        shot("21-card-dismissed")
+        // A Stop card asks before it is sent.
+        tap("Stop task: Stop task?")
+        waitFor("Pauses this task once the run acknowledges the stop")
+        shot("22-stop-card-confirm")
+        app.sheets.buttons["Stop task"].exists ? app.sheets.buttons["Stop task"].tap() : app.buttons.matching(NSPredicate(format: "label == %@", "Stop task")).firstMatch.tap()
+        waitForWaitingCards(2)
+        shot("23-stop-card-done")
+    }
+
+    func test09ApproveCardWithPasskey() throws {
+        launchLocked()
+        openLeadTab()
+        reveal("Approve with passkey: Approve work", timeout: 30)
+        tap("Approve with passkey: Approve work")
+        // The Mac's own wording and bound facts, beside the lead's card, before anything is signed.
+        waitFor("Your Mac would do exactly this", timeout: 30)
+        shot("24-approve-card-terms")
+        dump("24-approve-card-terms")
+        // The sheet's own button (the card's reads "Approve with passkey: …").
+        app.buttons.matching(NSPredicate(format: "label == %@", "Approve with passkey")).firstMatch.tap()
+        waitGone("Your Mac would do exactly this", timeout: 30)
+        waitGone("Approve with passkey: Approve work", timeout: 30)
+        shot("25-approve-card-done")
+    }
+
+    func test10ResumeCardWithPasskey() throws {
+        launchLocked()
+        openLeadTab()
+        reveal("Resume with passkey: Resume task", timeout: 30)
+        tap("Resume with passkey: Resume task")
+        waitFor("Your Mac would do exactly this", timeout: 30)
+        shot("26-resume-card-terms")
+        dump("26-resume-card-terms")
+        // The sheet's own button (the card's reads "Resume with passkey: …").
+        app.buttons.matching(NSPredicate(format: "label == %@", "Resume with passkey")).firstMatch.tap()
+        waitGone("Your Mac would do exactly this", timeout: 30)
+        waitGone("Resume with passkey: Resume task", timeout: 30)
+        shot("27-resume-card-done")
+    }
+
+    func test11MessageFromThePhoneGetsACard() throws {
+        launchLocked()
+        openLeadTab()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("Pause the footer task until I review the copy.")
+        tap("Send")
+        // The message waits in the queue, the scripted lead answers with a pause card, and the phone can confirm it.
+        reveal("I've prepared a pause", timeout: 60)
+        dump("28-lead-reply-card")
+        // The newest card's own button (its label is "<action>: <card>"; Dismiss and the conversation title aside).
+        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation")
+        let confirm = app.buttons.matching(pause).allElementsBoundByIndex.last ?? app.buttons.matching(pause).firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        confirm.scrollIntoViewIfNeeded(in: app)
+        shot("28-lead-reply-card")
+        let before = waitingCards()
+        confirm.tap()
+        waitForWaitingCards(before - 1)
+        shot("29-lead-reply-card-confirmed")
+    }
+
+    func openSettings() {
+        tap("Settings")
+        waitFor("Passkey approvals")
+    }
+
+    func test12ApprovalsPolicyTightenFreelyLoosenWithPasskey() throws {
+        launchLocked(["--soft-passkey-decline-first"])
+        openSettings()
+        let picker = button("Approvals:")
+        picker.scrollIntoViewIfNeeded(in: app)
+        XCTAssertTrue(picker.label.contains("Ask once every 15 minutes"), picker.label)
+        // Asking more often needs nothing.
+        picker.tap()
+        tap("Ask every time")
+        waitFor("Approvals: Ask every time")
+        shot("30-policy-tightened")
+        // Asking less often takes a live passkey: declined first, so nothing changes …
+        button("Approvals:").tap()
+        tap("Ask once every 8 hours")
+        RunLoop.current.run(until: Date().addingTimeInterval(3))
+        XCTAssertTrue(button("Approvals:").label.contains("Ask every time"), button("Approvals:").label)
+        shot("31-policy-loosen-declined")
+        // … then with the passkey it sticks.
+        button("Approvals:").tap()
+        tap("Ask once every 8 hours")
+        waitFor("Approvals: Ask once every 8 hours", timeout: 20)
+        shot("32-policy-loosened-with-passkey")
+    }
+
+    // MARK: Two Macs (scripts/companion-e2e-mac.ts "b", named "Studio B")
+
+    /// Pairs Mac "b" next to "a": codes compared, its own passkey set up, the approvals choice kept.
+    func test13PairASecondMac() throws {
+        let console = MacConsole(try E2EMac.named("b"))
+        let payload = try onMac { try await console.signIn(); return try await console.startPairing() }
+        launch(["--pair-payload", payload, "-approvals.unlockOnOpen.v1", "<false/>"])
+        waitFor("Check the code on your Mac", timeout: 30)
+        let pairing = try onMac { try await console.waitingPairing() }
+        let phoneCode = element(containing: "Code:")
+        XCTAssertTrue(phoneCode.waitForExistence(timeout: 10))
+        XCTAssertEqual(phoneCode.label.replacingOccurrences(of: "Code:", with: "").filter { $0.isLetter || $0.isNumber }.uppercased(),
+                       pairing.code.replacingOccurrences(of: "-", with: "").uppercased())
+        try onMac { try await console.confirm(pairing.id) }
+        tap("Turn on approvals", timeout: 30)
+        waitFor("How often should approvals ask?", timeout: 30)
+        tap("Continue")
+        waitFor("Needs you", timeout: 30)
+        waitFor("Studio B")
+        shot("33-second-mac-paired")
+    }
+
+    func switchToMac(_ name: String) {
+        app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
+        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio ")).firstMatch
+        XCTAssertTrue(header.waitForExistence(timeout: 10))
+        header.tap()
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 10))
+        item.tap()
+        waitFor("\(name) · ", timeout: 20)
+    }
+
+    /// An answer that needs a passkey starts on Studio B; while the passkey sheet is up (held 25 s: switching through
+    /// the UI takes the runner several seconds) the person switches to Studio A. Nothing of it may reach A, and B must
+    /// not take it either once B is off screen (the run script's Mac logs and databases show both).
+    func test14SwitchMidActionNothingCrosses() throws {
+        launchLocked(["--soft-passkey-delay", "25"])
+        if !element(containing: "Studio B · ").exists { switchToMac("Studio B") }
+        openTask("Retire the legacy sessions table")
+        waitFor("Drop the legacy sessions table?")
+        tap("Drop it now")
+        tap("Confirm irreversible answer")
+        tap("Confirm and send")
+        // B asks for approvals unlocked; the passkey is being asked for (6 s) — switch now.
+        RunLoop.current.run(until: Date().addingTimeInterval(1.5))
+        shot("34-switch-mid-action-before")
+        let switching = Date()
+        switchToMac("Studio A")
+        XCTAssertLessThan(Date().timeIntervalSince(switching), 20, "the switch must finish while B's passkey is still being asked for")
+        RunLoop.current.run(until: switching.addingTimeInterval(30))
+        shot("35-switch-mid-action-after")
+        XCTAssertFalse(element(containing: "Answered: Drop it now").exists, "nothing about B's answer shows on A")
+    }
+
+    /// "Ask the lead" with two Macs: the app asks which Mac it's for (the one on screen first) and fills only that one.
+    func test15SiriDraftGoesToTheChosenMac() throws {
+        // The draft opens the Lead tab and asks at once (no Work screen in between).
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--siri-draft", "Check the deploy notes before Friday."])
+        waitFor("Which Mac is this message for?", timeout: 30)
+        shot("36-siri-which-mac")
+        let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
+        XCTAssertTrue(onScreen.exists)
+        let other = onScreen.label.hasPrefix("Studio A") ? "Studio B" : "Studio A"
+        app.buttons[other].tap()
+        // The Lead header names the Mac the conversation (and this draft) belongs to.
+        waitFor("\(other) · Your conversation with the lead", timeout: 20)
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertEqual(composer.value as? String, "Check the deploy notes before Friday.")
+        shot("37-siri-draft-on-chosen-mac")
+        // The Mac that was on screen got nothing.
+        app.tabBars.buttons["Work"].tap()
+        switchToMac(other == "Studio A" ? "Studio B" : "Studio A")
+        openLeadTab()
+        let composerThere = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composerThere.waitForExistence(timeout: 20))
+        XCTAssertNotEqual(composerThere.value as? String, "Check the deploy notes before Friday.")
+        shot("38-siri-draft-not-on-other-mac")
+    }
+
+    /// A Siri draft that doesn't fit beside the unsent draft is held for the Mac it was chosen for, says so, and Replace
+    /// fills only that Mac's composer (Codex e2e review #5).
+    func test15bSiriOverflowKeepsItsMac() throws {
+        let unsent = String(repeating: "Keep this unsent note. ", count: 86) // ~1,980 characters
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--lead-draft", unsent, "--siri-draft", "Also check the payout retries."])
+        waitFor("Which Mac is this message for?", timeout: 30)
+        let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
+        XCTAssertTrue(onScreen.exists)
+        let mac = onScreen.label.hasPrefix("Studio A") ? "Studio A" : "Studio B"
+        onScreen.tap()
+        waitFor("Your draft is too long to add this", timeout: 20)
+        waitFor("for \(mac)")
+        shot("37b-siri-overflow-held-for-its-mac")
+        app.buttons["Replace draft"].tap()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        XCTAssertEqual(composer.value as? String, "Also check the payout retries.")
+        waitFor("\(mac) · Your conversation with the lead")
+        shot("37c-siri-overflow-replaced-on-its-mac")
+    }
+
+    func test16RemoveOneMac() throws {
+        launchLocked()
+        openSettings()
+        let more = app.buttons["More for Studio B"]
+        more.scrollIntoViewIfNeeded(in: app)
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        tap("Remove from this")
+        shot("39-remove-mac-confirm")
+        app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch.tap()
+        waitGone("More for Studio B", timeout: 30)
+        shot("40-mac-removed")
+        app.buttons["Done"].firstMatch.exists ? app.buttons["Done"].firstMatch.tap() : ()
+        waitFor("Studio A", timeout: 20)
+        shot("41-other-mac-still-paired")
+    }
+}

@@ -15,7 +15,7 @@ import { mintCoordinator } from "./coordinator.js";
 import { ChatCore } from "./chat-core.js";
 import { fileTaskProposal } from "./proposal.js";
 import { fastAcceptance, fastStartRules } from "./fast-start.js";
-import { verifiedDatabaseBackup } from "./desktop-update.js";
+import { verifiedDatabaseBackup } from "./update-primitives.js";
 import { approvalPasswordField } from "./approval-password.js";
 import { declareJustMe, declareSoloOnUpgrade, installModeNow, INSTALL_MODE_ACTION, justMeAllowed, sessionStandsIn, SOLO_ON_UPGRADE_WORDS, soloNow } from "./install-mode.js";
 import { setPasswordless } from "./passwordless.js";

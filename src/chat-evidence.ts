@@ -27,7 +27,7 @@ export const RESULT_IMAGES_PER_TURN_CAP = 8;
 /** Which of a result's images one ask selects: a page from an offset, or exact image ids from an earlier listing. Absent: the first page. */
 export type ResultImagePick = { offset?: number; images?: readonly number[] };
 
-export type ResultImage = {
+type ResultImage = {
   artifact: number;
   sha256: string;
   format: "png" | "jpeg";
@@ -65,7 +65,7 @@ export type ResultImageSelection = {
 type Problem = { ok: false; message: string };
 
 /** The plain words for a screenshot record that must not travel. Null means the record itself is fine. */
-export function screenshotRecordProblem(artifact: Artifact): string | null {
+function screenshotRecordProblem(artifact: Artifact): string | null {
   if (artifact.kind !== "screenshot") return "the saved file is not a screenshot";
   if (artifact.captureStatus === "failed") return "the capture failed";
   if (artifact.truncated) return "the saved file was shortened";
@@ -87,7 +87,7 @@ function readScreenshot(evidenceRoot: string, artifact: Artifact): { ok: true; b
 }
 
 /** Telegram's own caption ceiling for a document (Bot API sendDocument, checked 2026-09-16). Ours are far shorter by construction. */
-export const RESULT_IMAGE_CAPTION_MAX_CHARS = 1_024;
+const RESULT_IMAGE_CAPTION_MAX_CHARS = 1_024;
 
 /** The longest task label a caption or file name carries. A task id is at most 64 characters at every tool boundary. */
 const RESULT_TASK_LABEL_MAX_CHARS = 64;
@@ -100,7 +100,7 @@ const BOT_TOKEN_SHAPE = /\b\d{5,}:[A-Za-z0-9_-]{20,}\b/;
  * credential-shaped, nothing that steers a terminal or a renderer, nothing
  * longer than an id may be. A caption or file name shows only what passes.
  */
-export function displayIdentityProblem(text: string): string | null {
+function displayIdentityProblem(text: string): string | null {
   if (text.length === 0 || text.length > RESULT_TASK_LABEL_MAX_CHARS) return "too long";
   if (scanForSecrets(text).length > 0 || BOT_TOKEN_SHAPE.test(text)) return "credential-shaped";
   if (/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f\s]/.test(text)) return "control or space characters";
@@ -144,7 +144,7 @@ export function safeResultImageCaption(text: string, taskId: string, run: number
 }
 
 /** The page or the exact ids one ask selects from a result's images; a refusal names what to choose instead. */
-export function pickResultImages(images: readonly ResultImage[], pick: ResultImagePick | undefined, cap: number): { ok: true; selected: ResultImage[]; nextOffset: number | null } | Problem {
+function pickResultImages(images: readonly ResultImage[], pick: ResultImagePick | undefined, cap: number): { ok: true; selected: ResultImage[]; nextOffset: number | null } | Problem {
   if (pick?.images !== undefined) {
     if (pick.offset !== undefined) return { ok: false, message: "Choose image ids or an offset, not both." };
     if (pick.images.length === 0) return { ok: false, message: "Choose at least one image id from this result's list." };

@@ -12,7 +12,7 @@ import { describe, expect, test } from "vitest";
 
 const ROOT = join(import.meta.dirname, "..");
 const COLUMN = /\b(agent_said_json|plan_problems_json)\b/;
-const SCHEMA_FILES = new Set(["src/agent-said-schema.ts", "src/plan-problems-schema.ts"]);
+const SCHEMA_FILES = new Set(["src/store-baseline.ts"]);
 const STORE_FUNCTIONS = new Set(["recordAgentSaid", "agentSaidOf", "agentSaidShapeProblem", "recordPlanProblems", "planProblemsOf", "planProblemsShapeProblem"]);
 /** The export reads both through their accessors (export.ts CLEANED_COLUMNS): only those table lines may name them. */
 const EXPORT_LINE = /^\s*"run\.(agent_said_json|plan_problems_json)": (agentSaidOf|planProblemsOf),$/;

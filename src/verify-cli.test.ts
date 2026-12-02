@@ -5,11 +5,8 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, expect, test } from 'vitest';
 import { excludedFolders, resolveLaunch, statusProbe } from './status-probe.js';
-// @ts-expect-error shared scripted provider contracts
 import { pickRule } from '../scripts/fixtures/scripted-provider.mjs';
-// @ts-expect-error plain ESM verification command
 import { confirmBuild, featureMap, finishReport, keymapSpecs, parseArgs, reportMarkdown, retryAttempt, taskApproval, validateMap, expectedFailureReason, reportSummary, revisionApproval, runFeatures, selectedNeeds, usage } from '../scripts/verify.mjs';
-// @ts-expect-error plain ESM world builder
 import { assertAgentStandIns, checkedEnv, checkOutbound, createWorld, readConsole, prepareWorld, redactPasswords } from '../scripts/verify-world.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'verify-contract-'));
@@ -120,7 +117,7 @@ test('every keymap action is mapped or deliberately excluded, and every mapped k
   expect(keymapSpecs(keymap).length).toBeGreaterThan(50);
   expect(() => validateMap(featureMap, keymap.replace('"new-task"', '"another-action"'))).toThrow();
   // Dialog keys deliberately live outside the remappable action table.
-  const app = readFileSync(new URL('../tui/crates/toolroll-tui/src/app.rs', import.meta.url), 'utf8');
+  const app = readFileSync(new URL('../tui/crates/toolroll-tui/src/app/keys.rs', import.meta.url), 'utf8');
   expect(app).toMatch(/KeyCode::Char\('f'\) =>[\s\S]*?build_unfold = !self.build_unfold/);
   const changed = structuredClone(featureMap);
   changed.features[0].keys = ['invented-key'];

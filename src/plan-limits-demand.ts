@@ -7,7 +7,7 @@
  * read; it only answers whether one is wanted.
  */
 import type { Store } from "./store.js";
-import { realCustodyIO, type ProcRow } from "./flexible-custody.js";
+import { realCustodyIO, type ProcRow } from "./agent-thread/custody.js";
 
 /** Whether the process `pid` that started as `start` (its recorded start identity) is still that process now. */
 export type ProcessAlive = (pid: number, start: string) => boolean;

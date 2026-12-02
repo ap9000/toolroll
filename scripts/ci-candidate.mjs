@@ -26,11 +26,11 @@
  * R1 still stands (the plan says so): isolation protects how results travel, never what the candidate's own tests say.
  */
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, chownSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chownSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const CANDIDATE_USER = "so-candidate";
+const CANDIDATE_USER = "so-candidate";
 /** Fixed on macOS, where nothing assigns one: above the hosted image's own users. */
 const MACOS_ID = 5501;
 // Never under /opt: GitHub's runners leave it writable by every user, and Toolroll then rightly refuses to keep secrets below it.
@@ -111,6 +111,9 @@ export function canaryProblems(results, { routes, survivors }) {
 /**
  * One command as the candidate's user. `report`: the file (inside the copy) whose bytes come back on fd 3. Resolves with
  * its exit code and what fd 3 carried, after `settle` (the cleanup) ran, so nothing of the user's holds the pipe open.
+ * @param {{ uid: number, gid: number }} state
+ * @param {string[]} command
+ * @param {{ env: Record<string, string>, report?: string | null, settle?: () => Promise<void>, identity?: { uid?: number, gid?: number } }} options
  */
 export function launch(state, command, { env, report = null, settle = async () => {}, identity = { uid: state.uid, gid: state.gid } }) {
   return new Promise((done, failed) => {

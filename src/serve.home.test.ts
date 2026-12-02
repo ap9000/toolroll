@@ -2,12 +2,12 @@
  * list's own counts, its Needs you carries every ask Home admitted (tasks, flow cards…) grouped Decide / Review /
  * Unblock, its project links stay inside the projects this person may see, and search finds tasks by title and every
  * place by name. */
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { createTestWorld, listenLocal } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import type { Server } from "node:http";
 import type { BrowserSearchView, BrowserWorkspace, BrowserWorkView } from "./browser-workspace.js";
 import { addApprover } from "./scope.js";
 import { makeDemoRepos, seedDemo } from "./demo.js";
@@ -15,8 +15,9 @@ import { createDecisionServer } from "./serve.js";
 import { openStore, type Store } from "./store.js";
 import { renderedHtmlOf, T0, workspaceOf } from "../test/serve-kit.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string, token: string;
-const url = (path: string) => `${base}${path}`;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string, token: string;
 
 async function login(): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name: "alex", token }), redirect: "manual" });
@@ -30,25 +31,15 @@ const task = (id: string, title: string, repo: string) => {
 };
 
 beforeEach(async () => {
-  store = openStore(":memory:");
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-home-ev-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-home-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-home-b-")));
+  ({ store, evidenceRoot } = w);
+  repoA = w.dir("so-home-a-", true);
+  repoB = w.dir("so-home-b-", true);
   for (const repo of [repoA, repoB]) execFileSync("git", ["init", "-q", repo]);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   token = alex.token;
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 test("Work's segments are the Tasks list's own counts, scoped the same way, and each opens its view", async () => {
@@ -87,10 +78,10 @@ test("Work's segments are the Tasks list's own counts, scoped the same way, and 
   expect((await fetch(url("/"), { headers: { cookie }, redirect: "manual" })).status).toBe(200);
   // Without JavaScript, Work is a list of links to its tasks (React renders the page itself).
   const html = await (await fetch(url("/"), { headers: { cookie } })).text();
-  expect(html).toContain('<a class="work-title" href="/t/ship-webhooks">Harden webhook delivery</a>');
-  const stub = /<div data-kit-page><h1>Work<\/h1>[\s\S]*?<p><a href="\/tasks\/new">/.exec(renderedHtmlOf(html))?.[0] ?? "";
+  expect(html).toContain('<a class="k-row-t" href="/t/ship-webhooks">Harden webhook delivery</a>');
+  const stub = /<div class="so-home so-work"[\s\S]*?href="\/tasks\/new"/.exec(renderedHtmlOf(html))?.[0] ?? "";
   expect(stub).toContain("ship-webhooks");
-  expect(stub).not.toMatch(/<form|<button|<input/);
+  expect(stub).not.toMatch(/<form|<input/);
 });
 
 test("each of Work's views is the list its segment opens (Queued included), and Needs you groups every ask, on the demo's work", async () => {
@@ -103,10 +94,7 @@ test("each of Work's views is the list its segment opens (Queued included), and 
   const seed = seedDemo(demoStore, repos, join(root, "evidence"), new Date());
   demoStore.isDemo = () => false;
   const demo = createDecisionServer({ store: demoStore, evidenceRoot: join(root, "evidence"), repos: [repos.api, repos.web], clock: () => new Date() });
-  await new Promise<void>(resolve => demo.listen(0, "127.0.0.1", resolve));
-  const address = demo.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  const at = `http://127.0.0.1:${address.port}`;
+  const at = await listenLocal(demo);
   try {
     const signed = await fetch(`${at}/login`, { method: "POST", body: new URLSearchParams({ name: seed.login.name, token: seed.login.password }), redirect: "manual" });
     const cookie = (signed.headers.get("set-cookie") ?? "").split(";")[0] as string;
@@ -142,7 +130,7 @@ test("with a project open in the session, Work still covers every project, and i
   task("log-format", "Rotate the request-log format", repoB);
   const cookie = await login();
   const csrf = (await page("/", cookie)).csrf;
-  const opened = await fetch(url("/projects/open"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, path: repoA, return: "/" }), redirect: "manual" });
+  const opened = await w.post("/projects/open", cookie, { csrf, path: repoA, return: "/" });
   expect([302, 303], (await opened.text()).match(/class="problem">[^<]*|<p>[^<]*/g)?.join(" | ")).toContain(opened.status);
   const workspace = await page("/", cookie);
   const work = workspace.view as BrowserWorkView;

@@ -14,11 +14,11 @@ import { canonicalRouteJson, routeDigestOf, routeFromJson } from "../src/phase-r
 import { canonicalAcceptance, chainFromJson, digestOf, parseAcceptanceCriteria, profileFromJson } from "../src/scope.js";
 import { scopeTermsProblem } from "../src/store.js";
 
-export type SavedRow = Record<string, string | number | null>;
+type SavedRow = Record<string, string | number | null>;
 export type SavedRows = { task_scope: SavedRow[] };
 
 /** One stored route: what it reads as, its re-encoded bytes (and whether they are the stored bytes), its digest. */
-export type RouteReplay = { read: string | null; canonical: string | null; sameBytes: boolean; digest: string | null };
+type RouteReplay = { read: string | null; canonical: string | null; sameBytes: boolean; digest: string | null };
 
 /** One row: the digests it stores, the digests its terms re-derive to, and how each term reads back. */
 export type RowReplay = {
@@ -65,7 +65,7 @@ function routeReplay(json: string | null): RouteReplay | null {
 
 /** A scope row, re-derived the way the store binds it: a fields-only digest for a legacy (version 1) or unresolved
  * row, the fallback chain (without the prepared commit) or the profile otherwise, and the route once the row is routed. */
-export function replayScopeRow(row: SavedRow): RowReplay {
+function replayScopeRow(row: SavedRow): RowReplay {
   const acceptance = acceptanceOf(row["acceptance_json"]);
   const fields = {
     goal: String(row["goal"]),
@@ -122,7 +122,7 @@ export function readSavedRows(file: string): SavedRows {
   }
 }
 
-export const SCOPE_FIXTURES = fileURLToPath(new URL("./fixtures/scopes/", import.meta.url));
+const SCOPE_FIXTURES = fileURLToPath(new URL("./fixtures/scopes/", import.meta.url));
 
 /** The recorded rows, and what the readers before the contracts made of them. */
 export function scopeFixtures(): { rows: SavedRows; baseline: Replay } {

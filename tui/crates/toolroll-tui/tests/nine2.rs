@@ -1,62 +1,14 @@
 //! The stranger test's sixth round, toward 9: Ctrl-E exports the whole text (never the drawn, cut one), Live always
 //! shows the task's situation above its output, and the narrow top bar is one bar on every screen.
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+mod common;
+use common::{app_on, ctrl, parse, screen_raw as screen, select};
 use serde_json::{json, Value};
 use toolroll_fake_engine as fake;
-use toolroll_tui::app::{App, Effect, Msg, Tab, HOLD_REASON};
-
-/// 2026-11-14T12:04:12Z.
-const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn ctrl(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    term.backend().to_string()
-}
+use toolroll_tui::app::{App, Effect, Msg, Tab};
 
 /// t-retry's steps: its builds #9, #5 and #3, in `state`.
 fn steps(state: &str) -> Value {
-    let mut s = fake::steps_for("t-retry", "Rename the config loader", None, None);
-    s["task"]["state"] = json!(state);
-    for card in s["cards"].as_array_mut().unwrap() {
-        if card["key"] == "build" {
-            let stuck = state == "failed";
-            card["state"] = json!(if stuck { "stuck" } else { "todo" });
-            card["mark"] = json!(if stuck { "stuck" } else { "todo" });
-            card["sentence"] = json!("The agent stopped with an error");
-            card["startedAt"] = json!("2026-11-14T11:30:00.000Z");
-            card["latestStartedAt"] = json!("2026-11-14T12:02:32.000Z");
-            card["finishedAt"] = json!("2026-11-14T12:03:32.000Z");
-            card["runs"] = json!([9, 5, 3]);
-        }
-    }
-    s
-}
-fn app_on(work: Value) -> App {
-    let mut app = App::new(false, Some("/work/proj".into()));
-    app.now = NOW;
-    app.update(Msg::Work(Ok(parse(work))));
-    app
-}
-fn select(app: &mut App, id: &str) {
-    let at = app.items.iter().position(|i| i.id == id).expect("listed");
-    while app.selected < at {
-        app.key(key('j'));
-    }
-    while app.selected > at {
-        app.key(key('k'));
-    }
+    common::retry_steps(state, "The agent stopped with an error", state == "failed")
 }
 fn on(steps: Value) -> App {
     let mut app = app_on(fake::fixture("work-rows-every-kind.json"));
@@ -81,9 +33,7 @@ fn waiting_steps() -> Value {
     s
 }
 fn held_steps() -> Value {
-    let mut s = steps("queued");
-    s["held"] = json!({ "id": 41, "reason": HOLD_REASON, "lastFailure": "The agent stopped with an error" });
-    s
+    common::held_retry_steps(steps("queued"), 41)
 }
 /// A started build's output: one record, "Started.".
 fn with_output(app: &mut App) {

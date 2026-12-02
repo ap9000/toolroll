@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 private struct TaskEvidenceShotPreview: Identifiable, Equatable {
     let id = UUID()
@@ -8,30 +9,52 @@ private struct TaskEvidenceShotPreview: Identifiable, Equatable {
     let urlPath: String
 }
 
+private struct CockpitIrreversibleConfirmation: Identifiable {
+    let id = UUID()
+    let questionId: Int
+    let option: QuestionOption
+}
+
+private struct CockpitStepUpPrompt: Identifiable {
+    enum Kind {
+        case approvePlan
+        case acceptResult
+        case worktreeSetup(repoPath: String, command: String)
+    }
+    let id = UUID()
+    let kind: Kind
+    let title: String
+    let message: String
+    let confirmLabel: String
+}
+
 public struct TaskCockpitView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted: Bool = false
     @FocusState private var steerFocused: Bool
-    @State private var approvalPassword: String = ""
+    @State private var approvalAddNote: String = ""
     @State private var sendBackOpen: Bool = false
     @State private var sendBackNote: String = ""
     @State private var expandedSteps: Set<String> = []
+    @State private var expandedSubagentIds: Set<Int> = []
     @State private var showAllSteps: Bool = false
     @State private var isModelPickerOpen: Bool = false
     @State private var modelPickerInitialRole: String = "build"
     @State private var copiedBranch: Bool = false
     @State private var showFullApprovalChecks: Bool = false
-    @State private var showApprovalFiles: Bool = false
-    @State private var showStandardSandboxDetails: Bool = false
+    @State private var showApprovalDetails: Bool = false
+    @State private var showReviewDetails: Bool = false
+    @State private var showFailureDetails: Bool = false
+    @State private var showSetupDetails: Bool = false
     @State private var expandedCheckIds: Set<String> = []
     @State private var highlightedSection: String? = nil
     @State private var selectedAgentStepKey: String? = nil
     @State private var setupCommandDraft: String = ""
-    @State private var setupPasswordDraft: String = ""
-    @State private var showInlineSetupForm: Bool = false
     @State private var showAgentWorkLog: Bool = false
     @State private var filedFollowUpTitles: Set<String> = []
     @State private var selectedEvidenceShot: TaskEvidenceShotPreview? = nil
+    @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
+    @State private var stepUpPrompt: CockpitStepUpPrompt? = nil
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -60,8 +83,8 @@ public struct TaskCockpitView: View {
 
                         ScrollView {
                             VStack(alignment: .leading, spacing: 18) {
-                                if let question = row.need?.question {
-                                    questionCard(question)
+                                if let question = store.stepCards?.question ?? row.need?.question {
+                                    questionCard(row: row, question: question)
                                         .id("question-card")
                                 }
 
@@ -73,23 +96,23 @@ public struct TaskCockpitView: View {
                                     codeResultSection(row: row, result: result)
                                         .id("review-card")
                                 } else if let review = store.stepCards?.review {
-                                    resultReviewCard(review)
+                                    resultReviewCard(row: row, review: review)
                                         .id("review-card")
                                 }
 
                                 if let card = store.approvalCard {
-                                    inAppApprovalCard(taskId: row.id, card: card)
+                                    inAppApprovalCard(row: row, card: card)
                                         .id("approval-card")
                                         .overlay(
-                                            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                                 .strokeBorder(
-                                                    highlightedSection == "approval-card" ? ToolrollPalette.ink.opacity(0.45) : Color.clear,
+                                                    highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
                                                     lineWidth: 1.5
                                                 )
                                                 .animation(.easeInOut(duration: 0.25), value: highlightedSection)
                                         )
                                 } else if row.status == .needs,
-                                          row.need?.question == nil,
+                                          (store.stepCards?.question ?? row.need?.question) == nil,
                                           store.stepCards?.review == nil,
                                           store.taskResult?.report == nil,
                                           store.stepCards?.planStopped == nil {
@@ -142,21 +165,94 @@ public struct TaskCockpitView: View {
         }
         .background(ToolrollPalette.ground)
         .onChange(of: store.selectedTaskId) { _, _ in
-            approvalPassword = ""
+            approvalAddNote = ""
             sendBackOpen = false
             sendBackNote = ""
             showFullApprovalChecks = false
-            showApprovalFiles = false
-            showStandardSandboxDetails = false
+            expandedSubagentIds = []
+            showApprovalDetails = false
+            showReviewDetails = false
+            showFailureDetails = false
+            showSetupDetails = false
             expandedCheckIds.removeAll()
             selectedAgentStepKey = nil
             showAgentWorkLog = false
             filedFollowUpTitles.removeAll()
             selectedEvidenceShot = nil
+            confirmIrreversible = nil
+            stepUpPrompt = nil
+        }
+        .onChange(of: store.approvalPasswordPrompt) { _, newPrompt in
+            if let prompt = newPrompt, !prompt.isEmpty, stepUpPrompt == nil {
+                stepUpPrompt = CockpitStepUpPrompt(
+                    kind: .approvePlan,
+                    title: "Confirm approval",
+                    message: prompt,
+                    confirmLabel: "Approve & build"
+                )
+            }
         }
         .sheet(item: $selectedEvidenceShot) { shot in
             TaskEvidenceLightbox(store: store, caption: shot.caption, urlPath: shot.urlPath)
                 .dismissSheetOnOutsideClick()
+        }
+        .sheet(item: $stepUpPrompt) { prompt in
+            StepUpConfirmationSheet(
+                store: store,
+                title: prompt.title,
+                message: prompt.message,
+                confirmLabel: prompt.confirmLabel,
+                onTouchID: store.isTouchIDEnabled ? {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: prompt.title) else {
+                        return "Cancelled."
+                    }
+                    return await performCockpitStepUp(prompt.kind, password: pw)
+                } : nil,
+                onSubmitPassword: { pw in
+                    await performCockpitStepUp(prompt.kind, password: pw)
+                }
+            )
+            .dismissSheetOnOutsideClick()
+            .onDisappear {
+                store.approvalPasswordPrompt = nil
+            }
+        }
+        .alert(
+            confirmIrreversible.map { "“\($0.option.label)” can't be undone" } ?? "Confirm answer",
+            isPresented: Binding(
+                get: { confirmIrreversible != nil },
+                set: { if !$0 { confirmIrreversible = nil } }
+            )
+        ) {
+            if let pending = confirmIrreversible {
+                Button("Confirm", role: .destructive) {
+                    confirmIrreversible = nil
+                    Task {
+                        await store.answerQuestion(questionId: pending.questionId, optionId: pending.option.id)
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                confirmIrreversible = nil
+            }
+        } message: {
+            if let pending = confirmIrreversible {
+                Text(pending.option.consequence.isEmpty ? "This choice cannot be undone once sent." : pending.option.consequence)
+            }
+        }
+    }
+
+    private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
+        switch kind {
+        case .approvePlan:
+            await store.approveSelectedTask(password: password)
+            return store.approvalPasswordPrompt
+        case .acceptResult:
+            await store.acceptSelectedResult()
+            return nil
+        case .worktreeSetup(let repoPath, let command):
+            let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
+            return res.ok ? nil : res.message
         }
     }
 
@@ -426,7 +522,11 @@ public struct TaskCockpitView: View {
                     Task { await store.retrySelectedTask() }
                 }
             }
-            if store.stepCards?.liveRun != nil {
+            if let liveRunId = store.stepCards?.liveRun {
+                let paused = store.isRunPaused(runId: liveRunId)
+                Button(paused ? "Resume Active Run" : "Pause Active Run") {
+                    Task { await store.pauseOrResumeSelectedRun() }
+                }
                 Button("Stop Active Run") {
                     Task { await store.stopSelectedTask() }
                 }
@@ -484,7 +584,7 @@ public struct TaskCockpitView: View {
     private var approvalStatusLabel: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(ToolrollPalette.warning)
+                .fill(ToolrollPalette.signal)
                 .frame(width: 6, height: 6)
             Text("Needs approval")
                 .font(.system(size: 12, weight: .semibold))
@@ -494,366 +594,353 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private var fullPlanButton: some View {
-        Button {
-            store.openTaskArtifact()
-        } label: {
-            HStack(spacing: 3) {
-                Text("Plan")
+    private func cardHeaderMeta(project: String?, model: String?) -> some View {
+        HStack(spacing: 5) {
+            if let project, !project.isEmpty {
+                Text("·")
+                    .foregroundStyle(ToolrollPalette.muted)
+                Text(project)
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
                     .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 9, weight: .semibold))
             }
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(ToolrollPalette.muted)
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .contentShape(Rectangle())
+            if let model, !model.isEmpty {
+                Text("·")
+                    .foregroundStyle(ToolrollPalette.muted)
+                Text(model)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .lineLimit(1)
+            }
         }
-        .buttonStyle(.plain)
-        .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
-        .fixedSize()
-        .help("Read full plan in the right-hand Artifact Window (⌘4)")
     }
 
-    private var approveAndBuildButton: some View {
-        Button {
-            Task { await store.approveSelectedTask() }
-        } label: {
-            Text("Approve & Build")
-                .font(.system(size: 11.5, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+    private var primaryReviewActionLabel: String {
+        if let pr = store.candidatesResponse?.candidates.first(where: { $0.publication?.prNumber != nil })?.publication?.prNumber {
+            return "Merge PR #\(pr)"
         }
-        .buttonStyle(KitButtonStyle(.primary, compact: true))
-        .fixedSize()
+        return "Accept changes"
     }
 
-    private func inAppApprovalCard(taskId: String, card: ApprovalCard) -> some View {
+    private func triggerApproveFromCard() {
+        let note = approvalAddNote
+        approvalAddNote = ""
+        if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
+            let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, let taskId = store.selectedTaskId {
+                Task { await store.steerTask(taskId: taskId, note: trimmed) }
+            }
+            stepUpPrompt = CockpitStepUpPrompt(
+                kind: .approvePlan,
+                title: "Confirm approval",
+                message: "Enter your password to approve and start building.",
+                confirmLabel: "Approve & build"
+            )
+            return
+        }
+        Task { await store.requestApprovalFromCard(note: note) }
+    }
+
+    private func triggerAcceptFromCard() {
+        if store.requireApprovalConfirmation && !store.isTouchIDEnabled {
+            stepUpPrompt = CockpitStepUpPrompt(
+                kind: .acceptResult,
+                title: "Confirm \(primaryReviewActionLabel.lowercased())",
+                message: "Enter your password to confirm.",
+                confirmLabel: primaryReviewActionLabel
+            )
+            return
+        }
+        Task { await store.acceptSelectedResultFromCard() }
+    }
+
+    private func inAppApprovalCard(row: WorkRow, card: ApprovalCard) -> some View {
         let digest = ApprovalPlanDigest.parse(from: card.terms)
-        let visibleChecks = showFullApprovalChecks ? digest.checks : Array(digest.checks.prefix(3))
-        let hiddenCheckCount = max(0, digest.checks.count - 3)
-        let hasScopeDetails = digest.wontTouch != nil || !digest.extraTerms.isEmpty
-        let hasSecondaryMeta = digest.agent != nil || !digest.files.isEmpty
+        let visibleChecks = showFullApprovalChecks ? digest.checks : Array(digest.checks.prefix(5))
+        let hiddenCheckCount = max(0, digest.checks.count - 5)
+        let elevatedLine = digest.elevatedScopeLine
+        let linkedPin = store.linkedCanvasPins(forTaskId: row.id, projectName: row.project).first
+        let pinnedPreviewImage = resolvePinnedPreviewImage(pin: linkedPin, projectName: row.project)
+        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
                 approvalStatusLabel
-
-                if let rev = digest.revision {
-                    Text(rev)
-                        .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                if hasScopeDetails {
-                    Button {
-                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                            showStandardSandboxDetails.toggle()
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Scope")
-                                .font(.system(size: 11.5))
-                            Image(systemName: showStandardSandboxDetails ? "chevron.up" : "chevron.down")
-                                .font(.system(size: 8, weight: .semibold))
-                        }
-                        .foregroundStyle(showStandardSandboxDetails ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
-                    .help(card.digest.map { "Scope & sandbox details (\($0.prefix(16)))" } ?? "Scope & sandbox details")
-                }
-
+                cardHeaderMeta(project: row.project, model: modelLabel)
                 Spacer(minLength: 6)
+            }
 
-                if store.approvalPasswordPrompt == nil {
-                    if store.stepCards?.plan != nil || store.stepCards?.planStopped?.again != nil {
-                        Button {
-                            Task { await store.planAgainSelectedTask() }
-                        } label: {
-                            Text("Replan")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .padding(.horizontal, 7)
-                                .frame(height: 24)
-                                .contentShape(Rectangle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let goal = digest.plainGoal, goal.lowercased() != row.title.lowercased() {
+                    Text(goal)
+                        .font(.system(size: 13))
+                        .foregroundStyle(ToolrollPalette.ink.opacity(0.86))
+                        .lineSpacing(3)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            HStack(alignment: .top, spacing: 14) {
+                if let pin = linkedPin, let previewImage = pinnedPreviewImage {
+                    PinnedScreenPreviewCard(
+                        routeLabel: pin.isAppPin ? pin.artboardRoute : pin.artboardPath,
+                        image: previewImage,
+                        pinXFrac: pin.xFrac,
+                        pinYFrac: pin.yFrac
+                    ) {
+                        store.openCanvas(for: row.project)
+                    }
+                    .frame(width: 210)
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    if !digest.addedFiles.isEmpty || !digest.removedFiles.isEmpty {
+                        ForEach(digest.addedFiles.prefix(4), id: \.self) { file in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("•")
+                                    .foregroundStyle(ToolrollPalette.success)
+                                Text("Update \(file)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
+                        ForEach(digest.removedFiles.prefix(2), id: \.self) { file in
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text("•")
+                                    .foregroundStyle(ToolrollPalette.danger)
+                                Text("Remove \(file)")
+                                    .font(.system(size: 12.5))
+                                    .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                        }
+                    } else if let fallbackChanged = digest.changedFallback.map(ApprovalPlanDigest.cleanFaceText), !fallbackChanged.isEmpty {
+                        Text(fallbackChanged)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
-                    Button {
-                        Task { await store.cancelSelectedTask() }
-                    } label: {
-                        Text("Cancel")
+                    if !visibleChecks.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(visibleChecks) { item in
+                                let isRowExpanded = expandedCheckIds.contains(item.id)
+                                Button {
+                                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                                        if isRowExpanded {
+                                            expandedCheckIds.remove(item.id)
+                                        } else {
+                                            expandedCheckIds.insert(item.id)
+                                        }
+                                    }
+                                } label: {
+                                    HStack(alignment: .top, spacing: 7) {
+                                        Text("•")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(ToolrollPalette.muted)
+                                        Text(item.text)
+                                            .font(.system(size: 12.5))
+                                            .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                            .lineLimit(isRowExpanded ? nil : 2)
+                                            .multilineTextAlignment(.leading)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                        Spacer(minLength: 4)
+                                    }
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
+
+                            if hiddenCheckCount > 0 {
+                                Button {
+                                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                                        showFullApprovalChecks.toggle()
+                                    }
+                                } label: {
+                                    Text(showFullApprovalChecks ? "Show fewer" : "+\(hiddenCheckCount) more")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            HStack(spacing: 10) {
+                if let elevatedLine {
+                    HStack(spacing: 5) {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.signal)
+                        Text(elevatedLine)
                             .font(.system(size: 11.5))
                             .foregroundStyle(ToolrollPalette.muted)
-                            .padding(.horizontal, 7)
-                            .frame(height: 24)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
                 }
 
-                fullPlanButton
+                Spacer(minLength: 4)
+
+                Button {
+                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                        showApprovalDetails.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showApprovalDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Details")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .toolrollHoverSurface(cornerRadius: 5, isSelected: false)
+            }
+
+            if showApprovalDetails {
+                VStack(alignment: .leading, spacing: 6) {
+                    HairlineDivider()
+                    if let agent = digest.agent {
+                        approvalDetailRow("Execution", agent)
+                    }
+                    if !digest.files.isEmpty {
+                        approvalDetailRow("Files (\(digest.files.count))", digest.files.joined(separator: ", "))
+                    }
+                    if let wontTouch = digest.wontTouch {
+                        approvalDetailRow("Won't touch", wontTouch)
+                    }
+                    ForEach(digest.extraTerms) { extra in
+                        approvalDetailRow(extra.label, extra.words)
+                    }
+                    if let digestValue = card.digest {
+                        approvalDetailRow("Plan ref", String(digestValue.prefix(16)))
+                    }
+                    HStack(spacing: 8) {
+                        Button("Open full plan ↗") {
+                            store.openTaskArtifact()
+                        }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+                        if store.stepCards?.plan != nil || store.stepCards?.planStopped?.again != nil {
+                            Button("Replan") {
+                                Task { await store.planAgainSelectedTask() }
+                            }
+                            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        }
+                        Spacer()
+                    }
+                    .padding(.top, 2)
+                }
+            }
+
+            HairlineDivider()
+
+            HStack(spacing: 8) {
+                TextField("Anything to add?", text: $approvalAddNote)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .onSubmit {
+                        let trimmed = approvalAddNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        approvalAddNote = ""
+                        Task { await store.steerTask(taskId: row.id, note: trimmed) }
+                    }
+
+                Button("Not now") {
+                    Task { await store.cancelSelectedTask() }
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
                 if card.problem == "Set a password to approve this." {
-                    Button("Set Password…") {
+                    Button("Set password…") {
                         store.openSetPassword()
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .fixedSize()
-                } else if store.approvalPasswordPrompt == nil {
-                    approveAndBuildButton
-                }
-            }
-
-            if let goal = digest.goal {
-                Text(goal)
-                    .font(.system(size: 13))
-                    .foregroundStyle(ToolrollPalette.ink.opacity(0.92))
-                    .lineSpacing(3)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !digest.addedFiles.isEmpty || !digest.removedFiles.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(digest.addedFiles, id: \.self) { file in
-                            HStack(spacing: 3) {
-                                Text("+")
-                                    .foregroundStyle(ToolrollPalette.success)
-                                Text(file)
-                                    .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
-                            }
-                            .font(.system(size: 11, design: .monospaced))
-                        }
-                        ForEach(digest.removedFiles, id: \.self) { file in
-                            HStack(spacing: 3) {
-                                Text("−")
-                                    .foregroundStyle(ToolrollPalette.danger)
-                                Text(file)
-                                    .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
-                            }
-                            .font(.system(size: 11, design: .monospaced))
-                        }
-                    }
-                }
-            } else if let fallbackChanged = digest.changedFallback {
-                Text(fallbackChanged)
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if hasSecondaryMeta {
-                HStack(spacing: 12) {
-                    if let agent = digest.agent {
-                        Text(agent)
-                            .font(.system(size: 11))
-                            .foregroundStyle(ToolrollPalette.muted)
+                } else {
+                    Button {
+                        triggerApproveFromCard()
+                    } label: {
+                        Text("Approve & build")
+                            .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                     }
-
-                    if !digest.files.isEmpty {
-                        Button {
-                            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                                showApprovalFiles.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("\(digest.files.count) file\(digest.files.count == 1 ? "" : "s")")
-                                    .font(.system(size: 11, design: .monospaced))
-                                Image(systemName: showApprovalFiles ? "chevron.up" : "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
-                            }
-                            .foregroundStyle(ToolrollPalette.muted)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Spacer()
-                }
-            }
-
-            if showApprovalFiles && !digest.files.isEmpty {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 6)], alignment: .leading, spacing: 4) {
-                    ForEach(digest.files, id: \.self) { path in
-                        Text(path)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
-            }
-
-            if !visibleChecks.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HairlineDivider()
-                        .padding(.bottom, 2)
-                    ForEach(visibleChecks) { item in
-                        let isRowExpanded = expandedCheckIds.contains(item.id)
-                        Button {
-                            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                                if isRowExpanded {
-                                    expandedCheckIds.remove(item.id)
-                                } else {
-                                    expandedCheckIds.insert(item.id)
-                                }
-                            }
-                        } label: {
-                            HStack(alignment: .top, spacing: 7) {
-                                Image(systemName: "checkmark.circle")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .padding(.top, 2)
-                                Text(item.text)
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
-                                    .lineLimit(isRowExpanded ? nil : 1)
-                                    .truncationMode(.tail)
-                                    .multilineTextAlignment(.leading)
-                                    .fixedSize(horizontal: false, vertical: isRowExpanded)
-                                Spacer(minLength: 6)
-                                if let badge = item.badge {
-                                    Text(badge)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                }
-                            }
-                            .padding(.vertical, 1)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if hiddenCheckCount > 0 {
-                        Button {
-                            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                                showFullApprovalChecks.toggle()
-                            }
-                        } label: {
-                            Text(showFullApprovalChecks ? "Show fewer" : "+\(hiddenCheckCount) more checks")
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.muted)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.top, 2)
-                    }
-                }
-            }
-
-            if showStandardSandboxDetails && hasScopeDetails {
-                VStack(alignment: .leading, spacing: 6) {
-                    HairlineDivider()
-                    if let wontTouch = digest.wontTouch {
-                        HStack(alignment: .top, spacing: 8) {
-                            Text("Won't touch")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .frame(width: 82, alignment: .leading)
-                            Text(wontTouch)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ToolrollPalette.ink.opacity(0.8))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    ForEach(digest.extraTerms) { extra in
-                        HStack(alignment: .top, spacing: 8) {
-                            Text(extra.label)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .frame(width: 82, alignment: .leading)
-                            Text(extra.words)
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(ToolrollPalette.ink.opacity(0.8))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-
-            if let prompt = store.approvalPasswordPrompt {
-                VStack(alignment: .leading, spacing: 6) {
-                    HairlineDivider()
-                    Text(prompt)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(ToolrollPalette.warning)
-                    HStack(spacing: 8) {
-                        SecureField("Enter your password to confirm…", text: $approvalPassword)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 6)
-                            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-                            .onSubmit {
-                                guard !approvalPassword.isEmpty else { return }
-                                let pw = approvalPassword
-                                approvalPassword = ""
-                                Task { await store.approveSelectedTask(password: pw) }
-                            }
-                        ForgotPasswordLink()
-
-                        if store.isTouchIDEnabled {
-                            Button {
-                                Task { await store.approveSelectedTaskWithTouchID() }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: store.touchIDSystemImage).font(.system(size: 11.5))
-                                    Text(store.touchIDLabel)
-                                }
-                            }
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        }
-
-                        Button("Confirm") {
-                            let pw = approvalPassword
-                            approvalPassword = ""
-                            Task { await store.approveSelectedTask(password: pw) }
-                        }
-                        .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
-                        .disabled(approvalPassword.isEmpty)
-                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .padding(16)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(ToolrollPalette.line, lineWidth: 1)
         )
+    }
+
+    private func approvalDetailRow(_ label: String, _ value: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(ToolrollPalette.muted)
+                .frame(width: 88, alignment: .leading)
+            Text(value)
+                .font(.system(size: 11.5))
+                .foregroundStyle(ToolrollPalette.ink.opacity(0.82))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func resolvePinnedPreviewImage(pin: CanvasPin?, projectName: String?) -> NSImage? {
+        guard let pin else { return nil }
+        if let shotPath = store.resolvedPinScreenshotPath(pin, projectName: projectName),
+           let img = CanvasThumbnailCache.shared.image(atPath: shotPath, maxPixelDimension: 720) {
+            return img
+        }
+        if let board = store.linkedCanvasArtboard(for: pin, projectName: projectName),
+           let path = board.baselineImagePath ?? board.latestImagePath,
+           let img = CanvasThumbnailCache.shared.image(atPath: path, maxPixelDimension: 720) {
+            return img
+        }
+        return nil
     }
 
     private func fallbackApprovalCard(taskId: String, summary: String) -> some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(ToolrollPalette.warning)
+                .fill(ToolrollPalette.signal)
                 .frame(width: 6, height: 6)
-            Text(summary)
+            Text(ApprovalPlanDigest.cleanFaceText(summary))
                 .font(.system(size: 12.5))
                 .foregroundStyle(ToolrollPalette.ink)
                 .lineLimit(2)
             Spacer(minLength: 8)
             if store.canApproveInApp {
-                Button("Approve & Build") {
-                    Task { await store.approveSelectedTask() }
+                Button("Approve & build") {
+                    triggerApproveFromCard()
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
             } else {
-                Button("Ping Phone") {
+                Button("Ping phone") {
                     Task { await store.pingApproval(taskId: taskId) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -862,7 +949,7 @@ public struct TaskCockpitView: View {
                     store.openTaskInBrowser(taskId: taskId)
                 } label: {
                     HStack(spacing: 4) {
-                        Text("Open in Browser")
+                        Text("Open in browser")
                         Image(systemName: "arrow.up.right")
                             .font(.system(size: 9.5, weight: .semibold))
                     }
@@ -888,24 +975,20 @@ public struct TaskCockpitView: View {
 
     private func scoutReportSection(row: WorkRow, result: TaskResultResponse, report: TaskResultReport) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
                 StatusChip(
                     tone: store.stepCards?.review != nil ? .needs : (row.status == .finished ? .finished : .running),
-                    label: store.stepCards?.review != nil ? "Ready for review" : "Research Report"
+                    label: store.stepCards?.review != nil ? "Ready to review" : "Research report"
                 )
-                if let runId = result.run {
-                    Text("Run #\(runId)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
+                cardHeaderMeta(project: row.project, model: store.stepCards?.modelLabel(forPhase: "build"))
                 Spacer(minLength: 8)
                 if let review = store.stepCards?.review {
-                    Button(sendBackOpen ? "Close Note" : "Send Back…") {
+                    Button(sendBackOpen ? "Close note" : "Send back") {
                         sendBackOpen.toggle()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    Button("Accept Report (⌘⏎)") {
-                        Task { await store.acceptSelectedResult() }
+                    Button("Accept report") {
+                        triggerAcceptFromCard()
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .keyboardShortcut(.return, modifiers: [.command])
@@ -1127,106 +1210,208 @@ public struct TaskCockpitView: View {
     }
 
     private func codeResultSection(row: WorkRow, result: TaskResultResponse) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
+        let review = store.stepCards?.review
+        let blockers = review?.accept.blockers ?? []
+        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
+        let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
+        let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
+        let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
+        let hasCheckDetails = (result.handoff.map {
+            !$0.verification.isEmpty || !$0.decisions.isEmpty || !$0.risks.isEmpty || !$0.notDone.isEmpty
+        } ?? false) || !blockers.isEmpty || result.screenshots.count > 2
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
                 StatusChip(
-                    tone: store.stepCards?.review != nil ? .needs : (row.status == .finished ? .finished : .running),
-                    label: store.stepCards?.review != nil ? "Ready for review" : "Result Summary"
+                    tone: review != nil ? .needs : (row.status == .finished ? .finished : .running),
+                    label: review != nil ? "Ready to review" : "Completed"
                 )
-                if let runId = result.run {
-                    Text("Run #\(runId)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
-                if let verdict = result.verdict, !verdict.isEmpty {
-                    Text("· \(verdict)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(verdict == "verified" ? ToolrollPalette.success : ToolrollPalette.warning)
-                }
+                cardHeaderMeta(project: row.project, model: modelLabel)
                 Spacer()
-                if let diff = store.diffResponse, !diff.files.isEmpty {
-                    Button("Inspect Diff (\(diff.files.count))") {
-                        store.isInspectorVisible = true
-                        store.inspectorTab = .diff
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                }
-                if store.stepCards?.review != nil {
-                    Button(sendBackOpen ? "Close Note" : "Send Back…") {
-                        sendBackOpen.toggle()
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    Button("Accept & Ship (⌘⏎)") {
-                        Task { await store.acceptSelectedResult() }
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .keyboardShortcut(.return, modifiers: [.command])
-                }
             }
 
-            if let review = store.stepCards?.review, !review.accept.blockers.isEmpty {
-                ForEach(review.accept.blockers, id: \.self) { blocker in
-                    Text("• \(blocker)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.warning)
-                }
-            }
-
-            if sendBackOpen {
-                HStack(spacing: 8) {
-                    TextField("Tell the agent what to change…", text: $sendBackNote)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-                        .onSubmit { submitSendBack() }
-                    Button("Send Back") { submitSendBack() }
-                        .buttonStyle(KitButtonStyle(.danger, compact: true))
-                        .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-            }
-
-            if let handoff = result.handoff {
-                Text(handoff.conclusion)
-                    .font(.system(size: 14, weight: .medium))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(row.title)
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
-                    .lineSpacing(4)
-                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
 
-                if !handoff.changes.isEmpty {
-                    handoffBulletGroup(title: "WHAT CHANGED", items: handoff.changes)
-                }
-                if !handoff.verification.isEmpty {
-                    handoffBulletGroup(title: "VERIFICATION", items: handoff.verification)
-                }
-                if !handoff.decisions.isEmpty {
-                    handoffBulletGroup(title: "DECISIONS", items: handoff.decisions)
-                }
-                if !handoff.risks.isEmpty {
-                    handoffBulletGroup(title: "RISKS & CAVEATS", items: handoff.risks)
-                }
-                if !handoff.notDone.isEmpty {
-                    handoffBulletGroup(title: "NOT DONE", items: handoff.notDone)
+                if let handoff = result.handoff {
+                    Text(ApprovalPlanDigest.cleanFaceText(handoff.conclusion))
+                        .font(.system(size: 13))
+                        .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
+                        .lineSpacing(3.5)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 
-            if !result.screenshots.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("SCREENSHOTS")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .tracking(0.6)
+            TaskBeforeAfterProofLoader(
+                store: store,
+                row: row,
+                screenshots: result.screenshots,
+                compact: false,
+                onPinNote: review != nil ? { sendBackOpen = true } : nil
+            )
+
+            if result.screenshots.count == 1,
+               let onlyShot = result.screenshots.first,
+               store.linkedCanvasPins(forTaskId: row.id, projectName: row.project).isEmpty {
+                TaskEvidenceThumb(store: store, caption: onlyShot.caption, urlPath: onlyShot.url) {
+                    selectedEvidenceShot = TaskEvidenceShotPreview(caption: onlyShot.caption, urlPath: onlyShot.url)
+                }
+            }
+
+            if let handoff = result.handoff, !handoff.changes.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(handoff.changes.prefix(5), id: \.self) { line in
+                        HStack(alignment: .firstTextBaseline, spacing: 7) {
+                            Text("•")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            Text(ApprovalPlanDigest.cleanFaceText(line))
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                .lineSpacing(3)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(blockers.isEmpty ? ToolrollPalette.success : ToolrollPalette.danger)
+                    .frame(width: 6, height: 6)
+
+                Text(blockers.isEmpty ? "Checks passed" : (blockers.first ?? "Needs attention"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(blockers.isEmpty ? ToolrollPalette.ink : ToolrollPalette.danger)
+                    .lineLimit(1)
+
+                if diffFileCount > 0 {
+                    Text("·")
                         .foregroundStyle(ToolrollPalette.muted)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(result.screenshots) { shot in
-                                TaskEvidenceThumb(store: store, caption: shot.caption, urlPath: shot.url) {
-                                    selectedEvidenceShot = TaskEvidenceShotPreview(caption: shot.caption, urlPath: shot.url)
+                    Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text("·")
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text("+\(diffAdded) −\(diffRemoved)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    DiffStatPips(
+                        additions: diffAdded,
+                        deletions: diffRemoved,
+                        successColor: ToolrollPalette.success,
+                        dangerColor: ToolrollPalette.danger,
+                        neutralColor: ToolrollPalette.line
+                    )
+                }
+
+                Spacer(minLength: 6)
+
+                if hasCheckDetails {
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            showReviewDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showReviewDetails ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Details & checks")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollHoverSurface(cornerRadius: 5, isSelected: false)
+                }
+            }
+
+            if showReviewDetails {
+                VStack(alignment: .leading, spacing: 10) {
+                    HairlineDivider()
+                    if !blockers.isEmpty {
+                        handoffBulletGroup(title: "Blockers", items: blockers)
+                    }
+                    if let handoff = result.handoff {
+                        if !handoff.verification.isEmpty {
+                            handoffBulletGroup(title: "Verification", items: handoff.verification)
+                        }
+                        if !handoff.decisions.isEmpty {
+                            handoffBulletGroup(title: "Decisions", items: handoff.decisions)
+                        }
+                        if !handoff.risks.isEmpty {
+                            handoffBulletGroup(title: "Risks & caveats", items: handoff.risks)
+                        }
+                        if !handoff.notDone.isEmpty {
+                            handoffBulletGroup(title: "Not done", items: handoff.notDone)
+                        }
+                    }
+                    if result.screenshots.count > 2 {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 10) {
+                                ForEach(result.screenshots) { shot in
+                                    TaskEvidenceThumb(store: store, caption: shot.caption, urlPath: shot.url) {
+                                        selectedEvidenceShot = TaskEvidenceShotPreview(caption: shot.caption, urlPath: shot.url)
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            if review != nil || (store.diffResponse?.files.isEmpty == false) {
+                HairlineDivider()
+
+                HStack(spacing: 8) {
+                    if review != nil {
+                        TextField("Anything to add, or ask for changes…", text: $sendBackNote)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                            .onSubmit {
+                                guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                                submitSendBack()
+                            }
+
+                        Button("Send back") {
+                            if sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                sendBackOpen.toggle()
+                            } else {
+                                submitSendBack()
+                            }
+                        }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    } else {
+                        Spacer()
+                    }
+
+                    if let diff = store.diffResponse, !diff.files.isEmpty {
+                        Button("View diff") {
+                            store.isInspectorVisible = true
+                            store.inspectorTab = .diff
+                        }
+                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    }
+
+                    if review != nil {
+                        Button(primaryReviewActionLabel) {
+                            triggerAcceptFromCard()
+                        }
+                        .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .keyboardShortcut(.return, modifiers: [.command])
                     }
                 }
             }
@@ -1240,19 +1425,18 @@ public struct TaskCockpitView: View {
     }
 
     private func handoffBulletGroup(title: String, items: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.6)
+                .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.muted)
             ForEach(items, id: \.self) { line in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
                     Text("•")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.muted)
                     Text(line)
-                        .font(.system(size: 13))
-                        .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.ink.opacity(0.86))
                         .lineSpacing(3)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1261,68 +1445,132 @@ public struct TaskCockpitView: View {
         }
     }
 
-    private func resultReviewCard(_ review: TaskReview) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                StatusChip(tone: .needs, label: "Ready for review")
-                Text("Run #\(review.run)")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(ToolrollPalette.muted)
+    private func resultReviewCard(row: WorkRow, review: TaskReview) -> some View {
+        let modelLabel = store.stepCards?.modelLabel(forPhase: "build") ?? taskOrDefaultModel(forRole: "build")
+        let diffFileCount = store.diffResponse?.totals?.files ?? store.diffResponse?.files.count ?? 0
+        let diffAdded = store.diffResponse?.totals?.added ?? store.diffResponse?.files.compactMap(\.added).reduce(0, +) ?? 0
+        let diffRemoved = store.diffResponse?.totals?.removed ?? store.diffResponse?.files.compactMap(\.removed).reduce(0, +) ?? 0
+
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 6) {
+                StatusChip(tone: .needs, label: "Ready to review")
+                cardHeaderMeta(project: row.project, model: modelLabel)
                 Spacer()
-                Button("Inspect Diff") {
+            }
+
+            Text(row.title)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+
+            TaskBeforeAfterProofLoader(
+                store: store,
+                row: row,
+                screenshots: [],
+                compact: false,
+                onPinNote: { sendBackOpen = true }
+            )
+
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(review.accept.blockers.isEmpty ? ToolrollPalette.success : ToolrollPalette.danger)
+                    .frame(width: 6, height: 6)
+                Text(review.accept.blockers.isEmpty ? "Checks passed" : (review.accept.blockers.first ?? "Needs attention"))
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(review.accept.blockers.isEmpty ? ToolrollPalette.ink : ToolrollPalette.danger)
+                    .lineLimit(1)
+
+                if diffFileCount > 0 {
+                    Text("·")
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text("\(diffFileCount) file\(diffFileCount == 1 ? "" : "s")")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text("·")
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Text("+\(diffAdded) −\(diffRemoved)")
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    DiffStatPips(
+                        additions: diffAdded,
+                        deletions: diffRemoved,
+                        successColor: ToolrollPalette.success,
+                        dangerColor: ToolrollPalette.danger,
+                        neutralColor: ToolrollPalette.line
+                    )
+                }
+
+                Spacer()
+
+                if !review.accept.blockers.isEmpty {
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            showReviewDetails.toggle()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: showReviewDetails ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                            Text("Details & checks")
+                                .font(.system(size: 11.5, weight: .medium))
+                        }
+                        .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if showReviewDetails && !review.accept.blockers.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    HairlineDivider()
+                    ForEach(review.accept.blockers, id: \.self) { blocker in
+                        Text("• \(blocker)")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.danger)
+                    }
+                }
+            }
+
+            HairlineDivider()
+
+            HStack(spacing: 8) {
+                TextField("Anything to add, or ask for changes…", text: $sendBackNote)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12.5))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .onSubmit {
+                        guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        submitSendBack()
+                    }
+
+                Button("Send back") {
+                    guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                    submitSendBack()
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                Button("View diff") {
                     store.isInspectorVisible = true
                     store.inspectorTab = .diff
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            }
 
-            if !review.accept.blockers.isEmpty {
-                ForEach(review.accept.blockers, id: \.self) { blocker in
-                    Text("• \(blocker)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.warning)
+                Button(primaryReviewActionLabel) {
+                    triggerAcceptFromCard()
                 }
-            } else {
-                Text("Review the diff in the right pane, then accept to complete or send back with notes.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-            }
-
-            HStack(spacing: 8) {
-                Button("Accept & Ship (⌘⏎)") {
-                    Task { await store.acceptSelectedResult() }
-                }
-                .buttonStyle(KitButtonStyle(.primary))
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .keyboardShortcut(.return, modifiers: [.command])
-
-                Button(sendBackOpen ? "Close Note" : "Send Back…") {
-                    sendBackOpen.toggle()
-                }
-                .buttonStyle(KitButtonStyle(.ghost))
-            }
-
-            if sendBackOpen {
-                HStack(spacing: 8) {
-                    TextField("Tell the agent what to change…", text: $sendBackNote)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-                        .onSubmit { submitSendBack() }
-
-                    Button("Send Back") { submitSendBack() }
-                        .buttonStyle(KitButtonStyle(.danger))
-                        .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
             }
         }
-        .padding(14)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(16)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(ToolrollPalette.ink.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
         )
     }
 
@@ -1333,196 +1581,296 @@ public struct TaskCockpitView: View {
         Task { await store.sendBackSelectedResult(note: note) }
     }
 
-    private func questionCard(_ question: TaskQuestion) -> some View {
+    private func questionCard(row: WorkRow, question: TaskQuestion) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                StatusChip(tone: .needs, label: "Agent question")
+            HStack(spacing: 6) {
+                StatusChip(tone: .needs, label: "Question")
+                cardHeaderMeta(project: row.project, model: store.stepCards?.modelLabel(forPhase: "build"))
                 Spacer()
             }
 
             Text(question.text)
-                .font(.system(size: 13.5, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
             if !question.recap.isEmpty {
-                Text(question.recap)
+                Text(ApprovalPlanDigest.cleanFaceText(question.recap))
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(question.options) { opt in
+                ForEach(Array(question.options.enumerated()), id: \.element.id) { idx, opt in
                     Button {
-                        Task { await store.answerQuestion(questionId: question.id, optionId: opt.id) }
+                        if !opt.reversible {
+                            confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: opt)
+                        } else {
+                            Task { await store.answerQuestion(questionId: question.id, optionId: opt.id) }
+                        }
                     } label: {
                         HStack(alignment: .top, spacing: 8) {
+                            if idx < 4 {
+                                Text("⌘\(idx + 1)")
+                                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            }
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack(spacing: 6) {
                                     Text(opt.label)
                                         .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(opt.recommended ? ToolrollPalette.inverseInk : ToolrollPalette.ink)
+                                        .foregroundStyle(ToolrollPalette.ink)
                                     if opt.recommended {
                                         Text("Recommended")
-                                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.inverseInk.opacity(0.8))
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(ToolrollPalette.signal)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(ToolrollPalette.signalSoft, in: Capsule())
+                                    }
+                                    if !opt.reversible {
+                                        Text("Can't be undone")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundStyle(ToolrollPalette.danger)
                                     }
                                 }
                                 if !opt.consequence.isEmpty {
                                     Text(opt.consequence)
                                         .font(.system(size: 11.5))
-                                        .foregroundStyle(opt.recommended ? ToolrollPalette.inverseInk.opacity(0.8) : ToolrollPalette.muted)
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                        .fixedSize(horizontal: false, vertical: true)
                                 }
                             }
                             Spacer()
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 8)
-                        .background(opt.recommended ? ToolrollPalette.ink : ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: opt.recommended ? 0 : 1))
+                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(opt.recommended ? ToolrollPalette.signal.opacity(0.6) : ToolrollPalette.inputLine, lineWidth: 1)
+                        )
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
-        .padding(14)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .padding(16)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(ToolrollPalette.ink.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
         )
     }
 
     private func planStoppedCard(_ stopped: PlanStopped) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasTechnical = !(stopped.agentSaid ?? []).isEmpty
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusChip(tone: .failed, label: "Planning stopped")
+                StatusChip(tone: .failed, label: "Needs attention")
                 Spacer()
             }
-            Text(stopped.line)
-                .font(.system(size: 13))
-                .foregroundStyle(ToolrollPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
 
-            if let said = stopped.agentSaid, !said.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(said, id: \.self) { line in
-                        Text(line)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ApprovalPlanDigest.cleanFaceText(stopped.line))
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your main branch wasn't changed. Work so far is saved.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+
+            if hasTechnical {
+                Button {
+                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                        showFailureDetails.toggle()
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showFailureDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Technical details")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(ToolrollPalette.muted)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .buttonStyle(.plain)
+
+                if showFailureDetails, let said = stopped.agentSaid {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(said, id: \.self) { line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                }
             }
 
             HStack(spacing: 8) {
                 if stopped.again != nil {
-                    Button("Plan Again") {
+                    Button("Retry") {
                         Task { await store.planAgainSelectedTask() }
                     }
-                    .buttonStyle(KitButtonStyle(.primary))
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
-                Button("Cancel Task") {
+                Button("Open Live") {
+                    store.taskViewMode = .terminal
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                Button("Discard") {
                     Task { await store.cancelSelectedTask() }
                 }
-                .buttonStyle(KitButtonStyle(.ghost))
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
         }
         .padding(14)
-        .background(ToolrollPalette.danger.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(ToolrollPalette.danger.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(ToolrollPalette.danger.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(ToolrollPalette.danger.opacity(0.32), lineWidth: 1)
         )
     }
 
     private func failureCard(_ failure: TaskFailure) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasTechnical = !(failure.agentSaid ?? []).isEmpty
+        let cleanHeadline = ApprovalPlanDigest.cleanFaceText(failure.line)
+        let safeLine = failure.suggestion.flatMap {
+            let clean = ApprovalPlanDigest.cleanFaceText($0)
+            return clean.isEmpty ? nil : clean
+        } ?? "Your main branch wasn't changed. Work so far is saved."
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                StatusChip(tone: .failed, label: "Failed")
+                StatusChip(tone: .failed, label: "Needs attention")
                 if failure.failedInARow > 1 {
-                    Text("\(failure.failedInARow) attempts")
-                        .font(.system(size: 11, design: .monospaced))
+                    Text("After \(failure.failedInARow) tries")
+                        .font(.system(size: 11))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer()
             }
 
-            Text(failure.line)
-                .font(.system(size: 13))
-                .foregroundStyle(ToolrollPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if let suggestion = failure.suggestion, !suggestion.isEmpty {
-                Text(suggestion)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(cleanHeadline)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ToolrollPalette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(safeLine)
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            if let said = failure.agentSaid, !said.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(said, id: \.self) { line in
-                        Text(line)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.muted)
+            if hasTechnical {
+                Button {
+                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                        showFailureDetails.toggle()
                     }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showFailureDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Technical details")
+                            .font(.system(size: 11.5, weight: .medium))
+                    }
+                    .foregroundStyle(ToolrollPalette.muted)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .buttonStyle(.plain)
+
+                if showFailureDetails, let said = failure.agentSaid {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(said, id: \.self) { line in
+                            Text(line)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                }
             }
 
             HStack(spacing: 8) {
                 if store.stepCards?.retry != nil {
-                    Button("Retry Build") {
+                    Button("Retry") {
                         Task { await store.retrySelectedTask() }
                     }
-                    .buttonStyle(KitButtonStyle(.primary))
-                }
-                if store.stepCards?.plan != nil {
-                    Button("Plan Again") {
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                } else if store.stepCards?.plan != nil {
+                    Button("Retry") {
                         Task { await store.planAgainSelectedTask() }
                     }
-                    .buttonStyle(KitButtonStyle(.ghost))
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
-                Button("Cancel Task") {
+                Button("Open Live") {
+                    store.taskViewMode = .terminal
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                Button("Discard") {
                     Task { await store.cancelSelectedTask() }
                 }
-                .buttonStyle(KitButtonStyle(.ghost))
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
         }
         .padding(14)
-        .background(ToolrollPalette.danger.opacity(0.05), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(ToolrollPalette.danger.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(ToolrollPalette.danger.opacity(0.35), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(ToolrollPalette.danger.opacity(0.32), lineWidth: 1)
         )
     }
 
     private func heldBanner(_ held: TaskHold) -> some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Task paused")
-                    .font(.system(size: 12.5, weight: .semibold))
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                StatusChip(tone: .needs, label: "Paused")
+                Spacer()
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(ApprovalPlanDigest.cleanFaceText(held.reason))
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(ToolrollPalette.ink)
-                Text(held.reason)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Your main branch wasn't changed. Work so far is saved.")
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.muted)
             }
-            Spacer()
-            Button("Resume") {
-                Task { await store.holdOrResumeSelectedTask() }
+
+            HStack(spacing: 8) {
+                Button("Resume") {
+                    Task { await store.holdOrResumeSelectedTask() }
+                }
+                .buttonStyle(KitButtonStyle(.primary, compact: true))
+                Button("Open Live") {
+                    store.taskViewMode = .terminal
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                Button("Discard") {
+                    Task { await store.cancelSelectedTask() }
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
-            .buttonStyle(KitButtonStyle(.primary, compact: true))
         }
-        .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .padding(14)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private func candidatesSection(taskId: String, candidates: [HandoffCandidate]) -> some View {
@@ -1817,7 +2165,7 @@ public struct TaskCockpitView: View {
         }()
         let hasStreamForSelectedRun = selectedRunId != nil
             && selectedRunId == store.selectedLiveRunId
-            && !store.liveRunRecords.isEmpty
+            && (!store.liveRunRecords.isEmpty || !store.liveRunSubRecords.isEmpty)
         let shouldCollapseByDefault = hasHumanDeliverable && row.status != .running
         let isLogExpanded = !shouldCollapseByDefault || showAgentWorkLog
 
@@ -1911,23 +2259,38 @@ public struct TaskCockpitView: View {
         let suggested = repoPath.flatMap { LocalWorkspaceDiscovery.suggestSetupCommand(forRepoPath: $0) } ?? "pnpm install --frozen-lockfile"
         let effectiveCmd = setupCommandDraft.isEmpty ? suggested : setupCommandDraft
 
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "wrench.and.screwdriver")
-                    .font(.system(size: 11))
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(ToolrollPalette.signal)
+                    .frame(width: 6, height: 6)
+                Text("Install packages before builds start?")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
-                Text("Fresh worktrees need dependencies pre-installed")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
+                Spacer()
             }
-            Text("Codex runs shell commands offline, so `pnpm install` fails with ENOTFOUND inside a fresh worktree. Approve a Worktree Setup command once so Toolroll installs dependencies before every future agent run, or switch Builder to Claude.")
-                .font(.system(size: 11.5))
+
+            Text("Builds run offline, so dependencies need to install beforehand.")
+                .font(.system(size: 12))
                 .foregroundStyle(ToolrollPalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if showInlineSetupForm, let repoPath {
+            Text(effectiveCmd)
+                .font(.system(size: 11.5, design: .monospaced))
+                .foregroundStyle(ToolrollPalette.ink)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .textSelection(.enabled)
+
+            if showSetupDetails {
                 VStack(alignment: .leading, spacing: 6) {
-                    TextField("Setup command (e.g. pnpm install --frozen-lockfile)", text: Binding(
+                    HairlineDivider()
+                    Text("Setup command")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    TextField("e.g. pnpm install --frozen-lockfile", text: Binding(
                         get: { setupCommandDraft.isEmpty ? suggested : setupCommandDraft },
                         set: { setupCommandDraft = $0 }
                     ))
@@ -1935,95 +2298,88 @@ public struct TaskCockpitView: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-
-                    HStack(spacing: 8) {
-                        SecureField("Toolroll operator password…", text: $setupPasswordDraft)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 6)
-                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-                            .onSubmit {
-                                guard !setupPasswordDraft.isEmpty else { return }
-                                let pw = setupPasswordDraft
-                                setupPasswordDraft = ""
-                                Task {
-                                    if await store.approveProjectWorktreeSetup(repoPath: repoPath, command: effectiveCmd, password: pw) {
-                                        showInlineSetupForm = false
-                                    }
-                                }
-                            }
-                        ForgotPasswordLink()
-
-                        if store.isTouchIDEnabled {
-                            Button {
-                                Task {
-                                    guard let pw = await store.unlockPasswordWithTouchID(
-                                        reason: "Approve worktree setup command for \(row.project ?? "project")"
-                                    ) else { return }
-                                    if await store.approveProjectWorktreeSetup(repoPath: repoPath, command: effectiveCmd, password: pw) {
-                                        showInlineSetupForm = false
-                                    }
-                                }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                    Text(store.touchIDLabel)
-                                }
-                            }
-                            .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        }
-
-                        Button("Approve Setup") {
-                            let pw = setupPasswordDraft
-                            setupPasswordDraft = ""
-                            Task {
-                                if await store.approveProjectWorktreeSetup(repoPath: repoPath, command: effectiveCmd, password: pw) {
-                                    showInlineSetupForm = false
-                                }
-                            }
-                        }
-                        .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
-                        .disabled(setupPasswordDraft.isEmpty)
-
-                        Button("Cancel") {
-                            showInlineSetupForm = false
-                            setupPasswordDraft = ""
-                        }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    }
+                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    Text("Runs automatically before future builds in this project.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(ToolrollPalette.muted)
                 }
-            } else {
-                HStack(spacing: 8) {
-                    if repoPath != nil {
-                        Button("Approve `\(suggested)` In-App") {
-                            setupCommandDraft = suggested
-                            showInlineSetupForm = true
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    }
+            }
 
-                    Button("Switch Builder Model") {
-                        modelPickerInitialRole = "build"
-                        isModelPickerOpen = true
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                        showSetupDetails.toggle()
                     }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-
-                    Button("Project Settings…") {
-                        store.openProjectSettings(projectName: row.project)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: showSetupDetails ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text("Details")
+                            .font(.system(size: 11.5, weight: .medium))
                     }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+                .toolrollHoverSurface(cornerRadius: 5, isSelected: false)
 
-                    Spacer()
+                Spacer()
+
+                Button("Switch model") {
+                    modelPickerInitialRole = "build"
+                    isModelPickerOpen = true
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+                Button("Settings…") {
+                    store.openProjectSettings(projectName: row.project)
+                }
+                .buttonStyle(KitButtonStyle(.ghost, compact: true))
+
+                if let repoPath {
+                    Button("Approve setup") {
+                        triggerWorktreeSetupApproval(repoPath: repoPath, command: effectiveCmd)
+                    }
+                    .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
             }
         }
-        .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+        .padding(14)
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+    }
+
+    private func triggerWorktreeSetupApproval(repoPath: String, command: String) {
+        if store.requireApprovalConfirmation {
+            if store.isTouchIDEnabled {
+                Task {
+                    guard let pw = await store.unlockPasswordWithTouchID(reason: "Approve package setup command") else { return }
+                    _ = await store.approveProjectWorktreeSetup(repoPath: repoPath, command: command, password: pw)
+                }
+            } else {
+                stepUpPrompt = CockpitStepUpPrompt(
+                    kind: .worktreeSetup(repoPath: repoPath, command: command),
+                    title: "Approve package setup",
+                    message: "Enter your password to allow running this setup command before builds.",
+                    confirmLabel: "Approve setup"
+                )
+            }
+            return
+        }
+
+        Task {
+            let res = await store.approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: "")
+            if !res.ok && res.stepUpRequired {
+                stepUpPrompt = CockpitStepUpPrompt(
+                    kind: .worktreeSetup(repoPath: repoPath, command: command),
+                    title: "Approve package setup",
+                    message: res.message,
+                    confirmLabel: "Approve setup"
+                )
+            }
+        }
     }
 
     private func resolveSelectedAgentStep(in steps: [StepCard]) -> StepCard? {
@@ -2112,18 +2468,22 @@ public struct TaskCockpitView: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
-                if let diff = store.diffResponse, !diff.files.isEmpty {
+                if let diff = store.effectiveDiffResponse, !diff.files.isEmpty {
                     Button {
                         store.isInspectorVisible = true
                         store.inspectorTab = .diff
                     } label: {
                         HStack(spacing: 4) {
-                            Text("Inspect Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
+                            Text(store.isShowingLiveRunDiff ? "Live Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))" : "Inspect Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 9, weight: .semibold))
                         }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                }
+
+                if let liveRunId = store.stepCards?.liveRun, liveRunId == runId || runId == nil {
+                    liveRunControlButtons(runId: liveRunId)
                 }
 
                 if step?.label.lowercased().contains("plan") == true {
@@ -2249,16 +2609,69 @@ public struct TaskCockpitView: View {
         .help("Change \(prefix) model (Claude, Gemini, or Codex)")
     }
 
+    @ViewBuilder
+    private func liveRunControlButtons(runId: Int) -> some View {
+        let paused = store.isRunPaused(runId: runId)
+        HStack(spacing: 6) {
+            Button {
+                Task { await store.pauseOrResumeSelectedRun() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: paused ? "play.fill" : "pause.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                    Text(paused ? "Resume" : "Pause")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(paused ? ToolrollPalette.signal : ToolrollPalette.ink)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(
+                    paused ? ToolrollPalette.signalSoft : ToolrollPalette.paper,
+                    in: Capsule()
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        paused ? ToolrollPalette.signal.opacity(0.35) : ToolrollPalette.line,
+                        lineWidth: 1
+                    )
+                )
+            }
+            .buttonStyle(.plain)
+            .help(paused ? "Resume paused build" : "Pause active build without stopping")
+
+            Button {
+                Task { await store.stopSelectedTask() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 8.5, weight: .semibold))
+                    Text("Stop")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(ToolrollPalette.danger)
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+                .background(ToolrollPalette.danger.opacity(0.08), in: Capsule())
+                .overlay(Capsule().strokeBorder(ToolrollPalette.danger.opacity(0.28), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .help("Stop active run")
+        }
+    }
+
     private func liveStreamSection(records: [LiveAgentRecord], step: StepCard?, runId: Int?) -> some View {
         let isRunning = (store.stepCards?.liveRun != nil && store.stepCards?.liveRun == runId)
             || (runId == nil && store.selectedRow?.status == .running)
         let timeline = LiveActivityTimeline.build(from: records, isLive: isRunning)
+        let subagents = (runId != nil && runId == store.selectedLiveRunId)
+            ? LiveSubagentGroup.build(from: store.liveRunSubRecords, isLive: isRunning)
+            : []
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
                 if step != nil || runId != nil {
                     HStack(spacing: 7) {
                         Circle()
-                            .fill(isRunning ? ToolrollPalette.live : ToolrollPalette.muted)
+                            .fill(isRunning ? (runId.map { store.isRunPaused(runId: $0) } == true ? ToolrollPalette.signal : ToolrollPalette.live) : ToolrollPalette.muted)
                             .frame(width: 6, height: 6)
                         Text(step?.label ?? "Agent")
                             .font(.system(size: 11.5, weight: .semibold))
@@ -2303,7 +2716,18 @@ public struct TaskCockpitView: View {
                                 .font(.system(size: 10.5, design: .monospaced))
                                 .foregroundStyle(ToolrollPalette.muted)
                         }
+                        if !subagents.isEmpty {
+                            Text(subagents.count == 1 ? "1 helper" : "\(subagents.count) helpers")
+                                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(ToolrollPalette.signal)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(ToolrollPalette.signalSoft, in: Capsule())
+                        }
                         Spacer()
+                        if isRunning, let activeLiveRunId = store.stepCards?.liveRun {
+                            liveRunControlButtons(runId: activeLiveRunId)
+                        }
                         if let cost = step?.costUsd, cost > 0 {
                             Text(String(format: "$%.2f", cost))
                                 .font(.system(size: 10.5, design: .monospaced))
@@ -2392,6 +2816,12 @@ public struct TaskCockpitView: View {
                     }
                 }
 
+                if !subagents.isEmpty {
+                    HairlineDivider()
+                        .padding(.top, 4)
+                    nestedSubagentsSection(subagents)
+                }
+
                 if timeline.hasHiddenCommands {
                     HairlineDivider()
                         .padding(.top, 4)
@@ -2427,6 +2857,124 @@ public struct TaskCockpitView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        }
+    }
+
+    private func nestedSubagentsSection(_ subagents: [LiveSubagentItem]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.turn.down.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.signal)
+                Text(subagents.count == 1 ? "Helper agent" : "Helper agents (\(subagents.count))")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                Spacer()
+            }
+            .padding(.top, 2)
+
+            ForEach(subagents) { sub in
+                let isExpanded = expandedSubagentIds.contains(sub.index) || sub.status == .running
+                VStack(alignment: .leading, spacing: 6) {
+                    Button {
+                        withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                            if expandedSubagentIds.contains(sub.index) {
+                                expandedSubagentIds.remove(sub.index)
+                            } else {
+                                expandedSubagentIds.insert(sub.index)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .frame(width: 10)
+                            liveStepStatusIcon(sub.status)
+                            Text(sub.title)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .lineLimit(1)
+                            if let latest = sub.latestLine, !latest.isEmpty {
+                                Text("· \(latest)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            Spacer(minLength: 4)
+                            Text(sub.status == .running ? "Live" : (sub.status == .failed ? "Failed" : "Done"))
+                                .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(
+                                    sub.status == .running
+                                        ? ToolrollPalette.signal
+                                        : (sub.status == .failed ? ToolrollPalette.danger : ToolrollPalette.muted)
+                                )
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(
+                                    sub.status == .running ? ToolrollPalette.signalSoft : ToolrollPalette.ground,
+                                    in: Capsule()
+                                )
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if isExpanded && !sub.timeline.items.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(Array(sub.timeline.items.suffix(12))) { item in
+                                switch item {
+                                case .message(_, let text):
+                                    Text(text)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(ToolrollPalette.ink.opacity(0.9))
+                                        .lineLimit(4)
+                                case .step(_, let kind, let summary, let status, let outputPreview):
+                                    HStack(spacing: 6) {
+                                        liveStepStatusIcon(status)
+                                        Text(kind)
+                                            .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(ToolrollPalette.muted)
+                                        Text(summary)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(ToolrollPalette.ink)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        if let out = outputPreview.first, !out.isEmpty {
+                                            Text("· \(out)")
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundStyle(ToolrollPalette.muted)
+                                                .lineLimit(1)
+                                        }
+                                    }
+                                case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
+                                    Text(LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount))
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                case .output(_, let ok, let lines):
+                                    Text("\(ok ? "✓" : "✗") \(lines.joined(separator: " · "))")
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
+                                        .lineLimit(1)
+                                }
+                            }
+                        }
+                        .padding(.leading, 18)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(
+                            sub.status == .running ? ToolrollPalette.signal.opacity(0.28) : ToolrollPalette.line,
+                            lineWidth: 1
+                        )
+                )
+                .padding(.leading, sub.via != nil ? 16 : 0)
+            }
         }
     }
 

@@ -3,7 +3,7 @@ import type { Store } from "./store.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 
 /** Existing append-only ledger; a diagnostic is not exit evidence. */
-export function recordProcessObservationFailure(store: Store, runId: number, now: Date, failure: ProcessObservationFailure): void {
+function recordProcessObservationFailure(store: Store, runId: number, now: Date, failure: ProcessObservationFailure): void {
   const run = store.getRun(runId);
   const ref = run === null ? null : store.refById(run.taskRef);
   store.recordAction({ at: now.toISOString(), actor: run?.runner ?? "system", repo: ref?.repo ?? null,

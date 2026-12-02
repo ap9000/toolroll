@@ -6,7 +6,7 @@
  *    candidates exist for the task) with a 1-click "Queue central check" promotion action.
  */
 import { useEffect, useState } from "react";
-import { KButton, KChip } from "./kit/index.js";
+import { KButton, KChip } from "./ui/kit/index.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
 import { keyed } from "./mutation-key.js";
 import type { WorkspacePresence } from "./presence.js";

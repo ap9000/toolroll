@@ -2,11 +2,9 @@
 //! every row Work sends is listed (and found by the palette), a failed task says why and offers Retry, the first run is
 //! the workbench's own welcome, help is made from the keymap, a key that does nothing says so, the Agents screen's
 //! sign-in states, the screen glitches, and Settings writing tui.toml.
-#[path = "common/pairs.rs"]
-mod pairs;
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+mod common;
+use common::{app_on, code, key, parse, screen, select, status};
+use crossterm::event::KeyCode;
 use serde_json::{json, Value};
 use toolroll_api::*;
 use toolroll_fake_engine as fake;
@@ -14,69 +12,13 @@ use toolroll_tui::app::{items_of, section_of, App, Effect, Mode, Msg, Section, T
 use toolroll_tui::keys::{help_rows, Keymap, Scope, SPECS};
 use toolroll_tui::settings::{set_in_toml, Choice, FileState, Prefs, Settings};
 
-const NOW: i64 = 1_794_657_852;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn key(c: char) -> KeyEvent {
-    KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
-}
-fn code(c: KeyCode) -> KeyEvent {
-    KeyEvent::new(c, KeyModifiers::NONE)
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
-fn app_on(work: Value) -> App {
-    let mut app = App::new(false, Some("/work/proj".into()));
-    app.now = NOW;
-    app.update(Msg::Work(Ok(parse(work))));
-    app
-}
-fn select(app: &mut App, id: &str) -> Vec<Effect> {
-    let at = app.items.iter().position(|i| i.id == id).expect("listed");
-    let mut fx = vec![];
-    while app.selected < at {
-        fx = app.key(key('j'));
-    }
-    while app.selected > at {
-        fx = app.key(key('k'));
-    }
-    fx
-}
-fn status(app: &App) -> String {
-    app.status
-        .as_ref()
-        .map(|(_, w)| w.clone())
-        .unwrap_or_default()
-}
-
-/// The contract's own closed enums for a Work row (schemas.json, generated from src/contracts/engine-api.ts).
-fn contract_enum(path: &[&str]) -> Vec<String> {
-    let schemas: Value = serde_json::from_str(toolroll_api::SCHEMAS_JSON).unwrap();
-    let mut at = &schemas["responses"]["workRows"]["properties"]["rows"]["items"]["properties"];
-    for p in path {
-        at = &at[*p];
-    }
-    at["enum"]
-        .as_array()
-        .unwrap_or_else(|| panic!("{path:?} is no enum in the contract"))
-        .iter()
-        .map(|v| v.as_str().unwrap().to_string())
-        .collect()
-}
-
 // ---- 1. every row Work sends is listed ---------------------------------------------------------------------------
 
 #[test]
 fn every_group_tone_rank_and_token_the_contract_allows_is_listed() {
-    let groups = contract_enum(&["group"]);
-    let tones = contract_enum(&["status", "properties", "tone"]);
-    assert!(groups.contains(&"rest".to_string()) && tones.contains(&"muted".to_string()));
+    let groups = toolroll_api::WORK_ROW_GROUPS;
+    let tones = toolroll_api::WORK_STATUS_TONES;
+    assert!(groups.contains(&"rest") && tones.contains(&"muted"));
     // The token is open (dozens of status words): the ones the stranger hit, and one no client has seen.
     let tokens = [
         "ready",
@@ -87,8 +29,8 @@ fn every_group_tone_rank_and_token_the_contract_allows_is_listed() {
     ];
     let base = fake::fixture("work-rows.json");
     let mut rows = vec![];
-    for g in &groups {
-        for t in &tones {
+    for g in groups {
+        for t in tones {
             for rank in 0..=4 {
                 for token in tokens {
                     let mut r = base["rows"][1].clone();

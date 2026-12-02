@@ -4,7 +4,7 @@
 import type { Store, VerifyCommand } from "./store.js";
 
 /** Ledger action for the project setting. The newest entry wins; none means off. */
-export const BATCH_POLICY_ACTION = "batch checks changed";
+const BATCH_POLICY_ACTION = "batch checks changed";
 export const BATCH_WINDOW_MS = 10 * 60_000;
 export const BATCH_HINT = "Results that finish within 10 minutes of each other share one full check.";
 

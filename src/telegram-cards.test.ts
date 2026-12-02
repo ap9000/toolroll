@@ -23,7 +23,7 @@ import { bridgePass, hashPairingCode, mintPairingCode, PAIRING_TTL_MS } from "./
 import { modeDigestOf, modeTermsJson, presetTerms, type ModeTerms } from "./modes.js";
 import { advanceFlows } from "./flow-engine.js";
 import { flowFromSteps } from "./flows.js";
-import { mintCardTokens, proposalPreview } from "./telegram-lead.js";
+import { mintCardTokens, proposalPreview } from "./telegram.js";
 import { subscriptionCredentialKey } from "./converse.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { readTelegramButtonData } from "./contracts/telegram-callback.js";
@@ -90,7 +90,7 @@ const replyIn = async (chat: number, text: string, replyTo: number) => {
   return pass();
 };
 /** One card state: captured for review, and inside Telegram's limits. */
-const seen = (family: string, state: string, card: { text: string; rows: ScriptButton[][] }) => {
+const seen = <Card extends { text: string; rows: ScriptButton[][] }>(family: string, state: string, card: Card) => {
   capture(family, state, card.text, card.rows);
   withinTelegram(card.text, card.rows);
   return card;
@@ -432,6 +432,22 @@ describe("a lead's proposal", () => {
     expect(shown.text).toContain(reason === "scope-changed" ? "The scope changed" : "The task was cancelled");
     expect(shown.labels).toEqual([]);
     expect(store.getDecision(decision)).toEqual(closed);
+  });
+
+  test("a transient readProjects failure during a proposal tap keeps tokens live and the proposal pending for retry", async () => {
+    placed("guard-3", "Keep the guard readable");
+    const card = proposal("hold", { task: "guard-3", taskTitle: "Keep the guard readable", reason: "Wait for audit", sawHold: null }, 79);
+    const token = script.current(ALEX, card.messageId).token(/^Confirm$/);
+    const beforeEdits = script.calls.filter(call => call.method === "editMessageText").length;
+    script.updates.push([{ update_id: nextUpdate++, callback_query: { id: `cb-${nextUpdate}`, data: token, from: { id: ALEX }, message: { message_id: card.messageId, chat: { id: ALEX }, text: script.current(ALEX, card.messageId).text } } }]);
+    await bridgePass(store, { botId: BOT, transport: script.transport, clock: () => now, readProjects: async () => { throw new Error("registry down"); }, conversation: { evidenceRoot: dir, phoneOrigin: () => ORIGIN } });
+    expect(script.calls.filter(call => call.method === "answerCallbackQuery").at(-1)!.params["text"]).toBe("project access could not be read — tap again in a moment");
+    expect(script.calls.filter(call => call.method === "editMessageText")).toHaveLength(beforeEdits);
+    expect(store.getLeadProposal(card.id)!.state).toBe("pending");
+    expect(store.getTelegramProposalAction(token)!.consumedAt).toBeNull();
+    await tapIn(ALEX, token, card.messageId);
+    expect(script.calls.filter(call => call.method === "answerCallbackQuery").at(-1)!.params["text"]).toBe("✓ done");
+    expect(store.getLeadProposal(card.id)!.state).toBe("confirmed");
   });
 });
 

@@ -35,7 +35,7 @@ export const budgetCut = (cores: number, load: number): boolean => Number.isFini
 /** A release check's limit never goes past this, however busy the machine. */
 export const CHECK_LIMIT_CEILING_MS = 120 * 60_000;
 /** …nor past this many times the approved limit. */
-export const CHECK_LIMIT_MAX_FACTOR = 2;
+const CHECK_LIMIT_MAX_FACTOR = 2;
 
 const minutes = (ms: number) => `${Math.round(ms / 60_000)} min`;
 

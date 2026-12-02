@@ -27,7 +27,7 @@ beforeEach(() => {
   repo = join(dir, "shop");
   store = openStore(join(dir, "orders.db"));
   if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
-  store.admitRepo?.(repo, "alex", T0);
+  store.upsertProject(repo, "Shop", T0);
   store.createSubagent({ repo, handle: "maya", soul: SUBAGENT_TEMPLATES[0]!.soul, model: null, manager: "alex", by: "alex" }, T0);
   mate = store.subagentByHandle(repo, "maya")!;
 });

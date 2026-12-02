@@ -5,6 +5,7 @@
  * an instance operator sets the rules with a step-up, and the ledger keeps
  * every change.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,10 +42,7 @@ beforeEach(async () => {
   expect(store.setAccountProjects("sam", [REPO], "alex", now)).toEqual({ ok: true });
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", now);
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: REPO });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
@@ -57,7 +55,7 @@ const signIn = async (name: string) => {
   return answer.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
 };
 const page = async (cookie: string, path: string) => (await fetch(`${base}${path}`, { headers: { cookie } })).text();
-const csrfOf = (html: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(html)![1]!;
+const csrfOf = (html: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)![1]!;
 const post = (cookie: string, path: string, fields: Record<string, string>) =>
   fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
 
@@ -81,7 +79,7 @@ async function approveAs(name: string, cookie: string, id: string): Promise<{ st
 test("an instance operator sets a project's rules with a step-up, nobody else can, and the ledger keeps before → after", async () => {
   const alex = await signIn("alex");
   const form = await page(alex, `/settings/approval?repo=${encodeURIComponent(REPO)}`);
-  expect(form).toContain('<form method="post" action="/settings/approval" id="rules-form"');
+  expect(form).toMatch(/<form[^>]*id="rules-form"[^>]*action="\/settings\/approval"|<form[^>]*action="\/settings\/approval"[^>]*id="rules-form"/);
   const fields = { csrf: csrfOf(form), repo: REPO, not_requester: "1", protect: "paths", paths: "infra/**\nmigrations/**" };
   const wrong = await post(alex, "/settings/approval", { ...fields, password: "not-it" });
   expect(decodeURIComponent(wrong.headers.get("location") ?? "")).toContain("didn't match");
@@ -125,7 +123,7 @@ test("protected work needs two people to approve the same scope; a changed scope
   expect(first.text).toContain("Your approval is recorded (1 of 2).");
   expect(store.getScope(id)?.approvedBy ?? null).toBeNull();
   expect(store.approvalVotes(id).map(one => one.approver)).toEqual(["alex"]);
-  expect((await approveAs("alex", alex, id)).text).toContain("You&#39;ve already approved this.");
+  expect((await approveAs("alex", alex, id)).text).toMatch(/You(?:'|&#x27;|&#39;)ve already approved this\./);
   expect(await page(sam, `/t/${id}`)).toContain("approved by alex · needs one more");
   // A rewritten scope is different bytes: the earlier yes doesn't count for it.
   const csrf = csrfOf(await page(alex, "/tasks"));

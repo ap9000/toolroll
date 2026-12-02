@@ -50,6 +50,7 @@ describe("the lead context bundle contract", () => {
       read,
       valid: [
         { name: "a built bundle", input: bundle },
+        // @ts-expect-error an explicit undefined channel clears the helper's default: a bundle built outside any channel
         { name: "a built bundle outside any channel", input: built({ channel: undefined }) },
         { name: "with this conversation's follow-through", input: ordered },
       ],

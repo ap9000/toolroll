@@ -1,40 +1,25 @@
 /** A sweep's table over HTTP (docs/plans/lead-fan-out.md): every child, its state and verdict; cancel-the-rest stops
  * what isn't ready, only for an approver and only with the box ticked; a sweep in a project you can't see is not there. */
-import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import type { Server } from "node:http";
-import { openStore, type Store } from "./store.js";
-import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, expect, test } from "vitest";
+import { type Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
 import { T0 } from "../test/serve-kit.js";
 
-let home: string, store: Store, server: Server, base: string, password: string, sweep: number;
+const w = createTestWorld({ phases: false, serve: false });
+let home: string, store: Store, base: string, password: string, sweep: number;
 
 beforeEach(async () => {
-  home = realpathSync(mkdtempSync(join(tmpdir(), "so-sweep-http-")));
-  store = openStore(":memory:");
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("bootstrap failed");
-  password = added.token;
+  ({ store, approverToken: password } = w);
+  home = w.dir("so-sweep-http-", true);
   sweep = store.createSweep({ owner: "alex", thread: null, repo: home, title: "Bug sweep", brief: "Reproduce first.", maxParallel: 2, proposal: null }, T0);
   for (const [index, id] of ["router", "cache"].entries()) {
     const made = fileTaskProposal(store, { id, title: id === "router" ? "Router timeout" : "Cache TTL", repo: home, filedVia: "cli", planning: "skip" }, T0);
     if (!made.ok) throw new Error(made.message);
     store.addSweepTask(sweep, id, index, id === "router" ? "Router timeout" : "Cache TTL");
   }
-  server = createDecisionServer({ store, evidenceRoot: home, repos: [home], terminalHost: null } as Parameters<typeof createDecisionServer>[0]);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-afterEach(async () => {
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  rmSync(home, { recursive: true, force: true });
+  await w.boot({ evidenceRoot: home, repos: [home], terminalHost: null } as Parameters<typeof w.boot>[0]);
+  base = w.base;
 });
 
 const login = async () => (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;

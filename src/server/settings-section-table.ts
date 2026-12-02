@@ -152,7 +152,7 @@ export function changeDocumentOf(id: string): (ChangeDocument & { readonly secti
 }
 
 /** The area pages this table draws, and their addresses. */
-export const AREA_PATHS: Readonly<Partial<Record<SettingsArea, string>>> = Object.freeze({ general: "/settings/general", computers: "/settings/computers" });
+const AREA_PATHS: Readonly<Partial<Record<SettingsArea, string>>> = Object.freeze({ general: "/settings/general", computers: "/settings/computers" });
 
 /** A section's place on its area page: `?section=<id>` (no fragment; an old link's fragment is inherited). */
 export function sectionHref(declaration: Pick<SectionDeclaration, "id" | "area">, options: { open?: boolean; project?: string | null; extra?: Readonly<Record<string, string>> } = {}): string {

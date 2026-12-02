@@ -1,0 +1,114 @@
+/** Native React renderer for structured `BrowserReplyBlock[]` (assistant replies, fenced code with Copy, steer comments, queued state, and lead questions). */
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { BrowserReplyBlock, BrowserReplyInline } from "../../browser-workspace.js";
+import { PostForm } from "./post-form.js";
+
+const LEAD_ASK_OTHER = "Something else";
+
+async function copyClipboardText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
+function ReplyInlines({ pieces }: { pieces: readonly BrowserReplyInline[] }) {
+  return <>{pieces.map((piece, index) => {
+    switch (piece.kind) {
+      case "text": return <Fragment key={index}>{piece.text}</Fragment>;
+      case "bold": return <strong key={index}>{piece.text}</strong>;
+      case "code": return <code key={index}>{piece.text}</code>;
+      case "link": return <a key={index} href={piece.url} rel="noopener noreferrer" target="_blank">{piece.label}</a>;
+    }
+  })}</>;
+}
+
+function CodeBlock({ lang, code }: { lang: string; code: string }) {
+  const [label, setLabel] = useState<"Copy" | "Copied" | "Couldn't copy">("Copy");
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const copy = () => {
+    void copyClipboardText(code).then(ok => {
+      setLabel(ok ? "Copied" : "Couldn't copy");
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setLabel("Copy"), 1600);
+    });
+  };
+  return <div className="lc-code">
+    <button type="button" className="lc-codecopy" data-code-copy aria-label="Copy code" onClick={copy}>{label}</button>
+    <pre className="chat-code" data-lang={lang === "" ? undefined : lang}><code>{code}</code></pre>
+  </div>;
+}
+
+function BlockNode({ block }: { block: BrowserReplyBlock }) {
+  switch (block.kind) {
+    case "paragraph":
+      return <p>{block.lines.map((line, index) => <Fragment key={index}>{index > 0 && <br />}<ReplyInlines pieces={line} /></Fragment>)}</p>;
+    case "list":
+      return block.ordered
+        ? <ol>{block.items.map((item, index) => <li key={index} value={item.value}><ReplyInlines pieces={item.pieces} /></li>)}</ol>
+        : <ul>{block.items.map((item, index) => <li key={index}><ReplyInlines pieces={item.pieces} /></li>)}</ul>;
+    case "code":
+      return <CodeBlock lang={block.lang} code={block.code} />;
+    case "steer":
+      return <div className="chat-steer" data-steer-comment="">
+        <p className="chat-steer-ref">{block.path}:{block.line}{block.removed ? " · removed line" : ""} · run #{block.run}</p>
+        {block.code !== "" && <pre className="chat-steer-code"><code>{block.code}</code></pre>}
+        <p className="chat-steer-note" style={{ whiteSpace: "pre-wrap" }}>{block.comment}</p>
+      </div>;
+    case "queued":
+      if (block.status === "queued") {
+        return <div className="so-queued" data-queued={block.messageId} data-queue-state="queued">
+          <span className="so-queued-state">Queued</span> · {block.detail}
+          {block.removeAction !== null && <PostForm action={block.removeAction} className="inline">
+            {block.returnTo !== null && <input type="hidden" name="return" value={block.returnTo} />}
+            <button type="submit" className="so-queued-remove quiet">Remove</button>
+          </PostForm>}
+        </div>;
+      }
+      if (block.status === "starting") {
+        return <div className="so-queued" data-queued={block.messageId} data-queue-state="starting">
+          <span className="so-queued-state">Starting</span>
+        </div>;
+      }
+      if (block.status === "cancelled" || block.status === "failed") {
+        return <div className="so-queued" data-queued={block.messageId} data-queue-state={block.status}>
+          <span className="so-queued-state">Not sent</span> · {block.detail}
+        </div>;
+      }
+      return <div className="so-queued" data-queued={block.messageId} data-queue-state="uncertain">
+        <span className="so-queued-state">Not confirmed</span> · {block.detail}
+      </div>;
+    case "ask":
+      if (block.stale) {
+        return <div className="so-owner-ask" data-ask={block.turn} data-ask-stale="">
+          <p className="so-owner-ask-question"><strong>{block.question}</strong></p>
+          <p className="so-owner-ask-stale">Out of date: the task changed after this was asked. Its status above says what it needs now.</p>
+        </div>;
+      }
+      if (!block.open) {
+        return <div className="so-owner-ask" data-ask={block.turn}>
+          <p className="so-owner-ask-question"><strong>{block.question}</strong></p>
+        </div>;
+      }
+      return <div className="so-owner-ask" data-ask={block.turn}>
+        <p className="so-owner-ask-question"><strong>{block.question}</strong></p>
+        <div className="so-owner-ask-options" role="group" aria-label="Answer options">
+          {block.options.map(option => <PostForm key={option} action="/chat" className="inline">
+            {block.task !== null && <input type="hidden" name="task" value={block.task} />}
+            {block.task === null && block.project !== null && <input type="hidden" name="project" value={block.project} />}
+            <button type="submit" name="message" value={option} className="so-suggestion quiet">{option}</button>
+          </PostForm>)}
+          <label htmlFor={block.composerId} className="so-suggestion so-owner-ask-other">{LEAD_ASK_OTHER}</label>
+        </div>
+      </div>;
+  }
+}
+
+export function ReplyBlocks({ blocks, wrapCopy = false }: { blocks: readonly BrowserReplyBlock[]; wrapCopy?: boolean }) {
+  if (blocks.length === 0) return null;
+  if (!wrapCopy) return <>{blocks.map((block, index) => <BlockNode key={index} block={block} />)}</>;
+  const prose = blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code");
+  const trailing = blocks.filter(block => block.kind !== "paragraph" && block.kind !== "list" && block.kind !== "code");
+  return <>
+    {prose.length > 0 && <div className="chat-copy">{prose.map((block, index) => <BlockNode key={index} block={block} />)}</div>}
+    {trailing.map((block, index) => <BlockNode key={`t-${index}`} block={block} />)}
+  </>;
+}

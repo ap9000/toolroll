@@ -8,7 +8,8 @@ FROM node:22-slim AS build
 WORKDIR /build
 # Just the bundler and the relay's one dependency, pinned (the same versions as the repository's lockfile).
 RUN npm install --no-audit --no-fund --no-save esbuild@0.28.2 ws@8.22.1
-COPY src/companion/relay-server.ts src/companion/relay-auth.ts src/companion/noise.ts ./src/companion/
+# The reference relay and the protocol core it shares with the hosted relay (nothing else: the core imports nothing).
+COPY src/companion/relay-server.ts src/companion/relay-core.ts ./src/companion/
 COPY relay/reference/server.ts ./relay/reference/
 RUN npx esbuild relay/reference/server.ts --bundle --platform=node --target=node22 --format=esm \
       --external:bufferutil --external:utf-8-validate \

@@ -152,7 +152,7 @@ describe("adding a repository from outside the projects folder", () => {
     const bare = await post("/projects/open", alex, { path: "~/code/outside-repo", via: "path" });
     expect(bare.status).toBe(200);
     expect(bare.body).toContain("Add a project from outside your projects folder");
-    expect(bare.body).toMatch(/<input class="k-input" id="pick-password" type="password" name="password"/);
+    expect(bare.body).toMatch(/<input[^>]*class="k-input"[^>]*id="pick-password"[^>]*type="password"[^>]*name="password"/);
     expect(bare.body).toContain(`name="path" value="${outside()}"`);
     expect(store.listProjects()).toEqual([]);
     expect((await post("/projects/open", alex, { path: "~/code/outside-repo", via: "path", password: "wrong" })).body).toContain("That password didn");
@@ -202,7 +202,7 @@ describe("adding a repository from outside the projects folder", () => {
       const third = await login("alex");
       const unread = await post("/projects/open", third, { path: outside(), via: "path", password: passwords["alex"]! });
       expect(unread.status).toBe(503);
-      expect(unread.body).toContain("couldn&#39;t be read");
+      expect(unread.body).toMatch(/couldn(?:'|&#x27;|&#39;)t be read/);
       expect(store.listProjects()).toEqual([]);
     } finally {
       chmodSync(locked, 0o755);
@@ -231,7 +231,7 @@ describe("the folder picker", () => {
     // Pick → add: the repository's page offers the add, with a password field outside the projects folder.
     const chosen = (await get(`/projects/pick?at=${encodeURIComponent(outside())}`, alex.cookie)).body;
     expect(chosen).toContain("outside your projects folder, so Toolroll asks for your password");
-    expect(chosen).toMatch(/<input class="k-input" id="pick-password" type="password" name="password"/);
+    expect(chosen).toMatch(/<input[^>]*class="k-input"[^>]*id="pick-password"[^>]*type="password"[^>]*name="password"/);
     const added = await post("/projects/open", alex, { path: outside(), via: "path", password: passwords["alex"]!, return: "/projects" });
     expect(added.status).toBe(303);
     expect(store.listProjects().map(one => one.path)).toContain(outside());
@@ -244,7 +244,7 @@ describe("the folder picker", () => {
     for (const at of ["~/.secret", join(home, ".secret"), join(home, "Developer", "..", ".secret"), join(home, "Developer", ".hidden-repo")]) {
       const page = (await get(`/projects/pick?at=${encodeURIComponent(at)}`, alex.cookie)).body;
       expect(page, at).not.toContain("inner-thing");
-      expect(page, at).toContain("couldn&#39;t be read");
+      expect(page, at).toMatch(/couldn(?:'|&#x27;|&#39;)t be read/);
     }
   });
 });
@@ -317,9 +317,9 @@ describe("slow drives and proofs", () => {
     await boot(undefined, { folderLook: stuck, folderLookMs: 300 });
     const alex = await login("alex");
     const started = Date.now();
-    expect((await get("/projects/pick", alex.cookie)).body).toContain("didn&#39;t answer");
+    expect((await get("/projects/pick", alex.cookie)).body).toMatch(/didn(?:'|&#x27;|&#39;)t answer/);
     const answer = await post("/projects/open", alex, { path: outside(), via: "path", password: passwords["alex"]! });
-    expect(answer.body).toContain("didn&#39;t answer");
+    expect(answer.body).toMatch(/didn(?:'|&#x27;|&#39;)t answer/);
     expect(Date.now() - started).toBeLessThan(5_000);
     expect(store.listProjects()).toEqual([]);
     // And the addition's folder checks read nothing on the console's own thread.

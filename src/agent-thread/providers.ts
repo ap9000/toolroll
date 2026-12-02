@@ -1,0 +1,639 @@
+/**
+ * Agent provider definitions, stream parsers, subscription model catalog,
+ * child environment sanitization, turn launcher, and Codex transport for `agent-thread`.
+ */
+import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
+import { TextDecoder } from "node:util";
+import { plainAgentEnv } from "../agent-fence.js";
+import { resolveExecutable } from "../attest.js";
+import { currentBootId } from "../boot-identity.js";
+import { createContainer, currentContainment, type Container } from "../containment.js";
+import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
+import { currentMachineId } from "../machine-identity.js";
+import { isOwnEnv } from "../names.js";
+import { processMayBeAlive } from "../process-liveness.js";
+import { observeProcessTree, sampleProcessTree, stopProcessTree, type ProcessObservationFailure } from "../process-tree.js";
+import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
+import { isProtectedEnvName, type ProtectedStorage } from "../protected-storage.js";
+import { CLAUDE_BUILD_ISOLATION_ARGV, HEADLESS_DISALLOWED_TOOLS } from "../provider.js";
+import { formatSkillsBrief } from "../skill-library.js";
+import { sleep } from "../sleep.js";
+import type { Store } from "../store.js";
+import type { DirectChatArtifactRow } from "./artifacts.js";
+import { flexibleLaunch, freshProviderFolder, onLaunchStopped, unsettledLaunch, watchLaunch, type CustodyIO, type FlexibleAgentProvider, type SettleResult } from "./custody.js";
+import { flexibleThreadFence, flexibleThreadSpawn, stopFlexibleThreadAgent, type FlexibleThreadSpawnSeams } from "./fence.js";
+import { flexibleThread, withFlexibleThreadLock, type FlexibleThreadRefusal } from "./git-workspace.js";
+import { FLEXIBLE_LEVEL_WORDS, FLEXIBLE_LEVELS, FLEXIBLE_PROVEN, FLEXIBLE_UNAVAILABLE, beginFlexibleTurn, finishFlexibleTurn, flexibleAvailable, flexibleDelegationAtUse, flexibleTurn, interruptFlexibleTurnsOf, isFlexibleLevel, threadLevelAllowed, withdrawFlexibleTurn, withdrawFlexibleTurnsAbove, type FlexibleClock, type FlexibleLevel, type FlexibleProvenMatrix, type FlexibleTurnRefusal } from "./guards.js";
+import { relayUrlInside, type FlexibleRelay, type FlexibleRelayEndpoint } from "./relay.js";
+
+// ---------------------------------------------------------------------------
+// 1. Flexible Agent Turn Launch & Level Lowering
+// ---------------------------------------------------------------------------
+export type FlexibleAgentRefusal = { ok: false; reason: "not-available" | "codex-unsupported" | "invalid-request" | "level-pending" | "not-owner" | "not-lower" | "thread-unknown" | "stale-generation"; message: string };
+const AGENT_WORDS = Object.freeze({
+  "not-available": FLEXIBLE_UNAVAILABLE,
+  "codex-unsupported": "Codex's own sandbox can't keep a Flexible thread away from threads and files made after it starts, so Codex and OpenRouter threads can't run yet. Nothing was started.",
+  "invalid-request": "That request isn't one Toolroll can read. Nothing was started.",
+  "level-pending": "This thread's agent is still running with other settings. Stop it, and the next turn starts with the new ones.",
+  "not-owner": "Only the person who started this thread can change its level. Nothing changed.",
+  "not-lower": "Lowering can't raise a thread's level. Send the next message at the higher level with your password instead. Nothing changed.",
+  "thread-unknown": "There's no such thread.",
+  "stale-generation": "Your account changed since this started. Sign in again and retry. Nothing changed.",
+} as const);
+const refuse = (reason: keyof typeof AGENT_WORDS, message: string = AGENT_WORDS[reason]): FlexibleAgentRefusal => ({ ok: false, reason, message });
+const AGENT_MODEL = /^[A-Za-z0-9._:/@+-]{1,200}$/, EMPTY_MCP = '{"mcpServers":{}}';
+export type FlexibleAgentSpec = { file: string; args: string[]; env: Record<string, string> };
+
+export function flexibleAgentLaunch(provider: FlexibleAgentProvider, level: FlexibleLevel, input: { model: string; relay: Pick<FlexibleRelayEndpoint, "url" | "token">; configHome: string }): { ok: true; spec: FlexibleAgentSpec } | FlexibleAgentRefusal {
+  if (typeof input.model !== "string" || !AGENT_MODEL.test(input.model) || !isFlexibleLevel(level)) return refuse("invalid-request");
+  if (provider === "codex" || provider === "openrouter") return refuse("codex-unsupported");
+  if (level !== "full") return refuse("invalid-request", `${FLEXIBLE_LEVEL_WORDS[level]} isn't offered for any agent yet. Nothing was started.`);
+  if (provider === "claude") {
+    return { ok: true, spec: { file: "claude", args: ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--permission-mode", "bypassPermissions", "--model", input.model, ...CLAUDE_BUILD_ISOLATION_ARGV, "--mcp-config", EMPTY_MCP, "--disallowedTools", HEADLESS_DISALLOWED_TOOLS.join(","), "--settings", JSON.stringify({ autoMemoryEnabled: false })], env: { ANTHROPIC_BASE_URL: input.relay.url, ANTHROPIC_AUTH_TOKEN: input.relay.token, CLAUDE_CONFIG_DIR: input.configHome, DISABLE_AUTOUPDATER: "1", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" } } };
+  }
+  return { ok: true, spec: { file: "gemini", args: ["--output-format", "stream-json", "--approval-mode", "yolo", "-m", input.model], env: { GOOGLE_GEMINI_BASE_URL: input.relay.url, GEMINI_API_KEY: input.relay.token, GEMINI_CLI_HOME: input.configHome } } };
+}
+
+type FlexibleTurnSeams = FlexibleThreadSpawnSeams & { exitSettled?: (launch: string, settled: SettleResult | FlexibleThreadRefusal | null) => void };
+export type FlexibleTurnStartInput = { turn: string; holder: string; clock?: FlexibleClock; network: { proxyPort: number; token: string; proxyEnv: Record<string, string>; close: () => void | Promise<void> }; relay: FlexibleRelay; storage: ProtectedStorage; proven?: FlexibleProvenMatrix; platform?: NodeJS.Platform; seams?: FlexibleTurnSeams };
+export type FlexibleTurnStarted = { ok: true; launched: "started"; launchId: string; pid: number; child: ChildProcess; stopWatching: () => void; skillsPrompt?: string };
+
+function stillMayStart(store: Store, turnId: string, holder: string): string | null {
+  const turn = flexibleTurn(store, turnId); if (turn === null || turn.status !== "running" || turn.holder !== holder) return "the turn is no longer running";
+  const chosen = store.handle.prepare("SELECT level FROM flexible_thread_level WHERE thread = ?").get(turn.thread);
+  if (chosen !== undefined && isFlexibleLevel(chosen["level"]) && FLEXIBLE_LEVELS.indexOf(turn.level) > FLEXIBLE_LEVELS.indexOf(chosen["level"])) return `the thread was lowered to ${FLEXIBLE_LEVEL_WORDS[chosen["level"]]}`;
+  const delegation = flexibleDelegationAtUse(store, { repo: turn.repo, starter: { name: turn.owner, generation: turn.ownerGeneration }, digest: turn.termsDigest, level: turn.level, freshProof: true });
+  if (!delegation.ok) return delegation.message; if (delegation.termsId !== turn.termsId) return "the project's Flexible terms changed";
+  const allowed = threadLevelAllowed(store.orgPolicy(), turn.provider, turn.level); return allowed.ok ? null : allowed.message;
+}
+
+export async function startFlexibleTurn(store: Store, input: FlexibleTurnStartInput): Promise<FlexibleTurnStarted | FlexibleAgentRefusal | FlexibleTurnRefusal | FlexibleThreadRefusal> {
+  if (!flexibleAvailable(store)) return refuse("not-available");
+  const first = flexibleTurn(store, input.turn); if (first === null) return { ok: false, reason: "turn-unknown", message: "There's no such turn." };
+  const unused = async () => { try { await input.network.close(); } catch {} };
+  let started: Awaited<ReturnType<typeof startLocked>> | FlexibleThreadRefusal;
+  try { started = await withFlexibleThreadLock(first.thread, () => startLocked(store, input)); } catch (e) { await unused(); throw e; }
+  if (!started.ok) await unused();
+  return started;
+}
+
+async function startLocked(store: Store, input: FlexibleTurnStartInput): Promise<FlexibleTurnStarted | FlexibleAgentRefusal | FlexibleTurnRefusal | FlexibleThreadRefusal> {
+  const turn = flexibleTurn(store, input.turn); if (turn === null) return { ok: false, reason: "turn-unknown", message: "There's no such turn." };
+  if (turn.status !== "admitted") return { ok: false, reason: "turn-not-admitted", message: "This turn isn't waiting to start, so it wasn't started again." };
+  const clocked = input.clock === undefined ? {} : { clock: input.clock };
+  if (turn.holder !== input.holder) return { ok: false, reason: "held-elsewhere", message: "Another Toolroll process holds this turn, so this one didn't touch it." };
+  const withdraw = <R extends { message: string }>(r: R): R => { withdrawFlexibleTurn(store, { turn: turn.id, holder: input.holder, detail: r.message, ...clocked }); return r; };
+  const allowed = threadLevelAllowed(store.orgPolicy(), turn.provider, turn.level, input.proven ?? FLEXIBLE_PROVEN); if (!allowed.ok) return withdraw(allowed);
+  const network = { proxyPort: input.network.proxyPort, token: input.network.token, relayPort: input.relay.port };
+  const fenced = flexibleThreadFence(store, { id: turn.thread, network, storage: input.storage }); if (!fenced.ok) return withdraw(fenced);
+  const running = unsettledLaunch(store, turn.thread);
+  if (running !== null) {
+    const stopped = await stopFlexibleThreadAgent(store, { id: turn.thread, reason: "its agent was replaced", ...clocked, ...(input.seams?.io === undefined ? {} : { io: input.seams.io }), keepTurn: turn.id, expect: { launch: running.id, holder: running.holder } });
+    if ("reason" in stopped) return withdraw(stopped);
+    if (!stopped.ok) return withdraw(refuse("level-pending", `This thread's earlier agent couldn't be stopped (${stopped.why}), so no new one started.`));
+  }
+  const configHome = join(fenced.paths.cache, "provider", turn.id), platform = input.platform ?? process.platform, relayInside = relayUrlInside(input.relay.port, platform);
+  const agent = flexibleAgentLaunch(turn.provider, turn.level, { model: turn.model, relay: { url: relayInside, token: "0".repeat(57) }, configHome });
+  if (!agent.ok) return withdraw(agent);
+  const begun = beginFlexibleTurn(store, { turn: turn.id, holder: input.holder, ...clocked }); if (!begun.ok) return begun;
+  const endTurn = (detail: string) => finishFlexibleTurn(store, { turn: turn.id, holder: input.holder, outcome: "unknown", usage: { tokensIn: 0, tokensOut: 0, costUsd: 0 }, detail, ...clocked });
+  const providerProblem = freshProviderFolder(store, turn.thread, fenced.paths, configHome);
+  if (providerProblem !== null) {
+    endTurn(`the agent's configuration folder couldn't be made: ${providerProblem}`);
+    store.recordAction({ at: (input.clock ?? (() => new Date()))().toISOString(), actor: "toolroll", repo: null, taskId: null, runId: null, source: "policy", action: "flexible turn refused", outcome: "refused", detail: `thread ${turn.thread} · turn ${turn.id} · ${providerProblem}` });
+    return { ok: false, reason: "setup-failed", message: "The agent's configuration folder isn't the one Toolroll made, so it didn't start. Nothing was removed." };
+  }
+  let skillsDir: string | null = null, skillsPrompt = "";
+  try {
+    const snapshot = effectiveSkillsForRepo(store, turn.repo);
+    if (snapshot.packages.length > 0) { const supplied = materializeProjectSkills(snapshot, join(fenced.paths.home, "skills"), turn.id.slice(0, 16)); skillsDir = supplied.directory; skillsPrompt = formatSkillsBrief(supplied.catalog, "Skills supplied for this thread. "); }
+  } catch {}
+  let endpoint: FlexibleRelayEndpoint | null = null;
+  const agentEnvFor = (launchId: string): Record<string, string> => {
+    endpoint = input.relay.issue({ thread: turn.thread, turn: turn.id, launch: launchId });
+    const spec = flexibleAgentLaunch(turn.provider, turn.level, { model: turn.model, relay: { url: relayInside, token: endpoint.token }, configHome });
+    if (!spec.ok) throw new Error(spec.message);
+    return skillsDir === null ? spec.spec.env : { ...spec.spec.env, TOOLROLL_SKILLS_DIR: skillsDir };
+  };
+  const spawned = await flexibleThreadSpawn(store, { id: turn.thread, network, storage: input.storage, proxyEnv: input.network.proxyEnv, agentEnvFor, launch: { provider: turn.provider, level: turn.level, turn: turn.id, holder: input.holder }, beforeOpen: () => stillMayStart(store, turn.id, input.holder) }, agent.spec.file, agent.spec.args, platform, input.seams ?? {});
+  const issued = endpoint as FlexibleRelayEndpoint | null;
+  if (!spawned.ok) { issued?.revoke(); endTurn(`the agent didn't start: ${spawned.message}`); return spawned; }
+  onLaunchStopped(spawned.launchId, input.network.close); if (issued !== null) onLaunchStopped(spawned.launchId, issued.revoke);
+  const stopWatching = watchLaunch(store, spawned.launchId, fenced.paths.folder, input.seams?.io), launchId = spawned.launchId;
+  spawned.child.once("exit", () => {
+    void stopFlexibleThreadAgent(store, { id: turn.thread, reason: "its agent exited", expect: { launch: launchId, holder: input.holder }, ...(input.seams?.io === undefined ? {} : { io: input.seams.io }) })
+      .then(s => { input.seams?.exitSettled?.(launchId, s); }, () => { input.seams?.exitSettled?.(launchId, null); });
+  });
+  return { ok: true, launched: "started", launchId: spawned.launchId, pid: spawned.pid, child: spawned.child, stopWatching, ...(skillsPrompt !== "" ? { skillsPrompt } : {}) };
+}
+
+export async function lowerFlexibleThreadLevel(store: Store, input: { thread: string; by: { name: string; generation: number }; level: FlexibleLevel; clock?: FlexibleClock; io?: CustodyIO }): Promise<{ ok: true; level: FlexibleLevel; stopped: "none" | "stopped" | "pending"; message: string } | FlexibleAgentRefusal | FlexibleThreadRefusal> {
+  if (!isFlexibleLevel(input.level) || typeof input.by?.name !== "string" || !Number.isSafeInteger(input.by.generation)) return refuse("invalid-request");
+  return withFlexibleThreadLock(input.thread, async () => {
+    const rank = (l: FlexibleLevel) => FLEXIBLE_LEVELS.indexOf(l), words = FLEXIBLE_LEVEL_WORDS[input.level];
+    const written = store.transact((): FlexibleAgentRefusal | null => {
+      const thread = flexibleThread(store, input.thread);
+      if (thread === null || thread.state !== "ready") return refuse("thread-unknown");
+      if (thread.createdBy !== input.by.name) return refuse("not-owner");
+      const account = store.accountOf(input.by.name);
+      if (account === null || account.revokedAt !== null) return refuse("not-owner");
+      if (account.generation !== input.by.generation) return refuse("stale-generation");
+      const chosen = store.handle.prepare("SELECT level FROM flexible_thread_level WHERE thread = ?").get(input.thread);
+      const running = unsettledLaunch(store, input.thread), last = store.handle.prepare("SELECT level FROM thread_turn WHERE thread = ? AND status <> 'withdrawn' ORDER BY seq DESC LIMIT 1").get(input.thread);
+      const current = [chosen?.["level"], running?.level, last?.["level"]].find(isFlexibleLevel) ?? null;
+      if (current !== null && rank(input.level) > rank(current)) return refuse("not-lower");
+      const at = (input.clock ?? (() => new Date()))().toISOString();
+      store.handle.prepare("INSERT INTO flexible_thread_level (thread, level, set_by, set_at) VALUES (?, ?, ?, ?) ON CONFLICT (thread) DO UPDATE SET level = excluded.level, set_by = excluded.set_by, set_at = excluded.set_at").run(input.thread, input.level, input.by.name, at);
+      withdrawFlexibleTurnsAbove(store, { thread: input.thread, level: input.level, detail: `the thread was lowered to ${words}`, clock: () => new Date(at) });
+      store.recordAction({ at, actor: input.by.name, repo: thread.repo, taskId: null, runId: null, source: "policy", action: "flexible thread lowered", outcome: "lowered", detail: `thread ${input.thread} · ${current ?? "unset"} → ${input.level}` });
+      return null;
+    });
+    if (written !== null) return written;
+    const running = unsettledLaunch(store, input.thread);
+    if (running === null || rank(running.level) <= rank(input.level)) return { ok: true, level: input.level, stopped: "none", message: `Lowered to ${words}. The next turn starts at ${words}.` };
+    const stopped = await stopFlexibleThreadAgent(store, { id: input.thread, reason: `lowered to ${words}`, ...(input.clock === undefined ? {} : { clock: input.clock }), ...(input.io === undefined ? {} : { io: input.io }) });
+    if ("reason" in stopped) return stopped;
+    return stopped.ok ? { ok: true, level: input.level, stopped: "stopped", message: `Lowered to ${words}; the current step was stopped.` } : { ok: true, level: input.level, stopped: "pending", message: `Lowered to ${words}. Some of the agent's processes are still running, so no new turn starts until they stop (${stopped.why}).` };
+  });
+}
+
+export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: string; clock?: FlexibleClock; io?: CustodyIO }): Promise<{ ok: true; settled: number; unresolved: number; withdrawn: number; interrupted: number } | FlexibleAgentRefusal> {
+  if (typeof input.holder !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.holder)) return refuse("invalid-request");
+  const launches = store.handle.prepare("SELECT thread, id FROM flexible_thread_launch WHERE holder = ? AND state <> 'exited' ORDER BY started_at, id").all(input.holder).map(r => ({ thread: String(r["thread"]), launch: String(r["id"]) }));
+  let settled = 0, unresolved = 0;
+  for (const one of launches) {
+    const res = await stopFlexibleThreadAgent(store, { id: one.thread, reason: "Toolroll restarted", holderGone: true, expect: { launch: one.launch, holder: input.holder }, ...(input.clock === undefined ? {} : { clock: input.clock }), ...(input.io === undefined ? {} : { io: input.io }) });
+    if ("reason" in res || !res.ok || (res.how === "replaced" && flexibleLaunch(store, one.launch)?.state !== "exited")) unresolved++; else settled++;
+  }
+  if (unresolved > 0) return { ok: true, settled, unresolved, withdrawn: 0, interrupted: 0 };
+  const ended = interruptFlexibleTurnsOf(store, { holder: input.holder, ...(input.clock === undefined ? {} : { clock: input.clock }) });
+  return { ok: true, settled, unresolved, withdrawn: ended.ok ? ended.withdrawn : 0, interrupted: ended.ok ? ended.interrupted : 0 };
+}
+
+// ---------------------------------------------------------------------------
+// 2. Direct Chat Subscription Catalog
+// ---------------------------------------------------------------------------
+export type DirectChatCatalogProvider = "claude" | "codex" | "gemini";
+const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
+export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type DirectChatModelOption = { provider: DirectChatCatalogProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
+
+export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatCatalogProvider): DirectChatEffort | null {
+  if (typeof raw !== "string") return null;
+  const lower = raw.trim().toLowerCase();
+  if (!(DIRECT_CHAT_EFFORTS as readonly string[]).includes(lower)) return null;
+  return (provider === "claude" || provider === "gemini") && lower === "ultra" ? "max" : lower as DirectChatEffort;
+}
+const prettyCodexLabel = (slug: string, displayName?: string) => typeof displayName === "string" && displayName.trim() !== "" && /[A-Z]/.test(displayName.trim()) ? displayName.trim().slice(0, 80) : slug.split("-").map(p => p.toLowerCase() === "gpt" ? "GPT" : /^[0-9]/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)).join(" ").replace(/^GPT /, "GPT-");
+const prettyClaudeLabel = (id: string) => ({ opus: "Claude Opus 5.5", sonnet: "Claude Sonnet 5.5", haiku: "Claude Haiku 5.5", fable: "Claude Fable" } as Record<string, string>)[id] ?? id.replace(/^claude-/, "Claude ").replace(/-([0-9]+)-([0-9]+)$/, " $1.$2").replace(/-/g, " ").replace(/\b[a-z]/g, c => c.toUpperCase());
+
+type CodexCacheEntry = { slug: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
+export function readCodexSubscriptionModels(homeDir = homedir()): CodexCacheEntry[] {
+  const path = join(homeDir, ".codex", "models_cache.json");
+  try {
+    if (!existsSync(path) || lstatSync(path).size >= 2_000_000) return [];
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    const rawModels = Array.isArray(parsed) ? parsed : (parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>)["models"]) ? (parsed as Record<string, unknown>)["models"] as unknown[] : []);
+    const out: CodexCacheEntry[] = [], seen = new Set<string>();
+    for (const raw of rawModels) {
+      if (!raw || typeof raw !== "object") continue;
+      const e = raw as Record<string, unknown>, slug = typeof e["slug"] === "string" ? e["slug"].trim() : "";
+      if (slug === "" || seen.has(slug) || slug === "codex-auto-review" || e["visibility"] === "hide") continue;
+      seen.add(slug);
+      const efforts: string[] = [];
+      for (const lvl of Array.isArray(e["supported_reasoning_levels"]) ? e["supported_reasoning_levels"] : []) {
+        const norm = normalizeDirectChatEffort(typeof lvl === "string" ? lvl : (lvl && typeof lvl === "object" && typeof (lvl as Record<string, unknown>)["effort"] === "string" ? String((lvl as Record<string, unknown>)["effort"]) : ""), "codex");
+        if (norm && !efforts.includes(norm)) efforts.push(norm);
+      }
+      const effective = efforts.length > 0 ? efforts : [...CODEX_DEFAULT_EFFORTS];
+      const rawDef = normalizeDirectChatEffort(typeof e["default_reasoning_level"] === "string" ? e["default_reasoning_level"] : null, "codex");
+      out.push({ slug, label: prettyCodexLabel(slug, typeof e["display_name"] === "string" ? e["display_name"] : undefined), efforts: effective, defaultEffort: rawDef && effective.includes(rawDef) ? rawDef : (effective.includes("high") ? "high" : effective[0] ?? null), contextWindow: typeof e["context_window"] === "number" && Number.isFinite(e["context_window"]) && e["context_window"] > 0 ? Math.round(e["context_window"]) : null });
+      if (out.length >= 24) break;
+    }
+    return out;
+  } catch { return []; }
+}
+
+type AgyParsedCatalog = { models: DirectChatModelOption[]; variantMap: Map<string, string> };
+const AGY_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
+export function parseAgyModelsOutput(stdout: string): AgyParsedCatalog {
+  const variantMap = new Map<string, string>(), grouped = new Map<string, { id: string; label: string; efforts: string[]; contextWindow: number | null }>(), order: string[] = [];
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "" || line.toLowerCase().startsWith("fetching ")) continue;
+    const [p0 = "", p1 = ""] = line.split(/\t+/), rawId = p0.trim(), rawLabel = p1.trim();
+    if (rawId === "" || /\s/.test(rawId) || rawId.startsWith("claude-")) continue;
+    const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(rawId);
+    if (m) {
+      const baseId = m[1]!, eff = m[2]!;
+      variantMap.set(`${baseId}:${eff}`, rawId);
+      const clean = (rawLabel || baseId).replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim();
+      let entry = grouped.get(baseId);
+      if (!entry) { entry = { id: baseId, label: clean || baseId, efforts: [], contextWindow: baseId.startsWith("gemini-") ? 1_000_000 : null }; grouped.set(baseId, entry); order.push(baseId); }
+      if (!entry.efforts.includes(eff)) entry.efforts.push(eff);
+    } else if (!grouped.has(rawId)) { grouped.set(rawId, { id: rawId, label: rawLabel || rawId, efforts: [...GEMINI_DEFAULT_EFFORTS], contextWindow: rawId.startsWith("gemini-") ? 1_000_000 : null }); order.push(rawId); }
+  }
+  return { variantMap, models: order.map(id => { const g = grouped.get(id)!; const sorted = [...g.efforts].sort((a, b) => AGY_EFFORT_ORDER.indexOf(a as (typeof AGY_EFFORT_ORDER)[number]) - AGY_EFFORT_ORDER.indexOf(b as (typeof AGY_EFFORT_ORDER)[number])); return { provider: "gemini", id: g.id, label: g.label, efforts: sorted, defaultEffort: sorted.includes("high") ? "high" : (sorted[0] ?? null), contextWindow: g.contextWindow }; }) };
+}
+
+let cachedAgy: { fetchedAt: number; parsed: AgyParsedCatalog } | null = null, agyFetchInFlight = false;
+export function warmAgyCatalog(homeDir = homedir()): void {
+  if (agyFetchInFlight || (cachedAgy !== null && Date.now() - cachedAgy.fetchedAt < 10 * 60_000)) return;
+  const bin = [`${homeDir}/.local/bin/agy`, `${homeDir}/.gemini/bin/agy`, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"].find(p => existsSync(p));
+  if (!bin) return;
+  agyFetchInFlight = true;
+  execFile(bin, ["models"], { timeout: 6_000, maxBuffer: 256 * 1024 }, (err, stdout) => {
+    agyFetchInFlight = false;
+    if (err || typeof stdout !== "string" || stdout.trim() === "") return;
+    const parsed = parseAgyModelsOutput(stdout);
+    if (parsed.models.length > 0) cachedAgy = { fetchedAt: Date.now(), parsed };
+  });
+}
+export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffort | null): string {
+  const trimmed = modelId.trim();
+  if (trimmed === "") return trimmed;
+  const eff = effort ?? "high", baseId = /^(.+)-(low|medium|high|xhigh|max)$/.exec(trimmed)?.[1] ?? trimmed;
+  const variant = cachedAgy?.parsed.variantMap.get(`${baseId}:${eff}`);
+  if (variant) return variant;
+  if (baseId === "gemini-4-neon" || baseId === "gemini-4-hydrogen") return `${baseId}-${eff === "max" ? "xhigh" : eff}`;
+  if (baseId === "gemini-4-carbon" || baseId === "gemini-4-argon" || baseId === "gemini-3.8-flash") return `${baseId}-${(eff === "xhigh" || eff === "max") ? "high" : eff}`;
+  return trimmed;
+}
+
+export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
+  warmAgyCatalog(homeDir);
+  const claudeModels: DirectChatModelOption[] = [
+    { provider: "claude", id: "opus", label: "Claude Opus 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "sonnet", label: "Claude Sonnet 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+    { provider: "claude", id: "haiku", label: "Claude Haiku 5.5", efforts: ["low", "medium", "high"], defaultEffort: "medium", contextWindow: 200_000 },
+    { provider: "claude", id: "fable", label: "Claude Fable", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
+  ];
+  if (store) {
+    try {
+      const seen = new Set(["opus", "sonnet", "haiku", "fable", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]);
+      for (const r of store.handle.prepare("SELECT id, name, context FROM model_seen WHERE source = 'claude' ORDER BY last_seen_at DESC LIMIT 12").all() as Array<{ id: string; name: string; context: number | null }>) {
+        if (!r.id || seen.has(r.id)) continue;
+        seen.add(r.id);
+        claudeModels.push({ provider: "claude", id: r.id, label: r.name?.trim() || prettyClaudeLabel(r.id), efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: typeof r.context === "number" && r.context > 0 ? r.context : 200_000 });
+      }
+    } catch { /* ignore */ }
+  }
+  const codexCache = readCodexSubscriptionModels(homeDir);
+  const codexModels: DirectChatModelOption[] = codexCache.length > 0
+    ? codexCache.map(o => ({ provider: "codex", id: o.slug, label: o.label, efforts: o.efforts, defaultEffort: o.defaultEffort, contextWindow: o.contextWindow }))
+    : [
+      ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
+      ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
+    ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
+  const geminiModels: DirectChatModelOption[] = cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
+    ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
+    ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
+  ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
+  return [...claudeModels, ...codexModels, ...geminiModels];
+}
+export function defaultContextWindowFor(provider: DirectChatCatalogProvider, modelId: string, homeDir = homedir()): number | null {
+  const lower = modelId.trim().toLowerCase();
+  if (provider === "claude") return lower.includes("haiku") ? 200_000 : 1_000_000;
+  if (provider === "codex") { const f = readCodexSubscriptionModels(homeDir).find(m => m.slug.toLowerCase() === lower); return f?.contextWindow ?? ((lower.includes("6.2-sol") || lower.includes("6.1-sol") || lower.includes("6.1-terra")) ? 500_000 : 272_000); }
+  return provider === "gemini" ? 1_000_000 : null;
+}
+
+// ---------------------------------------------------------------------------
+// 3. Direct Chat Provider Types, Parsers, Commands & Allowlist Env
+// ---------------------------------------------------------------------------
+export type DirectChatProvider = "claude" | "codex" | "gemini";
+export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini"]);
+export type DirectChatTurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
+export type DirectChatToolStatus = "running" | "done" | "error";
+export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => v === "claude" || v === "codex" || v === "gemini";
+export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
+export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => p === "claude"
+  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
+  : p === "codex" ? { summary: "Runs commands without asking", detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.", sandboxed: true }
+  : { summary: "Runs commands without asking", detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.", sandboxed: true };
+export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : "gemini-4-neon-high";
+
+export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
+type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
+export type DirectChatTurnRow = {
+  id: string; threadId: string; seq: number; requestId: string | null; userPrompt: string; switchedFromProvider: DirectChatProvider | null;
+  logPath: string; stderrPath: string; byteOffset: number; pid: number | null; startIdentity: string | null; pgid: number | null; bootId: string | null;
+  status: DirectChatTurnStatus; stopRequestedAt: string | null; assistantText: string; errorText: string | null; createdAt: string; finishedAt: string | null;
+  usage: DirectChatUsage | null; tools: DirectChatToolRow[]; artifacts: DirectChatArtifactRow[];
+};
+export type DirectChatDiffSummary = { changedFiles: string[]; diffText: string; dirty: boolean; unread?: boolean };
+export type DirectChatThreadRow = {
+  id: string; owner: string; localGeneration: number | null; accountGeneration: number; createRequestId: string | null;
+  title: string; repo: string; project: string; clonePath: string; gitDir: string | null; configSha256: string | null;
+  branch: string; baseSha: string; provider: DirectChatProvider; modelId: string; effort: DirectChatEffort | null;
+  providerSessionId: string | null; mainDirtyFiles: string[]; diffCache: DirectChatDiffSummary; usage: DirectChatUsage | null;
+  isLegacy: boolean; archivedAt: string | null; createdAt: string; updatedAt: string;
+};
+export type DirectChatStreamEvent =
+  | { kind: "session_id"; sessionId: string } | { kind: "message_start" } | { kind: "text_delta"; delta: string }
+  | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean }
+  | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus }
+  | { kind: "completed" } | { kind: "failed"; message: string };
+export type DirectChatNotification = { threadId: string; turnId: string | null; event: "turn" | "change" };
+
+const MAX_LINE_BYTES = 8 * 1024 * 1024;
+export const sanitizeDisplay = (raw: string): string => raw.replace(/\r\n/g, "\n").split("\n").map(l => { const c = cleanLiveText(l); return liveSecretHit(c) ? HIDDEN_LINE : c; }).join("\n");
+export const sanitizeLine = (raw: string): string => { const c = cleanLiveText(raw).replace(/\s+/g, " ").trim(); return c === "" ? "" : liveSecretHit(c) ? HIDDEN_LINE : c; };
+const FRIENDLY_TOOLS: Record<string, string> = { view_file: "Read", read: "Read", read_file: "Read", list_dir: "Browse", find_by_name: "Browse", grep_search: "Search", search_web: "Search", replace_file_content: "Edit", multi_replace_file_content: "Edit", sed_file: "Edit", edit: "Edit", write_to_file: "Write", write: "Write", run_command: "Run", bash: "Run" };
+const friendlyToolName = (raw: string) => FRIENDLY_TOOLS[raw.toLowerCase()] ?? raw.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+function summarizeToolInput(input: Record<string, unknown> | null | undefined, homeDir = homedir()): string {
+  if (!input || typeof input !== "object") return "";
+  for (const key of ["CommandLine", "command", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchDirectory", "SearchPath", "Path", "file_path", "path", "Query", "Pattern", "pattern", "query", "Url", "url", "description"]) {
+    const val = input[key];
+    if (typeof val === "string" && val.trim() !== "") {
+      let c = val.split(homeDir).join("~");
+      if (c.startsWith("~/") || c.startsWith("/")) { const parts = c.split("/").filter(Boolean); if (parts.length > 3) c = parts.slice(-2).join("/"); }
+      return sanitizeLine(c.slice(0, 120));
+    }
+  }
+  return "";
+}
+const finiteNonNeg = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : 0);
+export const emptyUsage = (contextWindow: number | null = null): DirectChatUsage => ({ inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheCreationTokens: 0, thinkingTokens: 0, contextTokens: 0, contextWindow, costUsd: null });
+export function parseUsageJson(raw: unknown): DirectChatUsage | null {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  try {
+    const p = JSON.parse(raw) as Partial<DirectChatUsage> | null;
+    if (!p || typeof p !== "object") return null;
+    return {
+      inputTokens: finiteNonNeg(p.inputTokens), outputTokens: finiteNonNeg(p.outputTokens), cacheReadTokens: finiteNonNeg(p.cacheReadTokens),
+      cacheCreationTokens: finiteNonNeg(p.cacheCreationTokens), thinkingTokens: finiteNonNeg(p.thinkingTokens), contextTokens: finiteNonNeg(p.contextTokens),
+      contextWindow: typeof p.contextWindow === "number" && Number.isFinite(p.contextWindow) && p.contextWindow > 0 ? Math.round(p.contextWindow) : null,
+      costUsd: typeof p.costUsd === "number" && Number.isFinite(p.costUsd) && p.costUsd >= 0 ? p.costUsd : null,
+    };
+  } catch { return null; }
+}
+export function parseDirectChatLine(line: string, provider: DirectChatProvider): DirectChatStreamEvent[] {
+  const trimmed = line.trim();
+  if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) return [];
+  let json: Record<string, unknown>;
+  try { const p = JSON.parse(trimmed); if (p === null || typeof p !== "object" || Array.isArray(p)) return []; json = p as Record<string, unknown>; } catch { return []; }
+  return provider === "claude" ? parseClaudeJson(json) : provider === "codex" ? parseCodexJson(json) : parseGeminiJson(json);
+}
+
+const numOpt = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : null);
+const nonNegNum = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : null);
+const nonEmptyStr = (v: unknown) => (typeof v === "string" && v !== "" ? v : null);
+const objOrNull = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
+  const events: DirectChatStreamEvent[] = [], sid = nonEmptyStr(json["session_id"]), type = typeof json["type"] === "string" ? json["type"] : "", msg = objOrNull(json["message"]);
+  if (sid) events.push({ kind: "session_id", sessionId: sid });
+  if (type === "stream_event" && json["parent_tool_use_id"] == null) {
+    const inner = objOrNull(json["event"]), it = typeof inner?.["type"] === "string" ? inner["type"] : "";
+    if (it === "message_start") events.push({ kind: "message_start" });
+    else if (it === "content_block_start") { const b = objOrNull(inner?.["content_block"]); if (b?.["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: "", status: "running" }); }
+    else if (it === "content_block_delta") { const d = objOrNull(inner?.["delta"]), txt = nonEmptyStr(d?.["text"]); if (d?.["type"] === "text_delta" && txt) events.push({ kind: "text_delta", delta: txt }); }
+    return events;
+  }
+  if (type === "assistant" && msg) {
+    const textParts: string[] = [];
+    for (const rawBlock of Array.isArray(msg["content"]) ? msg["content"] : []) {
+      const b = objOrNull(rawBlock); if (!b) continue;
+      if (b["type"] === "text" && nonEmptyStr(b["text"])) textParts.push(b["text"] as string);
+      else if (b["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: summarizeToolInput(objOrNull(b["input"])), status: "running" });
+    }
+    if (textParts.length > 0) events.push({ kind: "text_replace", text: sanitizeDisplay(textParts.join("\n")) });
+    const u = objOrNull(msg["usage"]);
+    if (u) {
+      const inputTokens = finiteNonNeg(u["input_tokens"]), cacheReadTokens = finiteNonNeg(u["cache_read_input_tokens"]), cacheCreationTokens = finiteNonNeg(u["cache_creation_input_tokens"]), outputTokens = finiteNonNeg(u["output_tokens"]);
+      if (inputTokens + cacheReadTokens + cacheCreationTokens > 0 || outputTokens > 0) events.push({ kind: "usage", usage: { inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, contextTokens: inputTokens + cacheReadTokens + cacheCreationTokens }, cumulative: false });
+    }
+  } else if (type === "user" && msg) {
+    for (const rawBlock of Array.isArray(msg["content"]) ? msg["content"] : []) {
+      const b = objOrNull(rawBlock), id = nonEmptyStr(b?.["tool_use_id"]);
+      if (b?.["type"] === "tool_result" && id) events.push({ kind: "tool_status", id, status: b["is_error"] === true ? "error" : "done" });
+    }
+  } else if (type === "result") {
+    const rawUsage = objOrNull(json["usage"]), rawModelUsage = objOrNull(json["modelUsage"]);
+    let contextWindow: number | null = null, thinkingTokens = 0, modelCost: number | null = null;
+    if (rawModelUsage) for (const entry of Object.values(rawModelUsage)) {
+      const m = objOrNull(entry); if (!m) continue;
+      const cw = numOpt(m["contextWindow"]), mc = nonNegNum(m["costUSD"]);
+      if (cw !== null) contextWindow = cw; thinkingTokens += finiteNonNeg(m["thinkingTokens"]); if (mc !== null) modelCost = (modelCost ?? 0) + mc;
+    }
+    const costUsd = nonNegNum(json["total_cost_usd"]) ?? modelCost;
+    if (rawUsage) {
+      const outDetails = objOrNull(rawUsage["output_tokens_details"]); if (thinkingTokens === 0 && outDetails) thinkingTokens = finiteNonNeg(outDetails["thinking_tokens"]);
+      events.push({ kind: "usage", usage: { inputTokens: finiteNonNeg(rawUsage["input_tokens"]), outputTokens: finiteNonNeg(rawUsage["output_tokens"]), cacheReadTokens: finiteNonNeg(rawUsage["cache_read_input_tokens"]), cacheCreationTokens: finiteNonNeg(rawUsage["cache_creation_input_tokens"]), thinkingTokens, ...(contextWindow !== null ? { contextWindow } : {}), ...(costUsd !== null ? { costUsd } : {}) }, cumulative: true });
+    } else if (contextWindow !== null || costUsd !== null) events.push({ kind: "usage", usage: { ...(contextWindow !== null ? { contextWindow } : {}), ...(costUsd !== null ? { costUsd } : {}) }, cumulative: true });
+    const resultText = typeof json["result"] === "string" ? json["result"] : "", denials = Array.isArray(json["permission_denials"]) ? json["permission_denials"] : [];
+    if (json["is_error"] === true) events.push({ kind: "failed", message: resultText || "Claude returned an error." });
+    else if (resultText !== "") events.push({ kind: "text_replace", text: resultText }, { kind: "completed" });
+    else if (denials.length > 0) events.push({ kind: "failed", message: `Blocked by permission policy (${denials.map(d => nonEmptyStr(objOrNull(d)?.["tool_name"]) ?? "tool").join(", ")}).` });
+    else events.push({ kind: "completed" });
+  }
+  return events;
+}
+function parseCodexJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
+  const events: DirectChatStreamEvent[] = [], type = typeof json["type"] === "string" ? json["type"] : "", item = objOrNull(json["item"]);
+  if (type === "thread.started" && nonEmptyStr(json["thread_id"])) events.push({ kind: "session_id", sessionId: json["thread_id"] as string });
+  else if ((type === "item.completed" || type === "item.started") && item) {
+    const it = typeof item["type"] === "string" ? item["type"] : "", id = nonEmptyStr(item["id"]) ?? randomBytes(8).toString("hex");
+    if (it === "agent_message" && nonEmptyStr(item["text"])) events.push({ kind: "text_replace", text: item["text"] as string });
+    else if (it === "command_execution") events.push({ kind: "tool", id, name: "Run", detail: sanitizeLine((typeof item["command"] === "string" ? item["command"] : "shell").slice(0, 120)), status: type === "item.completed" ? (typeof item["exit_code"] === "number" && item["exit_code"] !== 0 ? "error" : "done") : "running" });
+    else if (it === "file_change") { const paths = (Array.isArray(item["changes"]) ? item["changes"] : []).map(c => typeof objOrNull(c)?.["path"] === "string" ? String(objOrNull(c)!["path"]) : "").filter(Boolean).slice(0, 3).join(", "); events.push({ kind: "tool", id, name: "Edit", detail: paths ? sanitizeLine(paths) : "Updated files", status: "done" }); }
+    else if (it === "mcp_tool_call") events.push({ kind: "tool", id, name: typeof item["tool"] === "string" ? item["tool"] : "Tool", detail: sanitizeLine(typeof item["server"] === "string" ? item["server"] : ""), status: type === "item.completed" ? "done" : "running" });
+  } else if (type === "turn.completed") {
+    const u = objOrNull(json["usage"]);
+    if (u) { const inputTokens = finiteNonNeg(u["input_tokens"]), cacheReadTokens = finiteNonNeg(u["cached_input_tokens"]), outputTokens = finiteNonNeg(u["output_tokens"]); if (inputTokens > 0 || outputTokens > 0) events.push({ kind: "usage", usage: { inputTokens, outputTokens, cacheReadTokens, contextTokens: inputTokens }, cumulative: true }); }
+    events.push({ kind: "completed" });
+  } else if (type === "turn.failed" || type === "error") events.push({ kind: "failed", message: nonEmptyStr(objOrNull(json["error"])?.["message"]) ?? nonEmptyStr(json["message"]) ?? "Codex turn failed." });
+  return events;
+}
+function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
+  const events: DirectChatStreamEvent[] = [], cid = nonEmptyStr(json["conversation_id"]);
+  if (cid) events.push({ kind: "session_id", sessionId: cid });
+  const event = typeof json["event"] === "string" ? json["event"] : "", step = objOrNull(json["step_update"]), result = objOrNull(json["result"]);
+  if (event === "step_update" && step) {
+    const st = typeof step["step_type"] === "string" ? step["step_type"] : "", state = (typeof step["state"] === "string" ? step["state"] : "").toUpperCase();
+    if (st === "agent_response" && nonEmptyStr(step["text_delta"])) events.push({ kind: "text_delta", delta: step["text_delta"] as string });
+    else if (st === "tool") {
+      const ti = objOrNull(step["tool_info"]), rawName = nonEmptyStr(step["tool_name"]) ?? nonEmptyStr(ti?.["name"]) ?? "Tool";
+      events.push({ kind: "tool", id: `agy-${typeof step["step_index"] === "number" ? step["step_index"] : 0}`, name: friendlyToolName(rawName), detail: summarizeToolInput(objOrNull(ti?.["parameters"])), status: state === "DONE" ? "done" : state === "ERROR" ? "error" : "running" });
+    }
+  } else if (event === "result" && result) {
+    const stats = objOrNull(result["usage"]) ?? objOrNull(result["stats"]);
+    if (stats) {
+      const inputTokens = finiteNonNeg(stats["input_tokens"] ?? stats["prompt_tokens"] ?? stats["inputTokens"]), outputTokens = finiteNonNeg(stats["output_tokens"] ?? stats["completion_tokens"] ?? stats["outputTokens"]);
+      const cacheReadTokens = finiteNonNeg(stats["cached_tokens"] ?? stats["cache_read_input_tokens"] ?? stats["cachedInputTokens"]), thinkingTokens = finiteNonNeg(stats["thinking_tokens"] ?? stats["thoughts_token_count"] ?? stats["thinkingTokens"]);
+      if (inputTokens > 0 || outputTokens > 0 || cacheReadTokens > 0) events.push({ kind: "usage", usage: { inputTokens, outputTokens, cacheReadTokens, thinkingTokens, contextTokens: inputTokens + cacheReadTokens }, cumulative: true });
+    }
+    const rcid = nonEmptyStr(result["conversation_id"]); if (rcid) events.push({ kind: "session_id", sessionId: rcid });
+    const status = (typeof result["status"] === "string" ? result["status"] : "").toUpperCase(), rawResponse = typeof result["response"] === "string" ? result["response"] : "", trimmed = rawResponse.trim();
+    if (status === "SUCCESS" || status === "") {
+      if (trimmed !== "") events.push({ kind: "text_replace", text: rawResponse }, { kind: "completed" });
+      else if (Array.isArray(result["denied_actions"]) && result["denied_actions"].length > 0) events.push({ kind: "failed", message: `Blocked by permission policy (${result["denied_actions"].map(d => { const o = objOrNull(d); return o ? String(o["display_name"] ?? o["action"] ?? "tool") : "tool"; }).join(", ")}).` });
+      else events.push({ kind: "completed" });
+    } else events.push({ kind: "failed", message: (typeof result["error"] === "string" ? result["error"] : null) ?? (trimmed !== "" ? rawResponse : null) ?? "Gemini run failed." });
+  }
+  return events;
+}
+
+export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null }): string[] {
+  const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider);
+  if (provider === "claude") {
+    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), "--", prompt];
+  }
+  if (provider === "codex") {
+    return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), "--", prompt];
+  }
+  const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
+  return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
+}
+export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(({ claude: "claude", codex: "codex", gemini: "agy" } as const)[p]);
+const SIGN_IN_LOCATION_ENV: Readonly<Record<DirectChatProvider, readonly string[]>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [] };
+export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...plainAgentEnv(baseEnv), HOME: baseEnv["HOME"] ?? homeDir };
+  for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider]]) { const v = baseEnv[name]; if (v) out[name] = v; }
+  const extra = `${homeDir}/.local/bin:${homeDir}/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
+  out["PATH"] = out["PATH"] ? `${extra}:${out["PATH"]}` : extra;
+  out["GIT_TERMINAL_PROMPT"] = "0";
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 4. Coding Provider Transport & Denylist Environment
+// ---------------------------------------------------------------------------
+export type CodingCustody = { pid: number | null; group: boolean; descendants: { pid: number; group: boolean }[]; observationUnknown: boolean; observationFailures?: ProcessObservationFailure[]; host: string; bootId: string | null; machineId?: string | null; container?: { backend: string; id: string; identity?: string } };
+export type CodingProviderEvent = { kind: "notification"; method: string; params: Record<string, unknown> } | { kind: "request"; id: string | number; method: string; params: Record<string, unknown> } | { kind: "custody"; custody: CodingCustody } | { kind: "exit"; message: string };
+export interface CodingProvider { request(method: string, params: Record<string, unknown>): Promise<unknown>; respond(id: string | number, result: unknown): void; reject(id: string | number, code: number, message: string): void; subscribe(listener: (event: CodingProviderEvent) => void): () => void; processId(): number | null; custody(): CodingCustody; close(): Promise<void> }
+class CodingProviderRequestError extends Error { readonly outcomeUnknown = false; constructor(readonly code: number, message: string, readonly data?: unknown) { super(message); this.name = "CodingProviderRequestError"; } }
+class CodingProviderDisconnectedError extends Error { readonly outcomeUnknown = true; constructor(message = "Codex disconnected. The last request may have run; inspect the saved session before continuing.") { super(message); this.name = "CodingProviderDisconnectedError"; } }
+class CodingProviderShutdownError extends Error { constructor() { super("Codex process cleanup could not be verified. Keep this session paused until its processes are confirmed stopped."); this.name = "CodingProviderShutdownError"; } }
+
+const MAX_FRAME_BYTES = 16 * 1024 * 1024, MAX_PENDING_REQUESTS = 128, EXIT_GRACE_MS = 1_000;
+const ownProp = (o: Record<string, unknown>, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isReqId = (v: unknown): v is number | string => typeof v === "string" || (typeof v === "number" && Number.isSafeInteger(v));
+const INVOKING_CODEX_ENV = new Set(["CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CODEX_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SHELL", "CODEX_CI", "CODEX_VERSION", "CODEX_SAGE_BACKFILL_TRACKER_TAB_REUSE"]);
+export function codingEnvironment(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (isOwnEnv(k) || isProtectedEnvName(k) || k.startsWith("CODEX_APP_TOOLS_") || INVOKING_CODEX_ENV.has(k) || k === "NODE_OPTIONS" || k === "NODE_PATH") delete env[k];
+  return env;
+}
+
+export function createCodexCodingProvider(options: { cwd?: string; command?: string; args?: string[] } = {}): CodingProvider {
+  let child: ChildProcess | null = null, container: Container | null = null, initialization: Promise<void> | null = null, shutdown: Promise<void> | null = null;
+  let disconnected: CodingProviderDisconnectedError | null = null, closing = false, exited = false, resolveExit: (() => void) | null = null, ancestryUnknown = false, nextId = 0, frameParts: Buffer[] = [], frameBytes = 0;
+  const didExit = new Promise<void>(r => { resolveExit = r; }), listeners = new Set<(e: CodingProviderEvent) => void>();
+  const pending = new Map<number | string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>(), incoming = new Set<number | string>();
+  const descendants = new Map<string, { pid: number; group: boolean }>(), observationFailures: ProcessObservationFailure[] = [];
+  const host = hostname(), machineId = currentMachineId(), bootId = currentBootId(), decoder = new TextDecoder("utf-8", { fatal: true });
+
+  const custody = (): CodingCustody => {
+    const pid = child?.pid ?? null;
+    return { pid, group: pid !== null && process.platform !== "win32", descendants: [...descendants.values()].map(o => ({ ...o })), observationUnknown: ancestryUnknown, host, bootId, machineId, ...(observationFailures.length === 0 ? {} : { observationFailures: observationFailures.map(o => ({ ...o })) }), ...(container === null ? {} : { container: { backend: container.backend, id: container.id, ...(container.identity === undefined ? {} : { identity: container.identity }) } }) };
+  };
+  const emit = (event: CodingProviderEvent) => { for (const l of [...listeners]) { try { l(event); } catch { if (event.kind !== "exit") fail("Codex updates could not be recorded. The session was disconnected; inspect its saved result."); } } };
+  const disconnect = (message: string) => { if (disconnected !== null) return; disconnected = new CodingProviderDisconnectedError(message); for (const o of pending.values()) o.reject(disconnected); pending.clear(); incoming.clear(); frameParts = []; frameBytes = 0; emit({ kind: "exit", message }); };
+  const fail = (message: string) => { disconnect(message); void close().catch(() => {}); };
+  function write(message: Record<string, unknown>): void {
+    if (disconnected !== null) throw disconnected; if (closing || child?.stdin == null || child.stdin.destroyed) throw new CodingProviderDisconnectedError();
+    let line: string; try { line = `${JSON.stringify(message)}\n`; } catch { throw new CodingProviderRequestError(-32602, "Codex request must contain JSON-serializable values."); }
+    if (Buffer.byteLength(line) > MAX_FRAME_BYTES) throw new CodingProviderRequestError(-32602, "Codex request exceeds the 16 MiB message limit.");
+    if (child.stdin.writableLength + Buffer.byteLength(line) > MAX_FRAME_BYTES * 2) throw new CodingProviderRequestError(-32001, "Codex is still receiving earlier requests. Wait before sending more.");
+    try { child.stdin.write(line, err => { if (err != null) fail("Codex could not receive a request. Its outcome is unknown; inspect the saved session."); }); }
+    catch { fail("Codex could not receive a request. Its outcome is unknown; inspect the saved session."); throw disconnected!; }
+  }
+  const send = (method: string, params: Record<string, unknown>) => {
+    if (pending.size >= MAX_PENDING_REQUESTS) return Promise.reject(new CodingProviderRequestError(-32001, "Too many pending Codex requests. Wait for a response."));
+    const id = nextId++; return new Promise((resolve, reject) => { pending.set(id, { resolve, reject }); try { write({ id, method, params }); } catch (e) { pending.delete(id); reject(e); } });
+  };
+  function receive(frame: Buffer): void {
+    let message: unknown; try { message = JSON.parse(decoder.decode(frame)); } catch { fail("Codex sent an invalid protocol message. The session was disconnected; inspect its saved result."); return; }
+    if (!isObj(message)) { fail("Codex sent an invalid protocol message."); return; }
+    if (ownProp(message, "method")) {
+      if (typeof message.method !== "string" || message.method.length === 0 || ownProp(message, "result") || ownProp(message, "error") || (ownProp(message, "params") && !isObj(message.params))) { fail("Codex sent an invalid request or update."); return; }
+      const params = (message.params ?? {}) as Record<string, unknown>;
+      if (!ownProp(message, "id")) { if (message.method === "serverRequest/resolved" && isReqId(params.requestId)) incoming.delete(params.requestId); emit({ kind: "notification", method: message.method, params }); return; }
+      if (!isReqId(message.id) || incoming.has(message.id)) { fail("Codex sent an invalid or duplicate request identifier."); return; }
+      if (incoming.size >= MAX_PENDING_REQUESTS) { fail("Codex sent too many unanswered requests. Inspect the saved session before continuing."); return; }
+      if (listeners.size === 0) { write({ id: message.id, error: { code: -32601, message: "No client is available to handle this request." } }); return; }
+      incoming.add(message.id); emit({ kind: "request", id: message.id, method: message.method, params }); return;
+    }
+    if (!isReqId(message.id) || ownProp(message, "result") === ownProp(message, "error") || ownProp(message, "params")) { fail("Codex sent an invalid response."); return; }
+    const request = pending.get(message.id); if (request === undefined) { fail("Codex sent a response for an unknown request."); return; }
+    if (ownProp(message, "error")) {
+      if (!isObj(message.error) || !Number.isSafeInteger(message.error.code) || typeof message.error.message !== "string") { fail("Codex sent an invalid error response."); return; }
+      pending.delete(message.id); request.reject(new CodingProviderRequestError(message.error.code as number, message.error.message, message.error.data));
+    } else { pending.delete(message.id); request.resolve(message.result); }
+  }
+  function read(chunk: Buffer): void {
+    for (let start = 0; start < chunk.length && disconnected === null;) {
+      const nl = chunk.indexOf(10, start), end = nl === -1 ? chunk.length : nl, part = chunk.subarray(start, end);
+      if (frameBytes + part.length > MAX_FRAME_BYTES) { fail("Codex sent a message exceeding the 16 MiB limit. The session was disconnected; no message was truncated."); return; }
+      if (part.length) { frameParts.push(part); frameBytes += part.length; }
+      if (nl === -1) return;
+      const frame = Buffer.concat(frameParts, frameBytes); frameParts = []; frameBytes = 0;
+      if (frame.length) { try { receive(frame); } catch { fail("Codex protocol handling failed. Inspect the saved session before continuing."); } }
+      start = nl + 1;
+    }
+  }
+  async function start(): Promise<void> {
+    if (closing || disconnected !== null) throw disconnected ?? new CodingProviderDisconnectedError("This Codex connection is closed.");
+    const made = createContainer(currentContainment(), "coding-session"); if ("refused" in made) throw new CodingProviderRequestError(-32000, made.refused);
+    container = made.container; const command = options.command ?? "codex", args = options.args ?? ["app-server", "--listen", "stdio://"];
+    let launch: ReturnType<Container["launch"]> | undefined;
+    try { launch = container?.launch(command, args); child = spawn(launch?.file ?? command, launch?.args ?? args, { ...(options.cwd === undefined ? {} : { cwd: options.cwd }), env: codingEnvironment(), shell: false, windowsHide: true, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])] }); }
+    catch { container?.release(); container = null; throw new CodingProviderRequestError(-32000, "Codex could not start. Check that the Codex CLI is installed and the project directory exists."); }
+    const changed = () => emit({ kind: "custody", custody: custody() });
+    if (container === null) {
+      if (process.platform === "win32") ancestryUnknown = true;
+      observeProcessTree(child, { onDescendant: (p, g) => { descendants.set(`${p}:${g}`, { pid: p, group: g }); changed(); }, onDescendantExit: (p, g) => { descendants.delete(`${p}:${g}`); changed(); }, onObservationFailure: f => { observationFailures.push({ ...f }); changed(); }, onUnknown: () => { if (!ancestryUnknown) { ancestryUnknown = true; changed(); } } });
+    }
+    child.stdout!.on("data", read);
+    child.stdout!.once("end", () => { if (disconnected === null && !closing) fail(frameBytes ? "Codex disconnected with an incomplete protocol message. The request outcome is unknown." : "Codex closed its connection. Inspect the saved session before continuing."); });
+    child.stderr!.resume(); child.stdin!.on("error", () => fail("Codex input disconnected. The last request may have run; inspect the saved session."));
+    child.stdout!.on("error", () => fail("Codex updates disconnected. Inspect the saved session before continuing.")); child.stderr!.on("error", () => {});
+    child.once("error", () => fail("Codex could not start or its process failed. Check the installed CLI and project directory."));
+    child.once("exit", () => { exited = true; resolveExit!(); if (!closing) fail("Codex exited. The last request may have run; inspect the saved session before continuing."); });
+    child.once("close", () => { exited = true; resolveExit!(); });
+    changed();
+    if (launch !== undefined && child.pid !== undefined && !(await launch.attach(child)).ok) throw new CodingProviderRequestError(-32000, "Codex could not enter the required process container.");
+    await send("initialize", { clientInfo: { name: "toolroll", title: "Toolroll", version: "0.4.3" }, capabilities: { experimentalApi: true } });
+    write({ method: "initialized", params: {} });
+  }
+  async function waitForExit(ms: number): Promise<boolean> {
+    if (exited) return true; let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([didExit, new Promise<void>(r => { timer = setTimeout(r, ms); })]);
+    if (timer !== undefined) clearTimeout(timer); return exited;
+  }
+  async function stop(): Promise<void> {
+    closing = true; disconnect("Codex connection closed. Pending request outcomes must be checked in the saved session.");
+    const owned = child; if (owned === null) return;
+    sampleProcessTree(owned); owned.stdin?.end();
+    if (!await waitForExit(EXIT_GRACE_MS)) { sampleProcessTree(owned); owned.kill("SIGTERM"); if (!await waitForExit(EXIT_GRACE_MS)) { if (container !== null) await container.kill(); else if (!stopProcessTree(owned)) owned.kill("SIGKILL"); await waitForExit(EXIT_GRACE_MS); } }
+    let clean = exited;
+    if (container !== null) { clean = await container.kill() && clean; if (clean) container.release(); }
+    else {
+      const absent = () => (owned.pid === undefined || !processMayBeAlive(owned.pid, process.platform !== "win32")) && [...descendants.values()].every(({ pid, group }) => !processMayBeAlive(pid, group));
+      for (const until = Date.now() + EXIT_GRACE_MS; !ancestryUnknown && !absent() && Date.now() < until;) await sleep(25);
+      clean = clean && !ancestryUnknown && absent();
+    }
+    if (!clean) throw new CodingProviderShutdownError();
+    owned.stdout?.destroy(); owned.stderr?.destroy();
+  }
+  function close(): Promise<void> { return shutdown ??= (closing = true, Promise.resolve().then(stop)); }
+  return {
+    async request(method, params) {
+      if (typeof method !== "string" || method.length === 0 || method === "initialize" || method === "initialized" || !isObj(params)) throw new CodingProviderRequestError(-32602, "Choose a valid Codex request method and parameters.");
+      if (closing || disconnected !== null) throw disconnected ?? new CodingProviderDisconnectedError("This Codex connection is closed.");
+      initialization ??= start().catch(e => { fail("Codex initialization failed. Check the installed CLI before opening another connection."); throw e; });
+      await initialization; return send(method, params);
+    },
+    respond(id, result) { if (!incoming.has(id)) throw new CodingProviderRequestError(-32600, "This Codex request is no longer waiting for a response."); if (result === undefined) throw new CodingProviderRequestError(-32602, "A Codex response must contain a result."); write({ id, result }); incoming.delete(id); },
+    reject(id, code, message) { if (!incoming.has(id)) throw new CodingProviderRequestError(-32600, "This Codex request is no longer waiting for a response."); if (!Number.isSafeInteger(code) || !message.trim()) throw new CodingProviderRequestError(-32602, "A Codex rejection must contain an error code and message."); write({ id, error: { code, message } }); incoming.delete(id); },
+    subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+    processId() { return child?.pid ?? null; }, custody, close,
+  };
+}

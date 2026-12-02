@@ -38,8 +38,8 @@ import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
@@ -57,7 +57,7 @@ import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName
 import type { BrokerOptions } from "./tool-broker.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
-import { billingOf, claudeBillingFrom, seenBilling, type Billing } from "./spend.js";
+import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 
 export type { ProviderRunner } from "./provider.js";
@@ -126,7 +126,7 @@ function transportSessionId(id: unknown): string | null {
   return normalized === "" ? null : normalized;
 }
 
-export type ProviderUsage = {
+type ProviderUsage = {
   tokensIn: number | null;
   tokensOut: number | null;
   costUsd: number | null;
@@ -472,7 +472,7 @@ export async function invokeAgent(
   // What the build writes (its checkout, its project's caches): a tool server never runs from there, nor reads it at all.
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
   const launchTools = invocation.phase === "review" ? null : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
-    env: { ...process.env, ...(runOptions.env ?? {}) },
+    env: { ...process.env, ...runOptions.env },
     omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV],
     pass: childDatabaseEnv(isolatedDb.file),
     // A tool server starts in a folder the build can't write, and never runs the build's own bytes (arc 2).
@@ -499,7 +499,7 @@ export async function invokeAgent(
     try {
       // Kept sessions of tasks that closed (or of an earlier database or generation here) go first, and this task's are
       // copied in, under the kept folder's one lock (a concurrent launch's prune never takes a folder being filled).
-      const source = codexHomeDir({ ...process.env, ...(runOptions.env ?? {}) }, keyHome ?? homedir());
+      const source = codexHomeDir({ ...process.env, ...runOptions.env }, keyHome ?? homedir());
       const sessions = keptCodexSessions(store, run.taskRef);
       codexHome = sessions === null ? isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions: null })
         : withCodexSessionsLock(dirname(sessions), () => isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions }));
@@ -548,7 +548,7 @@ export async function invokeAgent(
   if (fence.length > 0 && spec.provider === "antigravity" && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
-  const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...(runOptions.env ?? {}) }, keyHome ?? homedir()) : undefined;
+  const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
   const fenced = fenceLaunch(spec.provider, fence);
   const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method });
@@ -650,11 +650,11 @@ export async function invokeAgent(
     ? await codexLoginBilling(attested !== null ? attested.executable : adapter.binary, [...(runOptions.omitEnv ?? []), ...adapter.extraOmitEnv, ...ownKeyEnv])
     : null;
   const childEnv = {
-    ...(runOptions.env ?? {}),
-    ...(adapter.env?.(buildInvocation) ?? {}),
-    ...(tools?.env ?? {}),
+    ...runOptions.env,
+    ...adapter.env?.(buildInvocation),
+    ...tools?.env,
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
-    ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...(runOptions.env ?? {}) }) : {}),
+    ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's
@@ -1211,7 +1211,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (access === "unsandboxed" && !localModeOn(store)) {
         stampLaunch(store, [runId], unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...(options?.env ?? {}), TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
       const fenced = await runFence(store, runId, "command", undefined, own, writes, sandbox, null, customEvidenceRoot);
       if (fenced.problem !== undefined) return { code: 1, stdout: "", stderr: `${fenced.problem}\n`, timedOut: false, notFound: false };
@@ -1223,7 +1223,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       const checkout = store.getRun(runId)?.worktree ?? null;
       const signIns = access !== "sign-ins" ? null : checkout === null ? { problem: "The check's checkout is unknown, so its sign-ins can't be granted." }
         : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
-        : await signInsLaunch(store, own, temp, checkout, network, fenced.gitPaths ?? []);
+        : await signInsLaunch(temp, checkout, network);
       if (signIns !== null && "problem" in signIns) return { code: 1, stdout: "", stderr: `${signIns.problem}\n`, timedOut: false, notFound: false };
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
@@ -1235,7 +1235,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: { ...(options?.env ?? {}), TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...(signIns?.env ?? {}) },
+          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env },
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1271,7 +1271,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (access === "unsandboxed" && !localModeOn(store)) {
         stampLaunch(store, stampRuns, unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...(options?.env ?? {}), TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
       let binding: WorktreeBinding;
       try { binding = trustedWorktreeBinding(repo, checkout); } catch {
@@ -1295,7 +1295,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.
       const signIns = access !== "sign-ins" ? null : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
-        : await signInsLaunch(store, own, temp, checkout, network, [binding.gitdir, join(binding.main, ".git")]);
+        : await signInsLaunch(temp, checkout, network);
       if (signIns !== null && "problem" in signIns) return { code: 1, stdout: "", stderr: `${signIns.problem}\n`, timedOut: false, notFound: false };
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
@@ -1307,7 +1307,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: { ...(options?.env ?? {}), TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...(signIns?.env ?? {}) },
+          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env },
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1387,7 +1387,7 @@ const SIGN_INS_OMITTED_ENV: readonly string[] = ["CLAUDE_CONFIG_DIR"];
  * reaches securityd (sandbox-runtime.ts SEATBELT_NO_KEYCHAIN) and nothing else in the keychain. The check can't renew
  * Claude's token: one that has expired fails its sign-in. A value that isn't a plain token is left out.
  */
-export const KEYCHAIN_SIGN_INS: readonly { service: string; env: string; token(secret: string): string | null }[] = [
+const KEYCHAIN_SIGN_INS: readonly { service: string; env: string; token(secret: string): string | null }[] = [
   { service: "Claude Code-credentials", env: "CLAUDE_CODE_OAUTH_TOKEN", token: secret => {
     try { const token = (JSON.parse(secret) as { claudeAiOauth?: { accessToken?: unknown } }).claudeAiOauth?.accessToken; return typeof token === "string" ? token : null; } catch { return null; }
   } },
@@ -1419,7 +1419,7 @@ export function keychainSignIns(platform: NodeJS.Platform = process.platform, re
   return env;
 }
 
-export async function signInsLaunch(store: Store, own: string, temp: string, checkout: string, policy: NetworkProfile, gitPaths: readonly string[], platform: NodeJS.Platform = process.platform,
+export async function signInsLaunch(temp: string, checkout: string, policy: NetworkProfile, platform: NodeJS.Platform = process.platform,
   keychain: () => Record<string, string> = () => keychainSignIns(platform)): Promise<{ grants: SignInGrants; network: NetworkFence; env: Record<string, string>; close(): Promise<void> } | { problem: string }> {
   if (!signInsAvailable(platform)) return { problem: "Sign-ins can't be shared with checks here, so nothing ran." };
   const home = homedir();
@@ -1506,7 +1506,7 @@ export function checkoutSandboxOf(store: Store, repo: string, runIds: readonly n
 
 /** A fenced launch's stamp: the level it runs at and exactly what it was given (check-stamp.ts), read from the grants the
  * launch itself takes, never from what was asked for. */
-export function fencedStamp(level: "sandboxed" | "sign-ins", fence: readonly string[], grants: FenceGrants, network: NetworkProfile | undefined): CheckStamp {
+function fencedStamp(level: "sandboxed" | "sign-ins", fence: readonly string[], grants: FenceGrants, network: NetworkProfile | undefined): CheckStamp {
   const writes = grants.writes;
   return {
     version: CHECK_STAMP_VERSION, level, policyDigest: fenceDigest(fence, grants),
@@ -1551,9 +1551,9 @@ export function observeClaudeBilling(seen: ClaudeBillingSeen, event: Record<stri
  * API key: every other own-key alias, so a stray one can't override the one key injected. Foreign keys and (for a
  * Claude build) plugin variables always. The live plan proof and the launch both use this one answer.
  */
-export function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
+function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
   extraOmitEnv: readonly string[]; runEnv: Record<string, string> | undefined; runOmitEnv: readonly string[] | undefined }): { env: Record<string, string | undefined>; omitEnv: string[] } {
-  const env = { ...process.env, ...(args.runEnv ?? {}) };
+  const env = { ...process.env, ...args.runEnv };
   return {
     env,
     omitEnv: [

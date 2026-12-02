@@ -7,6 +7,7 @@
  * A table over the real records, through real HTTP on a seeded throwaway store: the machine verdict (verified, failed
  * check, attested, none) × the saved check (passing, failing, damaged on disk, missing, the approved command changed
  * since, a follow-up check running) × publication (none, PR open, merged). No GitHub, no model. */
+import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +25,10 @@ import { phoneStatus, phoneTask } from "./telegram-status.js";
 import { installationStatus } from "./lead-status.js";
 import { workIndexPage } from "./work-index.js";
 import { acceptanceStatus } from "./chat-acceptance.js";
-import { completionWords } from "./server/render-results.js";
+import { completionWords } from "./result-projection.js";
 import { approvedCheckOf, approvedCheckStateOf, type ApprovedCheckState, type ChecksFact } from "./task-status.js";
 import { taskRoad } from "./first-run.js";
-import { resultStatusOf } from "./workspace-ui.js";
+import { resultStatusOf } from "./workspace-projection.js";
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
 const NOW = new Date("2026-10-27T12:00:00.000Z");
@@ -191,10 +192,7 @@ beforeAll(async () => {
   store.setVerifyCommand({ repo: REPO_LATER, command: "npm test -- --ci", timeoutMs: 300_000, approvedBy: "sam" }, ago(30));
 
   server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO, REPO_LATER, REPO_NONE], clock: () => NOW });
-  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
   const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "sam", token: password }), redirect: "manual" });
   cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
 });
@@ -243,7 +241,7 @@ describe("one answer to 'did the approved check pass', on every surface", () => 
     const listed = list.rows.find(item => item.id === one.id);
     expect(listed, `${one.id}: listed`).toBeDefined();
     expect(listed!.status.label, `${one.id}: list headline`).toBe(status.headline);
-    if (one.expect !== "passed" && one.expect !== "running") expect(listed!.status.detail ?? "", `${one.id}: list sentence`).not.toMatch(PASSED_CLAIM);
+    if (one.expect !== "passed" && one.expect !== "running") expect([listed!.status.label, listed!.detail, listed!.problem, ...listed!.notes].join(" "), `${one.id}: list sentence`).not.toMatch(PASSED_CLAIM);
 
     // ---- the result page: its headline, its own Checks row, its status and its Checks tab
     // The one result view (task-link.ts): the task page's Result section at this run.
@@ -257,7 +255,7 @@ describe("one answer to 'did the approved check pass', on every surface", () => 
       expect(panel.sentence, one.id).not.toMatch(PASSED_CLAIM);
       if (selected.decision !== null) expect(selected.decision.label, `${one.id}: Accept`).toBe("Accept without checks");
     }
-    const checksTab = selected.panel!.views.find(view => view.key === "checks")?.html ?? "";
+    const checksTab = selected.panel!.checks.verdictLine?.words ?? "";
     // A verdict that recorded a pass the check can't show now says so where it is shown.
     if (one.verdict === "verified" && (one.expect === "unreadable" || one.expect === "stale")) expect(checksTab, one.id).toMatch(/Now: the check (?:result couldn(?:'|&#39;|&#x27;)t be read|command changed since this check)\. It doesn(?:'|&#39;|&#x27;)t count as passed\./);
     // The road and the result page read the card's one answer, never the row's words.
@@ -275,21 +273,22 @@ test("no surface claims a pass beside a check row that says otherwise", async ()
   for (const one of CASES) {
     const task = workspaceOf(await page(`/t/${one.id}`)).view as Extract<BrowserWorkspace["view"], { kind: "task" }>;
     const row = task.status!.status.details.find(detail => detail.key === "checks")?.text ?? "";
-    if (/^Passed/.test(row) || /running/i.test(row)) continue;
+    if (row.startsWith("Passed") || /running/i.test(row)) continue;
     const result = { selected: (workspaceOf(await page(`/t/${one.id}?tab=result&run=${runs[one.id]}&section=checks`)).view as Extract<BrowserWorkspace["view"], { kind: "task" }>).result!.selected };
-    const checksTab = result.selected!.panel!.views.find(view => view.key === "checks")?.html ?? "";
-    const verdictLine = /<p class="row result-verdict"[\s\S]*?<\/p>/.exec(checksTab)?.[0] ?? "";
+    const verdictLine = result.selected!.panel!.checks.verdictLine?.words ?? "";
     const html = await page(`/t/${one.id}`);
     const card = (/<section class="card assignment-summary"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "").replace(/<[^>]+>/g, " ");
     const chat = telegramProgressCard(store, store.getRun(runs[one.id]!)!, one.id, one.repo, NOW, root).text;
+    const listed = list.rows.find(item => item.id === one.id);
+    expect(listed, `${one.id}: listed`).toBeDefined();
     const texts: [string, string][] = [
       ["task sentence", task.status!.status.sentence],
       ["task card, attempts included", card],
       ["chat card", chat],
-      ["list row", list.rows.find(item => item.id === one.id)?.status.detail ?? ""],
+      ["list row", [listed!.status.label, listed!.detail, listed!.problem, ...listed!.notes].join(" ")],
       ["result headline", result.selected!.panel!.status!.sentence],
       // The completion record may say what it recorded, only beside what holds now.
-      ["result checks tab", /count as passed/.test(verdictLine) ? "" : verdictLine.replace(/<[^>]+>/g, "")],
+      ["result checks tab", /count as passed/.test(verdictLine) ? "" : verdictLine],
     ];
     for (const [where, words] of texts) if (CLAIM.test(words)) violations.push(`${one.id} · ${where}: "${words.trim()}" beside Project checks "${row}"`);
   }
@@ -358,7 +357,7 @@ test("an earlier result whose check failed since never reads verified", async ()
   // Only the completion record's own line may restate the verdict, and only beside what holds now.
   const unqualified = [...shown.matchAll(/independently verified this result\.(.{0,160})/g)].filter(one => !/Now: .*count as passed/.test(one[1]!));
   expect(unqualified).toEqual([]);
-  expect(shown).toMatch(/data-work-status="checks-failed"/);
+  expect(shown).toMatch(/data-result-status="checks-failed"/);
 });
 
 /** The derivation itself, over every combination: a pass only when the saved check read now passed. */

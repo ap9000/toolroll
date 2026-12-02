@@ -24,7 +24,7 @@ export type ReadJob =
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
 /** More queued reads than this fail at once instead of growing without bound. */
-export const READ_QUEUE_MAX = 1_000;
+const READ_QUEUE_MAX = 1_000;
 /** Exact-version completed read cache cap and TTL (short enough that relative-time words stay fresh). */
 const READ_CACHE_MAX = 64;
 const READ_CACHE_TTL_MS = 1_000;

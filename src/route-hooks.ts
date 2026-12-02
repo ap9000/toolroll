@@ -91,11 +91,11 @@ export const ROUTING_PINNED: readonly EvalPinned[] = Object.freeze([
 export const ROUTING_HOOK_FILES: readonly string[] = Object.freeze([...new Set([...ROUTING_HOOKS.map(hook => hook.file), ...ROUTING_PINNED.map(pin => pin.file)])]);
 
 /** The tables only route-store.ts writes, and the Models tables only the named store.ts writers write. */
-export const ROUTING_TABLES = Object.freeze(["route_record", "route_rule", "route_exposure", "route_exposure_event", "route_trial_reservation", "run_cohort", "models_generation"] as const);
-export const MODELS_TABLES = Object.freeze(["phase_config", "phase_tier_config", "phase_tier_alternate"] as const);
+const ROUTING_TABLES = Object.freeze(["route_record", "route_rule", "route_exposure", "route_exposure_event", "route_trial_reservation", "run_cohort", "models_generation"] as const);
+const MODELS_TABLES = Object.freeze(["phase_config", "phase_tier_config", "phase_tier_alternate"] as const);
 /** The one writer module, and the store.ts functions (`Class#method` or top-level) that may write the Models tables:
  * the six row writers, a deleted project's rows, and the migration that rebuilt one. */
-export const ROUTING_WRITER = "src/route-store.ts";
+const ROUTING_WRITER = "src/route-store.ts";
 export const MODELS_WRITERS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "src/store.ts": Object.freeze(["Store#setPhaseConfig", "Store#clearPhaseConfig", "Store#setPhaseTierConfig", "Store#clearPhaseTierConfig",
     "Store#setPhaseTierAlternate", "Store#clearPhaseTierAlternates", "forgetProjectModels", "widenPhaseTierSchema"]),
@@ -111,7 +111,7 @@ const COLUMN_WRITE = /\b(?:INSERT(?!\s+INTO\s+lesson_note\b)|REPLACE|UPDATE)\b[^
 
 /** Each string or template text in the file that writes a protected row, with the function it's in ("" at the top
  * level): `Class#method`, or the top-level function. */
-export function protectedWrites(file: string, source: ts.SourceFile): { text: string; inside: string; models: boolean }[] {
+function protectedWrites(file: string, source: ts.SourceFile): { text: string; inside: string; models: boolean }[] {
   const compiler = typescript();
   const found: { text: string; inside: string; models: boolean }[] = [];
   const owner = (node: ts.Node): string => {

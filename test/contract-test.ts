@@ -38,7 +38,7 @@ export function roundTripLoss(schema: z.ZodType): string[] {
 /** What a contract's reader says about one input: accepted, or refused with path-named lines. */
 export type SampleVerdict = { ok: true } | { ok: false; lines: readonly string[] };
 
-export type ValidSample = { name: string; input: unknown };
+type ValidSample = { name: string; input: unknown };
 /** An input the contract refuses; `paths` are the paths its refusal must name (`goal`, `acceptance[0].evidence[0]`). */
 export type InvalidSample = { name: string; input: unknown; paths: readonly string[] };
 
@@ -52,7 +52,7 @@ export type ContractSpec = {
 };
 
 /** Every way the samples disagree with the contract: a valid one refused, an invalid one accepted, a path unnamed. */
-export function replaySamples(spec: Pick<ContractSpec, "read" | "valid" | "invalid">): string[] {
+function replaySamples(spec: Pick<ContractSpec, "read" | "valid" | "invalid">): string[] {
   const failures: string[] = [];
   for (const sample of spec.valid) {
     const verdict = spec.read(sample.input);

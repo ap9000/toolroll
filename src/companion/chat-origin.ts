@@ -39,7 +39,7 @@ const readOrigin = (row: Record<string, unknown>): ChatOrigin => ({
 });
 
 /** The origin row of one message, or null (a console message, or a phone row whose provenance is gone). */
-export function chatOriginOf(db: Db, message: number): ChatOrigin | null {
+function chatOriginOf(db: Db, message: number): ChatOrigin | null {
   const row = db.prepare("SELECT * FROM companion_chat_origin WHERE message = ?").get(message);
   return row === undefined ? null : readOrigin(row);
 }

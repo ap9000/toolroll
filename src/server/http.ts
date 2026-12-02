@@ -4,7 +4,7 @@ import { html, htmlString, isHtml, type Html } from "../html.js";
 import { chatResultHref as sharedResultHref } from "../chat-controls.js";
 import { taskLinkOf } from "../task-link.js";
 import { type CliHttpOptions,type RunOperateAs } from "../cli-http.js";
-import { type CodingWorkspace } from "../coding-workspace.js";
+import { type CodingWorkspace } from "../agent-thread/coding-compat.js";
 import { hasForbiddenControls } from "../decision.js";
 import { type run as execRun } from "../exec.js";
 import { type MailSender } from "../flow-actions.js";
@@ -23,6 +23,7 @@ import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { SIGN_IN_LINK_PATH } from "./session.js";
 import { requestContext } from "./request-context.js";
+import { encodeBody, encodedHeaders, type Compression } from "./compress.js";
 import { matchRoute } from "./route-table.js";
 import { type FolderLookRunner } from "../folder-look.js";
 import { type ProjectIdentities } from "../project-identity.js";
@@ -40,7 +41,7 @@ export type ServeOptions = {
   /** Live terminals (tests stand their own in; null turns them off). Default: one on a machine that runs agents. */
   terminalHost?: TerminalHost | null;
   /** Test seam: override Direct Chat clone/spawn/custody behavior in isolated server tests. */
-  directChatSeams?: Partial<import("../direct-chat.js").DirectChatHostSeams>;
+  directChatSeams?: Partial<import("../agent-thread/direct-host.js").DirectChatHostSeams>;
   /** The environment an agent's own sign-in or install is resolved and started from (the Agents screen; terminals.ts
    * agentStart): default this process's. Tests stand theirs in (a PATH of stand-in binaries). */
   agentCommandEnv?: () => NodeJS.ProcessEnv;
@@ -236,6 +237,9 @@ export type ServeOptions = {
   ghList?: typeof listGithubRepos;
   /** Injected by tests: the git and gh calls pull-request setup and Merge make. */
   publishExec?: PublishExec;
+  /** Injected by tests: shared browser controller and 1Password credential broker. */
+  browserManager?: import("../browser-control.js").BrowserControlManager;
+  credentialBroker?: import("../credential-broker.js").CredentialBroker;
 };
 // A note is at most NOTE_BYTE_CAP (16,000) UTF-8 bytes, which URL encoding
 // can triple: room for one whole, before canonical text validation.
@@ -268,9 +272,6 @@ export function taskHref(taskId: string): string {
   return `/t/${encodeURIComponent(taskId)}`;
 }
 
-export function runHref(runId: number): string {
-  return `/r/${Math.trunc(runId)}`;
-}
 
 // ---- rendering -------------------------------------------------------------
 
@@ -285,7 +286,8 @@ export const SAFETY = {
 /** A text/html answer carries markup (Html); every other type, its own text. */
 export type ResponseBody<T extends string> = T extends `text/html${string}` ? Html : string;
 
-export function respond<T extends string>(response: ServerResponse, status: number, type: T, body: ResponseBody<T>): void {
+/** `compress`: a page answer the browser may take compressed (compress.ts): only sendScreen passes it. */
+export function respond<T extends string>(response: ServerResponse, status: number, type: T, body: ResponseBody<T>, compress?: Compression): void {
   // A route that set its OWN policy (the service worker's default-src
   // 'none') or its own caching (the pre-auth assets) keeps it —
   // writeHead's headers would otherwise win.
@@ -293,14 +295,17 @@ export function respond<T extends string>(response: ServerResponse, status: numb
   const cache = response.getHeader("cache-control");
   // The first-account form's page sends `same-origin` so its own post names this console (signup-gate.ts).
   const referrer = response.getHeader("referrer-policy");
+  const text: string = isHtml(body) ? htmlString(body) : body as string;
+  const encoded = compress === undefined || status === 304 ? null : encodeBody(text, compress);
   response.writeHead(status, {
     ...SAFETY,
     ...(own === undefined ? {} : { "content-security-policy": own as string }),
     ...(cache === undefined ? {} : { "Cache-Control": cache as string }),
     ...(referrer === "same-origin" ? { "Referrer-Policy": "same-origin" } : {}),
     "Content-Type": type,
+    ...(encoded === null ? {} : encodedHeaders(encoded)),
   });
-  response.end(isHtml(body) ? htmlString(body) : body);
+  response.end(encoded === null ? text : encoded.bytes);
 }
 
 /**
@@ -309,8 +314,9 @@ export function respond<T extends string>(response: ServerResponse, status: numb
  * response, never shared, never 'unsafe-inline' (Codex board review,
  * finding 9). Everything else keeps the constant script-free policy.
  */
-export function page(response: ServerResponse, status: number, document: Html, nonce?: string, fetches?: boolean): void {
-  if (nonce === undefined) return respond(response, status, "text/html; charset=utf-8", document);
+export function page(response: ServerResponse, status: number, document: Html, nonce?: string, fetches?: boolean, compress?: Compression): void {
+  if (nonce === undefined) return respond(response, status, "text/html; charset=utf-8", document, compress);
+  const encoded = compress === undefined ? null : encodeBody(htmlString(document), compress);
   response.writeHead(status, {
     ...SAFETY,
     "Content-Security-Policy":
@@ -319,8 +325,9 @@ export function page(response: ServerResponse, status: number, document: Html, n
       // poller, the full chrome beat, or the minimal sensitive-page beat).
       `${fetches === true ? "connect-src 'self'; " : ""}form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
     "Content-Type": "text/html; charset=utf-8",
+    ...(encoded === null ? {} : encodedHeaders(encoded)),
   });
-  response.end(htmlString(document));
+  response.end(encoded === null ? htmlString(document) : encoded.bytes);
 }
 
 /**
@@ -393,7 +400,7 @@ export function safeReturn(raw: string | null | undefined): string {
  * identity-provider re-check returns to). Nothing here is a second redirect framework: one
  * same-site path, or "/".
  */
-export const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
+const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
   if (safe === "/") return "/";
@@ -469,7 +476,7 @@ export const chatPanelResultHref = (taskId: string, runId: number, tab: ResultTa
 
 // ---- request plumbing ------------------------------------------------------
 
-export async function form(request: IncomingMessage, cap = BODY_CAP): Promise<URLSearchParams> {
+export async function form(request: IncomingMessage, cap = BODY_CAP, allowJson = false): Promise<URLSearchParams> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
@@ -477,7 +484,31 @@ export async function form(request: IncomingMessage, cap = BODY_CAP): Promise<UR
     if (size > cap) throw new Error("body too large");
     chunks.push(chunk as Buffer);
   }
-  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+  const raw = Buffer.concat(chunks).toString("utf8");
+  const contentType = String(request.headers["content-type"] ?? "");
+  if (allowJson && request.method === "DELETE" && raw.trim() === "" && contentType === "") {
+    const params = new URLSearchParams();
+    const headerCsrf = request.headers["x-csrf-token"];
+    if (typeof headerCsrf === "string") params.set("csrf", headerCsrf);
+    return params;
+  }
+  if (allowJson && /^application\/json(?:\s*;|$)/i.test(contentType)) {
+    const params = new URLSearchParams();
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof value === "string") params.set(key, value);
+          else if (typeof value === "number" || typeof value === "boolean") params.set(key, String(value));
+          else if (Array.isArray(value)) params.set(key, JSON.stringify(value));
+        }
+      }
+    } catch { /* malformed JSON: leaves params empty so route handler returns 400 */ }
+    const headerCsrf = request.headers["x-csrf-token"];
+    if (typeof headerCsrf === "string" && !params.has("csrf")) params.set("csrf", headerCsrf);
+    return params;
+  }
+  return new URLSearchParams(raw);
 }
 
 /** A refused chat setting (POST /chat/config): back on the lead's settings it is a ?problem=, which the page's section

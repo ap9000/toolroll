@@ -4,6 +4,7 @@
  * and policy changes are ledger events, a person's coordinators end with
  * their standing, and /healthz answers a probe.
  */
+import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,10 +27,7 @@ beforeEach(async () => {
   if (!added.ok) throw new Error("bootstrap");
   password = added.token;
   server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repo: "/repo/main", draining: () => draining });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (address === null || typeof address !== "object") throw new Error("listen");
-  base = `http://127.0.0.1:${address.port}`;
+  base = await listenLocal(server);
 });
 afterEach(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));

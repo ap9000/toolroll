@@ -25,10 +25,10 @@ import { teardownGit } from "./teardown-git.js";
 import { verifyApproverStanding } from "./principal.js";
 import type { Admission } from "./request-budget.js";
 
-export const HANDOFF_PROTOCOL = 1 as const;
+const HANDOFF_PROTOCOL = 1 as const;
 export const MAX_HANDOFF_PATCH_BYTES = 4 * 1024 * 1024;
-export const MAX_HANDOFF_BODY_BYTES = MAX_HANDOFF_PATCH_BYTES + 64 * 1024;
-export const MAX_HANDOFF_NOTE_CHARS = 2_000;
+const MAX_HANDOFF_BODY_BYTES = MAX_HANDOFF_PATCH_BYTES + 64 * 1024;
+const MAX_HANDOFF_NOTE_CHARS = 2_000;
 
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 

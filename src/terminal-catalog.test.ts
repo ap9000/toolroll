@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { openStore, type Store } from "./store.js";
-import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate } from "./desktop-update-gate.js";
+import { activeUpdateWork, freezeUpdateGate, installUpdateGate, removeUpdateGate } from "./update-gate.js";
 import { activeTerminalUpdateWork, openTerminalLedger } from "./terminal-catalog.js";
 
 let dir: string, store: Store;

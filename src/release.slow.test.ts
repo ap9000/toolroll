@@ -1,14 +1,10 @@
 import { retriedInside } from "./check-failure.js";
-import { mkdtempSync, readdirSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { openStore, recordReleaseStep, releaseProgressFor } from "./store.js";
-import {
-  ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError,
-  type CheckRun, type GateState, type HomebrewState, type MainProtection, type ReleaseAdapters, type ReleaseJournal,
-} from "./release.js";
-import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type Mutation, type World } from "../test/release-world.js";
+import { ADVISORY_PR_CHECKS, checksVerdict, gateTaskId, journalFile, ownerApproval, prChecksVerdict, readJournal, writeJournal, PROTECTION_MINIMUM_CHECKS, PROTECTION_REPORT_ONLY_CHECKS, REQUIRED_PR_CHECKS, REQUIRED_PR_CHECKS_WORKFLOW, RELEASE_TAG_CHECKS, runRelease, transientNetworkError, type CheckRun, type GateState, type ReleaseAdapters, type ReleaseJournal } from "./release.js";
+import { SHA, MERGE, TREE, OTHER, OLD, NEW, DIGEST, RECEIPT, T0, passing, tagPassing, MUTATIONS, world, stateDir, options, NEXT, TREE2, DIGEST2, releaseWorld, moveTo, type World } from "../test/release-world.js";
 
 const state = <T>(s: T): T => s;
 

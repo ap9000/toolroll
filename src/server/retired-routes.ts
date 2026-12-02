@@ -9,12 +9,13 @@ import type { HandlerContext } from "./handler-context.js";
 
 /** Work's own address for a view, a project and the other keys its list knows. With no project named it is every
  * project (`scope=all` is never needed there). */
-export function tasksHref(over: { view?: string | null; project?: string | null; scope?: "all" | null; state?: string | null; cursor?: string | null } = {}): string {
+export function tasksHref(over: { view?: string | null; project?: string | null; scope?: "all" | null; state?: string | null; cursor?: string | null; order?: "newest" | "oldest" | null } = {}): string {
   const q = new URLSearchParams();
   if (over.scope !== "all" && over.project != null) q.set("project", over.project);
   if (over.view != null && over.view !== "all") q.set("view", over.view);
   if (over.state != null) q.set("state", over.state);
   if (over.cursor != null) q.set("cursor", over.cursor);
+  if (over.order === "oldest") q.set("order", "oldest");
   return `/${q.size === 0 ? "" : `?${q}`}`;
 }
 

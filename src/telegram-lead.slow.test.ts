@@ -31,8 +31,7 @@ import { knowledgeView } from './project-knowledge.js';
 import { mintSharedActionReview, prepareSharedAction } from './chat-actions.js';
 import { assignmentOf } from './assignment.js';
 import { confirmLeadProposal } from "./lead-doors.js";
-import { leadProposalCardParts } from "./server/render-chat.js";
-import { withFormToken } from "./server/request-context.js";
+import { leadProposalCardData } from "./server/chat-projection.js";
 import { LEAD_TOOL_SCHEMAS, executeLeadTool } from "./lead-tools.js";
 import { runLeadCli } from "./lead-cli.js";
 import { readChatResult } from "./chat-review.js";
@@ -43,7 +42,7 @@ import { acquire } from "./claim.js";
 import { runOperate, EXIT } from "./operate.js";
 import { saveRepos } from "./repos.js";
 import { run as exec } from "./exec.js";
-import { CONVERSATION_CLAIM_MS, NO_PHONE_LINK, NO_TASK_LINK, PART_RETRY_MS, TELEGRAM_ACTION_PARITY, mintCardTokens, parityGaps, proposalPreview, telegramRequestId, CONVERSATION_WAIT_MAX_AGE_MS } from "./telegram-lead.js";
+import { CONVERSATION_CLAIM_MS, NO_PHONE_LINK, NO_TASK_LINK, PART_RETRY_MS, TELEGRAM_ACTION_PARITY, mintCardTokens, parityGaps, proposalPreview, telegramRequestId, CONVERSATION_WAIT_MAX_AGE_MS } from "./telegram.js";
 import { saveConsoleUrl, CONSOLE_URL_ENV } from "./webhooks.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";
@@ -56,6 +55,8 @@ import { addToolTo, validateToolSpec } from "./project-tools.js";
 import { freePort } from "../test/free-port.js";
 
 const T0 = new Date("2026-09-16T09:00:00.000Z");
+/** A pass's report; a refused pass fails the test. */
+const reportOf = (result: Awaited<ReturnType<typeof bridgePass>>) => { if (!result.ok) throw new Error(result.message); return result.report; };
 const BOT = "777000";
 const CHAT = 4242;
 const USER = 31337;
@@ -325,7 +326,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(requests).toHaveLength(2);
   });
   test("a hidden path uses complete review instead of offering incomplete confirmation",()=>{
-    const preview=proposalPreview(store,{kind:'action',payload:{operation:'knowledge_instructions',request:{},repo,title:'Save project instructions',terms:['Use /Users/operator/project/reference.md'],stamp:'fixture',state:{}}} as Parameters<typeof proposalPreview>[1],[repo]);
+    // A partial proposal on purpose: the preview reads only its kind and payload.
+    const preview=proposalPreview(store,{kind:'action',payload:{operation:'knowledge_instructions',request:{},repo,title:'Save project instructions',terms:['Use /Users/operator/project/reference.md'],stamp:'fixture',state:{}}} as unknown as Parameters<typeof proposalPreview>[1],[repo]);
     expect(preview.buttons).toBe(false);expect(preview.text).not.toContain('/Users/operator/project/reference.md');
   });
   test("ordinary text runs the shared engine on the shared thread; the card confirms through the shared door as telegram; web and CLI read the same rows; a replay does nothing twice", async () => {
@@ -1165,7 +1167,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(await pass()).toMatchObject({ ok: true, report: { chatQueued: 1 } });
     // Waiting for the lead itself is bounded at two hours from arrival (the lead queue's bound), not ten minutes.
     now = new Date(now.getTime() + 11 * 60_000);
-    expect((await pass()).report).not.toMatchObject({ chatRefused: 1 });
+    expect(reportOf(await pass())).not.toMatchObject({ chatRefused: 1 });
     now = new Date(now.getTime() + CONVERSATION_WAIT_MAX_AGE_MS);
     expect(await pass()).toMatchObject({ ok: true, report: { chatRefused: 1 } });
     expect(script.texts().at(-1)).toBe("I couldn't answer that just now: the assistant stayed busy with another message. Ask again, or open the console.");
@@ -1219,7 +1221,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     store.replay({ idempotencyKey: `mate-send:${session}:${row.request}`, actor: "alex", at: now }, "mate-send", () => ({ digest: "d".repeat(64), turn: running.id }));
     readProjects.mockRejectedValueOnce(new Error("registry down"));
     now = new Date(now.getTime() + 11 * 60_000);
-    expect((await pass()).report).not.toMatchObject({ chatRefused: 1 });
+    expect(reportOf(await pass())).not.toMatchObject({ chatRefused: 1 });
     expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "queued", outcome: "replayed:running" });
     readProjects.mockReset();
     // A second message waits for the lead; the lead is free only after two hours: it is never sent that late.
@@ -1250,7 +1252,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     readProjects.mockRejectedValue(new Error("registry down"));
     try {
       now = new Date(now.getTime() + 25 * 60 * 60_000);
-      expect((await pass()).report).not.toMatchObject({ chatRefused: 1 });
+      expect(reportOf(await pass())).not.toMatchObject({ chatRefused: 1 });
       expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "queued", outcome: "registry-unavailable:admitted" });
     } finally { readProjects.mockReset(); }
     now = new Date(now.getTime() + 60_000);
@@ -1934,7 +1936,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       const forged = mintCardTokens(store, binding(), pending.find(one => one.kind === "cancel")!.id, now, String(cards[1]!.messageId));
       const forgedPass = await tapPass(forged.tokens[0]!, cards[1]!.messageId as number);
       expect(forgedPass).toMatchObject({ ok: true, report: { ignored: 1 } });
-      expect(forgedPass.report.chatConfirmed).toBeUndefined();
+      expect(reportOf(forgedPass).chatConfirmed).toBeUndefined();
       expect(store.getTask("z")?.state).toBe("queued");
       expect(urlButtons(lastEdit())).toEqual([["Cancel task", "https://console.example/t/z"]]);
       expect(requests).toHaveLength(2);
@@ -1952,7 +1954,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       script.updates.push([textUpdate(2, "publish z")]);
       const lost = await pass();
       expect(lost).toMatchObject({ ok: true, report: { chatQueued: 1 } });
-      expect(lost.report.chatAnswered ?? 0).toBe(0);
+      expect(reportOf(lost).chatAnswered ?? 0).toBe(0);
       expect(script.attempts().filter(call => call.method === "sendMessage:failed")).toHaveLength(1);
       expect(urlButtons(script.attempts().at(-1))).toEqual([["Review publication", "https://console.example/t/z"]]);
       const before = requests.length;
@@ -2130,11 +2132,12 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(handed.text.length).toBeLessThan(4_096);
       const pending = store.listLeadProposals(store.liveLeadThreadFor("alex")!.id, ["pending"]);
       expect(pending).toHaveLength(1);
-      const shown = withFormToken("t".repeat(32), () => leadProposalCardParts(pending[0]!, false, null).card);
+      const shown = leadProposalCardData(pending[0]!, false, null);
       expect(shown.primary).toMatchObject({ kind: "confirm" });
-      expect(shown.body).toContain(typed);
-      expect(shown.body).toContain(saved);
-      expect(shown.body).toContain(`Screenshot ${first} · result #${run}`);
+      const shownBody = JSON.stringify(shown.body);
+      expect(shownBody).toContain(typed);
+      expect(shownBody).toContain(saved);
+      expect(shownBody).toContain(JSON.stringify({ run, artifact: first }));
       expect(confirmLeadProposal(store, who(), pending[0]!.id, now, { authority: "full", via: "web", evidenceRoot })).toMatchObject({ ok: true });
       const child = (store.getLeadProposal(pending[0]!.id)!.outcome as { taskId: string }).taskId;
       const image = { run, artifact: first, sha256: createHash("sha256").update(PNG).digest("hex") };

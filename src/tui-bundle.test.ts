@@ -9,7 +9,6 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, test, vi } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { adopt, binaryProblems, headerOf, packProblems, PLATFORMS, reportMismatches, selfCheckProblems, verify } from "../scripts/tui-build.mjs";
 
 type Problems = (name: string, input: { mode: number; isFile: boolean; bytes: Buffer; file?: string | null; lipo?: string | null; codesign?: string | null }) => string[];
@@ -89,7 +88,7 @@ describe("the self-check and the package listing", () => {
   test("npm pack must list exactly the bundled binaries under dist/tui, each 0755", () => {
     const names = Object.keys(GOOD);
     const files = names.map(name => ({ path: `dist/tui/${name}/toolroll-tui`, mode: 0o755 }));
-    const other = [{ path: "dist/bin.js", mode: 0o755 }, { path: "dist/tui.js", mode: 0o644 }];
+    const other = [{ path: "dist/bin.js", mode: 0o755 }];
     expect(packProblems([...files, ...other], names)).toEqual([]);
     expect(packProblems([...files.slice(1), ...other], names)).toEqual(["the package doesn't hold dist/tui/darwin-arm64/toolroll-tui"]);
     expect(packProblems([{ ...files[0]!, mode: 0o644 }, ...files.slice(1)], names)).toEqual(["the package holds dist/tui/darwin-arm64/toolroll-tui as mode 644, not 755"]);

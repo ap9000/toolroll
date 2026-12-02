@@ -8,7 +8,7 @@ import { inFolderScope, type FolderGate } from "./folder-gate.js";
 import { firstTasksOffThread, recoverLearningOffThread } from "./learning-look.js";
 import { loadOrCreateVapidKeys } from "./push.js";
 import { checkoutPlan } from "./checkout-cleanup.js";
-import { latestReleaseFor } from "./server/render-settings.js";
+import { latestReleaseFor, usageChipOf, type ProjectSettingsView, type ToolsView } from "./settings-data.js";
 import { LastChecks } from "./server/last-checks.js";
 import { readProviderKey } from "./keys.js";
 import { closeExpiredUnattendedGrants } from "./flow-unattended.js";
@@ -18,11 +18,12 @@ import { taskMovedSince } from "./chat-ask.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { signInsUnavailableWords } from "./check-access.js";
 import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./live-detail.js";
-import { html, htmlString, jsonScript, textHtml, type Html } from "./html.js";
+import { html, htmlString, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
-import { browserAssetsAvailable,browserWorkspaceDocument } from './browser-shell.js';
+import { browserAssetPath,browserAssetsAvailable,browserWorkspaceDocument,WORKSPACE_STYLE } from './browser-shell.js';
+import { drawView, drawWorkspace, viewerOf } from './workspace-ssr.js';
+import { presenceSeedOf } from './multiplayer-presence.js';
 import { accessKey, countsKey, indexKey, projectSummaryOf, RevisionCache, summaryKey } from './console-chrome.js';
-import { usageChipOf } from './limits-ui.js';
 /** How often the background checks look at what is due (docs/plans/get-side-effects.md), and how often this
  * computer's agent sign-ins are asked again. */
 const BACKGROUND_CHECKS_MS = 30_000;
@@ -33,12 +34,13 @@ type LocalAgent = typeof LOCAL_AGENTS[number];
 const SIGNED_IN_STATES: ReadonlySet<string> = new Set(["connected", "key-works", "key-present"]);
 /** How long a sign-in seen here outlasts checks that couldn't conclude (heldSignIn). */
 const SIGNED_IN_HOLD_MS = 10 * 60_000;
-import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserStepUp,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { SETTINGS_GROUPS } from "./design/kit.js";
 import { PAGE_WORK_HEADER,PAGE_WORK_VERSION } from './page-work-contract.js';
 import { sharedActionPayload } from './chat-actions.js';
-import { prepareCodingContext } from './coding-context.js';
-import { CodingWorkspace } from './coding-workspace.js';
-import { codingSessionPermissions } from './coding-provider.js';
+import { CodingWorkspace, prepareCodingContext } from './agent-thread/coding-compat.js';
+import { codingSessionPermissions, codingSkillsManifest } from './agent-thread/fence.js';
+import { createCodexCodingProvider } from './agent-thread/providers.js';
 import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contracts/console-api.js";
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
@@ -57,6 +59,10 @@ import { toolRefusal } from "./policy.js";
 import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
+import { createDirectionHandlers } from "./server/directions.js";
+import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
+import { BrowserControlManager } from "./browser-control.js";
+import { CredentialBroker } from "./credential-broker.js";
 import { createHandlerRegistry } from "./server/handler-registry.js";
 import { type RemoteHookContext } from "./server/remote-hooks.js";
 import { createRemoteHandlers,type RemoteRuntime } from "./server/remote.js";
@@ -70,14 +76,12 @@ import type { TeamResponse } from './team-contract.js';
 import { createTeamRuntime } from './team-runtime.js';
 import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
-import { type ToolsView } from "./tools-ui.js";
 import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
-import { askedPages, prefetchedPage, providePages, withWorkReads } from "./work-reads.js";
+import { askedPages, prefetchedPage, providePages, readerOf, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { enterRehearsal } from "./rehearsal.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
-import { WORKSPACE_MOTION_SCRIPT } from "./workspace-motion.js";
 import { prepareWorkspaceRevision,WorkspaceValidatorCache } from "./workspace-revision.js";
 /**
  * The web console (§7, grown per the console review): the whole built-in
@@ -139,7 +143,7 @@ priceForConfig,
 subscriptionCredentialKey
 } from "./converse.js";
 import { hasForbiddenControls } from "./decision.js";
-import { UPDATE_PAUSED,updateAdmissionPaused } from "./desktop-update-gate.js";
+import { UPDATE_PAUSED,updateAdmissionPaused } from "./update-gate.js";
 import { scanForSecrets } from "./evidence.js";
 import { run as execRun } from "./exec.js";
 import { findFirstTasks,firstRunSteps,signInCommandFor,type FirstRunStep,type FirstTaskSuggestion } from "./first-run.js";
@@ -155,10 +159,8 @@ import { openRouterModelsCache } from "./openrouter-models.js";
 import { REMOTE_MESSAGES,type Principal } from "./operate-remote.js";
 import { verifyApproverStanding,type VerifiedApprover } from "./principal.js";
 import { PROJECT_CONCURRENCY_DEFAULT,projectConcurrency } from "./project-concurrency.js";
-import { type ProjectSettingsView } from "./project-delete-ui.js";
 import { projectHoldings,projectRunning } from "./project-delete.js";
 import {
-canonicalProject,
 projectName,
 resolveCeiling,
 rowVisible
@@ -191,7 +193,6 @@ import { createLiveHandlers } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
 import { declareSoloOnUpgrade, sessionStandsIn } from './install-mode.js';
-import { keepTypedFields, openProjectFor, settingsCrumbs } from './settings-kit.js';
 import { createSweepHandlers } from './server/sweeps.js';
 import { sweepSkillBundleUpdates } from './skill-library.js';
 import { createFlowsHandlers } from './server/flows.js';
@@ -203,6 +204,11 @@ import { createCompanionReads } from './companion/reads.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
+import { chatAttachmentsRootFor } from './companion/attachments.js';
+import { createCompanionWork } from './companion/work.js';
+import { createCompanionBrowser } from './companion/browser.js';
+import { createCompanionPush } from './companion/push.js';
+import { markLocalActivity } from './presence-hold.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
@@ -212,14 +218,20 @@ import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
-import { chromeScript,DEMO_BANNER,DEMO_BANNER_SHORT,focusDocument,KBD_HELP,pinnedTheme,QUEUE_VIEW,refuse,screen,SENSITIVE_INPUT,shell,sidebarScript,type Chrome,type Screen } from "./server/chrome.js";
+import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
+import type { BrowserRefusalView } from "./browser/views/extra-types.js";
+import { bareDocument,focusDocument,pinnedTheme } from "./server/bare-document.js";
+import { DEMO_BANNER,DEMO_BANNER_SHORT } from "./server/chrome-helpers.js";
+import { refuse } from "./server/refuse.js";
+import { authoredSensitive,ONE_TIME_SECRET,SENSITIVE_INPUT } from "./server/sensitivity.js";
 import { BODY_CAP,form,loginHref,passwordSetNext,refusalNext,matchTaskPath,page,projectChatHref,redactedPath,redirect,respond,safeReturn,SHUTDOWN_WAIT_MS,taskChatHref,type ServeOptions } from "./server/http.js";
-import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardParts,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/render-chat.js";
-import { type ProjectPeek } from "./server/render-pages.js";
-import { localOwnerStepUps,serverErrorPage,ssoStepUps,wrongHostPage } from "./server/render-people.js";
+import { type Compression } from "./server/compress.js";
+import { validatorMatches, weakValidator } from "./server/validators.js";
+import { decisionsFor,LEAD_BY_DEFAULT_FACT,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,TASK_COMPOSER_MODES,teamProposalCardData,type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocus } from "./server/chat-projection.js";
+import { type ProjectPeek } from "./task-projection.js";
+import { serverErrorPage,wrongHostPage } from "./server/bare-auth-pages.js";
 import { NO_PROJECT,NO_TOUCH_FRAGMENTS,NONCE_CAP,NONCE_TTL_MS,PersistentSessions,SESSION_ABSOLUTE_MS,SESSION_IDLE_MS,sessionWithinLifetime,SIGN_IN_LINK_MS,SIGN_IN_LINK_PATH,type ApprovalNonce,type DecisionServer,type SignInLink,type SsoIntent,type Who } from "./server/session.js";
 import { createTasksHandlers } from './server/tasks.js';
-import { KIT_BEHAVIOR_MARKUP, KIT_STANDALONE_SCRIPT } from './server/kit-standalone.js';
 import { createWelcomeHandlers } from './server/welcome.js';
 import { createBrowserKeys, KEY_FILL_SCRIPT, pagePathOf } from './server/mutation-key.js';
 import { DEFAULT_GUARD_POLICY,passwordGuardOf,provenPasswordAccount,SourceBudget,withPasswordSource } from "./sign-in-guard.js";
@@ -240,7 +252,7 @@ import { loadConsoleUrl } from "./webhooks.js";
 import {
 reviewFactsOf,
 type ReviewFacts
-} from "./workspace-ui.js";
+} from "./workspace-projection.js";
 import { WorktreePool } from "./worktree.js";
 export function createDecisionServer(options: ServeOptions): DecisionServer {
   // A rehearsal (release-from-main.md, part C) is entered before anything is made: the handlers below read it, and no
@@ -255,7 +267,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // stays unresolved, kept restrictive. Without them (embedders, tests) the old synchronous reads apply.
   const identities = options.identities ?? syncProjectIdentities();
   const { projectFamilyPeek, familiesInView, familyTasksInView, revisionDestination, runIsLive, runIsTaskResult, revisionViewOf, taskViewData, routeViewOf, taskChatFocus, pullRequestTargetOf, failureOf, explainAttempt, taskScreen, armTaskResume, planViewOf, planContractViewOf, revisionDocOf, revisionLedgerOf, resultDetailOf } = createTaskViews({
-    get store() { return store; },
+    // Within a request, its pure reads answered once (work-reads.ts readerOf): a task page reads the same rows, refs and
+    // families for each version, attempt and finding (the Result tab ran ~1,700 statements).
+    get store() { return readerOf(store); },
     get projectCounts() { return projectCounts; },
     get admissionList() { return admissionList; },
     get visible() { return visible; },
@@ -301,7 +315,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   if (coding === null && options.localRunner !== undefined && !store.isDemo()) {
     const database = store.handle.prepare('PRAGMA database_list').all().find(row => row['name'] === 'main')?.['file'];
     if (typeof database === 'string' && database !== '') {
-      try { coding = new CodingWorkspace({ database: `${database}.coding.sqlite`, worktreeRoot: join(dirname(database), 'coding-worktrees'), permissions: codingSessionPermissions(store, join(dirname(database), 'coding-worktrees'), evidenceRoot ?? null), admissionPaused: () => updateAdmissionPaused(store.raw()), authorize: (actor, repo) => codingActorAllowed(actor) && codingProjectAllowed(repo), context: input => prepareCodingContext(store, { ...input, root: join(dirname(database), 'coding-context') }) }); }
+      try { coding = new CodingWorkspace({ database: `${database}.coding.sqlite`, worktreeRoot: join(dirname(database), 'coding-worktrees'), permissions: codingSessionPermissions(store, join(dirname(database), 'coding-worktrees'), evidenceRoot ?? null), provider: createCodexCodingProvider, skillsManifest: codingSkillsManifest, admissionPaused: () => updateAdmissionPaused(store.raw()), authorize: (actor, repo) => codingActorAllowed(actor) && codingProjectAllowed(repo), context: input => prepareCodingContext(store, { ...input, root: join(dirname(database), 'coding-context') }) }); }
       catch (error) { codingProblem = error instanceof Error ? error.message : 'The coding workspace could not open.'; }
     }
   }
@@ -660,8 +674,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // reached only once the server is listening).
   const asActor = <T>(account: string, work: () => T): T => requestContext.run({ csrf: "", returnTo: "/", actor: account }, work);
   const admittedReposFor = (account: string): string[] => asActor(account, () => managedRepos());
+  // Lead chat attachments (ADR 0006, Slice 2) live beside the database: a phone's files and the console's images that
+  // waited in the queue (the queue runtime gives each turn its own).
+  const chatAttachmentsRoot = chatAttachmentsRootFor(store);
   const personalQueue = createPersonalQueueRuntime({
-    store, evidenceRoot, clock, provider: teamChatProvider, admittedReposFor,
+    store, evidenceRoot, clock, provider: teamChatProvider, admittedReposFor, attachmentsRoot: chatAttachmentsRoot,
     contextStands: (account, context) => asActor(account, () => {
       const admitted = managedRepos();
       if (context.project !== undefined && !admitted.includes(context.project)) return false;
@@ -679,14 +696,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
   });
   // Only browser sessions receive HTML cards. The CLI keeps its summary contract.
-  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }, csrf: string): TeamResponse => {
+  const teamBrowserReply = (reply: TeamResponse, actor: { name: string; generation: number }): TeamResponse => {
     const snapshot = reply.snapshot;
     if (!snapshot?.selected || !snapshot.proposals) return reply;
     return { ...reply, snapshot: { ...snapshot, proposals: snapshot.proposals.map(summary => {
       const proposal = store.getLeadProposal(summary.id);
       if (!proposal || proposal.thread !== snapshot.selected!.threadId) return summary;
       const decision = proposal.kind === 'answer' && typeof proposal.payload['decision'] === 'number' ? store.getDecision(proposal.payload['decision']) : null;
-      return { ...summary, card: teamProposalCardParts(store, actor, proposal, snapshot, csrf, decision, clock(), teamChatProvider).card };
+      return { ...summary, card: teamProposalCardData(store, actor, proposal, snapshot, decision, clock(), teamChatProvider) };
     }) } };
   };
   // v112: one request budget per server for person API tokens, shared by every route a token signs in at (request-budget.ts).
@@ -963,9 +980,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       response.setHeader("x-toolroll-refused", "local-owner-elsewhere");
       return respond(response, 403, "text/plain; charset=utf-8", LOCAL_OWNER_ELSEWHERE);
     }
+    // PATCH and DELETE are spoken only where a row declares them (Standing Directions); anywhere else they are refused
+    // outright as any other method is, never read as a form.
+    const isWriteMethod = method === "POST" || ((method === "PATCH" || method === "DELETE") && matchedRoute?.method === method);
     if (refusedToken.principal !== undefined) {
       if (refuseBudget(requestBudget.admit(refusedToken.principal.tokenId, "api"))) return;
-      if (method === "POST") {
+      if (isWriteMethod) {
         request.resume();
         return respond(response, 403, "text/plain; charset=utf-8", REMOTE_MESSAGES["step-up"]);
       }
@@ -1006,6 +1026,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
       csrf: who.via === "cookie" ? who.session.csrf : "",
+      ...(typeof request.headers["accept-encoding"] === "string" ? { acceptEncoding: request.headers["accept-encoding"] } : {}),
+      // How the page's server render writes times: the zone this browser remembered, its locale (workspace-ssr.ts).
+      viewer: viewerOf(request.headers),
       returnTo: safeReturn(url.pathname + url.search),
       // This console's own addresses: a lead reply's links there read as "the task", "the result", "Settings → Lead".
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
@@ -1022,8 +1045,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // Cockpit B2: "fresh" is an explicit re-check made on request and not yet spent (read live; one step-up uses it).
       sso: who.via === 'cookie' && who.session.sso !== undefined ? { label: ssoSettings()?.label ?? "your identity provider",
         get fresh() { return freshFacts.getStore() != null && ssoNowAvailable(who.name); } } : undefined,
-      refusal: (answer: ServerResponse, status: number, body: Html) => sendScreen(answer, status,
-        screen(status === 404 ? "Not found" : "Request refused", body, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })),
+      refusal: (answer: ServerResponse, status: number, view: BrowserRefusalView) => sendScreen(answer, status,
+        viewScreen(status === 404 ? "Not found" : "Request refused", view, { chrome: chromeFor(who.via === "cookie" ? who.session.project : null, "work") })),
       workspaceRead,
       readPurpose: purpose,
       ...(workspaceRead && request.headers[PAGE_WORK_HEADER] === String(PAGE_WORK_VERSION) ? { appWork: true } : {}),
@@ -1045,9 +1068,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     };
     // A read ahead writes nothing, not even a slow request's record.
     if (purpose !== 'prefetch') response.once("finish", () => keepSlowRequest(store, timeline, matchedRoute?.id ?? "unmatched", response.statusCode, clock()));
-    if (method === "GET" || method === "POST") return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
+    if (method === "GET" || isWriteMethod) return freshFacts.run(fresh, () => provenPasswordAccount.run(passwordProof, () => requestContext.run(requestFacts, async () => {
       if (edgeRoute?.domain === 'live') return dispatchEdge(edgeRoute, { url, who, request, response, method });
-      const body = method === "POST" ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP) : null;
+      const body = isWriteMethod ? await form(request, (matchedRoute?.stage === "console" ? matchedRoute.bodyCap : undefined) ?? BODY_CAP, matchedRoute?.stage === "console" && matchedRoute.jsonBody === true) : null;
       const target = actionTarget(url, who, request, body === null ? null : readForm(body, CONSOLE_FORMS.ledgerTarget));
       const execute = async () => {
         // THE ROUTE TABLE (server/route-table.ts): nothing reaches a handler unless a row declares this method and
@@ -1068,10 +1091,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         if (!policy.ok) {
           if (policy.reason === "project") return;
           request.resume();
-          if (method === "POST" && who.via === "bearer" && who.principal?.scope === "read") return refuse(response, who, 403, REMOTE_MESSAGES.read);
+          if (isWriteMethod && who.via === "bearer" && who.principal?.scope === "read") return refuse(response, who, 403, REMOTE_MESSAGES.read);
           // A viewer's act stays refused even when the table rejects their caller first (for example a
           // password bearer at a step-up route). Preserve the viewer wording and explicit protocol refusals.
-          if (policy.reason === "scope" || (method === "POST" && who.role === "viewer" && !route.viewer && route.callerRefusal === undefined)) {
+          if (policy.reason === "scope" || (isWriteMethod && who.role === "viewer" && !route.viewer && route.callerRefusal === undefined)) {
             return refuse(response, who, 403, route.scopeRefusal ?? "your login can watch, not act — ask an approver to upgrade you");
           }
           return route.callerRefusal === undefined
@@ -1089,15 +1112,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             const expiresAt = workspaceRevision.expiresAt(now);
             // A clock-bound refresh receives a different validator even when
             // no database row changed (for example an expired worker lease).
             facts.workspaceValidator = { key, revision, expiresAt,
-              etag: '"' + createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+              etag: weakValidator(createHash('sha256').update(`${key}:${revision}:${expiresAt}`).digest('hex')) };
           } else if (facts?.workspaceRead && who.via === 'cookie' && EARLY_PAGES.has(route.id) && facts.freshWork !== true) {
             // Home's and Projects' re-reads: the body this exact session, address and form last received at this
             // revision (its content validator) is still the body while the revision and the clock boundary stand, so
@@ -1110,8 +1134,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
-            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && request.headers['if-none-match'] === prior.etag) {
+            if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
             facts.earlyValidator = { key, revision, expiresAt: Math.min(workspaceRevision.expiresAt(now), now.getTime() + EARLY_MAX_AGE_MS) };
@@ -1128,7 +1153,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             if (chat !== undefined) {
               const revision = older(chat.revision), expiresAt = Math.min(chat.expiresAt, taken.expiresAt);
               facts.workspaceValidator = { key: chat.key, revision, expiresAt,
-                etag: '"' + createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex') + '"' };
+                etag: weakValidator(createHash('sha256').update(`${chat.key}:${revision}:${expiresAt}`).digest('hex')) };
             }
           }
           timeline.mark("chrome and worker reads");
@@ -1496,7 +1521,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // How this thread's last reply ended, read from its saved turn (never process memory, which a restart loses): a
     // failed turn that saved no message of its own says why in the thread, until the next reply starts.
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
-    const failure = lastTurn !== null && lastTurn.state === "failed" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
+    const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
     return {
       failure,
@@ -1548,7 +1573,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Start the person's lead conversation: the session every later turn
    * debits (a membership spends nothing; direct API gets a per-conversation
    * ceiling) and its thread. Starting ends any older session. */
-  function startLeadConversation(who: Who & { via: "cookie" }, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: boolean, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
+  function startLeadConversation(who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true }>, ceilingUsd: number, follow: boolean, now: Date, scope: LeadThreadScope = LEAD_THREAD, request?: string): number {
     // A page's first send (quiet page visits) starts it under that send's request: the start and its record are one
     // write, so a retry of the same request finds the conversation it started and never starts another.
     if (request !== undefined) {
@@ -1564,7 +1589,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
     const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
     if (follow) configureLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, true, now);
-    leadSaid.delete(who.session.csrf);
+    if (who.via === "cookie") leadSaid.delete(who.session.csrf);
     return sessionId;
   }
   function leadPrincipal(who: Who & { via: "cookie" }): VerifiedApprover | null {
@@ -1661,112 +1686,70 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     }
   }
 
-  /**
-   * The palette's server-rendered index (attended review, finding 4): a
-   * non-executable JSON block on an already-authorized page — the same
-   * titles the page itself may render, bounded, saturation declared.
-   */
-  function paletteIndexTag(project: string | null): Html {
-    const admitted = project === null ? admissionList() : null;
-    const entries: { label: string; href: string }[] = [
-      { label: "tasks", href: "/" },
-      { label: "needs you", href: "/?view=needs-you" },
-      { label: "home", href: "/" },
-      { label: "board", href: "/?view=board" },
-      { label: "queue", href: QUEUE_VIEW },
-      { label: "every project", href: "/" },
-      { label: "flows", href: "/flows" },
-      { label: "finished", href: "/?view=done" },
-      { label: "ready for review", href: "/?view=ready" },
-      { label: "fleet", href: "/fleet" },
-      { label: "activity", href: "/activity" },
-      { label: "action ledger", href: "/ledger" },
-      { label: "system", href: "/system" },
-      { label: "builds", href: "/runs" },
-      { label: "requirements", href: "/caps" },
-      { label: "projects", href: "/projects" },
-      ...(options.telegramTokenFile !== undefined ? [{ label: "settings", href: "/settings" }] : []),
-    ];
-    const open = store.paletteTasks(project, 201, admitted, visible(null));
-    for (const one of open.slice(0, 200)) {
-      entries.push({ label: `${one.id} — ${one.title}`, href: `/t/${encodeURIComponent(one.id)}` });
+  function openProjectFor(saved: string | null, effective: string | null | undefined, visible: readonly { path: string }[]): string | null {
+    return [saved, effective ?? null].find((path): path is string => path !== null && visible.some(one => one.path === path)) ?? null;
+  }
+
+  function settingsCrumbs(pathname: string, title: string, group?: string): Crumb[] | undefined {
+    const isFrame = pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/setup" || pathname.startsWith("/setup/")
+      || pathname === "/people" || pathname === "/mode" || pathname === "/control" || pathname === "/spend";
+    if (!isFrame || pathname === "/settings") return undefined;
+    const name = title === "" ? "Settings" : title.charAt(0).toUpperCase() + title.slice(1);
+    const groupSlug = group
+      ?? (pathname === "/settings/retention" || pathname === "/settings/storage" || pathname === "/settings/backups" || pathname === "/settings/data" || pathname === "/settings/monitoring" || pathname === "/settings/updates" || pathname === "/settings/integrations" || pathname === "/settings/support" ? "system"
+      : pathname === "/settings/models" || pathname === "/settings/tools" || pathname === "/settings/agents" || pathname.startsWith("/settings/lead") ? "agents"
+      : pathname.startsWith("/settings/computers") || pathname.startsWith("/settings/runners") ? "computers"
+      : pathname === "/settings/alerts" || pathname.startsWith("/settings/slack") || pathname === "/settings/discord" || pathname === "/settings/teams" || pathname === "/settings/telegram" || pathname.startsWith("/settings/chat-approval") ? "alerts"
+      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" ? "approval"
+      : pathname === "/settings/projects" || pathname === "/settings/project" || pathname === "/settings/pull-requests" || pathname === "/settings/checks" || pathname === "/settings/skills" || pathname === "/settings/flows" ? "projects"
+      : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
+      : pathname === "/spend" ? "spend"
+      : pathname === "/settings/general" ? "general"
+      : undefined);
+    const own = SETTINGS_GROUPS.find(([, slug]) => slug === groupSlug);
+    if (own !== undefined && pathname !== own[2]) {
+      return [{ label: "Settings", href: "/settings" }, { label: own[0], href: own[2] }, { label: name, href: null }];
     }
-    const saturated = open.length > 200;
-    const safeEntries = restricted() ? entries.filter(one => ["/", "/?view=needs-you", "/", "/?view=board", "/flows", "/?view=done", "/?view=ready", "/runs", "/projects", "/ledger"].includes(one.href) || one.href.startsWith("/t/")) : entries;
-    return jsonScript(saturated ? [...safeEntries, { label: "… more in Work", href: "/" }] : safeEntries, { id: "palette-index" });
+    return [{ label: "Settings", href: "/settings" }, { label: name, href: null }];
   }
 
   /**
-   * The palette cache (arc 4, finding 6), and its honest contract: a
-   * render may be up to five seconds stale after OUT-OF-PROCESS changes;
-   * an accepted in-process mutation invalidates immediately (bustBadge),
-   * so "one query per five seconds" holds only between invalidations;
-   * and an OPEN page keeps its navigation-time snapshot until the next
-   * navigation — no refresh mechanism exists or is promised. The key
-   * carries the one configuration bit the entries vary by.
-   */
-  const paletteCache = new Map<string, { at: number; tag: Html }>();
-  function paletteTagCached(project: string | null): Html {
-    const actor = requestContext.getStore()?.actor;
-    const key = `${actor ?? ""}:${actor === undefined ? "" : store.accountOf(actor)?.generation}:${project ?? "(none)"} ${options.telegramTokenFile !== undefined}`;
-    const hit = paletteCache.get(key);
-    if (hit !== undefined && Date.now() - hit.at < 5000) return hit.tag;
-    const tag = paletteIndexTag(project);
-    paletteCache.set(key, { at: Date.now(), tag });
-    return tag;
-  }
-
-  /**
-   * Every chromed HTML response leaves through here (arc 4, findings
-   * 5/18): one place owns the sensitivity call, the nonce, the palette
-   * index, the shortcuts overlay, script composition, and the CSP —
-   * at most one nonce-bearing script per response, connect-src only when
-   * that script fetches. The named exception: /fleet and /settings keep
-   * their FUNCTIONAL scripts beside credential fields (a poller and the
-   * push enrollment — neither reads the fields); the chrome additions
-   * are what sensitivity strips.
+   * Every chromed HTML response leaves through here. One place owns the sensitivity call,
+   * the nonce, script composition, and the CSP — at most one nonce-bearing script per response,
+   * connect-src only when that script fetches.
    */
   function sendScreen(response: ServerResponse, status: number, s: Screen): void {
     requestContext.getStore()?.timeline?.mark("handler done; rendering");
-    // Sensitivity is the page as authored (cockpit §2, R14): its own explicit word, else a password field it was written
-    // with — judged before an identity-provider sign-in replaces that field, so an SSO step-up page stays sensitive.
-    const authored = s.sensitive ?? (
-      s.forceSensitive === true ||
-      SENSITIVE_INPUT.test(htmlString(s.body)) ||
-      (s.workspace?.pageHtml != null && SENSITIVE_INPUT.test(htmlString(s.workspace.pageHtml))) ||
-      (s.chrome?.listPane !== undefined && SENSITIVE_INPUT.test(htmlString(s.chrome.listPane))));
-    // v100: signed in with the identity provider, a step-up's password field is that sign-in instead.
-    const ssoFacts = requestContext.getStore()?.sso;
-    if (ssoFacts !== undefined) {
-      const back = requestContext.getStore()?.returnTo ?? "/";
-      // A typed-only proof (settings-kit.ts) stays a password field: its handler takes nothing else.
-      s = { ...s, body: keepTypedFields(s.body, ssoStepUps, ssoFacts, back), ...(s.workspace?.pageHtml == null ? {} : { workspace: { ...s.workspace, pageHtml: keepTypedFields(s.workspace.pageHtml, ssoStepUps, ssoFacts, back) } }) };
-      if (s.workspace?.view?.kind === "flow") s = { ...s, workspace: { ...s.workspace, view: { ...s.workspace.view, stepUp: { label: ssoFacts.label, fresh: ssoFacts.fresh, confirmHref: `/login/sso?reauth=1&return=${encodeURIComponent(back)}` } } } };
-    }
-    // Easy start: a local owner with no password has none to type: each step-up field says how to set one instead.
-    const localStepUp = requestContext.getStore()?.localStepUp;
-    if (localStepUp !== undefined) {
-      s = { ...s, body: localOwnerStepUps(s.body, localStepUp), ...(s.workspace?.pageHtml == null ? {} : { workspace: { ...s.workspace, pageHtml: localOwnerStepUps(s.workspace.pageHtml, localStepUp) } }) };
-    }
-    // D5: team chat (the central team service) is deprecated; /chat?team=1 still opens this release, but nothing links to it.
-    const sensitive = authored || s.forceSensitive === true;
     const requestFacts = requestContext.getStore();
-    // Easy-start C2: while the browser mutation key is required, every page's one nonce'd script also fills the key.
+    const ssoFacts = requestFacts?.sso;
+    let browserStepUp: BrowserStepUp | undefined;
+    if (ssoFacts !== undefined) {
+      const back = requestFacts?.returnTo ?? "/";
+      browserStepUp = { label: ssoFacts.label, fresh: ssoFacts.fresh, confirmHref: `/login/sso?reauth=1&return=${encodeURIComponent(back)}` };
+      if (s.workspace?.view?.kind === "flow") s = { ...s, workspace: { ...s.workspace, view: { ...s.workspace.view, stepUp: browserStepUp } } };
+    }
+    const localStepUp = requestFacts?.localStepUp;
+    const viewer = requestFacts?.viewer ?? { zone: "UTC", locale: "en-US", width: 1280 };
+    const bodyNow = s.body ?? html``;
+    const rawView = s.sensitive === undefined && !s.forceSensitive && s.workspace?.view != null && htmlString(bodyNow) === ""
+      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true })
+      : null;
+    const authored = authoredSensitive(s)
+      || (rawView !== null && (ONE_TIME_SECRET.test(htmlString(rawView)) || SENSITIVE_INPUT.test(htmlString(rawView))));
+    const sensitive = authored || s.forceSensitive === true;
+    const compression: Compression | undefined = sensitive || requestFacts === undefined ? undefined : { accept: requestFacts.acceptEncoding, csrf: requestFacts.csrf };
     const keyFill = requestFacts?.keyFill === true ? KEY_FILL_SCRIPT : "";
-    // The settings frame (settings-kit.ts): its breadcrumb, for the shell and the workspace alike.
     if (s.chrome !== undefined && s.chrome.crumbs === undefined) {
-      const crumbs = settingsCrumbs(new URL(requestFacts?.returnTo ?? '/', 'http://standing-orders.local').pathname, s.title, htmlString(s.body));
+      const viewGroup = s.workspace?.view && typeof s.workspace.view === "object" && "group" in s.workspace.view && typeof (s.workspace.view as { group?: unknown }).group === "string"
+        ? (s.workspace.view as { group: string }).group : undefined;
+      const crumbs = settingsCrumbs(new URL(requestFacts?.returnTo ?? '/', 'http://standing-orders.local').pathname, s.title, viewGroup);
       if (crumbs !== undefined) s = { ...s, chrome: { ...s.chrome, crumbs } };
     }
     if (requestFacts?.browser && s.chrome && !s.forceSensitive && (requestFacts.workspaceRead || browserAssetsAvailable())) {
       const path = new URL(requestFacts.returnTo, 'http://standing-orders.local');
       path.searchParams.delete('format');
       path.searchParams.delete('request');
-      const currentPath = path.pathname + path.search;
-      path.searchParams.set('format', 'workspace');
-      // The legacy list pane (every task or build as links) duplicates the
-      // Crew panel and Tasks page; inside the workspace the page stands alone.
-      const pageHtml = htmlString(s.body);
+      const currentPath = path.pathname + path.searchParams.toString().replace(/^(?=.)/, '?');
       const extras = s.workspace ?? {};
       const notices = [...(extras.notices ?? [])];
       if (s.chrome.modeBanner) notices.push(s.chrome.modeBanner.words);
@@ -1776,13 +1759,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       try {
         const project = s.chrome.active === 'chat' ? null : s.chrome.project;
         crew = extras.team?.tasks ? browserCrewFromIndex(extras.team.tasks, extras.team.selected?.id) : requestFacts.workCrew?.project === project ? browserCrewFromIndex(requestFacts.workCrew.page)
-          // The reader's own lead's claims read "<name> is on it" here too.
           : (() => {
             const access = { principal: 'operator' as const, repos: managedRepos(), includeUnplaced: false, viewer: requestFacts.actor ?? null };
             return chromeRead(`crew\u0000${accessKey(access)}\u0000${project ?? ''}`, () => browserCrewOf(store, clock(), access, { evidenceRoot, project }));
           })();
       } catch { notices.push('Crew updates are unavailable. Open Tasks to inspect saved work.'); }
-      // A running row says what its agent did last, and when (the task page's own line).
       try {
         const now = clock(), live = new Map<string, RunActivity>();
         if (crew.crew.length > 0) for (const run of store.liveRuns(now)) {
@@ -1791,13 +1772,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         }
         if (live.size > 0) crew = { ...crew, crew: crew.crew.map(item => { const activity = live.get(item.id); return activity === undefined ? item : { ...item, activity }; }) };
       } catch { /* the rows keep their status; the line returns on the next read */ }
-      // "Wake me only for these": the navigation carries the sidebar's own
-      // Tasks count (chromeFor) and links to the project view it covers, so
-      // it matches that page's Needs you tab on every screen.
       const needsYou = s.chrome.inboxCount;
       const tasksProject = s.chrome.inboxProject === undefined ? s.chrome.project : s.chrome.inboxProject;
-      // The person's own project and task conversations (v77), for the
-      // sidebar's chat list; a thread whose project is out of view is left out.
       let chats: BrowserChatLink[] = [];
       try {
         const actor = requestFacts.actor ?? '';
@@ -1817,42 +1793,30 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       } catch { chats = []; }
       const conversation = extras.conversation ?? null;
       const request = requestFacts.workspaceRequest;
-      // React owns the conversation and its refresh/draft lifecycle. Native
-      // guarded forms keep their current behavior after React inserts them.
-      // A page with its own view keeps its script; the chat page runs the result script.
-      // The exact page script the document would run: the JSON arm and the document arm read this one value.
       const ownScript = conversation === null || extras.view;
       const pageScript = ownScript ? (s.functional?.script ?? '') : RESULT_REVIEW_SCRIPT;
       const routeInPlace = inPlaceRoute(requestFacts.routeId, path);
-      // The app runs the page's behaviour itself (docs/plans/task-page-in-app.md §2) only when all of these hold: the
-      // app covers the WHOLE script, no password field (a password page keeps its string path), an in-place route, and a
-      // reader that can run it: a document load (its bundle is this server's, served no-store) or a workspace read that
-      // says so. Anything else is the page exactly as before: the string, no work, a document.
+      const hasAppWork = s.functional?.app !== undefined && s.functional.app.length > 0;
       const covered = ownScript ? s.functional?.app : undefined;
-      const work = pageScript !== '' && covered !== undefined && covered.length > 0 && !sensitive && routeInPlace
+      const work = covered !== undefined && covered.length > 0 && !sensitive && routeInPlace
         && (!requestFacts.workspaceRead || requestFacts.appWork === true) ? covered : null;
       const functional = work === null ? pageScript : '';
-      // May replace another page without a document load (live-pages-and-home.md A1.1): an allowlisted route, no password
-      // field, no page script (a page script runs once per document, so its page always loads as one).
-      const inPlace = routeInPlace && !sensitive && functional === '';
+      const inPlace = routeInPlace && !sensitive && functional === '' && !(requestFacts.workspaceRead && hasAppWork && requestFacts.appWork !== true);
       const workspace: BrowserWorkspace = {
         version: 1, path: currentPath, title: s.title, user: requestFacts.actor ?? '', csrf: requestFacts.csrf, sensitive, inPlace,
         ...(work === null ? {} : { work }),
-        // Said on the document that ships it: this document's page script listens for as long as the document lives.
         ...(functional !== '' && !requestFacts.workspaceRead ? { scripted: true } : {}),
-        // The project picker names the open project; the settings frame carries its breadcrumb.
-        // Only a project this person may see now: never the raw saved path (settings-kit.ts openProjectFor).
         openProject: openProjectFor(requestFacts.openProject ?? null, s.chrome.project, s.chrome.projects ?? []),
         ...(s.chrome.crumbs === undefined ? {} : { crumbs: s.chrome.crumbs }),
         ...(requestFacts.passwordless === true ? { passwordless: true } : {}),
+        ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }),
+        ...(localStepUp === undefined ? {} : { localStepUp }),
         ...(requestFacts.actor ? { leadName: leadNameOf(store, requestFacts.actor) } : {}),
         refreshUrl: path.pathname + path.search,
         receipt: conversation !== null && request && REQUEST_TOKEN.test(request)
           ? { request, received: store.leadRequestReceived(conversation.sessionId, request) } : null,
         projects: browserProjectsOf(s.chrome.projects ?? []), ...crew,
-        // The sidebar's project states: never on a sensitive page (no rail, no summary stream there).
         ...(() => { if (sensitive) return {}; try { return { projectStates: projectSummary() }; } catch { return {}; } })(),
-        // Cockpit B2: the remembered password's chip, only where it could be used (a direct local request).
         ...(() => {
           const facts = freshFacts.getStore();
           if (sensitive || facts == null || !facts.local || !facts.live()) return {};
@@ -1861,26 +1825,25 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const left = FRESH_WINDOW_MS - (Date.now() - at);
           return left <= 0 ? {} : { fresh: { minutes: Math.max(1, Math.ceil(left / 60_000)), forget: '/session/forget-password' } };
         })(),
-        // The usage chip: the Limits view's own audience (an operator on a browser session), never a sensitive page.
         ...(() => {
           const actor = requestFacts.actor;
           if (sensitive || !actor || requestFacts.csrf === '' || requestFacts.advanced === false || !store.isInstanceOperator(actor)) return {};
           try { const usage = usageChipOf(store.providerLimits(), clock()); return usage === null ? {} : { usage }; } catch { return {}; }
         })(),
         conversation, ...(extras.team ? { team: extras.team } : {}), focus: extras.focus ?? null, result: extras.result ?? null,
-        catchUpHtml: extras.catchUpHtml === undefined ? '' : htmlString(extras.catchUpHtml), controlsHtml: extras.controlsHtml === undefined ? '' : htmlString(extras.controlsHtml), notices, view: extras.view ?? null,
+        catchUp: extras.catchUp ?? null, controls: extras.controls ?? null, notices, view: extras.view ?? null,
         ...(s.chrome.demo ? { demo: { text: DEMO_BANNER, short: DEMO_BANNER_SHORT } } : {}),
-        pageHtml: extras.pageHtml === undefined ? (conversation === null ? pageHtml : null) : extras.pageHtml === null ? null : htmlString(extras.pageHtml),
         navigation: browserNavigationOf(currentPath, needsYou, s.chrome.inboxLabel),
         ...(requestFacts.advanced === false ? { advanced: false as const } : {}),
-        // The one Needs-you count (tasks only), with the scope it covers: the Tasks list's own count for this project
-        // view (or every project), so the rail, the phone header and Home all read the same number.
         needsYou: { count: needsYou, saturated: s.chrome.inboxSaturated === true, scope: tasksProject ?? null,
           label: s.chrome.inboxLabel ?? `${needsYou} ${needsYou === 1 ? 'needs' : 'need'} you`,
-          // Work's Needs you view: with no project named it is every project, so a session's open project never narrows it.
           href: tasksProject === null ? '/?view=needs-you' : `/?project=${encodeURIComponent(tasksProject)}&view=needs-you` },
         chats,
-        // The same count per project (the rail's project rows), read from the same work index totals.
+        ...(() => {
+          const kind = extras.view?.kind;
+          if (sensitive || !requestFacts.actor || (kind !== 'work' && kind !== 'task')) return {};
+          try { const seed = presenceSeedOf(store, requestFacts.actor, extras.view?.kind === 'task' ? extras.view.id : null); return seed === null ? {} : { presence: seed }; } catch { return {}; }
+        })(),
         ...(() => { if (sensitive) return {}; try { return { needsYouByProject: projectCounts(clock()).map(one => ({ path: one.repo, count: one.totals['needs-you'] })) }; } catch { return {}; } })(),
         ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: Math.max(5, Math.floor(s.refreshSeconds)) }),
         ...(s.chrome.signIn === undefined ? {} : { signIn: s.chrome.signIn }),
@@ -1888,7 +1851,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(extras.firstRun === undefined ? {} : { firstRun: extras.firstRun }),
         ...(extras.phone === undefined ? {} : { phone: extras.phone }),
         ...(extras.home == null ? {} : { home: extras.home }),
-        // Easy-start C2: this tab's key is from an earlier start (or it has none): one way to reconnect.
         ...(requestFacts.reconnect == null ? {} : { reconnect: requestFacts.reconnect }),
       };
       if (requestFacts.workspaceRead) {
@@ -1898,61 +1860,48 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           response.setHeader('ETag', validator.etag);
         }
         const body = JSON.stringify(workspace);
-        // Every other page's re-read after a live `change` (chat keeps its own validator, and its receipt, task and
-        // result reads none): when what it renders now is exactly what the page holds, it hears 304 and keeps its view
-        // (no transfer, no re-render).
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
-          const etag = '"w' + createHash('sha256').update(body).digest('base64url') + '"';
+          const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
           const early = requestFacts.earlyValidator;
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
-          if (requestFacts.workspaceIfNoneMatch === etag) return respond(response, 304, 'application/json; charset=utf-8', '');
+          if (validatorMatches(requestFacts.workspaceIfNoneMatch, etag)) { response.setHeader('Vary', 'Accept-Encoding'); return respond(response, 304, 'application/json; charset=utf-8', ''); }
         }
-        return respond(response, status, 'application/json; charset=utf-8', body);
+        return respond(response, status, 'application/json; charset=utf-8', body, compression);
       }
       const nonce = randomBytes(16).toString('base64');
-      const document = shell(s.title, s.body, { chrome: s.chrome, sensitive });
-      // The keys and their list (keymap.ts) work here as on every chromed page; the list sits beside the app React owns.
-      // A sensitive page keeps to its own script.
+      const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
+        : (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
+          : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
+      const document = bareDocument({ title: s.title, body: fallbackBody });
+      const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
+      // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
+      // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
+      response.setHeader('Link', `<${WORKSPACE_STYLE.path}>; rel=preload; as=style, <${browserAssetPath('workspace.css')}>; rel=preload; as=style`);
       return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
-        functional + MOBILE_VIEWPORT_SCRIPT + keyFill + (sensitive ? '' : chromeScript()), sensitive ? html`` : KBD_HELP), nonce, true);
+        functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }
-    // A one-time secret on screen (a token, an invite link, a pairing code): the
-    // page carries no chrome script, so it leaves the workspace for a
-    // focused page in the same look: the brand, the one card, and the way back.
-    // Only its own page script rides it (the phone pairing's poller, which reads
-    // the pairing's state and never the secret), and, easy-start C2, the key
-    // fill when it has a form that posts (the fill reads nothing on the page).
     if (s.forceSensitive === true) {
-      const fill = keyFill !== "" && /<form\b[^>]*method="post"/i.test(htmlString(s.body)) ? keyFill : "";
+      const fill = keyFill !== "" && /<form\b[^>]*method="post"/i.test(htmlString(bodyNow)) ? keyFill : "";
       const script = (s.functional?.script ?? "") + fill;
-      if (script === "") return page(response, status, focusDocument(s.title, s.body));
+      if (script === "") return page(response, status, focusDocument(s.title, bodyNow));
       const nonce = randomBytes(16).toString("base64");
-      return page(response, status, focusDocument(s.title, s.body, { nonce, script }), nonce, s.functional?.fetches === true);
+      return page(response, status, focusDocument(s.title, bodyNow, { nonce, script }), nonce, s.functional?.fetches === true);
     }
-    const chromeLayer = !sensitive && s.chrome !== undefined;
     const functional = s.functional?.script ?? "";
-    // Sensitive pages strip the palette and keys but keep the sidebar toggle.
-    const sensitiveChrome = sensitive && s.chrome !== undefined ? sidebarScript() : "";
-    // Kit markup the workspace bundle would have wired (a composer, an overlay, a switch, an idea) gets the kit's own small
-    // behaviour here (kit-standalone.ts); never on a sensitive page, which carries no chrome additions.
-    const kitBehavior = chromeLayer && KIT_BEHAVIOR_MARKUP.test(htmlString(s.body)) ? KIT_STANDALONE_SCRIPT : "";
-    const script = functional + (chromeLayer ? chromeScript() + WORKSPACE_MOTION_SCRIPT + kitBehavior : sensitiveChrome) + keyFill;
+    const rawBody = htmlString(bodyNow) === "" && s.workspace?.view != null
+      ? (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
+        : drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow)
+      : bodyNow;
+    const script = functional + keyFill;
     const nonce = script === "" ? undefined : randomBytes(16).toString("base64");
-    const body = chromeLayer
-      ? html`${s.body}\n${paletteTagCached(s.chrome?.project ?? null)}\n${KBD_HELP}`
-      : s.body;
-    const document = shell(s.title, body, {
-      ...(s.chrome === undefined ? {} : { chrome: s.chrome }),
-      ...(sensitive ? { sensitive: true } : {}),
-      ...(s.chrome !== undefined ? { sidebarToggle: true } : {}),
+    const document = bareDocument({
+      title: s.title,
+      body: rawBody,
       ...(s.refreshSeconds === undefined ? {} : { refreshSeconds: s.refreshSeconds }),
       ...(nonce === undefined ? {} : { live: { nonce, script, fallbackRefresh: s.functional?.fetches === true } }),
     });
-    // Pages that ship the chrome layer keep connect-src (v28 granted it for
-    // the since-removed watched-session beat), beside pages whose own
-    // functional script polls.
-    return page(response, status, document, nonce, s.functional?.fetches === true || chromeLayer || sensitiveChrome !== "");
+    return page(response, status, document, nonce, s.functional?.fetches === true, compression);
   }
   /** The needs-you count every surface wears, read from this request's own
    * Work counts (one read per request, kept only while the workspace revision
@@ -1961,9 +1910,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function needsYouBadge(project: string | null): { count: number; saturated: boolean } {
     return needsYouCount(project);
   }
-  const bustBadge = (): void => {
-    paletteCache.clear();
-  };
+  const bustBadge = (): void => {};
 
   /** Enrolled projects first (most recently opened), then the repos this server was told to serve that nobody has
    * opened yet — the switcher lists every project it is allowed to show, each exactly once. */
@@ -2020,7 +1967,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function chromeFor(
     project: string | null,
     active: Chrome["active"],
-    listPane?: Html,
+    _listPane?: unknown,
     scope?: Chrome["scope"],
   ): Chrome {
     if (restricted() && !visible(project)) project = null;
@@ -2089,7 +2036,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ...(!restricted() && !unscopedMode && managedRepos().length > 0 ? { chat: true } : {}),
       // Live terminals: offered to an installation-wide operator (the routes prove it again).
       ...(actor !== undefined && !store.isDemo() && store.isInstanceOperator(actor) ? { code: true } : {}),
-      ...(listPane === undefined ? {} : { listPane }),
       ...(scope === undefined ? {} : { scope }),
     };
   }
@@ -2276,7 +2222,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   ): Promise<void> {
     // Every POST passes the shared mutation guard. Caller, scope, project (including a limited account's posted repo)
     // and role were admitted by the route table.
-    const denied = authorizeMutation(request, who, readForm(posted, CONSOLE_FORMS.mutationGuard));
+    const denied = authorizeMutation(request, who, readForm(posted, CONSOLE_FORMS.mutationGuard), { allowJson: route.jsonBody === true });
     if (denied !== null) return refuse(response, who, denied.status, denied.message, "/", denied.reconnect?.kind === "password" ? { label: "Reconnect", href: denied.reconnect.href } : undefined);
     // Standing can change after a token was minted: a viewer's act stays refused, cookie and bearer alike, except
     // the row's session-local acts.
@@ -2426,6 +2372,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   });
   /** Phone access, once made below (the close override runs later, after it exists). */
   let phoneAccessRef: import('./companion/access.js').PhoneAccess | null = null;
+  let sharedBrowserManagerRef: BrowserControlManager | null = null;
   const closeServer = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
     leadClosing = true;
@@ -2434,6 +2381,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     taskRooms.close();
     liveHandlers.close();
     directChatHandlers.close();
+    sharedBrowserManagerRef?.closeAll();
     detachReads();
     liveFollower.close();
     void Promise.all([closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadMaintenance?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
@@ -2448,183 +2396,82 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }) as Server['close'];
 
   const handlerRuntime: ServerRuntime = {
-    get codingActorAllowed(): ServerRuntime['codingActorAllowed'] { return codingActorAllowed; },
-    get coding(): ServerRuntime['coding'] { return coding; },
-    set coding(value) { coding = value; },
-    get codingProjectAllowed(): ServerRuntime['codingProjectAllowed'] { return codingProjectAllowed; },
-    get store(): ServerRuntime['store'] { return store; },
-    get sendScreen(): ServerRuntime['sendScreen'] { return sendScreen; },
-    get chromeFor(): ServerRuntime['chromeFor'] { return chromeFor; },
-    get visible(): ServerRuntime['visible'] { return visible; },
-    get managedRepos(): ServerRuntime['managedRepos'] { return managedRepos; },
-    get codingProblem(): ServerRuntime['codingProblem'] { return codingProblem; },
-    set codingProblem(value) { codingProblem = value; },
-    get unscopedMode(): ServerRuntime['unscopedMode'] { return unscopedMode; },
-    get admissionList(): ServerRuntime['admissionList'] { return admissionList; },
-    get routeViewOf(): ServerRuntime['routeViewOf'] { return routeViewOf; },
-    get workAccess(): ServerRuntime['workAccess'] { return workAccess; },
-    get evidenceRoot(): ServerRuntime['evidenceRoot'] { return evidenceRoot; },
-    get firstRunStepsNow(): ServerRuntime['firstRunStepsNow'] { return firstRunStepsNow; },
-    get restricted(): ServerRuntime['restricted'] { return restricted; },
-    get revisionDocOf(): ServerRuntime['revisionDocOf'] { return revisionDocOf; },
-    get familyOf(): ServerRuntime['familyOf'] { return familyOf; },
-    get failureOf(): ServerRuntime['failureOf'] { return failureOf; },
-    get dockedConversation(): ServerRuntime['dockedConversation'] { return dockedConversation; },
-    get planViewOf(): ServerRuntime['planViewOf'] { return planViewOf; },
-    get mintApprovalNonce(): ServerRuntime['mintApprovalNonce'] { return mintApprovalNonce; },
-    get planContractViewOf(): ServerRuntime['planContractViewOf'] { return planContractViewOf; },
-    get familiesInView(): ServerRuntime['familiesInView'] { return familiesInView; },
-    get runIsTaskResult(): ServerRuntime['runIsTaskResult'] { return runIsTaskResult; },
-    get explainAttempt(): ServerRuntime['explainAttempt'] { return explainAttempt; },
-    get taskChatFocus(): ServerRuntime['taskChatFocus'] { return taskChatFocus; },
-    get familyTasksInView(): ServerRuntime['familyTasksInView'] { return familyTasksInView; },
-    get clock(): ServerRuntime['clock'] { return clock; },
-    get taskRooms(): ServerRuntime['taskRooms'] { return taskRooms; },
-    get identify(): ServerRuntime['identify'] { return identify; },
-    get liveCeiling(): ServerRuntime['liveCeiling'] { return liveCeiling; },
-    get taskScreen(): ServerRuntime['taskScreen'] { return taskScreen; },
-    get runVisible(): ServerRuntime['runVisible'] { return runVisible; },
-    get runIsLive(): ServerRuntime['runIsLive'] { return runIsLive; },
-    get options(): ServerRuntime['options'] { return options; },
-    get reviewFactsFor(): ServerRuntime['reviewFactsFor'] { return reviewFactsFor; },
-    get resultDetailOf(): ServerRuntime['resultDetailOf'] { return resultDetailOf; },
-    get taskRepoOf(): ServerRuntime['taskRepoOf'] { return taskRepoOf; },
-    get ceiling(): ServerRuntime['ceiling'] { return ceiling; },
-    get taskViewData(): ServerRuntime['taskViewData'] { return taskViewData; },
-    get consoleProjects(): ServerRuntime['consoleProjects'] { return consoleProjects; },
-    get flowRooms(): ServerRuntime['flowRooms'] { return flowRooms; },
-    get providerHome(): ServerRuntime['providerHome'] { return providerHome; },
-    get toolHome(): ServerRuntime['toolHome'] { return toolHome; },
-    get leadPrincipal(): ServerRuntime['leadPrincipal'] { return leadPrincipal; },
-    get chatScopeOf(): ServerRuntime['chatScopeOf'] { return chatScopeOf; },
-    get liveTurns(): ServerRuntime['liveTurns'] { return liveTurns; },
-    get liveTurnStarted(): ServerRuntime['liveTurnStarted'] { return liveTurnStarted; },
-    get personalQueue(): ServerRuntime['personalQueue'] { return personalQueue; },
-    get leadConversationRows(): ServerRuntime['leadConversationRows'] { return leadConversationRows; },
-    get demoLeadHere(): ServerRuntime['demoLeadHere'] { return demoLeadHere; },
-    get teamBrowserReply(): ServerRuntime['teamBrowserReply'] { return teamBrowserReply; },
-    get team(): ServerRuntime['team'] { return team; },
-    get teamChatProvider(): ServerRuntime['teamChatProvider'] { return teamChatProvider; },
-    get pullRequestTargetOf(): ServerRuntime['pullRequestTargetOf'] { return pullRequestTargetOf; },
-    get chatEnablement(): ServerRuntime['chatEnablement'] { return chatEnablement; },
-    get startLeadConversation(): ServerRuntime['startLeadConversation'] { return startLeadConversation; },
-    get projectFamilyPeek(): ServerRuntime['projectFamilyPeek'] { return projectFamilyPeek; },
-    get needsYouBadge(): ServerRuntime['needsYouBadge'] { return needsYouBadge; },
-    get liveRefreshSeconds(): ServerRuntime['liveRefreshSeconds'] { return liveRefreshSeconds; },
-    get sharedIndexPage(): ServerRuntime['sharedIndexPage'] { return sharedIndexPage; },
-    get chatKeyFor(): ServerRuntime['chatKeyFor'] { return chatKeyFor; },
-    get chatCatalog(): ServerRuntime['chatCatalog'] { return chatCatalog; },
-    get chatCatalogKnown(): ServerRuntime['chatCatalogKnown'] { return chatCatalogKnown; },
-    get leadRecheckedAt(): ServerRuntime['leadRecheckedAt'] { return leadRecheckedAt; },
-    set leadRecheckedAt(value) { leadRecheckedAt = value; },
-    get checkLocalAgents(): ServerRuntime['checkLocalAgents'] { return checkLocalAgents; },
-    get localAgentsSettled(): ServerRuntime['localAgentsSettled'] { return localAgentsSettled; },
-    get localSignIn(): ServerRuntime['localSignIn'] { return localSignIn; },
-    set localSignIn(value) { localSignIn = value; },
-    get agentSignInCommand(): ServerRuntime['agentSignInCommand'] { return agentSignInCommand; },
-    get connectionCheck(): ServerRuntime['connectionCheck'] { return connectionCheck; },
-    get connectionKnown(): ServerRuntime['connectionKnown'] { return connectionKnown; },
-    get lastChecks(): ServerRuntime['lastChecks'] { return lastChecks; },
-    get checkRelease(): ServerRuntime['checkRelease'] { return checkRelease; },
-    get modelCatalog(): ServerRuntime['modelCatalog'] { return modelCatalog; },
-    get modelSeams(): ServerRuntime['modelSeams'] { return modelSeams; },
-    get toolsViewOf(): ServerRuntime['toolsViewOf'] { return toolsViewOf; },
-    get codexServers(): ServerRuntime['codexServers'] { return codexServers; },
-    get projectViewOf(): ServerRuntime['projectViewOf'] { return projectViewOf; },
-    get sessions(): ServerRuntime['sessions'] { return sessions; },
-    get integrations(): ServerRuntime['integrations'] { return integrations; },
-    get consoleOrigin(): ServerRuntime['consoleOrigin'] { return consoleOrigin; },
-    get storagePool(): ServerRuntime['storagePool'] { return storagePool; },
-    get ssoSettings(): ServerRuntime['ssoSettings'] { return ssoSettings; },
-    get leadWords(): ServerRuntime['leadWords'] { return leadWords; },
-    get settingsUpdates(): ServerRuntime['settingsUpdates'] { return settingsUpdates; },
-    get phoneSetup(): ServerRuntime['phoneSetup'] { return phoneSetup; },
-    get authenticateApprover(): ServerRuntime['authenticateApprover'] { return authenticateApprover; },
-    get projectOf(): ServerRuntime['projectOf'] { return projectOf; },
-    get bustBadge(): ServerRuntime['bustBadge'] { return bustBadge; },
-    get revisionDestination(): ServerRuntime['revisionDestination'] { return revisionDestination; },
-    get deletedRepos(): ServerRuntime['deletedRepos'] { return deletedRepos; },
-    get lookupSession(): ServerRuntime['lookupSession'] { return lookupSession; },
-    get authorizeMutation(): ServerRuntime['authorizeMutation'] { return authorizeMutation; },
-    get leadSaid(): ServerRuntime['leadSaid'] { return leadSaid; },
-    get armTaskResume(): ServerRuntime['armTaskResume'] { return armTaskResume; },
-    get chatFetcher(): ServerRuntime['chatFetcher'] { return chatFetcher; },
-    get chatCeilingDigest(): ServerRuntime['chatCeilingDigest'] { return chatCeilingDigest; },
-    get consumeApprovalNonce(): ServerRuntime['consumeApprovalNonce'] { return consumeApprovalNonce; },
-    get recordSignIn(): ServerRuntime['recordSignIn'] { return recordSignIn; },
-    get ssoProvider(): ServerRuntime['ssoProvider'] { return ssoProvider; },
-    set ssoProvider(value) { ssoProvider = value; },
-    get providerFor(): ServerRuntime['providerFor'] { return providerFor; },
-    get providerKnown(): ServerRuntime['providerKnown'] { return providerKnown; },
-    get connectVisits(): ServerRuntime['connectVisits'] { return connectVisits; },
-    get defaultProject(): ServerRuntime['defaultProject'] { return defaultProject(); },
-    get googleVisits(): ServerRuntime['googleVisits'] { return googleVisits; },
-    get setupAttemptsLeft(): ServerRuntime['setupAttemptsLeft'] { return setupAttemptsLeft; },
-    set setupAttemptsLeft(value) { setupAttemptsLeft = value; },
-    get ssoOffer(): ServerRuntime['ssoOffer'] { return ssoOffer; },
-    get signInLinks(): ServerRuntime['signInLinks'] { return signInLinks; },
-    get linkKey(): ServerRuntime['linkKey'] { return linkKey; },
-    get fromThisComputer(): ServerRuntime['fromThisComputer'] { return fromThisComputer; },
-    get freshFactsOf(): ServerRuntime['freshFactsOf'] { return freshFactsOf; },
-    get passwordAllowed(): ServerRuntime['passwordAllowed'] { return passwordAllowed; },
-    get arrival(): ServerRuntime['arrival'] { return arrival; },
-    get cookieSecure(): ServerRuntime['cookieSecure'] { return cookieSecure; },
-    get ssoVisits(): ServerRuntime['ssoVisits'] { return ssoVisits; },
-    get ssoHandoffs(): ServerRuntime['ssoHandoffs'] { return ssoHandoffs; },
-    get joinSourceOf(): ServerRuntime['joinSourceOf'] { return joinSourceOf; },
-    get signInBudget(): ServerRuntime['signInBudget'] { return signInBudget; },
-    get signInActor(): ServerRuntime['signInActor'] { return signInActor; },
-    get minutesWords(): ServerRuntime['minutesWords'] { return minutesWords; },
-    get joinGlobal(): ServerRuntime['joinGlobal'] { return joinGlobal; },
-    set joinGlobal(value) { joinGlobal = value; },
-    get joinBySource(): ServerRuntime['joinBySource'] { return joinBySource; },
-    get catalogCache(): ServerRuntime['catalogCache'] { return catalogCache; },
-    set catalogCache(value) { catalogCache = value; },
-    get CHAT_CANDIDATE_TTL_MS(): ServerRuntime['CHAT_CANDIDATE_TTL_MS'] { return CHAT_CANDIDATE_TTL_MS; },
-    get CHAT_CANDIDATES_PER_APPROVER(): ServerRuntime['CHAT_CANDIDATES_PER_APPROVER'] { return CHAT_CANDIDATES_PER_APPROVER; },
-    get peekSay(): ServerRuntime['peekSay'] { return peekSay; },
-    get peekCache(): ServerRuntime['peekCache'] { return peekCache; },
-    get PEEK_CACHE_TTL_MS(): ServerRuntime['PEEK_CACHE_TTL_MS'] { return PEEK_CACHE_TTL_MS; },
-    get peekCacheBytes(): ServerRuntime['peekCacheBytes'] { return peekCacheBytes; },
-    set peekCacheBytes(value) { peekCacheBytes = value; },
-    get peekInFlight(): ServerRuntime['peekInFlight'] { return peekInFlight; },
-    get PEEK_GLOBAL_INFLIGHT(): ServerRuntime['PEEK_GLOBAL_INFLIGHT'] { return PEEK_GLOBAL_INFLIGHT; },
-    get peekBySession(): ServerRuntime['peekBySession'] { return peekBySession; },
-    get PEEK_SESSION_INFLIGHT(): ServerRuntime['PEEK_SESSION_INFLIGHT'] { return PEEK_SESSION_INFLIGHT; },
-    get peekName(): ServerRuntime['peekName'] { return peekName; },
-    get PEEK_FRAGMENT_BYTES(): ServerRuntime['PEEK_FRAGMENT_BYTES'] { return PEEK_FRAGMENT_BYTES; },
-    get peekEvict(): ServerRuntime['peekEvict'] { return peekEvict; },
-    get allowedHost(): ServerRuntime['allowedHost'] { return allowedHost; },
-    get revisionViewOf(): ServerRuntime['revisionViewOf'] { return revisionViewOf; },
-    get revisionLedgerOf(): ServerRuntime['revisionLedgerOf'] { return revisionLedgerOf; },
-    get firstTasks(): ServerRuntime['firstTasks'] { return firstTasks; },
-    get authenticateCredential(): ServerRuntime['authenticateCredential'] { return authenticateCredential; },
-    get identities(): ServerRuntime['identities'] { return identities; },
-    get keyEpoch(): ServerRuntime['keyEpoch'] { return keyEpoch; },
-    get browserKeys(): ServerRuntime['browserKeys'] { return browserKeys; },
-    get outsideAdmissions(): ServerRuntime['outsideAdmissions'] { return outsideAdmissions; },
-    get localAgents(): ServerRuntime['localAgents'] { return localAgents; },
-    get heldApprovalNonce(): ServerRuntime['heldApprovalNonce'] { return heldApprovalNonce; },
+    codingActorAllowed, codingProjectAllowed, store, sendScreen, chromeFor, visible, managedRepos, unscopedMode, admissionList, routeViewOf,
+    workAccess, evidenceRoot, firstRunStepsNow, restricted, revisionDocOf, familyOf, failureOf, dockedConversation, planViewOf, mintApprovalNonce,
+    planContractViewOf, familiesInView, runIsTaskResult, explainAttempt, taskChatFocus, familyTasksInView, clock, taskRooms, identify, liveCeiling,
+    taskScreen, runVisible, runIsLive, options, reviewFactsFor, resultDetailOf, taskRepoOf, ceiling, taskViewData, consoleProjects, flowRooms,
+    providerHome, toolHome, leadPrincipal, chatScopeOf, liveTurns, personalQueue, leadConversationRows, demoLeadHere, teamBrowserReply, team,
+    teamChatProvider, pullRequestTargetOf, chatEnablement, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds,
+    sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,
+    connectionKnown, lastChecks, checkRelease, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, integrations,
+    consoleOrigin, storagePool, ssoSettings, leadWords, settingsUpdates, phoneSetup, authenticateApprover, projectOf, bustBadge, revisionDestination,
+    deletedRepos, lookupSession, authorizeMutation, leadSaid, armTaskResume, chatFetcher, chatCeilingDigest, consumeApprovalNonce, recordSignIn,
+    providerFor, providerKnown, connectVisits, googleVisits, ssoOffer, signInLinks, linkKey, fromThisComputer, freshFactsOf, passwordAllowed, arrival,
+    cookieSecure, ssoVisits, ssoHandoffs, joinSourceOf, signInBudget, signInActor, minutesWords, joinBySource, CHAT_CANDIDATE_TTL_MS,
+    CHAT_CANDIDATES_PER_APPROVER, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT,
+    peekName, PEEK_FRAGMENT_BYTES, peekEvict, allowedHost, revisionViewOf, revisionLedgerOf, firstTasks, authenticateCredential, identities, keyEpoch,
+    browserKeys, outsideAdmissions, heldApprovalNonce,
+    get coding() { return coding; }, set coding(value) { coding = value; },
+    get codingProblem() { return codingProblem; }, set codingProblem(value) { codingProblem = value; },
+    get liveTurnStarted() { return liveTurnStarted; },
+    get leadRecheckedAt() { return leadRecheckedAt; }, set leadRecheckedAt(value) { leadRecheckedAt = value; },
+    get localSignIn() { return localSignIn; }, set localSignIn(value) { localSignIn = value; },
+    get ssoProvider() { return ssoProvider; }, set ssoProvider(value) { ssoProvider = value; },
+    get setupAttemptsLeft() { return setupAttemptsLeft; }, set setupAttemptsLeft(value) { setupAttemptsLeft = value; },
+    get joinGlobal() { return joinGlobal; }, set joinGlobal(value) { joinGlobal = value; },
+    get catalogCache() { return catalogCache; }, set catalogCache(value) { catalogCache = value; },
+    get peekCacheBytes() { return peekCacheBytes; }, set peekCacheBytes(value) { peekCacheBytes = value; },
+    get localAgents() { return localAgents; },
+    get defaultProject() { return defaultProject(); },
   };
   const tasksHandlers = createTasksHandlers(handlerRuntime);
   const pagesHandlers = createPagesHandlers(handlerRuntime, { listFor: tasksHandlers.workListFor, showOrder: tasksHandlers.showOrder });
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
-  // The Canvas reads (companion/canvas.ts) ride along: read only, under the same account checks.
+  // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
-    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime });
+    workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
+    capture: { consoleUrl: () => servedPort() === null ? null : `http://127.0.0.1:${servedPort()}` } });
   const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   phoneReadsByServer.set(server, companionReads);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
   const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
-    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere });
+    subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
+    // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
+    attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
+  const companionWork = createCompanionWork({ runtime: handlerRuntime,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  const sharedBrowserManager = options.browserManager ?? new BrowserControlManager({
+    onUpdated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+  });
+  sharedBrowserManagerRef = sharedBrowserManager;
+  const sharedCredentialBroker = options.credentialBroker ?? new CredentialBroker();
+  const sharedBrowserHandlers = createSharedBrowserHandlers(handlerRuntime, {
+    manager: sharedBrowserManager,
+    broker: sharedCredentialBroker,
+    onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+  });
+  const companionBrowser = createCompanionBrowser({
+    runtime: handlerRuntime,
+    manager: sharedBrowserManager,
+    credentials: sharedCredentialBroker,
+    onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
+  });
+  const companionPush = createCompanionPush({ store });
+  phoneWorkByServer.set(server, companionWork);
   const phoneAccess = createPhoneAccess({
     store,
     reads: companionReads,
     actions: companionActions,
     chat: companionChat,
+    work: companionWork,
+    browser: companionBrowser,
+    push: companionPush,
     log: line => console.error(line),
     // Where a phone's Handoff opens this console on the Mac: its public address when it has one, else its own loopback.
     consoleUrl: () => publicOrigin !== null ? publicOrigin.origin : servedPort() === null ? null : `http://127.0.0.1:${servedPort()}`,
@@ -2646,38 +2493,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ? { ok: false, status: 503, error: "Direct Chat host is not ready." }
       : directChatHandlersRef.host.inspectThreadDiff(owner, threadId),
     publishDirectChat: threadId => liveBus.publish({ revision: `dc:${threadId}:lead:${Date.now()}` }),
+    sharedBrowser: createSharedBrowserLeadRunner({
+      manager: sharedBrowserManager,
+      broker: sharedCredentialBroker,
+      onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
+    }),
   });
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const peopleHandlers = createPeopleHandlers(handlerRuntime);
 
   const remoteRuntime: RemoteRuntime = {
-    get identify() { return identify; },
-    get browserKeys() { return browserKeys; },
-    get freshFactsOf() { return freshFactsOf; },
-    get store() { return store; },
-    get admitPasswordSource() { return admitPasswordSource; },
-    get admitBearer() { return admitBearer; },
-    get allowedHost() { return allowedHost; },
-    get team() { return team; },
-    get teamBrowserReply() { return teamBrowserReply; },
-    get requestBudget() { return requestBudget; },
-    get options() { return options; },
+    identify, browserKeys, freshFactsOf, store, admitPasswordSource, admitBearer, allowedHost, team, teamBrowserReply, requestBudget, options,
+    codingProjects, codingActorAllowed, codingProjectAllowed, liveCeiling, clock, evidenceRoot, consoleOrigin, managedRepos, joinSourceOf,
+    ssoSettings, oauthTokenBudget, hookContext, teamsSourceBudget, teamsTenantBudget, taskRooms,
     get coding() { return coding; },
-    get codingProjects() { return codingProjects; },
-    get codingActorAllowed() { return codingActorAllowed; },
-    get codingProjectAllowed() { return codingProjectAllowed; },
-    get liveCeiling() { return liveCeiling; },
-    get clock() { return clock; },
-    get evidenceRoot() { return evidenceRoot; },
-    get consoleOrigin() { return consoleOrigin; },
-    get managedRepos() { return managedRepos; },
-    get joinSourceOf() { return joinSourceOf; },
-    get ssoSettings() { return ssoSettings; },
-    get oauthTokenBudget() { return oauthTokenBudget; },
-    get hookContext() { return hookContext; },
-    get teamsSourceBudget() { return teamsSourceBudget; },
-    get teamsTenantBudget() { return teamsTenantBudget; },
-    get taskRooms() { return taskRooms; },
     get terminalHost() { return () => terminals.host; },
   };
   const liveHandlers = createLiveHandlers(handlerRuntime, { bus: liveBus, workspaceRevision, chatProjectOf: chatHandlers.chatProjectOf, projectSummaryFor, projectScopeFor });
@@ -2698,6 +2527,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...settingsHandlers.registrations, ...peopleHandlers.registrations, ...pagesHandlers.registrations,
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
+    ...createDirectionHandlers(handlerRuntime).registrations,
+    ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */
   function dispatchConsole(route: RouteDeclaration, ctx: HandlerContext): Promise<void> {
@@ -2707,6 +2538,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const refusal = route.roleRefusal!;
       return Promise.resolve("message" in refusal ? refuse(response, who, 403, refusal.message, refusal.back) : respond(response, refusal.status, refusal.type, refusal.body));
     }
+    if (who.via === "cookie") markLocalActivity();
     return registry.console(route, ctx);
   }
   async function dispatchEdge(route: RouteDeclaration, ctx: Omit<import('./server/handler-context.js').EdgeContext, 'route'>): Promise<void> {
@@ -2767,21 +2599,26 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   return Object.assign(server, { mintSignInLink, mintLocalLink, keyEpoch, closeCoding });
 }
 
-export { PAGE_CSS,pinnedTheme,SENSITIVE_INPUT } from "./server/chrome.js";
+export { pinnedTheme } from "./server/bare-document.js";
+export { SENSITIVE_INPUT } from "./server/sensitivity.js";
 export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.js";
 
 /** Each console's phone reads (companion/reads.ts), as its phone access runs them: the paired phone's authorization
  * boundary, read in-process by its tests (companion/reads.test.ts) against a real console. Holds nothing a caller in
  * this process couldn't build itself. */
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
+const phoneWorkByServer = new WeakMap<object, import('./companion/work.js').CompanionWorkHandlers>();
+/** The iPhone's New task and send-back handlers of a console made by createDecisionServer (tests). */
+export function phoneWorkOf(server: object): import('./companion/work.js').CompanionWorkHandlers | undefined {
+  return phoneWorkByServer.get(server);
+}
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);
 }
-export { TASK_COMPOSER_MODES,type TaskComposerMode } from "./server/render-chat.js";
-export { queueScript } from "./server/render-pages.js";
-export { ssoStepUps,wrongHostPage } from "./server/render-people.js";
-export { diffFileAnchor,editorFileHref,needActionOf,orderChangedFiles,plainConclusionOf,rankReviewQueue,reviewFilePriority,reviewPriorityOf,runFactsFragment,withinSignedTouches,type ReviewFileRow,type ReviewPriority,type ReviewQueueFacts } from "./server/render-results.js";
-export { decisionAnswerScript,earlierVersionsWords,revisionLineageWords,type RouteView } from "./server/render-tasks.js";
+export { TASK_COMPOSER_MODES,type TaskComposerMode } from "./server/chat-projection.js";
+export { wrongHostPage } from "./server/bare-auth-pages.js";
+export { diffFileAnchor,editorFileHref,needActionOf,orderChangedFiles,plainConclusionOf,rankReviewQueue,reviewFilePriority,reviewPriorityOf,withinSignedTouches,type ReviewFileRow,type ReviewPriority,type ReviewQueueFacts } from "./result-projection.js";
+export { earlierVersionsWords,revisionLineageWords,type RouteView } from "./task-projection.js";
 export { SIGN_IN_LINK_MS,SIGN_IN_LINK_PATH,type DecisionServer } from "./server/session.js";
 
 /**

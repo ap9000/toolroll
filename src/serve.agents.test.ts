@@ -1,10 +1,10 @@
 /** The Agents board through the server: /peek opens it, an agent's question shows on it and in Needs you, Reply
  * reaches the running agent through the steering mailbox and closes that question, and an open agent's room holds
  * its viewer's pings while it is open. */
+import { createTestWorld, listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { advancedOnForEveryone } from "../test/advanced-on.js";
-import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { attemptKeyOf, ingestStatus, openAgentQuestions, recordAgentTurn, watchedPing, watchingAgent } from "./agent-board.js";
@@ -16,12 +16,13 @@ import { register } from "./runner.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { openSteerMailbox, pulseSteerMailbox } from "./steer-mailbox.js";
-import { openStore, typedNotesFor, type Store } from "./store.js";
+import { typedNotesFor, type Store } from "./store.js";
 import { presented, T0, workspaceOf } from "../test/serve-kit.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string, worktree: string;
 let alexToken: string, robinToken: string;
-const url = (path: string) => `${base}${path}`;
 
 async function login(name: string, token: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token }), redirect: "manual" });
@@ -49,12 +50,11 @@ const ask = (run: number, key: string, question: string) =>
   ingestStatus(store, run, attemptKeyOf(store, run)!, { lines: [{ status: "needs-decision", key, question }], nextOffset: offset += 100 }, new Date());
 
 beforeEach(async () => {
-  store = openStore(":memory:");
+  ({ store, evidenceRoot } = w);
   for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-agents-ev-"));
-  worktree = mkdtempSync(join(tmpdir(), "so-agents-wt-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-agents-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-agents-b-")));
+  worktree = w.dir("so-agents-wt-");
+  repoA = w.dir("so-agents-a-", true);
+  repoB = w.dir("so-agents-b-", true);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
   alexToken = alex.token;
@@ -64,18 +64,8 @@ beforeEach(async () => {
   expect(store.setAccountProjects("robin", [repoB], "alex", T0)).toEqual({ ok: true });
   register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: new Date(), newToken: () => "tok-builder-1" });
   advancedOnForEveryone(store, T0);
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, worktree, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 describe("the Agents board", () => {
@@ -271,7 +261,7 @@ describe("the Agents board", () => {
 
 describe("what a running agent takes (cockpit §4)", () => {
   /** The composer's own form fields, as the page would post them. */
-  const csrfOf = async (cookie: string) => /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
+  const csrfOf = async (cookie: string) => /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
   const post = async (cookie: string, path: string, fields: Record<string, string>) => {
     const answer = await fetch(url(path), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({ csrf: await csrfOf(cookie), ...fields }).toString() });
@@ -344,7 +334,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
     expect(view.steering).toMatchObject({ steer: { run, action: "/t/t-page-note/steer" }, controls: { send: "mailbox", words: "It reads notes at its next check." } });
     expect(form).toContain(`name="run" value="${run}"`);
     expect(form).toContain('name="return" value="task"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const key = /name="key" value="([^"]+)"/.exec(form)?.[1] ?? "";
     store.finishRun(run, { outcome: "failed", reason: "agent", now: new Date() });
     const before = store.handle.prepare("SELECT COUNT(*) AS n FROM task_steer").get()!["n"];
@@ -362,7 +352,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
     const html = await (await fetch(url("/t/t-page-plan"), { headers: { cookie } })).text();
     expect(html).toContain("Save for the next attempt");
     expect((workspaceOf(html).view as import("./browser-workspace.js").BrowserTaskView).steering).toMatchObject({ steer: null, controls: { send: null, words: "This planner can't take notes; stop it to change its course." } });
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "";
     store.recordInstallationFact("demo", "1", new Date());
     expect(store.isDemo()).toBe(true);
     const before = store.handle.prepare("SELECT COUNT(*) AS n FROM task_steer").get()!["n"];
@@ -375,7 +365,7 @@ describe("the task page's note is for the exact attempt (cockpit §4)", () => {
 
 describe("composer receipts and reach (cockpit §4, round 2)", () => {
   const form = async (cookie: string, path: string, fields: Record<string, string>) => {
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(await (await fetch(url("/settings"), { headers: { cookie } })).text())?.[1] ?? "";
     const answer = await fetch(url(path), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ csrf, ...fields }).toString() });
     return answer.headers.get("location") ?? "";
   };
@@ -411,7 +401,7 @@ describe("Settings → Project → Live view", () => {
   /** The Project page's own form, as the person sees it: its csrf, and the single-use nonce Show commands carries. */
   const form = async (cookie: string, repo: string) => {
     const html = await (await fetch(url(`/settings/project?repo=${encodeURIComponent(repo)}`), { headers: { cookie } })).text();
-    return { csrf: /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] ?? "", nonce: /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1] ?? "" };
+    return { csrf: /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] ?? "", nonce: /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1] ?? "" };
   };
   const post = async (cookie: string, fields: Record<string, string>) => {
     const posted = await fetch(url("/settings/project/live-view"), { method: "POST", redirect: "manual", headers: { cookie, "content-type": "application/x-www-form-urlencoded" },
@@ -500,10 +490,7 @@ describe("the Live grid's reads (docs/plans/agents-view.md §3)", () => {
   beforeEach(async () => {
     skew = 0;
     local = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date(Date.now() + skew), localRunner: "builder-1" });
-    await new Promise<void>(resolve => local.listen(0, "127.0.0.1", resolve));
-    const address = local.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    localBase = `http://127.0.0.1:${address.port}`;
+    localBase = await listenLocal(local);
   });
   afterEach(async () => { local.closeAllConnections?.(); await new Promise<void>(resolve => local.close(() => resolve())); });
   const signIn = async (name: string, token: string) => {

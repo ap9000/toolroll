@@ -27,7 +27,7 @@ struct WelcomePairingView: View {
                         Text("Toolroll")
                             .font(.largeTitle.weight(.bold))
                             .foregroundStyle(ToolrollTheme.ink)
-                        Text("Review plans, inspect diffs, and approve work from your iPhone")
+                        Text("Review plans, inspect diffs, and approve work from your \(CompanionDeviceName.current)")
                             .font(.title3)
                             .foregroundStyle(ToolrollTheme.muted)
                             .fixedSize(horizontal: false, vertical: true)
@@ -329,10 +329,10 @@ struct DeviceNameField: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Name this iPhone")
+            Text("Name this \(CompanionDeviceName.current)")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
-            TextField("iPhone", text: $name)
+            TextField(CompanionDeviceName.current, text: $name)
                 .font(.system(size: 15))
                 .textInputAutocapitalization(.words)
                 .autocorrectionDisabled()
@@ -341,7 +341,7 @@ struct DeviceNameField: View {
                 .frame(minHeight: 48)
                 .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
-                .accessibilityLabel("Name this iPhone")
+                .accessibilityLabel("Name this \(CompanionDeviceName.current)")
                 .accessibilityHint("Your Mac shows this name in its list of phones.")
                 .onChange(of: name) { _, value in
                     if value.count > CompanionWire.maxDeviceNameLength { name = String(value.prefix(CompanionWire.maxDeviceNameLength)) }
@@ -538,6 +538,14 @@ struct TurnOnApprovalsView: View {
     }
 
     var body: some View {
+        if case .choosePolicy(let minutes, let problem) = appState.approvalsSetup {
+            ApprovalPolicyChoiceView(appState: appState, preselected: minutes, problem: problem)
+        } else {
+            offer
+        }
+    }
+
+    private var offer: some View {
         GeometryReader { geometry in
             ScrollView {
                 VStack(spacing: 16) {
@@ -550,7 +558,7 @@ struct TurnOnApprovalsView: View {
                         .foregroundStyle(ToolrollTheme.ink)
                         .multilineTextAlignment(.center)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Paired with \(appState.workspaceLabel). Save a passkey on this iPhone to approve plans and accept results here. Your Mac verifies your passkey. Routine approvals can stay unlocked for a limited time.")
+                    Text("Paired with \(appState.workspaceLabel). Save a passkey on this \(CompanionDeviceName.current) to approve plans and accept results here. Your Mac verifies your passkey. Routine approvals can stay unlocked for a limited time.")
                         .font(.body)
                         .foregroundStyle(ToolrollTheme.muted)
                         .multilineTextAlignment(.center)
@@ -591,6 +599,124 @@ struct TurnOnApprovalsView: View {
             .padding(.vertical, 12)
             .background(ToolrollTheme.paper)
         }
+    }
+}
+
+
+/// The pairing flow's last choice (owner decision, 2026-11-29): how often this iPhone asks for its passkey. The default
+/// (ask once, then an hour) is preselected; asking less often than that asks for the passkey once more. Kept on the Mac.
+struct ApprovalPolicyChoiceView: View {
+    let appState: CompanionAppState
+    let problem: String?
+    @State private var minutes: Int
+    @State private var saving = false
+
+    init(appState: CompanionAppState, preselected: Int, problem: String? = nil) {
+        self.appState = appState
+        self.problem = problem
+        _minutes = State(initialValue: preselected)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("How often should approvals ask?")
+                        .font(.title2.weight(.bold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("After your passkey, approvals on this \(CompanionDeviceName.current) can stay unlocked for a while. Your Mac keeps this setting; you can change it later in Settings.")
+                        .font(.body)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    ApprovalPolicyPicker(minutes: $minutes)
+                    if let problem {
+                        Text(problem)
+                            .font(.callout)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .center)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                saving = true
+                Task { await appState.finishApprovalsSetup(minutes: minutes); saving = false }
+            } label: {
+                if saving { ProgressView().tint(ToolrollTheme.onInk) } else { Text("Continue") }
+            }
+            .buttonStyle(SignalButtonStyle())
+            .disabled(saving)
+            .padding(.horizontal, 24)
+            .padding(.vertical, problem == nil ? 12 : 6)
+            .background(ToolrollTheme.paper)
+        }
+        .safeAreaInset(edge: .bottom) {
+            // The passkey is set up already: a choice that didn't save can wait (the Mac keeps what it has; Settings
+            // changes it later).
+            if problem != nil {
+                Button("Keep the current setting") { appState.skipApprovalsSetup() }
+                    .buttonStyle(OutlineButtonStyle())
+                    .disabled(saving)
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 12)
+                    .background(ToolrollTheme.paper)
+            }
+        }
+    }
+}
+
+/// The four choices, one per row, with the current one checked. Used at setup and in Settings.
+struct ApprovalPolicyPicker: View {
+    @Binding var minutes: Int
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(PhoneApprovalPolicy.choices, id: \.self) { choice in
+                Button {
+                    minutes = choice
+                } label: {
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(Self.title(choice)).font(.body.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
+                            Text(Self.detail(choice)).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: minutes == choice ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(minutes == choice ? ToolrollTheme.ink : ToolrollTheme.subtle)
+                            .accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 52)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(minutes == choice ? .isSelected : [])
+                if choice != PhoneApprovalPolicy.choices.last { Divider() }
+            }
+        }
+        .padding(.horizontal, 14)
+        .card(radius: 12)
+    }
+
+    static func title(_ minutes: Int) -> String {
+        switch minutes {
+        case ...0: return "Ask every time"
+        case 15: return "Ask once, then 15 minutes"
+        case 60: return "Ask once, then 1 hour"
+        default: return "Ask once, then 8 hours"
+        }
+    }
+
+    static func detail(_ minutes: Int) -> String {
+        minutes <= 0 ? "Every approval, resume or unhold asks for your passkey."
+            : minutes == PhoneApprovalPolicy.defaultMinutes ? "Recommended. Each use keeps it unlocked; leaving the app locks it."
+            : "Each use keeps it unlocked; leaving the app locks it."
     }
 }
 

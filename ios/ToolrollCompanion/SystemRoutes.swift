@@ -1,0 +1,179 @@
+import SwiftUI
+import UIKit
+import ToolrollCompanionCore
+
+// Where a widget, the Live Activity, a control, Siri or a deep link lands. The tabs only exist once the unlock cover is
+// gone, so a route waits behind it. Routes navigate; the one that carries words ("Ask the lead") fills the composer,
+// and sending still takes a tap.
+
+extension View {
+    /// On the root tabs (or the iPad's split view): switches to the Mac a route names, picks the tab and fills the
+    /// Lead composer.
+    func systemRoutes(app: CompanionAppState) -> some View {
+        modifier(RootSystemRoutes(app: app, chat: app.leadChat))
+    }
+
+    /// On the Work tab: picks the filter and opens the task.
+    func systemInboxRoutes(filter: Binding<WorkFilter>, path: Binding<[Route]>) -> some View {
+        modifier(InboxSystemRoutes(filter: filter, path: path))
+    }
+}
+
+private struct RootSystemRoutes: ViewModifier {
+    let app: CompanionAppState
+    let chat: LeadChatModel
+    @Bindable private var router = SystemRouter.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: handle)
+            .onChange(of: router.generation) { _, _ in handle() }
+            .confirmationDialog("Which Mac is this message for?", isPresented: Binding(
+                get: { !router.choosingMac.isEmpty },
+                set: { if !$0 { router.choosingMac = [] } }
+            ), titleVisibility: .visible) {
+                // The Mac on screen first: the usual answer, but never assumed.
+                ForEach(macsOnScreenFirst, id: \.id) { mac in
+                    Button(mac.id == app.activeMacID ? "\(mac.displayLabel) (on screen)" : mac.displayLabel) { choose(mac.id) }
+                }
+                Button("Cancel", role: .cancel) { chat.notice = "Your message from Siri or Shortcuts wasn't added." }
+            } message: {
+                Text("Siri or Shortcuts asked to add “\(router.choosingMac.first ?? "")” to the Lead tab as a draft. Nothing is sent until you tap Send.")
+            }
+            .alert("Your draft is too long to add this", isPresented: Binding(
+                get: { !router.held.isEmpty },
+                set: { if !$0, !router.held.isEmpty { router.held.removeFirst() } }
+            ), presenting: router.held.firstEntry) { entry in
+                Button("Replace draft") { replace(entry) }
+                Button("Copy") { UIPasteboard.general.string = entry.text }
+                Button("Discard", role: .destructive) {}
+            } message: { entry in
+                Text("Siri or Shortcuts asked to add this to the Lead tab\(heldFor(entry)), but with your unsent draft it's over \(CompanionLeadDraft.maxCharacters) characters. Nothing was sent.\n\n\(entry.text)")
+            }
+    }
+
+    private func handle() {
+        guard !router.pending.isEmpty, let latest = router.latest else { return }
+        // A task on a named Mac: that Mac comes on screen first (an unknown Mac is ignored), then the task opens there.
+        let onMac = router.take { if case .macTask = $0 { return true } else { return false } }
+        if let last = onMac.last { app.open(last) }
+        let drafts = router.take { if case .lead = $0 { return true } else { return false } }
+        if !drafts.isEmpty {
+            chat.open(.lead)
+            chat.tab = .lead
+            let texts = drafts.compactMap { route -> String? in if case .lead(let draft?) = route { return draft } else { return nil } }
+            // With several Macs paired, a draft goes only where the person says: it never lands silently in whichever
+            // Mac happens to be on screen. A Mac already picked for these drafts (and now on screen) takes them.
+            if app.macs.count > 1, !texts.isEmpty, router.draftMac == nil || router.draftMac != app.activeMacID {
+                router.draftMac = nil
+                router.choosingMac += texts
+            } else {
+                router.draftMac = nil
+                fill(texts)
+            }
+        }
+        switch latest {
+        case .lead: chat.tab = .lead
+        case .needsYou, .running, .task, .macTask: chat.tab = .work
+        }
+    }
+}
+
+extension RootSystemRoutes {
+    private var macsOnScreenFirst: [PairedMac] {
+        app.macs.filter { $0.id == app.activeMacID } + app.macs.filter { $0.id != app.activeMacID }
+    }
+
+    /// " for Studio B" when several Macs are paired: the held draft keeps the Mac it was chosen for.
+    private func heldFor(_ entry: CompanionHeldDrafts.Entry) -> String {
+        guard app.macs.count > 1, let paired = app.macs.first(where: { $0.id == entry.mac }) else { return "" }
+        return " for \(paired.displayLabel)"
+    }
+
+    /// The pairing a draft lands in now: the Mac on screen (the demo's own in the demo).
+    private var draftPairing: String? { app.isDemoMode ? "demo" : app.activeMacID }
+
+    /// Replace only ever writes into the composer of the Mac the draft was chosen for: switching to it first, or saying
+    /// it couldn't.
+    private func replace(_ entry: CompanionHeldDrafts.Entry) {
+        let paired = Set(app.macs.map(\.id) + (app.isDemoMode ? ["demo"] : []))
+        switch CompanionHeldDrafts.replaceTarget(entry, onScreen: draftPairing, paired: paired) {
+        case .gone:
+            UIPasteboard.general.string = entry.text
+            chat.notice = "The Mac this message from Siri or Shortcuts was for isn't paired any more, so it wasn't added. It's on the clipboard."
+        case .here:
+            chat.draft = entry.text
+        case .switchTo(let mac):
+            app.switchMac(to: mac)
+            if app.activeMacID == mac {
+                chat.draft = entry.text
+            } else {
+                chat.notice = "Couldn't switch to the Mac this message from Siri or Shortcuts was for, so it wasn't added."
+            }
+        }
+    }
+
+    /// Fills the composer of the Mac on screen (the one these drafts are for).
+    private func fill(_ texts: [String]) {
+        // What doesn't fit is held for this pairing (the one chosen, or the only one), never for whichever is on screen
+        // later; with no pairing on screen there is nothing to hold it for.
+        let mac = draftPairing
+        for draft in texts {
+            switch CompanionLeadDraft.apply(existing: chat.draft, incoming: draft) {
+            case .filled(let text): chat.draft = text
+            case .held(let text):
+                guard let mac else { chat.notice = "A message from Siri or Shortcuts couldn't be kept: no Mac is on screen."; continue }
+                if !router.held.add(text, mac: mac) {
+                    chat.notice = "A message from Siri or Shortcuts didn't fit with your draft and couldn't be kept: too many are waiting."
+                }
+            }
+        }
+    }
+
+    /// The person picked `id`: its own composer takes the drafts, switching to it first when it isn't on screen.
+    private func choose(_ id: String) {
+        let texts = router.choosingMac
+        router.choosingMac = []
+        if id == app.activeMacID { fill(texts); return }
+        router.draftMac = id
+        for text in texts { app.switchMac(to: id, then: .lead(draft: text)) }
+        if app.activeMacID != id {
+            router.draftMac = nil
+            chat.notice = "Couldn't switch to that Mac, so your message from Siri or Shortcuts wasn't added."
+        }
+    }
+}
+
+private struct InboxSystemRoutes: ViewModifier {
+    @Binding var filter: WorkFilter
+    @Binding var path: [Route]
+    private let router = SystemRouter.shared
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: handle)
+            .onChange(of: router.generation) { _, _ in handle() }
+    }
+
+    private func handle() {
+        // Several may have queued behind the cover: the last one decides where the Work tab ends up.
+        let route = router.take {
+            switch $0 {
+            case .needsYou, .running, .task: return true
+            case .lead, .macTask: return false
+            }
+        }.last
+        switch route {
+        case .needsYou:
+            filter = .needsYou
+            path = []
+        case .running:
+            filter = .running
+            path = []
+        case .task(let id):
+            path = [.task(id)]
+        case .lead, .macTask, .none:
+            break
+        }
+    }
+}

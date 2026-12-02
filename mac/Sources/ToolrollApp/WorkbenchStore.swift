@@ -28,6 +28,7 @@ public enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
 
 public enum WorkspaceMode: String, CaseIterable, Identifiable, Sendable {
     case workbench = "Workbench"
+    case fleet = "Fleet"
     case canvas = "Canvas"
     case automations = "Automations"
     public var id: String { rawValue }
@@ -115,7 +116,15 @@ public final class WorkbenchStore {
     public var pendingModelPick: ModelPick?
 
     public var workspaceMode: WorkspaceMode = .workbench {
-        didSet { UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
+        didSet {
+            UserDefaults.standard.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode")
+            if workspaceMode != oldValue {
+                restartSSE()
+                if workspaceMode == .fleet {
+                    Task { await refreshLiveFleet() }
+                }
+            }
+        }
     }
     public var selectedProject: String? = nil
     public var activeProject: String? = nil
@@ -123,6 +132,13 @@ public final class WorkbenchStore {
         rawValue: UserDefaults.standard.string(forKey: "toolroll.sidebarGrouping") ?? ""
     ) ?? .status {
         didSet { UserDefaults.standard.set(sidebarGrouping.rawValue, forKey: "toolroll.sidebarGrouping") }
+    }
+    public var needsOrder: NeedsOrder = NeedsOrder(rawValue: UserDefaults.standard.string(forKey: "toolroll.needsOrder") ?? "") ?? .newest {
+        didSet {
+            UserDefaults.standard.set(needsOrder.rawValue, forKey: "toolroll.needsOrder")
+            guard needsOrder != oldValue, let client else { return }
+            Task { if let rows = await rowsInOrder(client) { workRowsResponse = rows } }
+        }
     }
     public var teamFilter: TeamFilter = .everyone
     public var sidebarSearch: String = ""
@@ -148,6 +164,14 @@ public final class WorkbenchStore {
     public var isProjectSettingsOpen: Bool = false
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
+    public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
+    public var isSharedBrowserSheetOpen: Bool = false
+    public private(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
+    public private(set) var sharedBrowserFrameData: Data? = nil
+    public private(set) var sharedBrowserCredentials: ToolrollClient.SharedBrowserCredentialsDTO? = nil
+    public private(set) var sharedBrowserBusy: Bool = false
+    public private(set) var sharedBrowserStatus: String? = nil
+    public private(set) var sharedBrowserError: String? = nil
     public var taskViewMode: TaskViewMode = .activity
     public var terminalIsScratch: Bool = false
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
@@ -169,8 +193,16 @@ public final class WorkbenchStore {
     public private(set) var selectedCliThreadMessages: [LocalCliMessage] = []
     public var pendingComposerDraft: String? = nil
     public var workDraftText: String = ""
+    public var leadDraft: String {
+        get { workDraftText }
+        set { workDraftText = newValue }
+    }
     public var workDraftPlanFirst: Bool = true
     public var workDraftAttachments: [ComposerAttachment] = []
+    public var pendingDroppedFolderURL: URL? = nil
+    public private(set) var isTakingBackLeadMessage: Bool = false
+    public var liveLeadTurn: LiveLeadTurn? = nil
+    public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: String] = [:]
     public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
     public var taskSteerDrafts: [String: String] = [:]
@@ -215,9 +247,20 @@ public final class WorkbenchStore {
     public private(set) var selectedLiveRunId: Int? = nil
     public private(set) var liveRunRecords: [LiveAgentRecord] = []
     public private(set) var liveRunRecordsById: [Int: [LiveAgentRecord]] = [:]
+    public private(set) var liveRunSubRecords: [LiveAgentRecord] = []
+    public private(set) var liveRunSubRecordsById: [Int: [LiveAgentRecord]] = [:]
+    private var liveRunMainCursorById: [Int: String] = [:]
+    private var liveRunSubCursorById: [Int: String] = [:]
+    public private(set) var liveFleetTiles: [LiveFleetTile] = []
+    public private(set) var isLoadingLiveFleet: Bool = false
+    public private(set) var liveRunDiff: ResultDiffResponse? = nil
+    public private(set) var pausedRunIds: Set<Int> = []
+    private var lastLiveDiffFetchAt: [Int: Date] = [:]
     public private(set) var isLoadingLiveRun: Bool = false
     public private(set) var approvalCard: ApprovalCard?
     public var approvalPasswordPrompt: String?
+    public var approvalSecuritySettings: ApprovalSecuritySettings = ApprovalSecuritySettingsStore.load()
+    public var requireApprovalConfirmation: Bool { approvalSecuritySettings.requireConfirmation }
     public private(set) var passwordSet: Bool? = nil
     public var isSetPasswordOpen: Bool = false
     public private(set) var setPasswordBusy: Bool = false
@@ -318,14 +361,19 @@ public final class WorkbenchStore {
             self.workspaceMode = parsed
         }
         let loaded = profileStore.load()
-        if let active = loaded.active {
+        if CommandLine.arguments.contains("--demo") {
+            let demo = ProfileStore.demoProfile()
+            self.profiles = [demo]
+            self.activeProfile = demo
+            self.client = nil
+        } else if let active = loaded.active {
             self.profiles = loaded.profiles
             self.activeProfile = active
             self.client = ToolrollClient(profile: active)
         } else {
-            let demo = ProfileStore.demoProfile()
-            self.profiles = [demo]
-            self.activeProfile = demo
+            let local = ProfileStore.disconnectedLocalProfile()
+            self.profiles = [local]
+            self.activeProfile = local
             self.client = nil
         }
     }
@@ -677,20 +725,125 @@ public final class WorkbenchStore {
 
     @discardableResult
     public func setArtboardBaselineCheckpoint(boardId: String) -> Bool {
-        guard let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
-              let latest = canvasArtboards[idx].latestImagePath,
-              let root = canvasProjectRoot
-        else { return false }
-        if let savedPath = YouiCanvasStorage.saveBaselineCheckpoint(
-            fromImagePath: latest,
-            projectRoot: root,
-            slug: canvasArtboards[idx].slug,
-            viewport: canvasViewport
-        ) {
-            canvasArtboards[idx].baselineImagePath = savedPath
-            return true
+        guard let root = canvasProjectRoot else { return false }
+        if let idx = canvasArtboards.firstIndex(where: { $0.id == boardId }),
+           let latest = canvasArtboards[idx].latestImagePath {
+            if let savedPath = YouiCanvasStorage.saveBaselineCheckpoint(
+                fromImagePath: latest,
+                projectRoot: root,
+                slug: canvasArtboards[idx].slug,
+                viewport: canvasViewport
+            ) {
+                canvasArtboards[idx].baselineImagePath = savedPath
+                return true
+            }
+            return false
+        }
+        if let idx = canvasAppArtboards.firstIndex(where: { $0.id == boardId }),
+           let latest = canvasAppArtboards[idx].latestImagePath,
+           let appearance = canvasAppArtboards[idx].appearance {
+            let screen = canvasAppArtboards[idx].route.split(separator: "/").last.map(String.init) ?? canvasAppArtboards[idx].slug
+            if let savedPath = AppSurfaceStorage.saveBaselineCheckpoint(
+                fromImagePath: latest,
+                projectRoot: root,
+                surface: canvasAppArtboards[idx].surface,
+                screen: screen,
+                appearance: appearance
+            ) {
+                canvasAppArtboards[idx].baselineImagePath = savedPath
+                return true
+            }
         }
         return false
+    }
+
+    public func setRequireApprovalConfirmation(_ enabled: Bool) {
+        let next = ApprovalSecuritySettings(requireConfirmation: enabled)
+        approvalSecuritySettings = next
+        ApprovalSecuritySettingsStore.save(next)
+    }
+
+    public func openCanvas(for project: String?) {
+        if let project, !project.isEmpty {
+            selectedProject = project
+        }
+        workspaceMode = .canvas
+    }
+
+    public func linkedCanvasPins(forTaskId taskId: String, projectName: String?) -> [CanvasPin] {
+        let inMemory = canvasPins.filter { $0.linkedTaskId == taskId }
+        if !inMemory.isEmpty { return inMemory }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return [] }
+        return YouiCanvasStorage.loadPins(projectRoot: root).filter { $0.linkedTaskId == taskId }
+    }
+
+    public func linkedCanvasArtboard(for pin: CanvasPin, projectName: String?) -> CanvasArtboard? {
+        if pin.isAppPin {
+            if let board = canvasAppArtboards.first(where: {
+                $0.surface == pin.surface && $0.path == pin.artboardPath && ($0.appearance == pin.appearance || pin.appearance == nil)
+            }) {
+                return board
+            }
+        } else if let board = canvasArtboards.first(where: { $0.path == pin.artboardPath || $0.route == pin.artboardRoute }) {
+            return board
+        }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
+        if pin.isAppPin, let surfaceId = pin.surface, let appearance = pin.appearance {
+            let screen = pin.artboardPath.split(separator: "/").last.map(String.init) ?? pin.artboardRoute
+            let baseline = AppSurfaceStorage.baselineCheckpointPath(projectRoot: root, surface: surfaceId, screen: screen, appearance: appearance).path
+            if let manifest = AppSurfaceStorage.loadManifest(projectRoot: root),
+               let surface = manifest.surfaces.first(where: { $0.id == surfaceId }) {
+                let key = AppSurfaceStorage.surfaceStateKey(projectRoot: root, pathspecs: AppSurfaceStorage.pathspecs(including: surface.paths))
+                let captures = AppSurfaceStorage.latestCaptures(projectRoot: root, surface: surfaceId, stateKey: key)
+                let latest = captures?.imagePath(screen: screen, appearance: appearance)
+                let resolvedBase = FileManager.default.fileExists(atPath: baseline) ? baseline : latest
+                if latest != nil || resolvedBase != nil {
+                    var board = CanvasArtboard(
+                        id: "\(pin.artboardPath)#\(appearance)",
+                        route: pin.artboardRoute,
+                        path: pin.artboardPath,
+                        x: 0,
+                        y: 0,
+                        baselineImagePath: resolvedBase,
+                        latestImagePath: latest
+                    )
+                    board.surface = surfaceId
+                    board.appearance = appearance
+                    return board
+                }
+            }
+        } else {
+            var stub = CanvasArtboard(route: pin.artboardRoute, path: pin.artboardPath, x: 0, y: 0)
+            let stateKey = YouiCanvasStorage.gitStateKey(projectRoot: root) + canvasOriginTag(for: root)
+            let baselineKey = YouiCanvasStorage.mainBranchKey(projectRoot: root)
+            let latest = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: stateKey, slug: stub.slug, viewport: canvasViewport).path
+            let checkpoint = YouiCanvasStorage.baselineCheckpointPath(projectRoot: root, slug: stub.slug, viewport: canvasViewport).path
+            let base = YouiCanvasStorage.cachedTilePath(projectRoot: root, stateKey: baselineKey, slug: stub.slug, viewport: canvasViewport).path
+            if FileManager.default.fileExists(atPath: latest) {
+                stub.latestImagePath = latest
+            }
+            if FileManager.default.fileExists(atPath: checkpoint) {
+                stub.baselineImagePath = checkpoint
+            } else if FileManager.default.fileExists(atPath: base) {
+                stub.baselineImagePath = base
+            } else {
+                stub.baselineImagePath = stub.latestImagePath
+            }
+            if stub.latestImagePath != nil || stub.baselineImagePath != nil {
+                return stub
+            }
+        }
+        return nil
+    }
+
+    public func resolvedPinScreenshotPath(_ pin: CanvasPin, projectName: String?) -> String? {
+        guard let rel = pin.screenshotPath, !rel.isEmpty else { return nil }
+        if rel.hasPrefix("/") {
+            return FileManager.default.fileExists(atPath: rel) ? rel : nil
+        }
+        guard let projectName, let root = localFolderPath(for: projectName) else { return nil }
+        let full = URL(fileURLWithPath: root).appendingPathComponent(rel).path
+        return FileManager.default.fileExists(atPath: full) ? full : nil
     }
 
     private func resolveDynamicTaskRoutes(_ entries: [YouiScreenEntry]) -> [YouiScreenEntry] {
@@ -925,7 +1078,13 @@ public final class WorkbenchStore {
         }
     }
 
-    public var needsRows: [WorkRow] { filteredRows.filter { $0.status == .needs } }
+    private func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
+        let order = needsOrder
+        guard let rows = try? await client.fetchWorkRows(order: order), order == needsOrder else { return nil }
+        return rows
+    }
+
+    public var needsRows: [WorkRow] { needsOrder.sorted(filteredRows.filter { $0.status == .needs }) { $0.need?.at } }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
@@ -1030,8 +1189,47 @@ public final class WorkbenchStore {
         selectedChatThreadId = nil
         selectedTaskId = nil
         stepCards = nil
+        liveRunDiff = nil
         isChatDiffDrawerOpen = false
         composerFocusTick &+= 1
+        restartSSE()
+    }
+
+    public func openLiveFleet() {
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        workspaceMode = .fleet
+        restartSSE()
+        Task { await refreshLiveFleet() }
+    }
+
+    public var isShowingLiveRunDiff: Bool {
+        guard selectedDiffRunId == nil else { return false }
+        guard let live = liveRunDiff, !live.files.isEmpty else { return false }
+        if stepCards?.liveRun != nil || selectedRow?.status == .running {
+            return true
+        }
+        return diffResponse?.files.isEmpty ?? true
+    }
+
+    public var effectiveDiffResponse: ResultDiffResponse? {
+        if isShowingLiveRunDiff {
+            return liveRunDiff
+        }
+        return diffResponse
+    }
+
+    public func liveTile(forTaskId taskId: String) -> LiveFleetTile? {
+        if let active = liveFleetTiles.first(where: { $0.taskId == taskId && $0.isActive }) {
+            return active
+        }
+        return liveFleetTiles.first(where: { $0.taskId == taskId })
+    }
+
+    public func isRunPaused(runId: Int) -> Bool {
+        if pausedRunIds.contains(runId) { return true }
+        return liveFleetTiles.first(where: { $0.runId == runId })?.isPaused ?? false
     }
 
     public func openNewWorkCanvas() {
@@ -1339,7 +1537,7 @@ public final class WorkbenchStore {
 
         let resolvedProject = localFolderPath(for: projName)
             ?? projectsRead?.projects.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
-            ?? terminalsResponse?.projects?.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
+            ?? terminalsResponse?.projects.first(where: { $0.name.caseInsensitiveCompare(projName) == .orderedSame })?.path
             ?? projName
 
         let composed = ComposerAttachmentStore.composeSubmission(text: trimmed, attachments: attachments)
@@ -1891,7 +2089,7 @@ public final class WorkbenchStore {
             isChatShipSheetOpen = false
             notice = WorkbenchNotice(kind: .info, message: res.said ?? "Shipped.")
             await refreshDirectChatDetail(threadId: threadId)
-            if let rows = try? await client.fetchWorkRows() {
+            if let rows = await rowsInOrder(client) {
                 workRowsResponse = rows
             }
             return true
@@ -1987,14 +2185,25 @@ public final class WorkbenchStore {
     }
 
     public func approveProjectWorktreeSetup(repoPath: String, command: String, password: String) async -> Bool {
+        let outcome = await approveProjectWorktreeSetupWithStepUp(repoPath: repoPath, command: command, password: password)
+        return outcome.ok
+    }
+
+    public func approveProjectWorktreeSetupWithStepUp(
+        repoPath: String,
+        command: String,
+        password: String
+    ) async -> (ok: Bool, stepUpRequired: Bool, message: String) {
         let cleanCmd = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanCmd.isEmpty else {
-            notice = WorkbenchNotice(kind: .refusal, message: "Enter a worktree setup command first.")
-            return false
+            let msg = "Enter a setup command first."
+            notice = WorkbenchNotice(kind: .refusal, message: msg)
+            return (false, false, msg)
         }
         guard let client, !activeProfile.isDemo else {
-            notice = WorkbenchNotice(kind: .info, message: "Saved worktree setup (demo).")
-            return true
+            let msg = "Saved worktree setup (demo)."
+            notice = WorkbenchNotice(kind: .info, message: msg)
+            return (true, false, msg)
         }
         let buildCurrent = modelsRead.roles.first(where: { $0.key == "build" })?.current ?? ""
         let parts = buildCurrent.split(separator: "|", maxSplits: 1).map(String.init)
@@ -2012,11 +2221,19 @@ public final class WorkbenchStore {
                 password: password
             )
             notice = WorkbenchNotice(kind: .info, message: reply)
-            return true
+            return (true, false, reply)
+        } catch ToolrollClientError.passwordRequired(let msg) {
+            return (false, true, msg)
         } catch {
             if !handleSignInRefusal(error) { notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription) }
-            return false
+            let msg = error.localizedDescription
+            return (false, Self.isStepUpRefusalMessage(msg), msg)
         }
+    }
+
+    public static func isStepUpRefusalMessage(_ message: String) -> Bool {
+        let lower = message.lowercased()
+        return lower.contains("password") || lower.contains("step-up") || lower.contains("confirm")
     }
 
     public func toggleInspector(tab: InspectorTab) {
@@ -2276,6 +2493,51 @@ public final class WorkbenchStore {
         }
     }
 
+    public func registeredProjectName(forFolderURL url: URL) -> String? {
+        let targetPath = url.standardizedFileURL.path.lowercased()
+        if let matched = (projectsRead?.projects ?? []).first(where: {
+            URL(fileURLWithPath: $0.path).standardizedFileURL.path.lowercased() == targetPath
+        }) {
+            return matched.name
+        }
+        let folderName = url.lastPathComponent
+        if !folderName.isEmpty,
+           let matchedByName = allProjects.first(where: { $0.caseInsensitiveCompare(folderName) == .orderedSame }),
+           let resolved = localFolderPath(for: matchedByName),
+           URL(fileURLWithPath: resolved).standardizedFileURL.path.lowercased() == targetPath {
+            return matchedByName
+        }
+        return nil
+    }
+
+    public func confirmDroppedProjectFolder(_ url: URL) async {
+        pendingDroppedFolderURL = nil
+        if let existing = registeredProjectName(forFolderURL: url) {
+            selectedProject = existing
+            activeProject = existing
+            notice = WorkbenchNotice(kind: .info, message: "Switched project to \(existing).")
+            await refreshLeadChat()
+            return
+        }
+        await addLocalProject(path: url.standardizedFileURL.path)
+        let folderName = url.lastPathComponent
+        if !folderName.isEmpty {
+            selectedProject = folderName
+            activeProject = folderName
+        }
+    }
+
+    public func attachDroppedFolderAsContext(_ url: URL) {
+        pendingDroppedFolderURL = nil
+        if let att = ComposerAttachmentStore.makeAttachment(for: url.standardizedFileURL) {
+            appendUniqueAttachments([att], to: &workDraftAttachments)
+        }
+    }
+
+    public func dismissDroppedProjectFolder() {
+        pendingDroppedFolderURL = nil
+    }
+
     public func selectModel(value: String, label: String, forRoleKey roleKey: String) async {
         var fields: [String: String] = [:]
         if roleKey == "all" {
@@ -2419,7 +2681,7 @@ public final class WorkbenchStore {
             self.workspaceMode = .workbench
             self.selectChatThread(threadId)
         }
-        if activeProfile.isDemo {
+        if !activeProfile.isDemo && client == nil {
             if await connectToLocalConsoleIfAvailable(silent: true) {
                 return
             }
@@ -2690,6 +2952,7 @@ public final class WorkbenchStore {
             presence = DemoFixtures.presence
             if leadChat.messages.isEmpty { leadChat = DemoFixtures.leadChat }
             await refreshDirectChats()
+            await refreshLiveFleet()
             sseConnected = true
             if let id = selectedTaskId {
                 await loadSelectedTaskDetails(taskId: id)
@@ -2698,22 +2961,30 @@ public final class WorkbenchStore {
         }
 
         guard let client else { return }
+        let order = needsOrder
         do {
-            async let rowsReq = client.fetchWorkRows()
+            async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
             async let leadReq = client.fetchLeadChat(project: selectedProject)
             async let agentsReq = client.fetchAgents()
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
+            async let fleetReq = client.fetchAgentsLive()
 
-            workRowsResponse = try await rowsReq
-            processTaskNotifications(workRowsResponse.rows)
+            let rows = try await rowsReq
+            if order == needsOrder {
+                workRowsResponse = rows
+                processTaskNotifications(rows.rows)
+            }
             if let pres = try? await presReq { presence = pres }
             if let terms = try? await termsReq { terminalsResponse = terms }
             if let chat = try? await leadReq { leadChat = chat }
             if let ag = try? await agentsReq { agentsRead = ag }
             if let mod = try? await modelsReq { modelsRead = mod }
+            if let fleet = try? await fleetReq {
+                applyLiveFleetResponse(fleet)
+            }
             automations = try? await client.fetchAutomations()
             projectsRead = try? await client.fetchProjects()
             if let archived = try? await archivedReq { archivedRows = archived.rows }
@@ -2722,8 +2993,10 @@ public final class WorkbenchStore {
             if let id = selectedTaskId {
                 await loadSelectedTaskDetails(taskId: id)
             }
+            restartSSE()
             maybeAutoRefreshSubscriptionUsage()
         } catch {
+            guard order == needsOrder else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -2744,6 +3017,12 @@ public final class WorkbenchStore {
         selectedLiveRunId = nil
         liveRunRecords = []
         liveRunRecordsById = [:]
+        liveRunSubRecords = []
+        liveRunSubRecordsById = [:]
+        liveRunMainCursorById = [:]
+        liveRunSubCursorById = [:]
+        liveRunDiff = nil
+        lastLiveDiffFetchAt = [:]
         selectedDiffPath = nil
         selectedDiffFile = nil
         selectedDiffRunId = nil
@@ -2759,16 +3038,132 @@ public final class WorkbenchStore {
         if let cached = liveRunRecordsById[runId] {
             liveRunRecords = cached
         }
+        if let cachedSub = liveRunSubRecordsById[runId] {
+            liveRunSubRecords = cachedSub
+        } else {
+            liveRunSubRecords = []
+        }
         guard !activeProfile.isDemo, let client else { return }
+        _ = client
         isLoadingLiveRun = true
         defer { isLoadingLiveRun = false }
-        if let live = try? await client.fetchLiveRunWindow(runId: runId) {
-            liveRunRecordsById[runId] = live.records
-            if selectedLiveRunId == runId {
-                liveRunRecords = live.records
-            }
-        } else if liveRunRecordsById[runId] == nil, selectedLiveRunId == runId {
+        await pollLiveRunIncremental(runId: runId, includeDiff: stepCards?.liveRun == runId)
+        if liveRunRecordsById[runId] == nil, selectedLiveRunId == runId {
             liveRunRecords = []
+        }
+        if liveRunSubRecordsById[runId] == nil, selectedLiveRunId == runId {
+            liveRunSubRecords = []
+        }
+    }
+
+    private func mergeLiveRecords(existing: [LiveAgentRecord], incoming: LiveRunWindowResponse, cap: Int = 2000) -> [LiveAgentRecord] {
+        var combined = incoming.restarted ? incoming.records : (existing + incoming.records)
+        if combined.count > cap {
+            combined = Array(combined.suffix(cap))
+        }
+        return combined
+    }
+
+    public func pollLiveRunIncremental(runId: Int, includeDiff: Bool = true) async {
+        guard !activeProfile.isDemo, let client else { return }
+        let mainCursor = liveRunMainCursorById[runId]
+        let subCursor = liveRunSubCursorById[runId]
+        async let mainReq = client.fetchLiveRunWindow(runId: runId, file: "main", cursor: mainCursor)
+        async let subReq = client.fetchLiveRunWindow(runId: runId, file: "sub", cursor: subCursor)
+
+        if let main = try? await mainReq {
+            if mainCursor == nil || main.restarted || !main.records.isEmpty {
+                let updated = mergeLiveRecords(existing: mainCursor == nil ? [] : (liveRunRecordsById[runId] ?? []), incoming: main)
+                liveRunRecordsById[runId] = updated
+                if selectedLiveRunId == runId {
+                    liveRunRecords = updated
+                }
+            }
+            if let nextCursor = main.cursor, !nextCursor.isEmpty {
+                liveRunMainCursorById[runId] = nextCursor
+            }
+        }
+
+        if let sub = try? await subReq {
+            if subCursor == nil || sub.restarted || !sub.records.isEmpty {
+                let updatedSub = mergeLiveRecords(existing: subCursor == nil ? [] : (liveRunSubRecordsById[runId] ?? []), incoming: sub)
+                liveRunSubRecordsById[runId] = updatedSub
+                if selectedLiveRunId == runId {
+                    liveRunSubRecords = updatedSub
+                }
+            }
+            if let nextSubCursor = sub.cursor, !nextSubCursor.isEmpty {
+                liveRunSubCursorById[runId] = nextSubCursor
+            }
+        }
+
+        if includeDiff && (stepCards?.liveRun == runId || selectedRow?.status == .running) {
+            await refreshLiveRunDiff(runId: runId, force: false)
+        }
+    }
+
+    public func refreshLiveRunDiff(runId: Int, force: Bool = false) async {
+        guard !activeProfile.isDemo, let client else { return }
+        if !force, let last = lastLiveDiffFetchAt[runId], Date().timeIntervalSince(last) < 2.5 {
+            return
+        }
+        lastLiveDiffFetchAt[runId] = Date()
+        guard let diff = try? await client.fetchLiveRunDiff(runId: runId) else { return }
+        guard stepCards?.liveRun == runId || selectedLiveRunId == runId else { return }
+        liveRunDiff = diff
+        if !diff.files.isEmpty {
+            if let current = selectedDiffPath, diff.files.contains(where: { $0.path == current }) {
+                await selectDiffFile(path: current)
+            } else if let first = diff.files.first?.path {
+                await selectDiffFile(path: first)
+            }
+        }
+    }
+
+    private func applyLiveFleetResponse(_ response: LiveFleetResponse) {
+        liveFleetTiles = response.tiles
+        let activeRunIds = Set(response.tiles.compactMap(\.runId))
+        pausedRunIds = pausedRunIds.intersection(activeRunIds)
+        for tile in response.tiles {
+            if let runId = tile.runId {
+                if tile.isPaused {
+                    pausedRunIds.insert(runId)
+                } else if tile.isWorking {
+                    pausedRunIds.remove(runId)
+                }
+            }
+        }
+    }
+
+    public func refreshLiveFleet() async {
+        if activeProfile.isDemo {
+            let tiles = runningRows.enumerated().map { idx, row in
+                LiveFleetTile(
+                    runId: 100 + idx,
+                    taskId: row.id,
+                    title: row.title,
+                    project: row.project,
+                    role: "builder",
+                    provider: "claude",
+                    model: "claude-sonnet-4-6",
+                    state: pausedRunIds.contains(100 + idx) ? "paused" : "working",
+                    now: row.detail ?? "Editing worktree and verifying checks",
+                    subagentCount: idx == 0 ? 2 : 0,
+                    changedFiles: idx == 0 ? 4 : 1,
+                    insertions: idx == 0 ? 124 : 28,
+                    deletions: idx == 0 ? 18 : 4,
+                    startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-Double(180 + idx * 95))),
+                    local: true
+                )
+            }
+            liveFleetTiles = tiles
+            return
+        }
+        guard let client else { return }
+        isLoadingLiveFleet = true
+        defer { isLoadingLiveFleet = false }
+        if let fleet = try? await client.fetchAgentsLive() {
+            applyLiveFleetResponse(fleet)
         }
     }
 
@@ -2776,10 +3171,28 @@ public final class WorkbenchStore {
         if activeProfile.isDemo {
             stepCards = DemoFixtures.steps(for: taskId)
             liveRunRecords = (taskId == "t-handoff-rebase") ? DemoFixtures.liveRunRecords : []
+            liveRunSubRecords = (taskId == "t-handoff-rebase")
+                ? [
+                    LiveAgentRecord(k: "child", at: "2026-12-01T10:00:00Z", desc: "Check auth test coverage", subIndex: 1),
+                    LiveAgentRecord(k: "step", at: "2026-12-01T10:00:05Z", stepId: "s-1", kind: "read", target: "src/auth.test.ts", subIndex: 1),
+                    LiveAgentRecord(k: "done", at: "2026-12-01T10:00:08Z", stepId: "s-1", ok: true, out: ["18 passing assertions"], subIndex: 1),
+                    LiveAgentRecord(k: "end", at: "2026-12-01T10:00:10Z", ok: true, subIndex: 1),
+                ]
+                : []
             approvalCard = demoApprovedTasks.contains(taskId) ? nil : DemoFixtures.approvalCard(for: taskId)
             candidatesResponse = DemoFixtures.candidates(for: taskId)
             diffResponse = DemoFixtures.diff(for: taskId)
-            if let firstPath = diffResponse?.files.first?.path {
+            liveRunDiff = (taskId == "t-handoff-rebase")
+                ? ResultDiffResponse(
+                    version: 1,
+                    task: taskId,
+                    run: stepCards?.liveRun,
+                    totals: diffResponse?.totals,
+                    files: diffResponse?.files ?? [],
+                    live: true
+                )
+                : nil
+            if let firstPath = effectiveDiffResponse?.files.first?.path {
                 selectedDiffPath = firstPath
                 selectedDiffFile = DemoFixtures.diffFile(path: firstPath)
             }
@@ -2796,8 +3209,10 @@ public final class WorkbenchStore {
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
 
+        var activeLiveRun: Int? = nil
         if let steps = try? await stepsReq {
             stepCards = steps
+            activeLiveRun = steps.liveRun
             let allRunIds = Set(steps.cards.flatMap(\.runs) + [steps.liveRun, steps.review?.run].compactMap { $0 })
             let targetRun: Int?
             if let pinned = selectedLiveRunId, allRunIds.contains(pinned) {
@@ -2806,11 +3221,17 @@ public final class WorkbenchStore {
                 targetRun = steps.liveRun ?? steps.review?.run ?? steps.cards.flatMap(\.runs).max()
             }
             selectedLiveRunId = targetRun
-            if let runId = targetRun, let live = try? await client.fetchLiveRunWindow(runId: runId) {
-                liveRunRecordsById[runId] = live.records
-                liveRunRecords = live.records
+            if let runId = targetRun {
+                await pollLiveRunIncremental(runId: runId, includeDiff: false)
+                if liveRunRecordsById[runId] == nil {
+                    liveRunRecords = []
+                }
+                if liveRunSubRecordsById[runId] == nil {
+                    liveRunSubRecords = []
+                }
             } else {
                 liveRunRecords = []
+                liveRunSubRecords = []
             }
 
             let needsApproval = steps.cards.contains(where: { $0.needsYou && $0.terms != nil })
@@ -2818,9 +3239,6 @@ public final class WorkbenchStore {
             if needsApproval && isLocalSession {
                 if let card = try? await client.fetchApprovalCard(taskId: taskId), card.digest != nil {
                     approvalCard = card
-                    if card.problem == "Enter your password to approve." && approvalPasswordPrompt == nil {
-                        approvalPasswordPrompt = card.problem
-                    }
                 } else {
                     approvalCard = nil
                 }
@@ -2838,10 +3256,18 @@ public final class WorkbenchStore {
         if let cands = try? await candsReq { candidatesResponse = cands }
         if let diff = try? await diffReq {
             diffResponse = diff
-            if let first = diff.files.first?.path, selectedDiffPath == nil || !diff.files.contains(where: { $0.path == selectedDiffPath }) {
-                await selectDiffFile(path: first)
-            }
         }
+        if let runId = activeLiveRun {
+            await refreshLiveRunDiff(runId: runId, force: true)
+        } else {
+            liveRunDiff = nil
+        }
+        if let activeDiff = effectiveDiffResponse,
+           let first = activeDiff.files.first?.path,
+           selectedDiffPath == nil || !activeDiff.files.contains(where: { $0.path == selectedDiffPath }) {
+            await selectDiffFile(path: first)
+        }
+        restartSSE()
         syncTaskArtifacts()
     }
 
@@ -3002,12 +3428,51 @@ public final class WorkbenchStore {
             return
         }
         guard let client, let taskId = selectedTaskId else { return }
+        if isShowingLiveRunDiff,
+           let live = liveRunDiff,
+           let runId = live.run ?? stepCards?.liveRun {
+            let fileIndex = live.files.first(where: { $0.path == path })?.fileIndex ?? 0
+            if let liveFile = try? await client.fetchLiveRunDiffFile(runId: runId, fileIndex: fileIndex) {
+                selectedDiffFile = liveFile
+                return
+            }
+        }
         let fileIndex = diffResponse?.files.first(where: { $0.path == path })?.fileIndex ?? 0
         do {
             selectedDiffFile = try await client.fetchDiffFile(taskId: taskId, fileIndex: fileIndex, runId: diffResponse?.run)
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
+    }
+
+    public func requestApprovalFromCard(note: String = "") async {
+        let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNote.isEmpty, let taskId = selectedTaskId {
+            await steerTask(taskId: taskId, note: trimmedNote)
+        }
+        if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                await approveSelectedTaskWithTouchID()
+            } else {
+                approvalPasswordPrompt = "Confirm with your password to approve."
+            }
+            return
+        }
+        await approveSelectedTask(password: "")
+    }
+
+    public func acceptSelectedResultFromCard() async {
+        if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                let title = selectedRow?.title ?? selectedTaskId ?? "this task"
+                guard await unlockPasswordWithTouchID(reason: "Accept changes for \(title)") != nil else { return }
+                await acceptSelectedResult()
+            } else {
+                approvalPasswordPrompt = "Confirm with your password to merge or accept changes."
+            }
+            return
+        }
+        await acceptSelectedResult()
     }
 
     public func approveSelectedTask(password: String = "") async {
@@ -3182,6 +3647,63 @@ public final class WorkbenchStore {
             await refreshAll()
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func pauseRun(taskId: String, runId: Int, note: String? = nil) async {
+        if activeProfile.isDemo {
+            pausedRunIds.insert(runId)
+            notice = WorkbenchNotice(kind: .info, message: "Build paused (demo).")
+            await refreshLiveFleet()
+            return
+        }
+        busyLabel = "Pausing…"
+        defer { busyLabel = nil }
+        guard let client else { return }
+        do {
+            let reply = try await client.pauseTask(taskId: taskId, runId: runId, note: note)
+            pausedRunIds.insert(runId)
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            await refreshLiveFleet()
+            if selectedTaskId == taskId {
+                await loadSelectedTaskDetails(taskId: taskId)
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func resumeRun(taskId: String, runId: Int) async {
+        if activeProfile.isDemo {
+            pausedRunIds.remove(runId)
+            notice = WorkbenchNotice(kind: .info, message: "Build resumed (demo).")
+            await refreshLiveFleet()
+            return
+        }
+        busyLabel = "Resuming…"
+        defer { busyLabel = nil }
+        guard let client else { return }
+        do {
+            let reply = try await client.resumeTask(taskId: taskId, runId: runId)
+            pausedRunIds.remove(runId)
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            await refreshLiveFleet()
+            if selectedTaskId == taskId {
+                await loadSelectedTaskDetails(taskId: taskId)
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func pauseOrResumeSelectedRun() async {
+        guard let taskId = stepCards?.task.id ?? selectedTaskId,
+              let runId = stepCards?.liveRun
+        else { return }
+        if isRunPaused(runId: runId) {
+            await resumeRun(taskId: taskId, runId: runId)
+        } else {
+            await pauseRun(taskId: taskId, runId: runId)
         }
     }
 
@@ -3494,6 +4016,7 @@ public final class WorkbenchStore {
             lastKnownTaskStatuses[row.id] = row.status
             guard hadBaseline, prev != row.status else { continue }
             if row.status == .needs {
+                lastNotifiedTaskId = row.id
                 let subtitle = row.need?.question != nil ? "Question waiting" : "Needs your approval"
                 DesktopNotifier.shared.notify(
                     taskId: row.id,
@@ -3502,6 +4025,7 @@ public final class WorkbenchStore {
                     body: row.title
                 )
             } else if row.status == .finished && prev == .running {
+                lastNotifiedTaskId = row.id
                 DesktopNotifier.shared.notify(
                     taskId: row.id,
                     title: row.project ?? "Toolroll",
@@ -3733,32 +4257,126 @@ public final class WorkbenchStore {
         return uploads
     }
 
+    private func leadAttachmentMimeType(for attachment: ComposerAttachment) -> String {
+        let ext = URL(fileURLWithPath: attachment.path).pathExtension.lowercased()
+        switch ext {
+        case "pdf": return "application/pdf"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "webp": return "image/webp"
+        case "gif": return "image/gif"
+        case "svg": return "image/svg+xml"
+        case "md", "markdown": return "text/markdown"
+        case "json": return "application/json"
+        case "csv": return "text/csv"
+        case "html", "htm": return "text/html"
+        case "xml": return "application/xml"
+        case "txt", "log", "swift", "ts", "tsx", "js", "jsx", "py", "rs", "go", "rb", "sh", "yaml", "yml", "toml", "css", "scss", "sql", "c", "h", "cpp", "hpp", "java", "kt":
+            return "text/plain"
+        default:
+            if attachment.kind == .image { return "image/png" }
+            if let utType = UTType(filenameExtension: ext), let mime = utType.preferredMIMEType {
+                return mime
+            }
+            return "application/octet-stream"
+        }
+    }
+
+    private func uploadLeadAttachments(
+        _ attachments: [ComposerAttachment],
+        using client: ToolrollClient
+    ) async -> (attachmentIds: [String], endpointMissing: Bool, unuploaded: [ComposerAttachment]) {
+        var ids: [String] = []
+        var unuploaded: [ComposerAttachment] = []
+        let uploadable = attachments.filter { $0.kind != .folder }.prefix(8)
+        let folderItems = attachments.filter { $0.kind == .folder }
+        unuploaded.append(contentsOf: folderItems)
+
+        for item in uploadable {
+            let url = URL(fileURLWithPath: item.path)
+            let uploadData: Data?
+            let mime: String
+            if item.kind == .image, let encoded = encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) {
+                uploadData = decoded
+                mime = encoded.mediaType
+            } else if let raw = try? Data(contentsOf: url), raw.count <= 12_000_000 {
+                uploadData = raw
+                mime = leadAttachmentMimeType(for: item)
+            } else {
+                uploadData = nil
+                mime = leadAttachmentMimeType(for: item)
+            }
+            guard let data = uploadData, !data.isEmpty else {
+                unuploaded.append(item)
+                continue
+            }
+            do {
+                let res = try await client.uploadLeadAttachment(filename: item.displayName, mime: mime, data: data)
+                if let attId = res.attachment?.id, !attId.isEmpty {
+                    ids.append(attId)
+                } else {
+                    unuploaded.append(item)
+                }
+            } catch ToolrollClientError.httpStatus(404, _) {
+                return (attachmentIds: [], endpointMissing: true, unuploaded: attachments)
+            } catch {
+                unuploaded.append(item)
+            }
+        }
+        return (attachmentIds: ids, endpointMissing: false, unuploaded: unuploaded)
+    }
+
     @discardableResult
-    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = []) async -> String? {
+    public func sendLeadMessage(_ text: String, attachments: [ComposerAttachment] = [], projectOverride: String? = nil) async -> String? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        guard !trimmed.isEmpty || !attachments.isEmpty else { return nil }
+        let baseMessage = trimmed.isEmpty
+            ? ComposerAttachmentStore.composeSubmission(text: "", attachments: attachments).combinedMessage
+            : trimmed
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
             var msgs = leadChat.messages
             let nextId = (msgs.last?.id ?? 0) + 1
-            msgs.append(LeadMessage(id: nextId, role: "user", text: trimmed, at: "now"))
+            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now"))
             msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now"))
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
-        let imageUploads = encodeLeadImages(from: attachments)
+        let targetProject = projectOverride ?? selectedProject
+
+        var attachmentIds: [String] = []
+        var fallbackAttachments = attachments
+        if !attachments.isEmpty {
+            let upload = await uploadLeadAttachments(attachments, using: client)
+            attachmentIds = upload.attachmentIds
+            fallbackAttachments = upload.endpointMissing ? attachments : upload.unuploaded
+        }
+
+        let imageUploads = encodeLeadImages(from: fallbackAttachments)
+        var finalMessage = baseMessage
+        if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
+            let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
+            if !block.isEmpty {
+                finalMessage = "\(finalMessage)\n\n\(block)"
+            }
+        }
+
         do {
             _ = try await client.sendLeadMessage(
-                message: trimmed,
-                project: selectedProject,
+                message: finalMessage,
+                project: targetProject,
                 session: leadChat.session,
-                images: imageUploads
+                images: imageUploads,
+                attachmentIds: attachmentIds
             )
             if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = refreshed
+                if !refreshed.busy {
+                    liveLeadTurn = nil
+                }
             }
             startLeadBusyPollingIfNeeded()
             return nil
@@ -3766,6 +4384,72 @@ public final class WorkbenchStore {
             let words = error.localizedDescription
             notice = WorkbenchNotice(kind: .refusal, message: words)
             return words
+        }
+    }
+
+    public func stopLeadTurn() async {
+        if activeProfile.isDemo {
+            liveLeadTurn = nil
+            return
+        }
+        guard let client else { return }
+        guard let turnId = liveLeadTurn?.turnId else { return }
+        do {
+            let reply = try await client.stopLeadTurn(turnId: turnId)
+            liveLeadTurn = nil
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = refreshed
+            }
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public var newestOperatorLeadMessageId: Int? {
+        leadChat.messages.last(where: { $0.role == "operator" || $0.role == "user" })?.id
+    }
+
+    @discardableResult
+    public func takeBackLeadMessage(messageId: Int? = nil) async -> Bool {
+        guard !isTakingBackLeadMessage else { return false }
+        isTakingBackLeadMessage = true
+        defer { isTakingBackLeadMessage = false }
+
+        if activeProfile.isDemo {
+            var msgs = leadChat.messages
+            guard let idx = msgs.lastIndex(where: { $0.role == "operator" || $0.role == "user" }) else {
+                return false
+            }
+            if let targetId = messageId, msgs[idx].id != targetId {
+                return false
+            }
+            let restored = msgs[idx].text
+            msgs.removeSubrange(idx..<msgs.count)
+            liveLeadTurn = nil
+            leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
+            leadDraft = restored
+            leadDraftSeed = restored
+            composerFocusTick += 1
+            return true
+        }
+
+        guard let client else { return false }
+        let projectScope: String? = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        do {
+            let reply = try await client.takeBackLeadMessage(messageId: messageId, project: projectScope)
+            liveLeadTurn = nil
+            let restored = reply.restoredText ?? ""
+            leadDraft = restored
+            leadDraftSeed = restored
+            composerFocusTick += 1
+            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = refreshed
+            }
+            return true
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            return false
         }
     }
 
@@ -3826,6 +4510,232 @@ public final class WorkbenchStore {
 
     public func openProjectLiveViewSettings() {
         openProjectSettings()
+    }
+
+    public func loadStandingDirections() async {
+        if activeProfile.isDemo {
+            return
+        }
+        guard let client else { return }
+        do {
+            standingDirections = try await client.fetchStandingDirections()
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func addStandingDirection(scope: String, text: String) async -> (ok: Bool, message: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (false, "Enter a standing direction first.") }
+        if activeProfile.isDemo {
+            let now = ISO8601DateFormatter().string(from: Date())
+            let created = ToolrollClient.StandingDirectionDTO(
+                id: "dir_\(UUID().uuidString.prefix(8).lowercased())",
+                scope: scope,
+                text: trimmed,
+                enabled: true,
+                source: "user",
+                createdAt: now,
+                updatedAt: now
+            )
+            standingDirections.append(created)
+            return (true, "Standing direction saved (demo).")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            let created = try await client.addStandingDirection(scope: scope, text: trimmed)
+            standingDirections.append(created)
+            return (true, "Standing direction saved.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    public func toggleStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO) async -> (ok: Bool, message: String) {
+        if activeProfile.isDemo {
+            if let idx = standingDirections.firstIndex(where: { $0.id == direction.id }) {
+                let d = standingDirections[idx]
+                standingDirections[idx] = ToolrollClient.StandingDirectionDTO(
+                    id: d.id,
+                    scope: d.scope,
+                    text: d.text,
+                    enabled: !d.enabled,
+                    source: d.source,
+                    createdAt: d.createdAt,
+                    updatedAt: ISO8601DateFormatter().string(from: Date())
+                )
+            }
+            return (true, direction.enabled ? "Direction paused." : "Direction enabled.")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            let updated = try await client.updateStandingDirection(id: direction.id, enabled: !direction.enabled)
+            if let idx = standingDirections.firstIndex(where: { $0.id == updated.id }) {
+                standingDirections[idx] = updated
+            }
+            return (true, updated.enabled ? "Direction enabled." : "Direction paused.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    public func removeStandingDirection(_ direction: ToolrollClient.StandingDirectionDTO) async -> (ok: Bool, message: String) {
+        if activeProfile.isDemo {
+            standingDirections.removeAll { $0.id == direction.id }
+            return (true, "Standing direction removed.")
+        }
+        guard let client else { return (false, "Not connected.") }
+        do {
+            try await client.removeStandingDirection(id: direction.id)
+            standingDirections.removeAll { $0.id == direction.id }
+            return (true, "Standing direction removed.")
+        } catch {
+            return (false, error.localizedDescription)
+        }
+    }
+
+    public func refreshSharedBrowser(silent: Bool = false) async {
+        guard !activeProfile.isDemo, let client else { return }
+        if !silent { sharedBrowserError = nil }
+        do {
+            let next = try await client.fetchSharedBrowserState()
+            sharedBrowserState = next
+            if let active = next.activeSession {
+                if let frame = try? await client.fetchSharedBrowserFrame(session: active.id) {
+                    sharedBrowserFrameData = frame
+                }
+            } else {
+                sharedBrowserFrameData = nil
+                sharedBrowserCredentials = nil
+            }
+        } catch {
+            if !silent {
+                sharedBrowserError = error.localizedDescription
+            }
+        }
+    }
+
+    public func openSharedBrowser(profile: String, url: String) async {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let client else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.openSharedBrowser(profile: profile, url: trimmed, takeover: true)
+            sharedBrowserStatus = "Opened page in shared browser."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func toggleSharedBrowserTakeover() async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        let nextTakeover = !active.takeover
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.setSharedBrowserTakeover(
+                session: active.id,
+                active: nextTakeover,
+                reason: nextTakeover ? "Human took over from Mac" : nil
+            )
+            sharedBrowserStatus = nextTakeover
+                ? "You have control. Agents are paused on this browser."
+                : "Handed back to agent."
+            await refreshSharedBrowser(silent: true)
+            if nextTakeover {
+                await loadSharedBrowserCredentials()
+            } else {
+                sharedBrowserCredentials = nil
+            }
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func sendSharedBrowserInput(
+        kind: String,
+        x: Double? = nil,
+        y: Double? = nil,
+        deltaY: Double? = nil,
+        text: String? = nil,
+        secure: Bool = false,
+        key: String? = nil,
+        url: String? = nil
+    ) async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        guard active.takeover else {
+            sharedBrowserError = "Take over the browser first before interacting."
+            return
+        }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.sendSharedBrowserInput(
+                session: active.id,
+                kind: kind,
+                x: x,
+                y: y,
+                deltaY: deltaY,
+                text: text,
+                secure: secure,
+                key: key,
+                url: url
+            )
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func loadSharedBrowserCredentials() async {
+        guard let client, let active = sharedBrowserState?.activeSession else {
+            sharedBrowserCredentials = nil
+            return
+        }
+        do {
+            sharedBrowserCredentials = try await client.fetchSharedBrowserCredentials(session: active.id)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func fillSharedBrowserCredential(itemId: String, itemTitle: String, field: String) async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            let res = try await client.fillSharedBrowserCredential(session: active.id, itemId: itemId, field: field)
+            sharedBrowserStatus = "Filled \(res.filled) from \(itemTitle) on \(res.origin)."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
+    }
+
+    public func closeSharedBrowserSession() async {
+        guard let client, let active = sharedBrowserState?.activeSession else { return }
+        sharedBrowserBusy = true
+        sharedBrowserError = nil
+        sharedBrowserStatus = nil
+        defer { sharedBrowserBusy = false }
+        do {
+            _ = try await client.closeSharedBrowser(session: active.id)
+            sharedBrowserFrameData = nil
+            sharedBrowserCredentials = nil
+            sharedBrowserStatus = "Closed shared browser session."
+            await refreshSharedBrowser(silent: true)
+        } catch {
+            sharedBrowserError = error.localizedDescription
+        }
     }
 
     public func loadProjectSettings(repoPath: String) async -> ToolrollClient.ProjectSettingsSnapshot? {
@@ -4045,13 +4955,19 @@ public final class WorkbenchStore {
         let password: String
         if let typed = typedPassword, !typed.isEmpty {
             password = typed
-        } else {
-            guard let unlocked = await unlockPasswordWithTouchID(
-                reason: "Approve a \(request.kind == .network ? "network" : "settings") change for \(request.projectName)"
-            ) else {
-                return (false, "Cancelled.")
+        } else if requireApprovalConfirmation {
+            if isTouchIDEnabled {
+                guard let unlocked = await unlockPasswordWithTouchID(
+                    reason: "Approve a \(request.kind == .network ? "network" : "settings") change for \(request.projectName)"
+                ) else {
+                    return (false, "Cancelled.")
+                }
+                password = unlocked
+            } else {
+                return (false, "Confirm with your password to approve.")
             }
-            password = unlocked
+        } else {
+            password = ""
         }
         guard connectionBinding == bound, client === boundClient else { return (false, Self.reconnectedWords) }
 
@@ -4062,14 +4978,19 @@ public final class WorkbenchStore {
             do {
                 let reply = try await boundClient.approveNetworkRequest(repo: terms.repo, id: terms.id, digest: terms.digest, password: password)
                 outcome = (true, reply)
+            } catch ToolrollClientError.passwordRequired(let msg) {
+                return (false, msg)
             } catch {
                 handleSignInRefusal(error)
                 return (false, error.localizedDescription)
             }
         case .worktreeSetup:
             let cmd = request.params.command ?? ""
-            let ok = await approveProjectWorktreeSetup(repoPath: request.repo, command: cmd, password: password)
-            outcome = (ok, notice?.message ?? (ok ? "Approved worktree setup." : "Could not approve worktree setup."))
+            let setupResult = await approveProjectWorktreeSetupWithStepUp(repoPath: request.repo, command: cmd, password: password)
+            if setupResult.stepUpRequired {
+                return (false, setupResult.message)
+            }
+            outcome = (setupResult.ok, setupResult.message)
         case .liveView:
             let show = request.params.showCommands ?? true
             do {
@@ -4077,6 +4998,8 @@ public final class WorkbenchStore {
                 let reply = try await boundClient.setProjectLiveCommands(repo: request.repo, show: show, nonce: snap.liveViewNonce, password: password)
                 notice = WorkbenchNotice(kind: .info, message: reply)
                 outcome = (true, reply)
+            } catch ToolrollClientError.passwordRequired(let msg) {
+                return (false, msg)
             } catch {
                 handleSignInRefusal(error)
                 return (false, error.localizedDescription)
@@ -4182,7 +5105,7 @@ public final class WorkbenchStore {
         }
         if res.ok {
             lastUsageRefreshAt = Date()
-            if let client, let rows = try? await client.fetchWorkRows() {
+            if let client, let rows = await rowsInOrder(client) {
                 workRowsResponse = rows
             }
             if !silent {
@@ -4239,6 +5162,12 @@ public final class WorkbenchStore {
         if let taskId = selectedTaskId {
             rooms.append("task:\(taskId)")
         }
+        if let liveRunId = stepCards?.liveRun, selectedTaskId != nil {
+            rooms.append("agent:\(liveRunId)")
+        }
+        if workspaceMode == .fleet || !runningRows.isEmpty {
+            rooms.append("agents-live")
+        }
         if let chatId = selectedChatThreadId, !chatId.hasPrefix("pending-") {
             rooms.append("direct-chat:\(chatId)")
         }
@@ -4266,6 +5195,8 @@ public final class WorkbenchStore {
                     switch signal {
                     case .change(let room), .turn(let room):
                         await self.handleLiveSignal(room: room)
+                    case .leadTurn(let room, let turn):
+                        await self.handleLiveLeadTurn(room: room, turn: turn)
                     case .reload:
                         await self.refreshAll()
                     case .ended:
@@ -4279,14 +5210,40 @@ public final class WorkbenchStore {
         }
     }
 
+    private func handleLiveLeadTurn(room: String, turn: LiveLeadTurn) async {
+        guard room == "chat" || room.hasPrefix("chat?") else { return }
+        if turn.done && !turn.ok {
+            liveLeadTurn = nil
+        } else {
+            liveLeadTurn = turn
+        }
+        if turn.done, let client {
+            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+                leadChat = chat
+                if !chat.busy {
+                    leadBusyPollTask?.cancel()
+                    liveLeadTurn = nil
+                }
+            }
+        }
+    }
+
     private func handleLiveSignal(room: String) async {
         if room == "workspace" || room == "home" {
             await refreshAll()
+        } else if room == "agents-live" {
+            await refreshLiveFleet()
+        } else if room.hasPrefix("agent:") {
+            let rawId = String(room.dropFirst("agent:".count))
+            if let runId = Int(rawId) {
+                await pollLiveRunIncremental(runId: runId, includeDiff: true)
+            }
         } else if room == "chat" || room.hasPrefix("chat?"), let client {
             if let chat = try? await client.fetchLeadChat(project: selectedProject) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
+                    liveLeadTurn = nil
                 }
             }
         } else if room.hasPrefix("direct-chat:") {
@@ -4297,7 +5254,7 @@ public final class WorkbenchStore {
             if taskId == selectedTaskId {
                 await loadSelectedTaskDetails(taskId: taskId)
             }
-            if let client, let rows = try? await client.fetchWorkRows() {
+            if let client, let rows = await rowsInOrder(client) {
                 workRowsResponse = rows
                 processTaskNotifications(rows.rows)
                 if let row = rows.rows.first(where: { $0.id == taskId }),
@@ -4316,6 +5273,7 @@ public final class WorkbenchStore {
             if let client, let pres = try? await client.fetchPresence() {
                 presence = pres
             }
+            restartSSE()
         }
     }
 }

@@ -17,11 +17,11 @@ import { createHash, randomBytes } from "node:crypto";
 import { SecretStoreError, readHeldSecret, writeHeldSecret } from "./tool-secret-store.js";
 
 const HELD = { name: "google-mail", file: ["google-mail.json"] };
-export const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
-export const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
+const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
+const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
 const GOOGLE_REVOKE = "https://oauth2.googleapis.com/revoke";
 /** Full mail access is what IMAP and SMTP sign-in needs; "email" says which address it is. */
-export const GOOGLE_SCOPE = "https://mail.google.com/ openid email";
+const GOOGLE_SCOPE = "https://mail.google.com/ openid email";
 export const GOOGLE_CALLBACK = "/settings/google/callback";
 
 export type GoogleMail = { clientId: string; clientSecret: string; refreshToken: string | null; address: string | null };

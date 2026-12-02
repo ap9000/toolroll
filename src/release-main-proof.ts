@@ -10,9 +10,9 @@ import type { Store } from "./store.js";
 import type { Scope } from "./scope.js";
 import type { MainProof } from "./release-main.js";
 
-export const MAIN_PROOF_ACTION = "main release proved";
+const MAIN_PROOF_ACTION = "main release proved";
 /** A re-proof that failed (Codex review, finding 3): it makes every earlier proof of the task unusable. */
-export const MAIN_PROOF_FAILED_ACTION = "main release proof failed";
+const MAIN_PROOF_FAILED_ACTION = "main release proof failed";
 /** How long a proof stands for a deployment: the coordinator proves right before its deploy (whose own limit is 30
  * minutes) and right before resuming an interrupted one, so a proof older than this deploys nothing. */
 export const MAIN_PROOF_VALID_MS = 30 * 60_000;

@@ -9,7 +9,7 @@ import { homeFiguresLine, homeFiguresOf, type HomeFigures } from "./home-groups.
 import { currentActor } from "./actor.js";
 import { leadActivity, leadActivityLine } from "./lead-voice.js";
 
-export type CheckSummary = {
+type CheckSummary = {
   status: "passed" | "failed" | "not-run" | "unknown";
   exitCode: number | null;
   suites: RunCheckSuite[];
@@ -367,6 +367,6 @@ export function renderTaskWait(snapshot: TaskWaitSnapshot, outcome: string = sna
 }
 
 /** A queue reason as people read it (the JSON keeps its own words). */
-export function queueReasonWords(reason: string): string {
+function queueReasonWords(reason: string): string {
   return reason === "ready for a worker" ? "ready for a builder" : reason === "needs a scope" ? "needs a plan" : reason;
 }

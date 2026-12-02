@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
-import { codingSessionPermissions } from "../../src/coding-provider.js";
+import { codingSessionPermissions } from "../../src/agent-thread/fence.js";
 import { openStore, type Store } from "../../src/store.js";
 import { codexSandbox, git, marker, needs, repository, useScratch, write } from "./harness.js";
 

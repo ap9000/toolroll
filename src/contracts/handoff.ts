@@ -9,13 +9,13 @@
  */
 
 import { z } from "zod";
-import { readVersioned, versioned, type ContractResult } from "./contract.js";
+import { readJson, pickKnown, readVersioned, versioned, type ContractResult } from "./contract.js";
 
 export const ROUTE_PHASES = ["plan", "build", "repair", "review"] as const;
-export const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
+const ROUTE_CHOICES = ["recommended", "override", "pinned", "legacy", "fallback"] as const;
 
 /** The sealed route leg the run ran as (v47); absent on handoffs written before routes existed. */
-export const handoffRouteSchema = z.strictObject({
+const handoffRouteSchema = z.strictObject({
   digest: z.string(),
   phase: z.enum(ROUTE_PHASES),
   provider: z.string(),
@@ -69,16 +69,12 @@ const HANDOFF_FIELDS = Object.keys(handoffSchema.shape).filter(field => field !=
  * version 1. The shape is the same; readers then read only the fields they knew and ignored any others, so this keeps
  * exactly the known fields. Anything not stamped `schema: 1` is left as it is, for the schema to refuse by path.
  */
-export function upgradeSchemaOneHandoff(body: Record<string, unknown>): Record<string, unknown> {
+function upgradeSchemaOneHandoff(body: Record<string, unknown>): Record<string, unknown> {
   if (body["schema"] !== 1) return body;
-  const out: Record<string, unknown> = { version: HANDOFF_VERSION };
-  for (const field of HANDOFF_FIELDS) {
-    if (Object.prototype.hasOwnProperty.call(body, field) && body[field] !== undefined) out[field] = body[field];
-  }
-  return out;
+  return pickKnown(body, HANDOFF_FIELDS, { version: HANDOFF_VERSION });
 }
 
-export const HANDOFF_UPGRADES = { 0: upgradeSchemaOneHandoff } as const;
+const HANDOFF_UPGRADES = { 0: upgradeSchemaOneHandoff } as const;
 
 /** Read a handoff artifact: version 1 as itself, a `schema: 1` one upgraded, a newer one refused plainly. */
 export function readHandoffArtifact(input: unknown): ContractResult<HandoffArtifact> {
@@ -87,11 +83,5 @@ export function readHandoffArtifact(input: unknown): ContractResult<HandoffArtif
 
 /** Read a stored handoff's bytes: JSON first, then the schema. */
 export function parseHandoffArtifact(raw: string): ContractResult<HandoffArtifact> {
-  let body: unknown;
-  try {
-    body = JSON.parse(raw);
-  } catch {
-    return { ok: false, issues: [{ path: "payload", kind: "invalid", line: "payload: not JSON" }] };
-  }
-  return readHandoffArtifact(body);
+  return readJson(raw, readHandoffArtifact);
 }

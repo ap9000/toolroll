@@ -43,11 +43,11 @@
 export const LIVE_BACKOFF_CAP_MS = 60_000;
 const LIVE_BACKOFF_BASE_MS = 1_000;
 /** A stream up this long resets the backoff. */
-export const LIVE_STABLE_MS = 30_000;
+const LIVE_STABLE_MS = 30_000;
 /** A hidden tab keeps its observational rooms this long, then closes its stream (watching rooms leave at once). */
 export const LIVE_HIDDEN_GRACE_MS = 60_000;
 /** A gap this long between one-second beats means the device slept: a wakeup. */
-export const LIVE_GAP_MS = 5_000;
+const LIVE_GAP_MS = 5_000;
 /** The server's tick, until its `hello` says otherwise (live-bus.ts KEEP_ALIVE_MS). */
 const DEFAULT_TICK_MS = 15_000;
 /** Two wakeups closer than this make one attempt (focus and visibility arrive together). */
@@ -55,17 +55,17 @@ const WAKE_SPACING_MS = 1_000;
 /** Asks the server for the frames this reader understands (`hello`, named `tick`); without it the stream is as before. */
 export const LIVE_FRAMES_HEADER = "x-toolroll-live";
 /** Handover: a replacement that hasn't said `hello` this long after it started breaks the old stream first. */
-export const LIVE_HANDOVER_HELLO_MS = 1_500;
+const LIVE_HANDOVER_HELLO_MS = 1_500;
 /** Handover: two streams overlap at most this long from the first replacement, whatever the replacement says. */
-export const LIVE_HANDOVER_MAX_MS = 3_000;
+const LIVE_HANDOVER_MAX_MS = 3_000;
 /** A replacement's frames held before its switch, at most; one more and it takes over at once. */
 const HANDOVER_HELD_MAX = 64;
 /** The probe: after the ping's 204, this long with no frame at all means the stream is dead. */
-export const LIVE_PROBE_SILENCE_NEAR_MS = 500;
-export const LIVE_PROBE_SILENCE_FAR_MS = 2_500;
+const LIVE_PROBE_SILENCE_NEAR_MS = 500;
+const LIVE_PROBE_SILENCE_FAR_MS = 2_500;
 /** The probe: no answer of any kind within this long means the stream is dead (near, or just after a long sleep; far). */
-export const LIVE_PROBE_DEADLINE_NEAR_MS = 3_000;
-export const LIVE_PROBE_DEADLINE_FAR_MS = 15_000;
+const LIVE_PROBE_DEADLINE_NEAR_MS = 3_000;
+const LIVE_PROBE_DEADLINE_FAR_MS = 15_000;
 /** The server's name for a stream, in its `hello`: what a probe names. */
 const CONN_NAME = /^[0-9a-f]{24}$/;
 
@@ -153,10 +153,10 @@ export const browserSupervisorDeps = (): SupervisorDeps => ({
 });
 
 /** This computer or the local network, by the page's own host name (a tailnet or public name is far). */
-export function nearHost(hostname: string): boolean {
+function nearHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || /^fe80:/.test(host) || /^f[cd][0-9a-f]{2}:/.test(host)
-    || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || /^169\.254\./.test(host);
+  return host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host === "::1" || host.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/.test(host)
+    || host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || /^172\.(1[6-9]|2[0-9]|3[01])\./.test(host) || host.startsWith("169.254.");
 }
 
 /** Whether this browser can read a stream with fetch. */

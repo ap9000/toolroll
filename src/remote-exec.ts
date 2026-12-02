@@ -54,7 +54,7 @@ async function bounded(response: Response): Promise<unknown> {
 }
 
 /** One request, never retried. */
-export async function postCli(origin: string, token: string, request: CliRequest, options: RemoteExecOptions): Promise<Outcome> {
+async function postCli(origin: string, token: string, request: CliRequest, options: RemoteExecOptions): Promise<Outcome> {
   try {
     const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
     const response = await (options.fetch ?? fetch)(`${origin}/api/cli`, {

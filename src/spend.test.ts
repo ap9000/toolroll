@@ -211,7 +211,7 @@ test("a hard-stop budget used up holds new work (tasks, subagents, chats); an al
   expect(store.budgetGate(NOW)(subject).over).toBeNull();
   // A person's budget binds their own chats.
   store.setBudget({ scope: "person", key: "alex", limitMicrousd: 1_000_000, hardStop: true }, "alex", NOW);
-  expect(store.openChatTurn({ approver: "alex", credentialKey: "k", provider: "openrouter", model: "m", reservedMicrousd: 1, dailyTurns: 99, weeklyCeilingMicrousd: 99_000_000, deadlineMs: 1000 }, NOW))
+  expect(store.openChatTurn({ approver: "alex", credentialKey: "k", provider: "openrouter-api", model: "m", reservedMicrousd: 1, dailyTurns: 99, weeklyCeilingMicrousd: 99_000_000, deadlineMs: 1000 }, NOW))
     .toEqual({ ok: false, reason: "monthly-budget" });
   const changes = store.actionLedger({ repos: null, instance: true, limit: 20 }).filter(one => one.action.startsWith("budget set")).map(one => one.detail);
   expect(changes).toEqual(expect.arrayContaining(["none → $10 a month, stops API work", "$10 a month, stops API work → $10 a month, alerts only"]));
@@ -268,15 +268,15 @@ test("the Spend page, its CSV and budgets are an instance operator's; the task p
     expect((await fetch(`${base}/settings/spend`, { headers: { cookie }, redirect: "manual" })).headers.get("location")).toBe("/spend");
     const settings = await (await fetch(`${base}/spend?edit=${encodeURIComponent(`project:${REPO}`)}`, { headers: { cookie } })).text();
     expect(settings).toContain('action="/spend/budget"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)![1]!;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)![1]!;
     const post = (fields: Record<string, string>) => fetch(`${base}/spend/budget`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ target: `project:${REPO}`, usd: "2", stop: "1", action: "save", password: "wrong" })).headers.get("location")).toContain("problem=");
     expect(store.budgets()).toEqual([]);
     // A refused new limit for a person comes back with that person still chosen (a retry never lands on someone else).
     const back = (await post({ target: "person:sam", usd: "40", stop: "1", action: "save", password: "wrong" })).headers.get("location")!;
     const retry = await (await fetch(`${base}${back}`, { headers: { cookie } })).text();
-    expect(retry).toContain('<option value="person:sam" selected>');
-    expect(retry).not.toContain('<option value="person:alex" selected>');
+    expect(retry).toMatch(/<option value="person:sam" selected(?:="")?>/);
+    expect(retry).not.toMatch(/<option value="person:alex" selected(?:="")?>/);
     expect((await post({ target: `project:${REPO}`, usd: "2", stop: "1", action: "save", password: alex.token })).headers.get("location")).toContain("said=");
     expect(store.budgets()).toMatchObject([{ scope: "project", key: REPO, limitMicrousd: 2_000_000, hardStop: true }]);
     expect((await post({ target: "project:/somewhere/else", usd: "2", action: "save", password: alex.token })).headers.get("location")).toContain("problem=");

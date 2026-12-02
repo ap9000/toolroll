@@ -5,14 +5,6 @@ import { currentLocalOwner } from "./local-owner.js";
 import { plannerContractOf, plannerSourceDigest } from "./planner-source.js";
 import { modeFilingCoverage, propose, quarantinedAuthor } from "./scope.js";
 
-export const PLAN_AUTO_SCHEMA = `CREATE TABLE IF NOT EXISTS plan_authorization (
-  task_id TEXT PRIMARY KEY REFERENCES task(id),
-  source_digest TEXT NOT NULL,
-  scope_digest TEXT NOT NULL,
-  mode_digest TEXT NOT NULL,
-  signed_by TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);`;
 
 function plainPlan(store: Store, taskId: string): boolean {
   const ref = store.lookupRef(taskId);

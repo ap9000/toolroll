@@ -13,12 +13,12 @@ import type { Store } from "./store.js";
 const EXIT = { ok: 0, usage: 2, refused: 3 } as const;
 const COMMAND = "audit";
 const FLAGS = new Set(["person", "token", "token-name", "source", "since", "limit", "cursor", "json", "db"]);
-export const AUDIT_USAGE = "Use audit [--person <name>] [--token <name>] [--source api|mcp] [--since <days>d] [--limit <n>] [--cursor <id>] [--json].";
+const AUDIT_USAGE = "Use audit [--person <name>] [--token <name>] [--source api|mcp] [--since <days>d] [--limit <n>] [--cursor <id>] [--json].";
 
 type AuditContext = { store: Store; write: (s: string) => void; json: boolean; now: Date; principal?: RemoteRun };
 
 /** The reader a run is: the machine's owner locally, else the remote caller with their role and projects. */
-export function readerOf(store: Store, remote: RemoteRun | undefined): AuditReader {
+function readerOf(store: Store, remote: RemoteRun | undefined): AuditReader {
   if (remote === undefined) return OWNER_READER;
   const role = store.accountOf(remote.account)?.role ?? "viewer";
   const all = remote.allows(null);
@@ -67,7 +67,7 @@ export function auditCommand(positional: readonly string[], flags: Map<string, s
 }
 
 /** One line per action: outcome first, then who, token, source, what and where. */
-export function auditLine(action: AuditAction): string {
+function auditLine(action: AuditAction): string {
   const outcome = action.outcome === "ok" ? "ok" : `${action.outcome}${action.reason === null ? "" : ` (${action.reason})`}`;
   const where = action.repo === null ? "" : `  ${basename(action.repo)}`;
   return `${action.at.slice(0, 16).replace("T", " ")}  ${outcome}  ${action.person}  ${action.token ?? "unknown token"}  ${action.source}  ${action.name}${where}`;

@@ -3,7 +3,11 @@
  * read from the remote lines the action history already holds — old words mapped as read, nothing rewritten — and
  * shown to each reader only as far as they may see.
  */
+import { listenLocal } from "../test/test-world.js";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { PeopleView } from "./browser/views/people-view.js";
 import { execFileSync } from "node:child_process";
 import type { Server } from "node:http";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -15,9 +19,8 @@ import { mintApiToken } from "./api-tokens.js";
 import { runOperate, runOperateAs, type Principal } from "./operate.js";
 import { callPersonTool } from "./mcp-person.js";
 import { auditOutcome, OWNER_READER, readDetail, remoteAudit, sinceOf, type AuditFilters } from "./remote-audit.js";
-import { personAuditHtml } from "./people-audit-ui.js";
-import { htmlString } from "./html.js";
 import { createDecisionServer } from "./serve.js";
+import { nativePage } from "../test/native-page.js";
 
 const NOW = new Date("2026-10-06T12:00:00.000Z");
 const NONE: AuditFilters = { person: null, token: null, source: null, since: null };
@@ -262,36 +265,53 @@ describe("toolroll audit", () => {
 
 describe("People → a person", () => {
   it("lists every token with its standing and last use, links each to its actions, and escapes what people typed", () => {
-    const tokens = [
-      { id: "aaaaaaaaaaaa", account: "sam", name: "<b>laptop</b>", access: "act" as const, createdAt: NOW.toISOString(), createdBy: "sam", expiresAt: "2027-01-01T00:00:00.000Z", lastUsedAt: "2026-10-06T11:58:00.000Z", revokedAt: null, revokedBy: null },
-      { id: "bbbbbbbbbbbb", account: "sam", name: "ci", access: "read" as const, createdAt: NOW.toISOString(), createdBy: "sam", expiresAt: "2026-10-01T00:00:00.000Z", lastUsedAt: null, revokedAt: null, revokedBy: null },
-      { id: "cccccccccccc", account: "sam", name: "old", access: "read" as const, createdAt: NOW.toISOString(), createdBy: "sam", expiresAt: "2027-01-01T00:00:00.000Z", lastUsedAt: null, revokedAt: NOW.toISOString(), revokedBy: "alex" },
-    ];
-    const html = htmlString(personAuditHtml({ name: "sam", tokens, token: null, nextCursor: "41", now: NOW, actions: [
-      { id: 42, at: NOW.toISOString(), person: "sam", token: "<b>laptop</b>", source: "mcp", kind: "tool", name: "task_show", command: "task show", tool: "task_show", repo: "/srv/a-very-long-project-name", taskId: "t-1", outcome: "refused", reason: "not-found" },
-    ] }));
-    expect(html).toContain('<h2 class="k-same">sam</h2>');
-    expect(html).toContain(`<a class="k-link" href="/people?person=sam&amp;token-name=%3Cb%3Elaptop%3C%2Fb%3E">&lt;b&gt;laptop&lt;/b&gt;</a>`);
-    expect(html).toContain("Active · Can act · last used 2026-10-06 11:58 UTC");
-    expect(html).toContain("Expired · Read only · last used never");
-    expect(html).toContain("Revoked · Read only");
-    expect(html).toContain("2026-10-06 12:00 UTC · &lt;b&gt;laptop&lt;/b&gt; · Agent (MCP) · a-very-long-project-name · not-found");
-    expect(html).toContain(`href="/people?person=sam&amp;before=41"><span class="k-face">Older actions</span></a>`);
+    const html = renderToStaticMarkup(createElement(PeopleView, {
+      view: {
+        kind: "people",
+        mode: "person-audit",
+        audit: {
+          name: "sam",
+          tokens: [
+            { id: "aaaaaaaaaaaa", name: "<b>laptop</b>", access: "Read and act", expires: "2027-01-01 00:00 UTC", revoked: null },
+            { id: "bbbbbbbbbbbb", name: "ci", access: "Read only", expires: "2026-10-01 00:00 UTC", revoked: null },
+            { id: "cccccccccccc", name: "old", access: "Read only", expires: "2027-01-01 00:00 UTC", revoked: `Revoked ${NOW.toISOString().slice(0, 16).replace("T", " ")} UTC` },
+          ],
+          events: [
+            { at: "2026-10-06 12:00 UTC", action: "task_show", detail: "MCP · task show · token <b>laptop</b> · not-found", project: "a-very-long-project-name", outcome: "refused" },
+          ],
+          tokenFilter: null,
+          nextCursor: "41",
+          backHref: "/people",
+        },
+      },
+    }));
+    expect(html).toContain(">sam</h2>");
+    expect(html).toContain('href="/people?person=sam&amp;token-name=%3Cb%3Elaptop%3C%2Fb%3E"');
+    expect(html).toContain("&lt;b&gt;laptop&lt;/b&gt;");
+    expect(html).toContain("Read and act");
+    expect(html).toContain("Read only");
+    expect(html).toContain("Revoked");
+    expect(html).toContain("MCP · task show · token &lt;b&gt;laptop&lt;/b&gt; · not-found · a-very-long-project-name");
+    expect(html).toContain('href="/people?person=sam&amp;before=41"');
+    expect(html).toContain("Older activity");
     expect(html).not.toContain("<b>");
-    const empty = htmlString(personAuditHtml({ name: "vic", tokens: [], token: "ci", nextCursor: null, now: NOW, actions: [] }));
+    const empty = renderToStaticMarkup(createElement(PeopleView, {
+      view: {
+        kind: "people",
+        mode: "person-audit",
+        audit: { name: "vic", tokens: [], events: [], tokenFilter: "ci", nextCursor: null, backHref: "/people" },
+      },
+    }));
     expect(empty).toContain("No API tokens.");
-    expect(empty).toContain("No remote actions with this token.");
-    expect(empty).not.toContain("Older actions");
+    expect(empty).toContain("No remote actions recorded.");
+    expect(empty).not.toContain("Older activity");
   });
 
   describe("over HTTP", () => {
     let server: Server, base: string;
     beforeEach(async () => {
       server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), clock: () => new Date() });
-      await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-      const address = server.address();
-      if (typeof address !== "object" || address === null) throw new Error("no address");
-      base = `http://127.0.0.1:${address.port}`;
+      base = await listenLocal(server);
       expect((await as(sam, ["task", "show", taskA, "--json"])).code).toBe(0);
       line("alex", "task list", "done", "token alex-ci", { repo: B });
       line("vic", "status", "done", "token laptop");
@@ -315,7 +335,7 @@ describe("People → a person", () => {
       expect(samPage.status).toBe(200);
       expect(samPage.html).toContain('<h2 class="k-same">sam</h2>');
       expect(samPage.html).toContain(`href="/people?person=sam&amp;token-name=laptop"`);
-      expect((await get(operator, "/people?person=sam&token-name=laptop+%C2%B7+old")).html).toContain("No remote actions with this token.");
+      expect((await get(operator, "/people?person=sam&token-name=laptop+%C2%B7+old")).html).toContain("No remote actions recorded.");
       expect((await get(operator, "/people?person=alex")).html).toContain("task list");
 
       // sam approves in A: alex's line in B is not theirs to see.
@@ -324,7 +344,7 @@ describe("People → a person", () => {
       expect(ownLink.html).toContain(`href="/people?person=sam"><span class="k-face">Your activity</span></a>`);
       const alexForSam = await get(limited, "/people?person=alex");
       expect(alexForSam.status).toBe(200);
-      expect(alexForSam.html).toContain("No remote actions.");
+      expect(alexForSam.html).toContain("No remote actions recorded.");
 
       // vic watches: their own page, and nobody else's — read exactly like nobody.
       const viewer = await login("vic");
@@ -334,7 +354,7 @@ describe("People → a person", () => {
       expect(hidden.status).toBe(404);
       expect(hidden.html).toContain("No such person.");
       expect(missing.status).toBe(404);
-      const stable = (html: string) => html.replace(/name="csrf" value="[0-9a-f]+"/g, "").replace(/nonce="[^"]+"/g, "");
+      const stable = (html: string) => nativePage(html).replace(/name="csrf" value="m?[0-9a-f]+"/g, "").replace(/"csrf":"m?[0-9a-f]+"/g, "").replace(/nonce="[^"]+"/g, "");
       expect(stable(hidden.html).replaceAll("person=sam", "person=nobody")).toBe(stable(missing.html));
       expect((await get(viewer, "/people?person=vic&before=nope")).status).toBe(400);
     });

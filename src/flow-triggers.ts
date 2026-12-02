@@ -1,5 +1,7 @@
 import { adapterPolicy } from "./server/route-policy.js";
-import { html, htmlString, postForm, styleElement, type Html } from "./html.js";
+import { viewerZone } from "./when.js";
+import { bareInlineDocument } from "./server/bare-document.js";
+import { html, htmlString, postForm, type Html } from "./html.js";
 /**
  * Flow triggers (v82): what starts cards in a flow without someone adding
  * them by hand.
@@ -67,10 +69,10 @@ export const FLOW_TRIGGER_WORDS: Record<FlowTriggerKind, string> = {
 };
 
 /** How often the worker checks GitHub and Linear, and how it backs off when they don't answer. */
-export const POLL_EVERY_MS = 2 * 60_000;
+const POLL_EVERY_MS = 2 * 60_000;
 const BACKOFF_MS = [5 * 60_000, 15 * 60_000, 60 * 60_000];
 /** At most this many cards from one check or one delivery; the rest wait for the next. */
-export const CARDS_PER_CHECK = 10;
+const CARDS_PER_CHECK = 10;
 const HOOK_BYTES = 1_000_000;
 /** Authors GitHub says have write access to the repository. */
 const TEAM = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
@@ -227,7 +229,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
     case "plane-review": {
       const at = said(input.at) ?? "07:30";
       const clock = /^(\d{1,2}):(\d{2})$/.exec(at);
-      const zoneName = said(input.timeZone) ?? localTimeZone();
+      const zoneName = said(input.timeZone) ?? viewerZone();
       const schedule = clock === null ? null : scheduleFromWords(`daily ${clock[1]}:${clock[2]} ${zoneName}`);
       if (schedule === null) return refuse("at", "say the time it reviews the day as HH:MM, like 07:30, and a time zone like Europe/London");
       return { kind: "plane-review", schedule, zone };
@@ -241,18 +243,13 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
   }
 }
 
-/** The computer's time zone, as a schedule names one. */
-function localTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
-}
-
 /** Addresses and domains from "priya@example.com, @shop.com, example.org". */
 function sendersOf(text: string): string[] {
   return [...new Set(text.split(/[\s,;]+/).map(one => one.trim().toLowerCase().replace(/^@/, "")).filter(one => /^([a-z0-9._%+-]+@)?[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(one)))].slice(0, 20);
 }
 
 /** Whether an email is one this trigger takes: from a named sender (or domain), with the words in its subject. */
-export function mailMatches(config: Extract<TriggerConfig, { kind: "email" }>, mail: { from: string; subject: string }): boolean {
+function mailMatches(config: Extract<TriggerConfig, { kind: "email" }>, mail: { from: string; subject: string }): boolean {
   const from = mail.from.toLowerCase();
   const senders = config.sender === null ? [] : sendersOf(config.sender);
   if (senders.length > 0 && !senders.some(one => one.includes("@") ? from === one : from.endsWith(`@${one}`) || from.endsWith(`.${one}`))) return false;
@@ -358,7 +355,7 @@ export function rawTakesDeliveries(raw: unknown): boolean {
 
 /** Whether a trigger brings in items from anyone (chat-management.md §0a.3): GitHub issues or pull requests from anyone,
  * or mail from any sender. A widening: it takes a person's password, on every road that adds one. */
-export function admitsAnyone(config: TriggerConfig): boolean {
+function admitsAnyone(config: TriggerConfig): boolean {
   return (config.kind === "github" && config.from === "anyone") || (config.kind === "email" && config.sender === null);
 }
 
@@ -441,7 +438,7 @@ export const HOOK_PATH = "/hooks/flow/";
 
 // ------------------------------------------------------------- setting up
 
-export type TriggerReveal = { path: string; address: string | null; secret: string | null };
+type TriggerReveal = { path: string; address: string | null; secret: string | null };
 export type TriggerMade = { ok: true; id: number; said: string; reveal: TriggerReveal | null } | { ok: false; message: string };
 
 /** Add a trigger to a flow. A webhook trigger's address (and GitHub's signing secret) is returned once and never stored readable. */
@@ -745,7 +742,7 @@ function planeCardOf(store: Store, trigger: number, problem: string): number | n
  * whose card is finished starts a new card, since it came back. A clean day adds nothing and tells nobody.
  * `scheduled` moves the trigger to its next morning; "Run now" leaves its times alone.
  */
-export async function firePlaneReview(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "plane-review" }>, now: Date, scheduled: boolean): Promise<{ added: number; joined: number; said: string }> {
+async function firePlaneReview(store: Store, trigger: FlowTriggerRow, config: Extract<TriggerConfig, { kind: "plane-review" }>, now: Date, scheduled: boolean): Promise<{ added: number; joined: number; said: string }> {
   const schedule = parseSchedule(config.schedule);
   const next = scheduled && schedule !== null && trigger.nextAt !== null ? nextFireAt(schedule, trigger.nextAt, now) : trigger.nextAt;
   const flow = store.getFlow(trigger.flow);
@@ -793,7 +790,7 @@ export async function firePlaneReview(store: Store, trigger: FlowTriggerRow, con
 }
 
 /** Where a person sees everything that waits on them. */
-export const NEEDS_YOU_HREF = "/tasks?view=needs-you";
+const NEEDS_YOU_HREF = "/tasks?view=needs-you";
 
 /** A plane review whose summary mentions long waits on a person links to Needs you. */
 export function planeStatusLink(config: TriggerConfig | null, status: string | null): { label: string; href: string } | null {
@@ -1495,8 +1492,7 @@ p{color:var(--muted)}.trap{position:absolute;left:-10000px;width:1px;height:1px;
 
 /** The public page: the button's name and its questions, nothing about the flow, the project or anyone in it. */
 function formHtml(label: string, body: Html): string {
-  return htmlString(html`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
-<title>${label}</title>${styleElement(FORM_CSS)}</head><body><main><h1>${label}</h1><div class="card">${body}</div></main></body></html>`);
+  return htmlString(bareInlineDocument({ title: label, style: FORM_CSS, body, noindex: true }));
 }
 
 /** The page's bytes (the public route writes them itself, with its own headers). */
@@ -1510,7 +1506,7 @@ export function flowFormPage(store: Store, token: string, now: Date): FormAnswer
   if (!adapterPolicy({ caller: "anonymous", capability: "none" }, undefined, source => source === "flow" && store.getFlow(trigger.flow) !== null).ok) return { status: 403, html: "" };
   const fields = config.questions.map((question, index) => html`<label>${question}${index === 0 ? html`<input name="a${index}" required maxlength="200" autocomplete="off">` : html`<textarea name="a${index}" maxlength="3000"></textarea>`}</label>`);
   // Signed out by nature: no session, so no CSRF; the trap, the shown time and the hourly limit guard it. It posts back to its own address.
-  return { status: 200, html: formHtml(config.label, postForm("", html`${fields}<div class="trap" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div><input type="hidden" name="t" value="${now.getTime()}"><button>Send</button>`, { signedOut: true })) };
+  return { status: 200, html: formHtml(config.label, html`<h1>${config.label}</h1>${postForm("", html`${fields}<div class="trap" aria-hidden="true"><label>Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label></div><input type="hidden" name="t" value="${now.getTime()}"><button>Send</button>`, { signedOut: true })}`) };
 }
 
 /** POST a shared form: at most one card per submission, keys refused, a limit per hour, and quiet about what a bot did wrong. */

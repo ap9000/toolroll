@@ -1,47 +1,66 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { StatusGlyph, type GlyphKind } from "./components/ui/status-glyph.js";
+import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, STATE_WORDS, type DisplayState } from "../agent-state-words.js";
 import {
-  Alert, Artifact, ArtifactContent, Disclosure, MessageContent, FormToken, Passwordless, PostForm } from "./ui/index.js";
+  Alert, Artifact, ArtifactContent, Disclosure, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
-  restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
+  parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
-import type { ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
-import { TeamChat } from "./team-chat.js";
+import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
 import type { TeamSnapshot } from "../team-contract.js";
-import { GuardedHtml, notifyWorkspaceRendered, regionIsEditing } from "./guarded-html.js";
-import { ActionCards } from "./chat-cards.js";
-import { LineSteer } from "./line-steer.js";
-import { FirstRun } from "./first-run.js";
+import { ReplyBlocks } from "./ui/reply-blocks.js";
 import { TaskDetails, ViewHost, type ThreadChat } from "./views/index.js";
-import { threadWhen, whenTitle } from "./views/task-view.js";
+import { threadWhen, whenTitle } from "./views/when.js";
 import { HeadlineBadge, headlineGlyph } from "./views/status-summary.js";
-import { Toaster, Button as ViewButton, cn } from "./components/ui/index.js";
+import { Button as ViewButton, cn } from "./ui/index.js";
 import { updateNoticeWords } from "../update-notice.js";
-import { shortAge } from "../when-html.js";
+import { shortAge } from "../when.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
-import { ActivityLine, WORKSPACE_NUDGE } from "./live-task.js";
-import { isSettingsFrame } from "../settings-kit-script.js";
-import { closeAll, installKitBehavior } from "./kit/behavior.js";
+import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
+import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { Icon } from "./icons.js";
-import { LeadChat, returnSends } from "./lead-chat.js";
+import { returnSends } from "./return-sends.js";
 import { LiveState, NeedsDock, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
+// Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
+import "./shell.css";
+import "./search.css";
+import "./lead-chat.css";
 import { keyed, markAgentSeen } from "./mutation-key.js";
 import { documentLeaving, installNavigation, loadDocument, pageHeld, whenStayed } from "./navigate.js";
+import { ActionCards, FirstRun, FocusTaskCard, LeadChat, LineSteer, lazyPartsReady, TeamChat, Toaster, WorkspaceResult } from "./lazy-views.js";
+import { installLazyDiffs } from "./lazy-diff.js";
+import { installShortcuts } from "./shortcuts.js";
+import { PresenceSeed } from "./presence.js";
+import { fetchLateFonts, showLateFonts } from "./late-fonts.js";
+import { differsFromBrowser, hydrated, ON_SERVER, releaseHydration, PagePath, pathnameOf, pinForHydration, rememberViewport, rememberZone, renderMatches, renderNow, renderNowMs, renderPinned, searchOf, useBrowserState, whenHydrated, type RenderEnv } from "./render-env.js";
 
-export { GuardedHtml, regionIsEditing };
-export { REPLACED_THREAD_DIVIDER, replyTook } from "./lead-chat.js";
+
+function isSettingsFrame(pathname: string): boolean {
+  return pathname === "/settings" || pathname.startsWith("/settings/") || pathname === "/setup" || pathname.startsWith("/setup/")
+    || pathname === "/people" || pathname === "/mode" || pathname === "/control" || pathname === "/spend";
+}
+
+let renderNoticeQueued = false;
+function notifyWorkspaceRendered(): void {
+  if (renderPinned()) { whenHydrated(notifyWorkspaceRendered); return; }
+  if (renderNoticeQueued) return;
+  renderNoticeQueued = true;
+  queueMicrotask(() => {
+    renderNoticeQueued = false;
+    window.dispatchEvent(new CustomEvent("standing-orders:workspace-rendered"));
+  });
+}
 
 function browserStorage(): DraftStorage {
   try { return window.sessionStorage; } catch {
@@ -58,14 +77,15 @@ function canRefreshWorkspace(): boolean { return !document.hidden && navigator.o
 
 const FULL_WIDTH_PAGES = new Set(["/tasks", "/tasks/archive", "/agents", "/code"]);
 
-/** The page's message box as it starts: the draft saved for its conversation, or the words a link started. */
-function startingDraft(page: BrowserWorkspace): ChatDraft {
+/** The page's message box as it starts: the draft saved for its conversation, or the words a link started. A server or
+ * hydrating render (render-env.ts) reads no browser storage: the saved draft is restored once the page has hydrated. */
+function startingDraft(page: BrowserWorkspace, stored = !renderPinned()): ChatDraft {
   const scope = scopeOf(page);
   const restored = page.conversation && scope
-    ? restoreDraft(browserStorage(), scope, page.conversation.requestId, page.conversation.maxChars)
-    : emptyDraft("");
+    ? stored ? restoreDraft(browserStorage(), scope, page.conversation.requestId, page.conversation.maxChars) : emptyDraft(page.conversation.requestId, renderNowMs())
+    : emptyDraft("", renderNowMs());
   // A link may start a message for the person to finish (?draft=…); a draft they already have wins.
-  const started = page.conversation ? new URLSearchParams(window.location.search).get("draft") : null;
+  const started = page.conversation ? (stored ? new URLSearchParams(window.location.search) : searchOf(page.path)).get("draft") : null;
   return started && restored.text === "" && restored.pending === null ? { ...restored, text: started.slice(0, page.conversation!.maxChars) } : restored;
 }
 
@@ -111,12 +131,21 @@ function mayRunWork(page: BrowserWorkspace): boolean {
 
 export function useWorkspace(initial: BrowserWorkspace) {
   // Mounted once per document: what it first shows is the page this document started as.
-  useState(() => { documentStart = initial; onScreen = initial; return null; });
+  useState(() => { if (!ON_SERVER) { documentStart = initial; onScreen = initial; } return null; });
   // The page on screen as it arrived (a document load or an in-place change); `epoch` counts the in-place changes.
   const [page, setPage] = useState(initial);
   const [epoch, setEpoch] = useState(0);
   const [workspace, setWorkspace] = useState(initial);
   const [draft, setDraft] = useState<ChatDraft>(() => startingDraft(initial));
+  // Drawn by the server and hydrated: the draft saved in this tab, now that the page can read it.
+  const hydrated = useRef(renderPinned());
+  useLayoutEffect(() => {
+    if (!hydrated.current) return;
+    hydrated.current = false;
+    const saved = startingDraft(initial, true);
+    if (saved.text !== "" || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
+    if (navigator.onLine === false) setOffline(true);
+  }, []);
   useEffect(() => {
     const url = new URL(window.location.href);
     if (!url.searchParams.has("draft")) return;
@@ -127,7 +156,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const [storageAvailable, setStorageAvailable] = useState(true);
   const [sending, setSending] = useState(false);
   const [stale, setStale] = useState(false);
-  const [offline, setOffline] = useState(() => navigator.onLine === false);
+  const [offline, setOffline] = useState(() => !renderPinned() && navigator.onLine === false);
   const state = useRef({ workspace, draft, stale, sending, notice });
   state.current = { workspace, draft, stale, sending, notice };
   const polling = useRef(false);
@@ -156,8 +185,11 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (owner) setStorageAvailable(saveDraft(browserStorage(), owner, next));
   }, []);
 
-  // A task page follows its task's room (live-task.tsx); a conversation or a live page follows the workspace's.
-  const liveTask = page.view?.kind === "task" && page.view.live != null && !page.sensitive;
+  // A task page follows its task's room (live-task.tsx), and so does the task a chat page is focused on while its
+  // status can still move; a conversation or a live page follows the workspace's.
+  const focusLive = page.view?.kind !== "task" && !page.sensitive ? page.focus?.live ?? null : null;
+  useLiveTask(focusLive);
+  const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
   // The Agents board follows the workspace too, and its opened agent's own room nudges it (agents-view.tsx).
   // Work follows the workspace the same way: its counts and rows move as work does, and an act given in place re-reads it.
   const agentsBoard = (page.view?.kind === "agents" || page.view?.kind === "work") && !page.sensitive;
@@ -272,7 +304,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     event.preventDefault();
     const current = state.current;
     // A reply in progress no longer blocks a send: the server queues it (docs/plans/lead-message-queue.md).
-    if (sendLatch.current || current.stale || provisional.current || navigator.onLine === false || current.draft.pending || !current.draft.text.trim()) return "skipped";
+    if (sendLatch.current || current.stale || provisional.current || navigator.onLine === false || current.draft.pending || (!current.draft.text.trim() && (current.draft.attachments?.length ?? 0) === 0)) return "skipped";
     const next = submitDraft(current.draft);
     if (!next.pending) return "skipped";
     sendLatch.current = true;
@@ -397,12 +429,21 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
-    edit: (text: string) => updateDraft(editDraft(state.current.draft, text)) };
+    edit: (text: string) => updateDraft(editDraft(state.current.draft, text)),
+    addAttachment: (attachment: ChatAttachment) => {
+      const existing = state.current.draft.attachments ?? [];
+      if (existing.some(one => one.id === attachment.id)) return;
+      updateDraft(setDraftAttachments(state.current.draft, [...existing, attachment]));
+    },
+    removeAttachment: (id: string) => {
+      const existing = state.current.draft.attachments ?? [];
+      updateDraft(setDraftAttachments(state.current.draft, existing.filter(one => one.id !== id)));
+    } };
 }
 
 /** "4m", "2h", "3d" since the task last changed; the exact minute is in the title. Recounted on each refresh. */
 function CrewAge({ at }: { at: string }) {
-  const words = shortAge(at);
+  const words = shortAge(at, renderNow());
   return words === "" ? null : <time className="so-work-age" dateTime={at} title={whenTitle(at)}>{words}</time>;
 }
 
@@ -525,6 +566,8 @@ function setSummary(states: BrowserProjectState[] | null, needsYou: number | nul
 export function useProjectStates(workspace: BrowserWorkspace): BrowserProjectState[] | null {
   const off = workspace.sensitive || workspace.projectStates === undefined;
   // A new page read is the newest word: it replaces whatever the room said before it.
+  // The server's render (ssr.tsx) keeps nothing between requests: it reads the page's own states and writes no summary.
+  if (ON_SERVER) return off ? null : workspace.projectStates ?? null;
   if (!off && summary.from !== workspace.projectStates) { summary.from = workspace.projectStates; summary.states = workspace.projectStates ?? null; summary.needsYou = null; }
   const [, render] = useState(0);
   // After `gone` (the reader's scope moved, or the server said so), this part leaves the room and asks again shortly:
@@ -630,7 +673,7 @@ export function ProjectStates({ states, current }: { states: BrowserProjectState
 /** The project a page is about: the one its address names (?project, ?repo), its focused task's, else the session's
  * open project — so the picker always names what is open. */
 export function currentProjectOf(workspace: BrowserWorkspace): BrowserWorkspace["projects"][number] | undefined {
-  const query = new URL(workspace.path, window.location.origin).searchParams;
+  const query = searchOf(workspace.path);
   const named = query.get("project") ?? query.get("repo") ?? workspace.crew.find(task => task.id === workspace.focus?.id)?.project ?? workspace.openProject ?? null;
   return named === null ? undefined : workspace.projects.find(project => project.path === named);
 }
@@ -671,11 +714,10 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
             <span className="font-medium">{message.role === "operator" ? "You" : workspace.leadName ?? "Toolroll"}</span>
             <time dateTime={message.createdAt} className="ml-auto text-xs tabular-nums text-muted-foreground">{threadWhen(message.createdAt)}</time>
           </p>
-          <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}><GuardedHtml html={message.html} />
+          <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}>
+            <ReplyBlocks blocks={message.blocks} wrapCopy={message.role === "assistant"} />
             {message.activity && <Disclosure summary="Activity"><p className="so-activity-copy">{message.activity}</p></Disclosure>}
-            {message.cards !== undefined && message.cards.length > 0
-              ? <ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} />
-              : message.cardsHtml && <GuardedHtml html={message.cardsHtml} className="so-message-cards" />}
+            {message.cards.length > 0 && <ActionCards cards={message.cards} csrf={workspace.csrf} onChanged={() => { void controller.check(); }} />}
           </MessageContent>
         </div>
       </li> })),
@@ -744,14 +786,52 @@ function useWindowStaysPut(epoch: number) {
 
 /** The views built from the revamp kit; a server page says so with `data-kit-page` on its root, or by drawing the kit's
  * own phone header (`k-ph`: pageHeader, phoneHeader, settingsShell), which the shell's phone header replaces. */
-const KIT_VIEWS = new Set(["tasks", "task", "agents", "work", "search", "projects", "flow"]);
-const KIT_PAGE_MARK = /data-kit-page|class="k-ph"/;
+const KIT_VIEWS = new Set([
+  "tasks", "task", "agents", "work", "search", "projects", "flow",
+  // SettingsBrowserView (all 22 render KSettingsShell)
+  "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
+  "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
+  "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
+  "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
+  "people", "caps",
+  // ExtraBrowserView kinds that draw KPageHeader, KPhoneHeader, KDoc, or KNotFound
+  "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "subagents", "subagent",
+  "ledger", "not-found", "project-detail", "project-browse", "project-github", "project-pick", "project-outside-add",
+  "code-map", "flaky-tests", "new-task", "fast-start", "import-task", "run", "decision", "evidence", "release-sheet", "welcome",
+]);
 export function isKitPage(workspace: BrowserWorkspace): boolean {
   if (workspace.team) return false;
   if (workspace.view != null) return KIT_VIEWS.has(workspace.view.kind);
   // The lead chat draws its own top bar (lead-chat.tsx); a result or task opened beside it keeps the older frame.
-  if (workspace.conversation && new URL(workspace.path, window.location.origin).pathname === "/chat" && !workspace.focus && !workspace.result) return true;
-  return !workspace.conversation && KIT_PAGE_MARK.test(workspace.pageHtml ?? "");
+  if (workspace.conversation && pathnameOf(workspace.path) === "/chat" && !workspace.focus && !workspace.result) return true;
+  return false;
+}
+
+/** The rail's width (workspace.css hides `.so-sidebar` at 760px and narrower): a phone never draws it, so the server
+ * leaves it out of the page and the app never hydrates it; turned wider (a phone on its side), it appears. Read as the
+ * server drew it while the page hydrates (render-env.ts), then from the browser. */
+const PHONE_QUERY = "(max-width: 760px)";
+function useDeskWidth(): boolean {
+  const [phone, setPhone] = useBrowserState(() => renderMatches(PHONE_QUERY), () => window.matchMedia(PHONE_QUERY).matches);
+  useEffect(() => {
+    const query = window.matchMedia(PHONE_QUERY);
+    const sync = () => setPhone(query.matches);
+    query.addEventListener("change", sync);
+    return () => query.removeEventListener("change", sync);
+  }, []);
+  return !phone;
+}
+
+/** The root has hydrated (render-env.ts pinForHydration lets go of the server's env once every boundary has too); a
+ * page whose env read differently from this browser's own draws again with its own (start). */
+let redrawWorkspace: (() => void) | null = null;
+function useRenderEnvReleased(): void {
+  const [, redraw] = useState(0);
+  useLayoutEffect(() => {
+    redrawWorkspace = () => startTransition(() => redraw(n => n + 1));
+    hydrated();
+    return () => { redrawWorkspace = null; };
+  }, []);
 }
 
 /**
@@ -761,6 +841,7 @@ export function isKitPage(workspace: BrowserWorkspace): boolean {
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
+  useRenderEnvReleased();
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
   // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
@@ -775,7 +856,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useEffect(() => { if (seenRun !== null && !pageHeld()) markAgentSeen(seenRun, workspace.csrf); }, [seenRun, workspace.csrf, epoch]);
   const hasWork = workspace.focus !== null || workspace.result !== null;
   const selectedTask = workspace.crew.find(item => item.id === workspace.focus?.id);
-  const isChat = new URL(workspace.path, window.location.origin).pathname === "/chat";
+  const isChat = pathnameOf(workspace.path) === "/chat";
   const section = isChat ? "Chat" : workspace.navigation.find(item => item.active)?.label ?? (workspace.title.charAt(0).toUpperCase() + workspace.title.slice(1));
   // The Ask panel (v77): a page with its own view and its own conversation
   // keeps the page in the middle and the conversation beside it.
@@ -798,7 +879,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   // The Tasks page already lists every task; the Crew panel would repeat it.
   // A flow's canvas needs the whole width.
   // Pages that are themselves a list of work, or need the width (the board's columns, a coding session), go without the side panel.
-  const pathname = new URL(workspace.path, window.location.origin).pathname;
+  const pathname = pathnameOf(workspace.path);
   const settingsPath = !workspace.team && !workspace.conversation && isSettingsFrame(pathname);
   // A page built from the revamp kit (src/design/KIT.md) brings its own top bar and spacing: no page padding, no side
   // panel, and no desk header (search lives in the rail); on a phone the shell's header is the phone header.
@@ -819,6 +900,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const [phoneDismissed, setPhoneDismissed] = useState(false);
   const phone = isChat && workspace.conversation !== null && !docked && taskView === null && !phoneDismissed ? workspace.phone ?? null : null;
   const states = useProjectStates(workspace);
+  const desk = useDeskWidth();
   const current = currentProjectOf(workspace)?.path ?? null;
   useEffect(notifyWorkspaceRendered, [epoch]);
   useWindowStaysPut(epoch);
@@ -831,7 +913,10 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   useEffect(() => installNavigation({
     current: () => shown.current,
     accept: (next, href, replace, how) => acceptWorkspace(next, how, href, replace),
+    ready: lazyPartsReady,
     show: (next, ahead) => flushSync(() => {
+      // A first visit's typefaces, fetched meanwhile, go on screen with the next page rather than under the reader's eyes.
+      showLateFonts();
       closeAll();
       adopt(next, ahead);
       setTeamSnapshot(next.team);
@@ -852,9 +937,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     phone.addEventListener("change", sync);
     return () => { phone.removeEventListener("change", sync); column.removeAttribute("inert"); };
   }, [sheet]);
-  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
+  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
-    <aside className="so-sidebar"><Rail workspace={workspace} states={states} current={current} /></aside>
+    <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
       <PhoneHeader workspace={workspace} title={crumbs.length > 0 ? crumbs[crumbs.length - 1]!.label : section} states={states} current={current} trailing={<>
         {isChat && hasWork && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
@@ -908,7 +993,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         </Alert>}
       </div>}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
-        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} /> : <GuardedHtml html={controller.page.pageHtml ?? ""} immutable />}</div>}
+        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} /> : null}</div>}
       </Fragment></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
@@ -935,9 +1020,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       </div>
       {hasWork ? <div className="so-work-detail-content">
         {workspace.focus && (workspace.result
-          ? <Disclosure summary="Task details" className="so-result-task-details"><GuardedHtml key={workspace.focus.id} html={workspace.focus.html} className="so-task-context" /></Disclosure>
-          : <GuardedHtml key={workspace.focus.id} html={workspace.focus.html} className="so-task-context" />)}
-        {workspace.result && <div ref={resultHost} className="so-result-host"><Artifact data-workspace-result={workspace.result.runId}><ArtifactContent><GuardedHtml key={workspace.result.runId} html={workspace.result.html} immutable /></ArtifactContent></Artifact>
+          ? <Disclosure summary="Task details" className="so-result-task-details"><FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" /></Disclosure>
+          : <FocusTaskCard key={workspace.focus.id} focus={workspace.focus} className="so-task-context" />)}
+        {workspace.result && <div ref={resultHost} className="so-result-host"><Artifact data-workspace-result={workspace.result.runId}><ArtifactContent><WorkspaceResult key={workspace.result.runId} result={workspace.result} /></ArtifactContent></Artifact>
           {/* A comment on a line of this result's change goes to the lead as the conversation's next message. */}
           {workspace.conversation && <LineSteer key={workspace.result.runId} host={resultHost} run={workspace.result.runId} maxChars={workspace.conversation.maxChars} steer={controller.steer} />}</div>}
       </div> : null}
@@ -946,7 +1031,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
     <SearchMenu workspace={workspace} />
-  </div></Passwordless.Provider></FormToken.Provider>;
+  </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></Passwordless.Provider></FormToken.Provider>;
 }
 
 // The cross-fade between pages is a nicety: when the browser skips it (the next
@@ -957,24 +1042,97 @@ const settleFade = (event: Event) => {
   const fade = (event as Event & { viewTransition?: Fade | null }).viewTransition;
   for (const one of [fade?.finished, fade?.ready, fade?.updateCallbackDone]) one?.catch(() => undefined);
 };
-window.addEventListener("pageswap", settleFade);
-window.addEventListener("pagereveal", settleFade);
 
-// The revamp kit's behaviour (composer, keyboard, overlays, switches) for kit markup from React views and from
-// the server pages the workspace places (src/design/KIT.md).
-installKitBehavior();
-
-const mount = document.getElementById("standing-orders-workspace");
-const data = document.getElementById("standing-orders-workspace-data");
-if (mount && data) {
+/** The render env the server drew this document's markup with (browser-shell.ts `data-render`), or null when the
+ * document carries no server render (no server bundle, or a part of the page failed to draw): then the app renders it
+ * afresh. */
+export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
   try {
-    const initial: unknown = JSON.parse(data.textContent ?? "null");
+    const raw: unknown = JSON.parse(mount.getAttribute("data-render") ?? "null");
+    if (raw === null || typeof raw !== "object") return null;
+    const { now, zone, locale, width } = raw as Record<string, unknown>;
+    return typeof now === "number" && Number.isFinite(now) && typeof zone === "string" && typeof locale === "string"
+      && typeof width === "number" && Number.isFinite(width) ? { now, zone, locale, width } : null;
+  } catch { return null; }
+}
+
+/** The page's own behaviour beyond React: the revamp kit's (composer, keyboard, overlays, switches) for kit markup from
+ * React views and from the server pages the workspace places (src/design/KIT.md), a result's other changed files,
+ * read when opened (lazy-diff.ts), and the keyboard shortcuts (shortcuts.ts). */
+function installPageBehavior(): void {
+  installKitBehavior();
+  installLazyDiffs();
+  installShortcuts();
+}
+
+/** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets
+ * (browser-shell.ts SCRIPTS_CACHED_KEY). The value is this bundle's own address, so a new build is a first visit again. */
+function rememberScriptsCached(): void {
+  try {
+    const entry = new URL(import.meta.url).pathname;
+    if (localStorage.getItem("so-scripts") !== entry) localStorage.setItem("so-scripts", entry);
+  } catch { /* No storage: every page asks early, as a first visit does. */ }
+}
+
+/** Said once a page drawn by the server has hydrated in full, before the workspace's rendered event. */
+export const WORKSPACE_HYDRATED = "standing-orders:workspace-hydrated";
+
+/** Start the workspace in this document: hydrate the server's markup of it, or render it afresh. */
+function start(): void {
+  window.addEventListener("pageswap", settleFade);
+  window.addEventListener("pagereveal", settleFade);
+  // The viewer's zone and width, for the next document the server draws (workspace-ssr.ts reads and checks them).
+  rememberZone();
+  rememberViewport();
+  // The width now, while the page is as the server drew it: read once hydration has changed the page, it would make the
+  // browser lay the whole page out on the spot just to answer.
+  const width = Math.round(window.innerWidth);
+
+  const mount = document.getElementById("standing-orders-workspace");
+  const data = document.getElementById("standing-orders-workspace-data");
+  const env = mount === null ? null : documentRenderEnv(mount);
+  // Over the server's markup, the kit waits until React has adopted it: what it adjusts at install (a composer's
+  // height) is React's to draw first.
+  if (env === null) installPageBehavior();
+  if (!mount || !data) return;
+  try {
+    const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
     // A sensitive page holds no live connection, from its first render (the rooms its parts ask for stay closed).
     setLiveQuiet(initial.sensitive);
-    createRoot(mount).render(<WorkspaceApp initial={initial} />);
+    // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
+    const workspace = initial;
+    void lazyPartsReady(workspace).then(() => {
+      if (env === null) { createRoot(mount).render(<WorkspaceApp initial={workspace} />); return; }
+      // The first render reads the time, zone, locale and width the server drew with, so it matches the markup exactly;
+      // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
+      pinForHydration(env, mount, () => {
+        installPageBehavior();
+        // The typefaces a first visit held back (late-fonts.ts): fetched once the page answers, in a task of their own.
+        setTimeout(fetchLateFonts, 0);
+        rememberScriptsCached();
+        if (differsFromBrowser(env, width)) redrawWorkspace?.();
+        window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));
+      });
+      let mismatches = 0;
+      hydrateRoot(mount, <WorkspaceApp initial={workspace} />, {
+        // A markup mismatch makes React draw that part afresh: said in the console and counted on the mount, so the
+        // speed budget and the hydration check see it (a mismatch is a bug: the two renders must be the same).
+        onRecoverableError: error => {
+          mount.setAttribute("data-hydration-errors", String(++mismatches));
+          console.error("Toolroll hydration mismatch:", error);
+          releaseHydration();
+        },
+      });
+    });
   } catch {
     // The server-rendered fallback remains usable if mounting cannot start.
+    installPageBehavior();
     mount.setAttribute("data-workspace-unavailable", "true");
   }
+}
+// Only in a page: the server's render (ssr.tsx) imports this module for WorkspaceApp alone. A page the server drew asks
+// for this bundle from an inline script (browser-shell.ts), which may run before the rest of the document is parsed.
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true }); else start();
 }

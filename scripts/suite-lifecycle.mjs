@@ -21,10 +21,10 @@ import { mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFile
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const OWNER_FILE = ".toolroll-temp-owner";
+const OWNER_FILE = ".toolroll-temp-owner";
 export const NEVER_INDEX = ".metadata_never_index";
 /** How long a suite's group has after SIGTERM before SIGKILL. */
-export const GRACE_MS = 5_000;
+const GRACE_MS = 5_000;
 const SIGNAL_CODES = { SIGINT: 130, SIGTERM: 143, SIGHUP: 129 };
 
 const sleep = ms => new Promise(done => setTimeout(done, ms));
@@ -59,7 +59,7 @@ export function removeRoot(root) {
 }
 
 /** Pids whose working folder is `root` or inside it (never this process or its ancestors): /proc on Linux, lsof on macOS. */
-export function runningInside(root) {
+function runningInside(root) {
   if (process.platform === "win32") return [];
   const bases = new Set([root]);
   try { bases.add(realpathSync(root)); } catch { return []; }
@@ -162,6 +162,7 @@ function installHandlers() {
  * started: aborted first), stopped (aborted while it ran), spawnFailed, startedAt, ms, root, output } (output: what it printed, unless `stdio` is "inherit"). `onData` sees each chunk as it comes, and
  * `onExit(code, facts)` hears how it ended the moment its own process does — before its group is stopped and awaited —
  * with the signal, timeout and spawn failure apart from the code (a signal is never folded into an "exit 1").
+ * @param {{ command: string, args?: string[], cwd?: string, env?: Record<string, string | undefined>, timeoutMs?: number | null, prefix?: string, keep?: boolean, graceMs?: number, stdio?: "pipe" | "inherit", onData?: ((chunk: Buffer) => void) | null, onSpawn?: ((pid: number) => void) | null, onExit?: ((code: number, facts: { signal: string | null, timedOut: boolean, stopped: boolean, spawnFailed: boolean }) => void) | null, signal?: AbortSignal | null, beforeRemove?: (() => unknown) | null, tempRoot?: boolean, onResult?: ((result: object) => void) | null }} suite
  */
 export function runSuite({ command, args = [], cwd, env = {}, timeoutMs = null, prefix = "so-suite-", keep = false, graceMs = GRACE_MS, stdio = "pipe", onData = null, onSpawn = null, onExit = null, signal: abortSignal = null, beforeRemove = null, tempRoot = true, onResult = null }) {
   // `tempRoot: false`: a suite that keeps its own short temp root (the unit tests: test/temp-root.ts) runs without one

@@ -7,7 +7,7 @@ import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { decisionsFlow, FLOW_NOW as NOW, FLOW_REPO as REPO } from "../../test/flow-decisions.js";
 import { flowAsks, setupAsks } from "./home-asks.js";
-import { flowCardWaitsOn, flowView } from "../flows-ui.js";
+import { flowCardWaitsOn, flowView } from "../flow-view-data.js";
 
 const OTHER = "/repos/elsewhere";
 

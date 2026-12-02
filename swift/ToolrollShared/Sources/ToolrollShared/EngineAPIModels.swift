@@ -1,0 +1,2765 @@
+import Foundation
+
+public protocol OpenWireEnum: RawRepresentable, Codable, Sendable, Hashable where RawValue == String {
+    static var other: Self { get }
+}
+
+extension OpenWireEnum {
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self = Self(rawValue: raw) ?? Self.other
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+public enum EngineContractDigest {
+    public static let engineContractDigest = "e494a45c594181bfcf01e66f50cc12a44c29cf54381c914189054376e052cf57"
+    public static let engineAPIVersion = 1
+}
+
+public enum EngineAPIConstants {
+    public static let diffContextMax = 100
+}
+
+public enum FlexibleLevel: String, OpenWireEnum {
+    case supervised
+    case auto
+    case full
+    case other
+}
+
+public enum ThreadQuestionKind: String, OpenWireEnum {
+    case permission
+    case question
+    case other
+}
+
+public enum AnswerState: String, OpenWireEnum {
+    case pending
+    case decided
+    case sending
+    case sent
+    case delivered
+    case notSent = "not-sent"
+    case uncertain
+    case withdrawn
+    case other
+}
+
+public enum ThreadRuntime: String, OpenWireEnum {
+    case streamJson = "stream-json"
+    case interactive
+    case other
+}
+
+public enum TerminalLifecycle: String, OpenWireEnum {
+    case starting
+    case live
+    case stopping
+    case exited
+    case unresolved
+    case other
+}
+
+public enum TerminalViewing: String, OpenWireEnum {
+    case detached
+    case viewing
+    case other
+}
+
+public enum TerminalControl: String, OpenWireEnum {
+    case none
+    case thisClient = "self"
+    case other
+}
+
+public enum WorkStatusTone: String, OpenWireEnum {
+    case attention
+    case problem
+    case live
+    case ready
+    case done
+    case muted
+    case neutral
+    case other
+}
+
+public enum WorkWordTone: String, OpenWireEnum {
+    case none = ""
+    case needs
+    case ask
+    case live
+    case done
+    case failed
+    case other
+}
+
+public enum WorkRowGroup: String, OpenWireEnum {
+    case decide
+    case review
+    case unblock
+    case building
+    case rest
+    case other
+}
+
+public enum WorkCheck: String, OpenWireEnum {
+    case failed
+    case stale
+    case unreadable
+    case other
+}
+
+public enum NeedState: String, OpenWireEnum {
+    case needs
+    case running
+    case queued
+    case done
+    case other
+}
+
+public enum WorkAsk: String, OpenWireEnum {
+    case release
+    case approve
+    case answer
+    case flow
+    case wrong
+    case review
+    case setup
+    case other
+}
+
+public enum NeedGroupKey: String, OpenWireEnum {
+    case decide
+    case review
+    case unblock
+    case other
+}
+
+public enum StepChain: String, OpenWireEnum {
+    case planFirst = "plan-first"
+    case justCode = "just-code"
+    case other
+}
+
+public enum StepKey: String, OpenWireEnum {
+    case plan
+    case approve
+    case build
+    case checks
+    case review
+    case ready
+    case other
+}
+
+public enum StepState: String, OpenWireEnum {
+    case done
+    case current
+    case stuck
+    case skipped
+    case todo
+    case other
+}
+
+public enum StepMark: String, OpenWireEnum {
+    case done
+    case needs
+    case live
+    case wait
+    case stuck
+    case skipped
+    case todo
+    case other
+}
+
+public enum DiffLineKind: String, OpenWireEnum {
+    case context
+    case addition
+    case deletion
+    case meta
+    case other
+}
+
+public enum InstallMode: String, OpenWireEnum {
+    case solo
+    case team
+    case other
+}
+
+public enum DefaultChain: String, OpenWireEnum {
+    case justCode = "just-code"
+    case planFirst = "plan-first"
+    case other
+}
+
+public enum DirectChatProvider: String, OpenWireEnum {
+    case claude
+    case codex
+    case gemini
+    case other
+}
+
+public enum DirectChatTurnStatus: String, OpenWireEnum {
+    case running
+    case completed
+    case stopped
+    case failed
+    case interrupted
+    case other
+}
+
+public enum DirectChatToolStatus: String, OpenWireEnum {
+    case running
+    case done
+    case error
+    case other
+}
+
+public enum DirectChatArtifactKind: String, OpenWireEnum {
+    case output
+    case attachment
+    case other
+}
+
+public enum DirectChatShipMode: String, OpenWireEnum {
+    case ship
+    case keepBranch = "keep-branch"
+    case other
+}
+
+public enum DirectChatShipState: String, OpenWireEnum {
+    case kept
+    case imported
+    case armed
+    case completed
+    case merging
+    case merged
+    case cancelled
+    case failed
+    case other
+}
+
+public enum LiveRecordKind: String, OpenWireEnum {
+    case `open`
+    case start
+    case say
+    case you
+    case step
+    case done
+    case cut
+    case cap
+    case child
+    case end
+    case over
+    case other
+}
+
+public struct StepPasskeyHints: Codable, Equatable, Sendable {
+    public let protectedWork: Bool?
+    public let release: Bool?
+    public let protectedPaths: [String]?
+
+    public init(protectedWork: Bool? = nil, release: Bool? = nil, protectedPaths: [String]? = nil) {
+        self.protectedWork = protectedWork
+        self.release = release
+        self.protectedPaths = protectedPaths
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        protectedWork = try? c.decodeIfPresent(Bool.self, forKey: .protectedWork)
+        release = try? c.decodeIfPresent(Bool.self, forKey: .release)
+        protectedPaths = try? c.decodeIfPresent([String].self, forKey: .protectedPaths)
+    }
+}
+
+public struct StepFinish: Codable, Equatable, Sendable {
+    public struct Kept: Codable, Equatable, Sendable {
+        public let commit: String
+        public let branch: String
+        public let command: String?
+
+        public init(commit: String, branch: String, command: String? = nil) {
+            self.commit = commit
+            self.branch = branch
+            self.command = command
+        }
+    }
+
+    public let step: String
+    public let canAct: Bool
+    public let accepted: Bool?
+    public let run: Int?
+    public let receipt: String?
+    public let target: String?
+    public let pr: Int?
+    public let url: String?
+    public let state: String?
+    public let label: String?
+    public let detail: String?
+    public let method: String?
+    public let base: String?
+    public let canMerge: Bool?
+    public let anyway: String?
+    public let mergeCommit: String?
+    public let branch: String?
+    public let landed: String?
+    public let canLand: Bool?
+    public let canUndo: Bool?
+    public let kept: Kept?
+
+    public init(
+        step: String, canAct: Bool, accepted: Bool? = nil, run: Int? = nil, receipt: String? = nil, target: String? = nil, pr: Int? = nil,
+        url: String? = nil, state: String? = nil, label: String? = nil, detail: String? = nil, method: String? = nil, base: String? = nil,
+        canMerge: Bool? = nil, anyway: String? = nil, mergeCommit: String? = nil, branch: String? = nil, landed: String? = nil,
+        canLand: Bool? = nil, canUndo: Bool? = nil, kept: Kept? = nil
+    ) {
+        self.step = step
+        self.canAct = canAct
+        self.accepted = accepted
+        self.run = run
+        self.receipt = receipt
+        self.target = target
+        self.pr = pr
+        self.url = url
+        self.state = state
+        self.label = label
+        self.detail = detail
+        self.method = method
+        self.base = base
+        self.canMerge = canMerge
+        self.anyway = anyway
+        self.mergeCommit = mergeCommit
+        self.branch = branch
+        self.landed = landed
+        self.canLand = canLand
+        self.canUndo = canUndo
+        self.kept = kept
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        step = try c.decode(String.self, forKey: .step)
+        canAct = (try? c.decodeIfPresent(Bool.self, forKey: .canAct)) ?? false
+        accepted = try? c.decodeIfPresent(Bool.self, forKey: .accepted)
+        run = try? c.decodeIfPresent(Int.self, forKey: .run)
+        receipt = try? c.decodeIfPresent(String.self, forKey: .receipt)
+        target = try? c.decodeIfPresent(String.self, forKey: .target)
+        pr = try? c.decodeIfPresent(Int.self, forKey: .pr)
+        url = try? c.decodeIfPresent(String.self, forKey: .url)
+        state = try? c.decodeIfPresent(String.self, forKey: .state)
+        label = try? c.decodeIfPresent(String.self, forKey: .label)
+        detail = try? c.decodeIfPresent(String.self, forKey: .detail)
+        method = try? c.decodeIfPresent(String.self, forKey: .method)
+        base = try? c.decodeIfPresent(String.self, forKey: .base)
+        canMerge = try? c.decodeIfPresent(Bool.self, forKey: .canMerge)
+        anyway = try? c.decodeIfPresent(String.self, forKey: .anyway)
+        mergeCommit = try? c.decodeIfPresent(String.self, forKey: .mergeCommit)
+        branch = try? c.decodeIfPresent(String.self, forKey: .branch)
+        landed = try? c.decodeIfPresent(String.self, forKey: .landed)
+        canLand = try? c.decodeIfPresent(Bool.self, forKey: .canLand)
+        canUndo = try? c.decodeIfPresent(Bool.self, forKey: .canUndo)
+        kept = try? c.decodeIfPresent(Kept.self, forKey: .kept)
+    }
+}
+
+public struct StepQuestion: Codable, Equatable, Sendable {
+    public struct Option: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let label: String
+        public let consequence: String
+        public let recommended: Bool
+        public let reversible: Bool
+
+        public init(id: String, label: String, consequence: String, recommended: Bool, reversible: Bool) {
+            self.id = id
+            self.label = label
+            self.consequence = consequence
+            self.recommended = recommended
+            self.reversible = reversible
+        }
+
+        private enum CodingKeys: String, CodingKey { case id, label, consequence, recommended, reversible }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            label = try c.decode(String.self, forKey: .label)
+            consequence = (try? c.decodeIfPresent(String.self, forKey: .consequence)) ?? ""
+            recommended = (try? c.decodeIfPresent(Bool.self, forKey: .recommended)) ?? false
+            reversible = (try? c.decodeIfPresent(Bool.self, forKey: .reversible)) ?? true
+        }
+    }
+
+    public let id: Int
+    public let text: String
+    public let recap: String
+    public let options: [Option]
+
+    public init(id: Int, text: String, recap: String, options: [Option]) {
+        self.id = id
+        self.text = text
+        self.recap = recap
+        self.options = options
+    }
+}
+
+public struct StepSteer: Codable, Equatable, Sendable {
+    public let canSteer: Bool
+    public let reason: String?
+
+    public init(canSteer: Bool, reason: String? = nil) {
+        self.canSteer = canSteer
+        self.reason = reason
+    }
+}
+
+public enum LiveSessionId: Codable, Equatable, Sendable {
+    case run(Int)
+    case thread(String)
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let n = try? c.decode(Int.self) {
+            self = .run(n)
+        } else {
+            self = .thread(try c.decode(String.self))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .run(let n): try c.encode(n)
+        case .thread(let s): try c.encode(s)
+        }
+    }
+}
+
+public struct LiveSessionRef: Codable, Equatable, Sendable {
+    public let kind: String
+    public let id: LiveSessionId
+    public let task: String?
+
+    public init(kind: String, id: LiveSessionId, task: String? = nil) {
+        self.kind = kind
+        self.id = id
+        self.task = task
+    }
+}
+
+public struct LiveRecord: Codable, Equatable, Sendable {
+    public let kind: LiveRecordKind
+    public let at: String?
+    public let text: [String]?
+    public let stepId: String?
+    public let stepKind: String?
+    public let target: String?
+    public let once: Bool?
+    public let ok: Bool?
+    public let out: [String]?
+    public let stream: Int?
+    public let detail: String?
+    public let parent: String?
+    public let via: Int?
+    public let desc: String?
+    public let dropped: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case k, at, t, id, kind, target, once, ok, out, s, detail, parent, via, desc, dropped
+    }
+
+    public init(
+        kind: LiveRecordKind, at: String? = nil, text: [String]? = nil, stepId: String? = nil,
+        stepKind: String? = nil, target: String? = nil, once: Bool? = nil, ok: Bool? = nil, out: [String]? = nil,
+        stream: Int? = nil, detail: String? = nil, parent: String? = nil, via: Int? = nil, desc: String? = nil, dropped: Int? = nil
+    ) {
+        self.kind = kind
+        self.at = at
+        self.text = text
+        self.stepId = stepId
+        self.stepKind = stepKind
+        self.target = target
+        self.once = once
+        self.ok = ok
+        self.out = out
+        self.stream = stream
+        self.detail = detail
+        self.parent = parent
+        self.via = via
+        self.desc = desc
+        self.dropped = dropped
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(LiveRecordKind.self, forKey: .k)
+        at = try c.decodeIfPresent(String.self, forKey: .at)
+        text = try c.decodeIfPresent([String].self, forKey: .t)
+        stepId = try c.decodeIfPresent(String.self, forKey: .id)
+        stepKind = try c.decodeIfPresent(String.self, forKey: .kind)
+        target = try c.decodeIfPresent(String.self, forKey: .target)
+        once = try c.decodeIfPresent(Bool.self, forKey: .once)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
+        out = try c.decodeIfPresent([String].self, forKey: .out)
+        stream = try c.decodeIfPresent(Int.self, forKey: .s)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        parent = try c.decodeIfPresent(String.self, forKey: .parent)
+        via = try c.decodeIfPresent(Int.self, forKey: .via)
+        desc = try c.decodeIfPresent(String.self, forKey: .desc)
+        dropped = try c.decodeIfPresent(Int.self, forKey: .dropped)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(kind, forKey: .k)
+        try c.encodeIfPresent(at, forKey: .at)
+        try c.encodeIfPresent(text, forKey: .t)
+        try c.encodeIfPresent(stepId, forKey: .id)
+        try c.encodeIfPresent(stepKind, forKey: .kind)
+        try c.encodeIfPresent(target, forKey: .target)
+        try c.encodeIfPresent(once, forKey: .once)
+        try c.encodeIfPresent(ok, forKey: .ok)
+        try c.encodeIfPresent(out, forKey: .out)
+        try c.encodeIfPresent(stream, forKey: .s)
+        try c.encodeIfPresent(detail, forKey: .detail)
+        try c.encodeIfPresent(parent, forKey: .parent)
+        try c.encodeIfPresent(via, forKey: .via)
+        try c.encodeIfPresent(desc, forKey: .desc)
+        try c.encodeIfPresent(dropped, forKey: .dropped)
+    }
+}
+
+public struct LiveWindow: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let records: [LiveRecord]?
+    public let cursor: String?
+    public let restarted: Bool?
+    public let earlier: Bool?
+    public let quarantined: Int?
+    public let skipped: Int?
+    public let more: Bool?
+    public let reason: String?
+
+    public init(ok: Bool, records: [LiveRecord]? = nil, cursor: String? = nil, restarted: Bool? = nil, earlier: Bool? = nil, quarantined: Int? = nil, skipped: Int? = nil, more: Bool? = nil, reason: String? = nil) {
+        self.ok = ok
+        self.records = records
+        self.cursor = cursor
+        self.restarted = restarted
+        self.earlier = earlier
+        self.quarantined = quarantined
+        self.skipped = skipped
+        self.more = more
+        self.reason = reason
+    }
+}
+
+public struct ThreadAgent: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct ThreadTurn: Codable, Equatable, Sendable {
+    public let seq: Int
+    public let status: String
+    public let costUsd: Double?
+    public let costBasis: String?
+    public let endWords: String?
+    public let billing: String?
+
+    public init(seq: Int, status: String, costUsd: Double? = nil, costBasis: String? = nil, endWords: String? = nil, billing: String? = nil) {
+        self.seq = seq
+        self.status = status
+        self.costUsd = costUsd
+        self.costBasis = costBasis
+        self.endWords = endWords
+        self.billing = billing
+    }
+}
+
+public struct ThreadPart: Codable, Equatable, Sendable {
+    public let id: String
+    public let question: String
+    public let options: [String]
+
+    public init(id: String, question: String, options: [String] = []) {
+        self.id = id
+        self.question = question
+        self.options = options
+    }
+}
+
+public struct ThreadQuestion: Codable, Equatable, Sendable {
+    public let request: String
+    public let kind: ThreadQuestionKind
+    public let title: String
+    public let detail: String?
+    public let tool: String?
+    public let complete: Bool
+    public let digest: String
+    public let state: AnswerState
+    public let answerable: Bool
+    public let parts: [ThreadPart]
+
+    public init(request: String, kind: ThreadQuestionKind, title: String, detail: String? = nil, tool: String? = nil, complete: Bool, digest: String, state: AnswerState, answerable: Bool, parts: [ThreadPart] = []) {
+        self.request = request
+        self.kind = kind
+        self.title = title
+        self.detail = detail
+        self.tool = tool
+        self.complete = complete
+        self.digest = digest
+        self.state = state
+        self.answerable = answerable
+        self.parts = parts
+    }
+}
+
+public struct ThreadTerminal: Codable, Equatable, Sendable {
+    public let available: Bool
+    public let launch: String
+    public let generation: Int
+    public let lifecycle: TerminalLifecycle
+    public let viewing: TerminalViewing
+    public let control: TerminalControl
+    public let `protocol`: Int
+    public let cols: Int
+    public let rows: Int
+
+    public init(available: Bool, launch: String, generation: Int, lifecycle: TerminalLifecycle, viewing: TerminalViewing, control: TerminalControl, `protocol`: Int, cols: Int, rows: Int) {
+        self.available = available
+        self.launch = launch
+        self.generation = generation
+        self.lifecycle = lifecycle
+        self.viewing = viewing
+        self.control = control
+        self.`protocol` = `protocol`
+        self.cols = cols
+        self.rows = rows
+    }
+}
+
+public struct ThreadEnded: Codable, Equatable, Sendable {
+    public let words: String
+    public let stopPending: Bool
+
+    public init(words: String, stopPending: Bool) {
+        self.words = words
+        self.stopPending = stopPending
+    }
+}
+
+public struct ThreadShip: Codable, Equatable, Sendable {
+    public let seq: Int
+    public let state: String
+    public let words: String
+
+    public init(seq: Int, state: String, words: String) {
+        self.seq = seq
+        self.state = state
+        self.words = words
+    }
+}
+
+public struct ThreadFacts: Codable, Equatable, Sendable {
+    public let version: String
+    public let title: String
+    public let project: String?
+    public let level: FlexibleLevel?
+    public let agent: ThreadAgent?
+    public let turn: ThreadTurn?
+    public let questions: [ThreadQuestion]
+    public let runtime: ThreadRuntime?
+    public let terminal: ThreadTerminal?
+    public let ended: ThreadEnded?
+    public let ship: ThreadShip?
+
+    public init(version: String, title: String, project: String? = nil, level: FlexibleLevel? = nil, agent: ThreadAgent? = nil, turn: ThreadTurn? = nil, questions: [ThreadQuestion] = [], runtime: ThreadRuntime? = nil, terminal: ThreadTerminal? = nil, ended: ThreadEnded? = nil, ship: ThreadShip? = nil) {
+        self.version = version
+        self.title = title
+        self.project = project
+        self.level = level
+        self.agent = agent
+        self.turn = turn
+        self.questions = questions
+        self.runtime = runtime
+        self.terminal = terminal
+        self.ended = ended
+        self.ship = ship
+    }
+}
+
+public struct LiveSessionWindow: Codable, Equatable, Sendable {
+    public let version: Int
+    public let session: LiveSessionRef
+    public let room: String
+    public let live: Bool
+    public let file: String
+    public let window: LiveWindow
+    public let thread: ThreadFacts?
+
+    public init(version: Int = 1, session: LiveSessionRef, room: String, live: Bool, file: String, window: LiveWindow, thread: ThreadFacts? = nil) {
+        self.version = version
+        self.session = session
+        self.room = room
+        self.live = live
+        self.file = file
+        self.window = window
+        self.thread = thread
+    }
+}
+
+public struct ThreadRow: Codable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let project: String?
+    public let level: FlexibleLevel?
+    public let live: Bool
+    public let waiting: Int
+    public let costUsd: Double?
+    public let turn: String?
+    public let ended: Bool
+    public let stopPending: Bool
+    public let ship: String?
+    public let turnSeq: Int?
+    public let shipSeq: Int?
+
+    public init(id: String, title: String, project: String? = nil, level: FlexibleLevel? = nil, live: Bool, waiting: Int, costUsd: Double? = nil, turn: String? = nil, ended: Bool, stopPending: Bool, ship: String? = nil, turnSeq: Int? = nil, shipSeq: Int? = nil) {
+        self.id = id
+        self.title = title
+        self.project = project
+        self.level = level
+        self.live = live
+        self.waiting = waiting
+        self.costUsd = costUsd
+        self.turn = turn
+        self.ended = ended
+        self.stopPending = stopPending
+        self.ship = ship
+        self.turnSeq = turnSeq
+        self.shipSeq = shipSeq
+    }
+}
+
+public struct LiveThreads: Codable, Equatable, Sendable {
+    public let version: Int
+    public let on: Bool?
+    public let threads: [ThreadRow]
+
+    public init(version: Int = 1, on: Bool? = nil, threads: [ThreadRow] = []) {
+        self.version = version
+        self.on = on
+        self.threads = threads
+    }
+}
+
+public struct WorkGroup: Codable, Equatable, Sendable {
+    public let key: String
+    public let label: String
+    public let count: Int
+
+    public init(key: String, label: String, count: Int) {
+        self.key = key
+        self.label = label
+        self.count = count
+    }
+}
+
+public struct WorkStatus: Codable, Equatable, Sendable {
+    public let label: String
+    public let tone: WorkStatusTone
+    public let token: String
+
+    public init(label: String, tone: WorkStatusTone, token: String) {
+        self.label = label
+        self.tone = tone
+        self.token = token
+    }
+}
+
+public struct WorkWord: Codable, Equatable, Sendable {
+    public let word: String
+    public let tone: WorkWordTone
+
+    public init(word: String, tone: WorkWordTone) {
+        self.word = word
+        self.tone = tone
+    }
+}
+
+public struct NeedAction: Codable, Equatable, Sendable {
+    public let label: String
+    public let href: String
+
+    public init(label: String, href: String) {
+        self.label = label
+        self.href = href
+    }
+}
+
+public struct NeedQuestion: Codable, Equatable, Sendable {
+    public struct Option: Codable, Equatable, Sendable {
+        public let id: String
+        public let label: String
+        public let consequence: String
+        public let recommended: Bool
+
+        public init(id: String, label: String, consequence: String, recommended: Bool) {
+            self.id = id
+            self.label = label
+            self.consequence = consequence
+            self.recommended = recommended
+        }
+    }
+
+    public let id: Int
+    public let text: String
+    public let recap: String
+    public let options: [NeedQuestion.Option]
+
+    public init(id: Int, text: String, recap: String, options: [NeedQuestion.Option] = []) {
+        self.id = id
+        self.text = text
+        self.recap = recap
+        self.options = options
+    }
+}
+
+public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let href: String
+    public let project: String?
+    public let age: String
+    public let at: String?
+    public let state: NeedState
+    public let ask: WorkAsk?
+    public let group: NeedGroupKey?
+    public let reason: String?
+    public let line: String?
+    public let action: NeedAction?
+    public let question: NeedQuestion?
+
+    public init(id: String, title: String, href: String, project: String? = nil, age: String, at: String? = nil, state: NeedState, ask: WorkAsk? = nil, group: NeedGroupKey? = nil, reason: String? = nil, line: String? = nil, action: NeedAction? = nil, question: NeedQuestion? = nil) {
+        self.id = id
+        self.title = title
+        self.href = href
+        self.project = project
+        self.age = age
+        self.at = at
+        self.state = state
+        self.ask = ask
+        self.group = group
+        self.reason = reason
+        self.line = line
+        self.action = action
+        self.question = question
+    }
+}
+
+public struct WorkWaiting: Codable, Equatable, Sendable {
+    public let retryAt: String?
+    public let lastFailure: String?
+    public let attempt: String?
+
+    public init(retryAt: String? = nil, lastFailure: String? = nil, attempt: String? = nil) {
+        self.retryAt = retryAt
+        self.lastFailure = lastFailure
+        self.attempt = attempt
+    }
+}
+
+public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let href: String
+    public let project: String?
+    public let age: String
+    public let status: WorkStatus
+    public let word: WorkWord
+    public let ask: String?
+    public let chip: String?
+    public let group: WorkRowGroup
+    public let rank: Int
+    public let check: WorkCheck?
+    public let landed: String?
+    public let detail: String?
+    public let problem: String?
+    public let need: NeedRow?
+    public let waiting: WorkWaiting?
+
+    public init(id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil) {
+        self.id = id
+        self.title = title
+        self.href = href
+        self.project = project
+        self.age = age
+        self.status = status
+        self.word = word
+        self.ask = ask
+        self.chip = chip
+        self.group = group
+        self.rank = rank
+        self.check = check
+        self.landed = landed
+        self.detail = detail
+        self.problem = problem
+        self.need = need
+        self.waiting = waiting
+    }
+}
+
+public struct NeedGroup: Codable, Equatable, Sendable {
+    public let key: NeedGroupKey
+    public let label: String
+    public let count: Int
+    public let rows: [NeedRow]
+
+    public init(key: NeedGroupKey, label: String, count: Int, rows: [NeedRow] = []) {
+        self.key = key
+        self.label = label
+        self.count = count
+        self.rows = rows
+    }
+}
+
+public struct SpendSummary: Codable, Equatable, Sendable {
+    public let todayUsd: Double
+    public let planPercent: Int?
+
+    public init(todayUsd: Double, planPercent: Int? = nil) {
+        self.todayUsd = todayUsd
+        self.planPercent = planPercent
+    }
+}
+
+public struct ProviderLimit: Codable, Equatable, Sendable {
+    public let provider: String
+    public let plan: String?
+    public let window: String
+    public let usedPercent: Double
+    public let reached: Bool
+    public let resetsAt: String?
+    public let observedAt: String
+
+    public init(provider: String, plan: String? = nil, window: String, usedPercent: Double, reached: Bool, resetsAt: String? = nil, observedAt: String) {
+        self.provider = provider
+        self.plan = plan
+        self.window = window
+        self.usedPercent = usedPercent
+        self.reached = reached
+        self.resetsAt = resetsAt
+        self.observedAt = observedAt
+    }
+}
+
+public struct WorkRows: Codable, Equatable, Sendable {
+    public let version: Int
+    public let project: String?
+    public let projectName: String
+    public let needsCount: Int
+    public let groups: [WorkGroup]?
+    public let rows: [WorkRow]
+    public let needs: [NeedGroup]
+    public let next: String?
+    public let room: String
+    public let spend: SpendSummary?
+    public let limits: [ProviderLimit]?
+
+    public init(version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+        self.version = version
+        self.project = project
+        self.projectName = projectName
+        self.needsCount = needsCount
+        self.groups = groups
+        self.rows = rows
+        self.needs = needs
+        self.next = next
+        self.room = room
+        self.spend = spend
+        self.limits = limits
+    }
+}
+
+public struct StepTask: Codable, Equatable, Sendable {
+    public let id: String
+    public let root: String
+    public let title: String
+    public let state: String
+    public let project: String?
+
+    public init(id: String, root: String, title: String, state: String, project: String? = nil) {
+        self.id = id
+        self.root = root
+        self.title = title
+        self.state = state
+        self.project = project
+    }
+}
+
+public struct StepModel: Codable, Equatable, Sendable {
+    public let phase: String
+    public let provider: String
+    public let model: String
+    public let chosen: String
+
+    public init(phase: String, provider: String, model: String, chosen: String) {
+        self.phase = phase
+        self.provider = provider
+        self.model = model
+        self.chosen = chosen
+    }
+}
+
+public struct StepAgent: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String?
+
+    public init(provider: String, model: String? = nil) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct ApprovalTerms: Codable, Equatable, Sendable {
+    public struct Row: Codable, Equatable, Sendable {
+        public let label: String
+        public let words: String
+        public let lines: [String]
+
+        public init(label: String, words: String, lines: [String] = []) {
+            self.label = label
+            self.words = words
+            self.lines = lines
+        }
+    }
+
+    public struct Usual: Codable, Equatable, Sendable {
+        public let label: String
+        public let words: String
+
+        public init(label: String, words: String) {
+            self.label = label
+            self.words = words
+        }
+    }
+
+    public let key: String
+    public let revision: String?
+    public let rows: [ApprovalTerms.Row]
+    public let warnings: [String]
+    public let usualLabel: String
+    public let usual: [ApprovalTerms.Usual]
+
+    public init(key: String, revision: String? = nil, rows: [ApprovalTerms.Row] = [], warnings: [String] = [], usualLabel: String, usual: [ApprovalTerms.Usual] = []) {
+        self.key = key
+        self.revision = revision
+        self.rows = rows
+        self.warnings = warnings
+        self.usualLabel = usualLabel
+        self.usual = usual
+    }
+}
+
+public struct StepCard: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { key.rawValue + ":" + label }
+    public let key: StepKey
+    public let label: String
+    public let state: StepState
+    public let mark: StepMark
+    public let sentence: String
+    public let at: String?
+    public let needsYou: Bool
+    public let inChain: Bool
+    public let agent: StepAgent?
+    public let startedAt: String?
+    public let latestStartedAt: String?
+    public let finishedAt: String?
+    public let costUsd: Double?
+    public let runs: [Int]
+    public let terms: ApprovalTerms?
+
+    public init(key: StepKey, label: String, state: StepState, mark: StepMark, sentence: String, at: String? = nil, needsYou: Bool, inChain: Bool, agent: StepAgent? = nil, startedAt: String? = nil, latestStartedAt: String? = nil, finishedAt: String? = nil, costUsd: Double? = nil, runs: [Int] = [], terms: ApprovalTerms? = nil) {
+        self.key = key
+        self.label = label
+        self.state = state
+        self.mark = mark
+        self.sentence = sentence
+        self.at = at
+        self.needsYou = needsYou
+        self.inChain = inChain
+        self.agent = agent
+        self.startedAt = startedAt
+        self.latestStartedAt = latestStartedAt
+        self.finishedAt = finishedAt
+        self.costUsd = costUsd
+        self.runs = runs
+        self.terms = terms
+    }
+}
+
+public struct StepReview: Codable, Equatable, Sendable {
+    public struct Accept: Codable, Equatable, Sendable {
+        public let owed: String?
+        public let blockers: [String]
+        public let needs: String?
+
+        public init(owed: String? = nil, blockers: [String] = [], needs: String? = nil) {
+            self.owed = owed
+            self.blockers = blockers
+            self.needs = needs
+        }
+    }
+
+    public let run: Int
+    public let receipt: String
+    public let source: String
+    public let accept: StepReview.Accept?
+
+    public init(run: Int, receipt: String, source: String, accept: StepReview.Accept? = nil) {
+        self.run = run
+        self.receipt = receipt
+        self.source = source
+        self.accept = accept
+    }
+}
+
+public struct StepShell: Codable, Equatable, Sendable {
+    public let run: Int
+    public let why: String?
+
+    public init(run: Int, why: String? = nil) {
+        self.run = run
+        self.why = why
+    }
+}
+
+public struct StepFailure: Codable, Equatable, Sendable {
+    public let line: String
+    public let failedInARow: Int
+    public let suggestion: String?
+    public let agentSaid: [String]?
+
+    public init(line: String, failedInARow: Int, suggestion: String? = nil, agentSaid: [String]? = nil) {
+        self.line = line
+        self.failedInARow = failedInARow
+        self.suggestion = suggestion
+        self.agentSaid = agentSaid
+    }
+}
+
+public struct StepWaiting: Codable, Equatable, Sendable {
+    public let retryAt: String?
+    public let lastFailure: String?
+    public let attempt: String?
+    public let agentSaid: [String]?
+
+    public init(retryAt: String? = nil, lastFailure: String? = nil, attempt: String? = nil, agentSaid: [String]? = nil) {
+        self.retryAt = retryAt
+        self.lastFailure = lastFailure
+        self.attempt = attempt
+        self.agentSaid = agentSaid
+    }
+}
+
+public struct StepHeld: Codable, Equatable, Sendable {
+    public let id: Int
+    public let reason: String
+    public let lastFailure: String?
+
+    public init(id: Int, reason: String, lastFailure: String? = nil) {
+        self.id = id
+        self.reason = reason
+        self.lastFailure = lastFailure
+    }
+}
+
+public struct StepRetry: Codable, Equatable, Sendable {
+    public let run: Int
+    public let digest: String
+
+    public init(run: Int, digest: String) {
+        self.run = run
+        self.digest = digest
+    }
+}
+
+public struct PlanAsk: Codable, Equatable, Sendable {
+    public let source: String
+
+    public init(source: String) {
+        self.source = source
+    }
+}
+
+public struct StepPlanStopped: Codable, Equatable, Sendable {
+    public let incident: Int
+    public let kind: String
+    public let line: String
+    public let problems: [String]?
+    public let agentSaid: [String]?
+    public let again: PlanAsk?
+
+    public init(incident: Int, kind: String, line: String, problems: [String]? = nil, agentSaid: [String]? = nil, again: PlanAsk? = nil) {
+        self.incident = incident
+        self.kind = kind
+        self.line = line
+        self.problems = problems
+        self.agentSaid = agentSaid
+        self.again = again
+    }
+}
+
+public struct StepApproval: Codable, Equatable, Sendable {
+    public let by: String
+    public let you: Bool
+    public let automatic: Bool
+
+    public init(by: String, you: Bool, automatic: Bool) {
+        self.by = by
+        self.you = you
+        self.automatic = automatic
+    }
+}
+
+public struct TaskAgentChoice: Codable, Equatable, Sendable {
+    public let provider: String
+    public let model: String
+
+    public init(provider: String, model: String) {
+        self.provider = provider
+        self.model = model
+    }
+}
+
+public struct TaskAgentChoices: Codable, Equatable, Sendable {
+    public let plan: [TaskAgentChoice]
+    public let build: [TaskAgentChoice]
+
+    public init(plan: [TaskAgentChoice] = [], build: [TaskAgentChoice] = []) {
+        self.plan = plan
+        self.build = build
+    }
+}
+
+public struct PendingAgentChange: Codable, Equatable, Sendable {
+    public let phase: String
+    public let provider: String
+    public let model: String
+    public let when: String
+    public let by: String
+    public let at: String
+    public let problem: String?
+
+    public init(phase: String, provider: String, model: String, when: String, by: String, at: String, problem: String? = nil) {
+        self.phase = phase
+        self.provider = provider
+        self.model = model
+        self.when = when
+        self.by = by
+        self.at = at
+        self.problem = problem
+    }
+}
+
+public struct StepLanding: Codable, Equatable, Sendable {
+    public let words: String
+    public let reverted: Bool
+
+    public init(words: String, reverted: Bool) {
+        self.words = words
+        self.reverted = reverted
+    }
+}
+
+public struct RunChecksOffer: Codable, Equatable, Sendable {
+    public let run: Int
+    public let level: String
+
+    public init(run: Int, level: String) {
+        self.run = run
+        self.level = level
+    }
+}
+
+public struct BehindMain: Codable, Equatable, Sendable {
+    public let run: Int
+    public let receipt: String
+    public let source: String
+    public let main: String
+    public let behind: Int
+    public let note: String
+
+    public init(run: Int, receipt: String, source: String, main: String, behind: Int, note: String) {
+        self.run = run
+        self.receipt = receipt
+        self.source = source
+        self.main = main
+        self.behind = behind
+        self.note = note
+    }
+}
+
+public struct StepCards: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: StepTask
+    public let chain: StepChain
+    public let headline: String?
+    public let liveRun: Int?
+    public let latestRun: Int?
+    public let familyBuilds: [Int]?
+    public let models: [StepModel]?
+    public let cards: [StepCard]?
+    public let review: StepReview?
+    public let shell: StepShell?
+    public let failure: StepFailure?
+    public let waiting: StepWaiting?
+    public let held: StepHeld?
+    public let retry: StepRetry?
+    public let planStopped: StepPlanStopped?
+    public let plan: PlanAsk?
+    public let planQueued: Bool?
+    public let approval: StepApproval?
+    public let scopeDigest: String?
+    public let agentChoices: TaskAgentChoices?
+    public let pendingAgentChange: PendingAgentChange?
+    public let landing: StepLanding?
+    public let check: WorkCheck?
+    public let runChecks: RunChecksOffer?
+    public let behindMain: BehindMain?
+    public let room: String?
+    public let passkey: StepPasskeyHints?
+    public let finish: StepFinish?
+    public let question: StepQuestion?
+    public let steer: StepSteer?
+
+    public init(version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+        self.version = version
+        self.task = task
+        self.chain = chain
+        self.headline = headline
+        self.liveRun = liveRun
+        self.latestRun = latestRun
+        self.familyBuilds = familyBuilds
+        self.models = models
+        self.cards = cards
+        self.review = review
+        self.shell = shell
+        self.failure = failure
+        self.waiting = waiting
+        self.held = held
+        self.retry = retry
+        self.planStopped = planStopped
+        self.plan = plan
+        self.planQueued = planQueued
+        self.approval = approval
+        self.scopeDigest = scopeDigest
+        self.agentChoices = agentChoices
+        self.pendingAgentChange = pendingAgentChange
+        self.landing = landing
+        self.check = check
+        self.runChecks = runChecks
+        self.behindMain = behindMain
+        self.room = room
+        self.passkey = passkey
+        self.finish = finish
+        self.question = question
+        self.steer = steer
+    }
+
+    public var waitingTerms: ApprovalTerms? {
+        cards?.first(where: { $0.key == .approve && $0.terms != nil })?.terms
+    }
+}
+
+public struct ApprovalTerm: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(label)-\(words)" }
+    public let label: String
+    public let words: String
+
+    public init(label: String, words: String) {
+        self.label = label
+        self.words = words
+    }
+}
+
+public struct ApprovalCard: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let key: String?
+    public let digest: String?
+    public let nonce: String?
+    public let terms: [ApprovalTerm]
+    public let problem: String?
+
+    public init(version: Int = 1, task: String, key: String? = nil, digest: String? = nil, nonce: String? = nil, terms: [ApprovalTerm] = [], problem: String? = nil) {
+        self.version = version
+        self.task = task
+        self.key = key
+        self.digest = digest
+        self.nonce = nonce
+        self.terms = terms
+        self.problem = problem
+    }
+}
+
+public struct ResultDiffTotals: Codable, Equatable, Sendable {
+    public let files: Int
+    public let additions: Int
+    public let deletions: Int
+    public let binary: Int
+    public let filesTruncated: Bool
+
+    public init(files: Int, additions: Int, deletions: Int, binary: Int, filesTruncated: Bool) {
+        self.files = files
+        self.additions = additions
+        self.deletions = deletions
+        self.binary = binary
+        self.filesTruncated = filesTruncated
+    }
+}
+
+public struct ResultDiffEntry: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int { file }
+    public let file: Int
+    public let path: String
+    public let oldPath: String?
+    public let additions: Int
+    public let deletions: Int
+    public let binary: Bool
+    public let hunks: Int
+
+    public init(file: Int, path: String, oldPath: String? = nil, additions: Int, deletions: Int, binary: Bool, hunks: Int) {
+        self.file = file
+        self.path = path
+        self.oldPath = oldPath
+        self.additions = additions
+        self.deletions = deletions
+        self.binary = binary
+        self.hunks = hunks
+    }
+}
+
+public struct ResultDiff: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let run: Int?
+    public let totals: ResultDiffTotals?
+    public let files: [ResultDiffEntry]
+    public let patchTruncated: Bool
+    public let problem: String?
+    public let source: String?
+    public let current: Bool?
+
+    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
+        self.version = version
+        self.task = task
+        self.run = run
+        self.totals = totals
+        self.files = files
+        self.patchTruncated = patchTruncated
+        self.problem = problem
+        self.source = source
+        self.current = current
+    }
+}
+
+public struct DiffLine: Codable, Equatable, Sendable, Identifiable {
+    public let id = UUID()
+    public let kind: DiffLineKind
+    public let text: String
+    public let oldLine: Int?
+    public let newLine: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case kind, text, oldLine, newLine
+    }
+
+    public init(kind: DiffLineKind, text: String, oldLine: Int? = nil, newLine: Int? = nil) {
+        self.kind = kind
+        self.text = text
+        self.oldLine = oldLine
+        self.newLine = newLine
+    }
+
+    public init(kind: String, text: String, oldLine: Int? = nil, newLine: Int? = nil) {
+        let normalized = kind.lowercased()
+        let resolved: DiffLineKind
+        switch normalized {
+        case "addition", "add", "+": resolved = .addition
+        case "deletion", "del", "-": resolved = .deletion
+        case "context", "ctx", " ": resolved = .context
+        case "meta": resolved = .meta
+        default: resolved = DiffLineKind(rawValue: normalized) ?? .other
+        }
+        self.kind = resolved
+        self.text = text
+        self.oldLine = oldLine
+        self.newLine = newLine
+    }
+
+    public var isAddition: Bool { kind == .addition }
+    public var isDeletion: Bool { kind == .deletion }
+    public var isMeta: Bool { kind == .meta }
+
+    public static func == (lhs: DiffLine, rhs: DiffLine) -> Bool {
+        lhs.kind == rhs.kind && lhs.text == rhs.text && lhs.oldLine == rhs.oldLine && lhs.newLine == rhs.newLine
+    }
+}
+
+public struct DiffHunk: Codable, Equatable, Sendable, Identifiable {
+    public let id = UUID()
+    public let header: String
+    public let lines: [DiffLine]
+
+    enum CodingKeys: String, CodingKey {
+        case header, lines
+    }
+
+    public init(header: String, lines: [DiffLine]) {
+        self.header = header
+        self.lines = lines
+    }
+
+    public static func == (lhs: DiffHunk, rhs: DiffHunk) -> Bool {
+        lhs.header == rhs.header && lhs.lines == rhs.lines
+    }
+}
+
+public struct ResultDiffFileBody: Codable, Equatable, Sendable {
+    public let file: Int
+    public let path: String
+    public let oldPath: String?
+    public let meta: [String]
+    public let hunks: [DiffHunk]
+    public let lineCount: Int?
+
+    public init(file: Int, path: String, oldPath: String? = nil, meta: [String] = [], hunks: [DiffHunk] = [], lineCount: Int? = nil) {
+        self.file = file
+        self.path = path
+        self.oldPath = oldPath
+        self.meta = meta
+        self.hunks = hunks
+        self.lineCount = lineCount
+    }
+}
+
+public struct ResultDiffFile: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let run: Int
+    public let file: ResultDiffFileBody
+    public let linesTruncated: Bool
+
+    public init(version: Int = 1, task: String, run: Int, file: ResultDiffFileBody, linesTruncated: Bool) {
+        self.version = version
+        self.task = task
+        self.run = run
+        self.file = file
+        self.linesTruncated = linesTruncated
+    }
+}
+
+public struct ResultDiffContextLine: Codable, Equatable, Sendable {
+    public let newLine: Int
+    public let text: String
+
+    public init(newLine: Int, text: String) {
+        self.newLine = newLine
+        self.text = text
+    }
+}
+
+public struct ResultDiffContext: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let run: Int
+    public let file: Int
+    public let from: Int
+    public let lines: [ResultDiffContextLine]
+    public let lineCount: Int?
+    public let problem: String?
+
+    public init(version: Int = 1, task: String, run: Int, file: Int, from: Int, lines: [ResultDiffContextLine] = [], lineCount: Int? = nil, problem: String? = nil) {
+        self.version = version
+        self.task = task
+        self.run = run
+        self.file = file
+        self.from = from
+        self.lines = lines
+        self.lineCount = lineCount
+        self.problem = problem
+    }
+}
+
+public struct TaskResultReportItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(title)-\(url)" }
+    public let title: String
+    public let why: String
+    public let url: String
+    public let image: String?
+
+    public init(title: String, why: String, url: String, image: String? = nil) {
+        self.title = title
+        self.why = why
+        self.url = url
+        self.image = image
+    }
+}
+
+public struct TaskResultReportFollowUp: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { title }
+    public let title: String
+    public let goal: String
+
+    public init(title: String, goal: String) {
+        self.title = title
+        self.goal = goal
+    }
+}
+
+public struct TaskResultReportShot: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { file }
+    public let file: String
+    public let caption: String
+    public let url: String
+    public let artifactUrl: String?
+    public let problem: String?
+
+    public init(file: String, caption: String, url: String, artifactUrl: String? = nil, problem: String? = nil) {
+        self.file = file
+        self.caption = caption
+        self.url = url
+        self.artifactUrl = artifactUrl
+        self.problem = problem
+    }
+}
+
+public struct TaskResultReport: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let title: String?
+    public let summary: String?
+    public let document: String?
+    public let truncated: Bool
+    public let items: [TaskResultReportItem]
+    public let followUps: [TaskResultReportFollowUp]
+    public let shots: [TaskResultReportShot]
+    public let problem: String?
+
+    public init(ok: Bool, title: String? = nil, summary: String? = nil, document: String? = nil, truncated: Bool = false, items: [TaskResultReportItem] = [], followUps: [TaskResultReportFollowUp] = [], shots: [TaskResultReportShot] = [], problem: String? = nil) {
+        self.ok = ok
+        self.title = title
+        self.summary = summary
+        self.document = document
+        self.truncated = truncated
+        self.items = items
+        self.followUps = followUps
+        self.shots = shots
+        self.problem = problem
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decodeIfPresent(Bool.self, forKey: .ok) ?? false
+        title = try c.decodeIfPresent(String.self, forKey: .title)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        document = try c.decodeIfPresent(String.self, forKey: .document)
+        truncated = try c.decodeIfPresent(Bool.self, forKey: .truncated) ?? false
+        items = try c.decodeIfPresent([TaskResultReportItem].self, forKey: .items) ?? []
+        followUps = try c.decodeIfPresent([TaskResultReportFollowUp].self, forKey: .followUps) ?? []
+        shots = try c.decodeIfPresent([TaskResultReportShot].self, forKey: .shots) ?? []
+        problem = try c.decodeIfPresent(String.self, forKey: .problem)
+    }
+}
+
+public struct TaskResultHandoff: Codable, Equatable, Sendable {
+    public let conclusion: String
+    public let changes: [String]
+    public let verification: [String]
+    public let followUps: [String]
+    public let decisions: [String]
+    public let assumptions: [String]
+    public let notDone: [String]
+    public let risks: [String]
+
+    public init(conclusion: String, changes: [String] = [], verification: [String] = [], followUps: [String] = [], decisions: [String] = [], assumptions: [String] = [], notDone: [String] = [], risks: [String] = []) {
+        self.conclusion = conclusion
+        self.changes = changes
+        self.verification = verification
+        self.followUps = followUps
+        self.decisions = decisions
+        self.assumptions = assumptions
+        self.notDone = notDone
+        self.risks = risks
+    }
+}
+
+public struct TaskResultScreenshot: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { url }
+    public let caption: String
+    public let path: String
+    public let url: String
+
+    public init(caption: String, path: String, url: String) {
+        self.caption = caption
+        self.path = path
+        self.url = url
+    }
+}
+
+public struct TaskResultResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let task: String
+    public let deliverable: String
+    public let run: Int?
+    public let role: String?
+    public let outcome: String?
+    public let verdict: String?
+    public let summary: String?
+    public let report: TaskResultReport?
+    public let handoff: TaskResultHandoff?
+    public let screenshots: [TaskResultScreenshot]
+
+    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = []) {
+        self.version = version
+        self.task = task
+        self.deliverable = deliverable
+        self.run = run
+        self.role = role
+        self.outcome = outcome
+        self.verdict = verdict
+        self.summary = summary
+        self.report = report
+        self.handoff = handoff
+        self.screenshots = screenshots
+    }
+}
+
+public struct SessionCookie: Codable, Equatable, Sendable {
+    public let name: String
+    public let value: String
+
+    public init(name: String, value: String) {
+        self.name = name
+        self.value = value
+    }
+}
+
+public struct LinkRedemption: Codable, Equatable, Sendable {
+    public let version: Int
+    public let account: String
+    public let cookie: SessionCookie
+    public let csrf: String
+    public let key: String
+    public let epoch: String
+    public let passwordSet: Bool?
+
+    public init(version: Int = 1, account: String, cookie: SessionCookie, csrf: String, key: String, epoch: String, passwordSet: Bool? = nil) {
+        self.version = version
+        self.account = account
+        self.cookie = cookie
+        self.csrf = csrf
+        self.key = key
+        self.epoch = epoch
+        self.passwordSet = passwordSet
+    }
+}
+
+public struct EngineRefusal: Codable, Equatable, Sendable {
+    public let error: String
+
+    public init(error: String) {
+        self.error = error
+    }
+}
+
+public struct EngineHello: Codable, Equatable, Sendable {
+    public let version: Int
+    public let toolroll: String
+    public let contract: String
+    public let responses: [String]
+    public let mode: InstallMode
+    public let defaultChain: DefaultChain
+
+    public init(version: Int = 1, toolroll: String, contract: String, responses: [String] = [], mode: InstallMode, defaultChain: DefaultChain) {
+        self.version = version
+        self.toolroll = toolroll
+        self.contract = contract
+        self.responses = responses
+        self.mode = mode
+        self.defaultChain = defaultChain
+    }
+}
+
+public struct AgentSetup: Codable, Equatable, Sendable {
+    public let install: String?
+    public let canInstall: Bool
+    public let signIn: String?
+    public let canSignIn: Bool
+    public let key: String?
+    public let check: String?
+    public let note: String?
+    public let registry: String?
+    public let registryUnsure: Bool
+
+    public init(install: String? = nil, canInstall: Bool, signIn: String? = nil, canSignIn: Bool, key: String? = nil, check: String? = nil, note: String? = nil, registry: String? = nil, registryUnsure: Bool) {
+        self.install = install
+        self.canInstall = canInstall
+        self.signIn = signIn
+        self.canSignIn = canSignIn
+        self.key = key
+        self.check = check
+        self.note = note
+        self.registry = registry
+        self.registryUnsure = registryUnsure
+    }
+}
+
+public struct AgentRow: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let name: String
+    public let state: String
+    public let how: String?
+    public let signIn: String?
+    public let ready: Bool
+    public let next: String?
+    public let setup: AgentSetup
+
+    public init(id: String, name: String, state: String, how: String? = nil, signIn: String? = nil, ready: Bool, next: String? = nil, setup: AgentSetup) {
+        self.id = id
+        self.name = name
+        self.state = state
+        self.how = how
+        self.signIn = signIn
+        self.ready = ready
+        self.next = next
+        self.setup = setup
+    }
+}
+
+public struct FirstTaskAgent: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct AgentsReadResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let checkedAt: String?
+    public let agents: [AgentRow]
+    public let firstTask: FirstTaskAgent?
+    public let lines: [String]
+
+    public init(version: Int = 1, checkedAt: String? = nil, agents: [AgentRow] = [], firstTask: FirstTaskAgent? = nil, lines: [String] = []) {
+        self.version = version
+        self.checkedAt = checkedAt
+        self.agents = agents
+        self.firstTask = firstTask
+        self.lines = lines
+    }
+}
+
+public struct ModelOption: Codable, Equatable, Sendable {
+    public let value: String
+    public let label: String
+
+    public init(value: String, label: String) {
+        self.value = value
+        self.label = label
+    }
+}
+
+public struct ModelChoice: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { provider }
+    public let provider: String
+    public let label: String
+    public let models: [ModelOption]
+
+    public init(provider: String, label: String, models: [ModelOption] = []) {
+        self.provider = provider
+        self.label = label
+        self.models = models
+    }
+}
+
+public struct ModelRoleSummary: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { key }
+    public let key: String
+    public let label: String
+    public let current: String
+    public let words: String
+    public let choices: [ModelChoice]
+
+    public init(key: String, label: String, current: String, words: String, choices: [ModelChoice] = []) {
+        self.key = key
+        self.label = label
+        self.current = current
+        self.words = words
+        self.choices = choices
+    }
+}
+
+public struct AgentPreset: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { agent }
+    public let agent: String
+    public let name: String
+    public let words: String
+    public let fields: [String: String]
+
+    public init(agent: String, name: String, words: String, fields: [String: String] = [:]) {
+        self.agent = agent
+        self.name = name
+        self.words = words
+        self.fields = fields
+    }
+}
+
+public struct ModelsReadResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let canChange: Bool
+    public let digest: String
+    public let problem: String?
+    public let roles: [ModelRoleSummary]
+    public let defaultAgent: String?
+    public let presets: [AgentPreset]
+
+    public init(version: Int = 1, canChange: Bool, digest: String, problem: String? = nil, roles: [ModelRoleSummary] = [], defaultAgent: String? = nil, presets: [AgentPreset] = []) {
+        self.version = version
+        self.canChange = canChange
+        self.digest = digest
+        self.problem = problem
+        self.roles = roles
+        self.defaultAgent = defaultAgent
+        self.presets = presets
+    }
+}
+
+public struct LeadQueuedMessage: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let text: String
+    public let status: String
+    public let detail: String?
+
+    public init(id: Int, text: String, status: String, detail: String? = nil) {
+        self.id = id
+        self.text = text
+        self.status = status
+        self.detail = detail
+    }
+}
+
+public struct ChatCardFact: Codable, Equatable, Sendable {
+    public let label: String
+    public let value: String
+
+    public init(label: String, value: String) {
+        self.label = label
+        self.value = value
+    }
+}
+
+public struct ChatCardColumn: Codable, Equatable, Sendable {
+    public let label: String
+    public let numeric: Bool
+
+    public init(label: String, numeric: Bool) {
+        self.label = label
+        self.numeric = numeric
+    }
+}
+
+public struct ChatCardChartPoint: Codable, Equatable, Sendable {
+    public let label: String
+    public let value: Double
+    public let shown: String
+
+    public init(label: String, value: Double, shown: String) {
+        self.label = label
+        self.value = value
+        self.shown = shown
+    }
+}
+
+public enum ChatCardBlock: Codable, Equatable, Sendable {
+    case text(text: String)
+    case divider
+    case facts(heading: String, items: [ChatCardFact])
+    case table(heading: String, origin: String, columns: [ChatCardColumn], rows: [[String]], more: Int)
+    case notes(heading: String, origin: String, items: [String], more: Int)
+    case chart(heading: String, chart: String, points: [ChatCardChartPoint])
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, text, heading, items, origin, columns, rows, more, chart, points }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "text":
+            self = .text(text: try c.decode(String.self, forKey: .text))
+        case "divider": self = .divider
+        case "facts":
+            self = .facts(heading: try c.decode(String.self, forKey: .heading), items: try c.decode([ChatCardFact].self, forKey: .items))
+        case "table":
+            self = .table(heading: try c.decode(String.self, forKey: .heading), origin: try c.decode(String.self, forKey: .origin), columns: try c.decode([ChatCardColumn].self, forKey: .columns), rows: try c.decode([[String]].self, forKey: .rows), more: try c.decode(Int.self, forKey: .more))
+        case "notes":
+            self = .notes(heading: try c.decode(String.self, forKey: .heading), origin: try c.decode(String.self, forKey: .origin), items: try c.decode([String].self, forKey: .items), more: try c.decode(Int.self, forKey: .more))
+        case "chart":
+            self = .chart(heading: try c.decode(String.self, forKey: .heading), chart: try c.decode(String.self, forKey: .chart), points: try c.decode([ChatCardChartPoint].self, forKey: .points))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try c.encode("text", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .divider:
+            try c.encode("divider", forKey: .kind)
+        case .facts(let heading, let items):
+            try c.encode("facts", forKey: .kind)
+            try c.encode(heading, forKey: .heading)
+            try c.encode(items, forKey: .items)
+        case .table(let heading, let origin, let columns, let rows, let more):
+            try c.encode("table", forKey: .kind)
+            try c.encode(heading, forKey: .heading)
+            try c.encode(origin, forKey: .origin)
+            try c.encode(columns, forKey: .columns)
+            try c.encode(rows, forKey: .rows)
+            try c.encode(more, forKey: .more)
+        case .notes(let heading, let origin, let items, let more):
+            try c.encode("notes", forKey: .kind)
+            try c.encode(heading, forKey: .heading)
+            try c.encode(origin, forKey: .origin)
+            try c.encode(items, forKey: .items)
+            try c.encode(more, forKey: .more)
+        case .chart(let heading, let chart, let points):
+            try c.encode("chart", forKey: .kind)
+            try c.encode(heading, forKey: .heading)
+            try c.encode(chart, forKey: .chart)
+            try c.encode(points, forKey: .points)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct ChatCardButton: Codable, Equatable, Sendable {
+    public let label: String
+    public let path: String
+
+    public init(label: String, path: String) {
+        self.label = label
+        self.path = path
+    }
+}
+
+public struct ChatCardAction: Codable, Equatable, Sendable {
+    public let proposal: Int
+    public let label: String
+
+    public init(proposal: Int, label: String) {
+        self.proposal = proposal
+        self.label = label
+    }
+}
+
+public struct ChatCard: Codable, Equatable, Sendable {
+    public let version: Int
+    public let title: String
+    public let asOf: String
+    public let repos: [String]
+    public let blocks: [ChatCardBlock]
+    public let buttons: [ChatCardButton]
+    public let actions: [ChatCardAction]
+
+    public init(version: Int = 1, title: String, asOf: String, repos: [String] = [], blocks: [ChatCardBlock] = [], buttons: [ChatCardButton] = [], actions: [ChatCardAction] = []) {
+        self.version = version
+        self.title = title
+        self.asOf = asOf
+        self.repos = repos
+        self.blocks = blocks
+        self.buttons = buttons
+        self.actions = actions
+    }
+}
+
+public struct LeadCardPrimary: Codable, Equatable, Sendable {
+    public let kind: String
+    public let label: String
+    public let irreversible: Bool
+    public let native: Bool
+    public let href: String?
+    public let task: String?
+    public let tab: String?
+
+    public init(
+        kind: String, label: String, irreversible: Bool = false, native: Bool = false,
+        href: String? = nil, task: String? = nil, tab: String? = nil
+    ) {
+        self.kind = kind
+        self.label = label
+        self.irreversible = irreversible
+        self.native = native
+        self.href = href
+        self.task = task
+        self.tab = tab
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decode(String.self, forKey: .kind)
+        label = try c.decode(String.self, forKey: .label)
+        irreversible = (try? c.decodeIfPresent(Bool.self, forKey: .irreversible)) ?? false
+        native = (try? c.decodeIfPresent(Bool.self, forKey: .native)) ?? false
+        href = try? c.decodeIfPresent(String.self, forKey: .href)
+        task = try? c.decodeIfPresent(String.self, forKey: .task)
+        tab = try? c.decodeIfPresent(String.self, forKey: .tab)
+    }
+}
+
+public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(label)|\(href)" }
+    public let label: String
+    public let href: String
+    public let task: String?
+    public let tab: String?
+
+    public init(label: String, href: String, task: String? = nil, tab: String? = nil) {
+        self.label = label
+        self.href = href
+        self.task = task
+        self.tab = tab
+    }
+}
+
+public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let kind: String
+    public let label: String
+    public let state: String
+    public let data: Bool
+    public let lines: [String]
+    public let card: ChatCard?
+    public let said: String?
+    public let note: String?
+    public let primary: LeadCardPrimary?
+    public let dismissable: Bool
+    public let links: [LeadChatLink]
+
+    public init(id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.state = state
+        self.data = data
+        self.lines = lines
+        self.card = card
+        self.said = said
+        self.note = note
+        self.primary = primary
+        self.dismissable = dismissable
+        self.links = links
+    }
+}
+
+public struct LeadChatAsk: Codable, Equatable, Sendable {
+    public let turn: Int
+    public let question: String
+    public let options: [String]
+    public let `open`: Bool
+    public let stale: Bool
+
+    public init(turn: Int, question: String, options: [String] = [], `open`: Bool, stale: Bool) {
+        self.turn = turn
+        self.question = question
+        self.options = options
+        self.`open` = `open`
+        self.stale = stale
+    }
+}
+
+public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let role: String
+    public let text: String
+    public let activity: String?
+    public let createdAt: String
+    public let cards: [LeadChatCard]
+    public let ask: LeadChatAsk?
+
+    public init(id: Int, role: String, text: String, activity: String? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+        self.id = id
+        self.role = role
+        self.text = text
+        self.activity = activity
+        self.createdAt = createdAt
+        self.cards = cards
+        self.ask = ask
+    }
+}
+
+public struct LeadChatResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let room: String
+    public let session: Int?
+    public let leadName: String
+    public let canSend: Bool
+    public let problem: String?
+    public let project: String?
+    public let busy: Bool
+    public let pendingProposals: Int
+    public let queued: [LeadQueuedMessage]
+    public let messages: [LeadMessage]
+
+    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = []) {
+        self.version = version
+        self.room = room
+        self.session = session
+        self.leadName = leadName
+        self.canSend = canSend
+        self.problem = problem
+        self.project = project
+        self.busy = busy
+        self.pendingProposals = pendingProposals
+        self.queued = queued
+        self.messages = messages
+    }
+}
+
+public struct AutomationTrigger: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let kind: String
+    public let words: String
+    public let state: String
+    public let nextAt: String?
+    public let lastAt: String?
+    public let lastOutcome: String?
+    public let failures: Int
+    public let canPress: Bool
+    public let canCheck: Bool
+    public let label: String?
+    public let questions: [String]?
+    public let resumeRunsNow: Bool
+
+    public init(id: Int, kind: String, words: String, state: String, nextAt: String? = nil, lastAt: String? = nil, lastOutcome: String? = nil, failures: Int, canPress: Bool, canCheck: Bool, label: String? = nil, questions: [String]? = nil, resumeRunsNow: Bool) {
+        self.id = id
+        self.kind = kind
+        self.words = words
+        self.state = state
+        self.nextAt = nextAt
+        self.lastAt = lastAt
+        self.lastOutcome = lastOutcome
+        self.failures = failures
+        self.canPress = canPress
+        self.canCheck = canCheck
+        self.label = label
+        self.questions = questions
+        self.resumeRunsNow = resumeRunsNow
+    }
+}
+
+public struct Automation: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let name: String
+    public let project: String?
+    public let group: String
+    public let starts: String
+    public let nextAt: String?
+    public let waiting: Int
+    public let inProgress: Int
+    public let trouble: String?
+    public let triggers: [AutomationTrigger]
+
+    public init(id: Int, name: String, project: String? = nil, group: String, starts: String, nextAt: String? = nil, waiting: Int, inProgress: Int, trouble: String? = nil, triggers: [AutomationTrigger] = []) {
+        self.id = id
+        self.name = name
+        self.project = project
+        self.group = group
+        self.starts = starts
+        self.nextAt = nextAt
+        self.waiting = waiting
+        self.inProgress = inProgress
+        self.trouble = trouble
+        self.triggers = triggers
+    }
+}
+
+public struct AutomationsResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let canAct: Bool
+    public let automations: [Automation]
+
+    public init(version: Int = 1, canAct: Bool, automations: [Automation] = []) {
+        self.version = version
+        self.canAct = canAct
+        self.automations = automations
+    }
+}
+
+public struct NamedPath: Codable, Equatable, Sendable {
+    public let name: String
+    public let path: String
+
+    public init(name: String, path: String) {
+        self.name = name
+        self.path = path
+    }
+}
+
+public struct ProjectsResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let canAdd: Bool
+    public let projects: [NamedPath]
+    public let found: [NamedPath]
+
+    public init(version: Int = 1, canAdd: Bool, projects: [NamedPath] = [], found: [NamedPath] = []) {
+        self.version = version
+        self.canAdd = canAdd
+        self.projects = projects
+        self.found = found
+    }
+}
+
+public struct TermProjectSummary: Codable, Equatable, Sendable {
+    public let path: String
+    public let name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+}
+
+public struct TermExit: Codable, Equatable, Sendable {
+    public let code: Int?
+    public let signal: Int?
+
+    public init(code: Int? = nil, signal: Int? = nil) {
+        self.code = code
+        self.signal = signal
+    }
+}
+
+public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let repo: String
+    public let project: String
+    public let program: String
+    public let branch: String
+    public let startedAt: String
+    public let endedAt: String?
+    public let exit: TermExit?
+    public let cleanup: String?
+    public let task: String?
+    public let run: Int?
+
+    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil) {
+        self.id = id
+        self.repo = repo
+        self.project = project
+        self.program = program
+        self.branch = branch
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+        self.exit = exit
+        self.cleanup = cleanup
+        self.task = task
+        self.run = run
+    }
+}
+
+public struct TermStateResponse: Codable, Equatable, Sendable {
+    public let available: Bool
+    public let problem: String?
+    public let programs: [String]
+    public let projects: [TermProjectSummary]
+    public let sessions: [TerminalSummary]
+
+    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = []) {
+        self.available = available
+        self.problem = problem
+        self.programs = programs
+        self.projects = projects
+        self.sessions = sessions
+    }
+}
+
+public struct TermStartedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let id: String?
+    public let error: String?
+
+    public init(ok: Bool, id: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.id = id
+        self.error = error
+    }
+}
+
+public struct DirectChatModelOption: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(provider.rawValue):\(modelId)" }
+    public let provider: DirectChatProvider
+    public let modelId: String
+    public let label: String
+    public let efforts: [String]
+    public let defaultEffort: String?
+    public let contextWindow: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case provider
+        case modelId = "id"
+        case label, efforts, defaultEffort, contextWindow
+    }
+
+    public init(provider: DirectChatProvider, id: String, label: String, efforts: [String] = [], defaultEffort: String? = nil, contextWindow: Int? = nil) {
+        self.provider = provider
+        self.modelId = id
+        self.label = label
+        self.efforts = efforts
+        self.defaultEffort = defaultEffort
+        self.contextWindow = contextWindow
+    }
+}
+
+public struct DirectChatPosture: Codable, Equatable, Sendable {
+    public let summary: String
+    public let detail: String
+    public let sandboxed: Bool
+
+    public init(summary: String, detail: String, sandboxed: Bool) {
+        self.summary = summary
+        self.detail = detail
+        self.sandboxed = sandboxed
+    }
+}
+
+public struct DirectChatUsage: Codable, Equatable, Sendable {
+    public let inputTokens: Int
+    public let outputTokens: Int
+    public let cacheReadTokens: Int
+    public let cacheCreationTokens: Int
+    public let thinkingTokens: Int
+    public let contextTokens: Int
+    public let contextWindow: Int?
+    public let costUsd: Double?
+
+    public init(inputTokens: Int, outputTokens: Int, cacheReadTokens: Int, cacheCreationTokens: Int, thinkingTokens: Int, contextTokens: Int, contextWindow: Int? = nil, costUsd: Double? = nil) {
+        self.inputTokens = inputTokens
+        self.outputTokens = outputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.cacheCreationTokens = cacheCreationTokens
+        self.thinkingTokens = thinkingTokens
+        self.contextTokens = contextTokens
+        self.contextWindow = contextWindow
+        self.costUsd = costUsd
+    }
+}
+
+public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let title: String
+    public let project: String
+    public let branch: String
+    public let provider: DirectChatProvider
+    public let modelId: String
+    public let effort: String?
+    public let posture: DirectChatPosture
+    public let running: Bool
+    public let lastStatus: DirectChatTurnStatus?
+    public let changedFilesCount: Int
+    public let mainDirtyFiles: [String]
+    public let usage: DirectChatUsage?
+    public let createdAt: String
+    public let updatedAt: String
+
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+        self.id = id
+        self.title = title
+        self.project = project
+        self.branch = branch
+        self.provider = provider
+        self.modelId = modelId
+        self.effort = effort
+        self.posture = posture
+        self.running = running
+        self.lastStatus = lastStatus
+        self.changedFilesCount = changedFilesCount
+        self.mainDirtyFiles = mainDirtyFiles
+        self.usage = usage
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DirectChatsListResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let available: Bool
+    public let problem: String?
+    public let backgroundOn: Bool
+    public let models: [DirectChatModelOption]
+    public let threads: [DirectChatSummary]
+
+    public init(version: Int = 1, available: Bool, problem: String? = nil, backgroundOn: Bool, models: [DirectChatModelOption] = [], threads: [DirectChatSummary] = []) {
+        self.version = version
+        self.available = available
+        self.problem = problem
+        self.backgroundOn = backgroundOn
+        self.models = models
+        self.threads = threads
+    }
+}
+
+public struct DirectChatTool: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let ordinal: Int
+    public let name: String
+    public let detail: String
+    public let status: DirectChatToolStatus
+    public let updatedAt: String
+
+    public init(id: String, ordinal: Int, name: String, detail: String, status: DirectChatToolStatus, updatedAt: String) {
+        self.id = id
+        self.ordinal = ordinal
+        self.name = name
+        self.detail = detail
+        self.status = status
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct DirectChatArtifact: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let kind: DirectChatArtifactKind
+    public let filename: String
+    public let mimeType: String
+    public let byteSize: Int
+    public let url: String
+    public let sourcePath: String?
+    public let createdAt: String
+
+    public init(id: String, kind: DirectChatArtifactKind, filename: String, mimeType: String, byteSize: Int, url: String, sourcePath: String? = nil, createdAt: String) {
+        self.id = id
+        self.kind = kind
+        self.filename = filename
+        self.mimeType = mimeType
+        self.byteSize = byteSize
+        self.url = url
+        self.sourcePath = sourcePath
+        self.createdAt = createdAt
+    }
+}
+
+public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let seq: Int
+    public let userPrompt: String
+    public let switchedFromProvider: DirectChatProvider?
+    public let status: DirectChatTurnStatus
+    public let assistantText: String
+    public let errorText: String?
+    public let createdAt: String
+    public let finishedAt: String?
+    public let usage: DirectChatUsage?
+    public let tools: [DirectChatTool]
+    public let artifacts: [DirectChatArtifact]
+
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = []) {
+        self.id = id
+        self.seq = seq
+        self.userPrompt = userPrompt
+        self.switchedFromProvider = switchedFromProvider
+        self.status = status
+        self.assistantText = assistantText
+        self.errorText = errorText
+        self.createdAt = createdAt
+        self.finishedAt = finishedAt
+        self.usage = usage
+        self.tools = tools
+        self.artifacts = artifacts
+    }
+}
+
+public struct DirectChatShipSummary: Codable, Equatable, Sendable, Identifiable {
+    public let id: String
+    public let seq: Int
+    public let mode: DirectChatShipMode
+    public let branch: String
+    public let candidateSha: String
+    public let state: DirectChatShipState
+    public let taskId: String?
+    public let prUrl: String?
+    public let detail: String?
+    public let createdAt: String
+    public let stateAt: String
+
+    public init(id: String, seq: Int, mode: DirectChatShipMode, branch: String, candidateSha: String, state: DirectChatShipState, taskId: String? = nil, prUrl: String? = nil, detail: String? = nil, createdAt: String, stateAt: String) {
+        self.id = id
+        self.seq = seq
+        self.mode = mode
+        self.branch = branch
+        self.candidateSha = candidateSha
+        self.state = state
+        self.taskId = taskId
+        self.prUrl = prUrl
+        self.detail = detail
+        self.createdAt = createdAt
+        self.stateAt = stateAt
+    }
+}
+
+public struct DirectChatDiff: Codable, Equatable, Sendable {
+    public let changedFiles: [String]
+    public let diffText: String
+    public let dirty: Bool
+    public let unread: Bool?
+
+    public init(changedFiles: [String] = [], diffText: String, dirty: Bool, unread: Bool? = nil) {
+        self.changedFiles = changedFiles
+        self.diffText = diffText
+        self.dirty = dirty
+        self.unread = unread
+    }
+}
+
+public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let room: String
+    public let thread: DirectChatSummary
+    public let turns: [DirectChatTurn]
+    public let attachments: [DirectChatArtifact]
+    public let ships: [DirectChatShipSummary]
+    public let diff: DirectChatDiff
+
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff) {
+        self.version = version
+        self.room = room
+        self.thread = thread
+        self.turns = turns
+        self.attachments = attachments
+        self.ships = ships
+        self.diff = diff
+    }
+}
+
+public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let threadId: String?
+    public let turnId: String?
+    public let room: String?
+    public let error: String?
+    public let code: String?
+
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, error: String? = nil, code: String? = nil) {
+        self.ok = ok
+        self.threadId = threadId
+        self.turnId = turnId
+        self.room = room
+        self.error = error
+        self.code = code
+    }
+}
+
+public struct DirectChatMutatedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let said: String?
+    public let error: String?
+    public let code: String?
+
+    public init(ok: Bool, said: String? = nil, error: String? = nil, code: String? = nil) {
+        self.ok = ok
+        self.said = said
+        self.error = error
+        self.code = code
+    }
+}
+
+public struct DirectChatShipPreview: Codable, Equatable, Sendable {
+    public let version: Int
+    public let threadId: String
+    public let mode: DirectChatShipMode
+    public let canAutoMerge: Bool
+    public let autoMergeReason: String?
+    public let termsDigest: String
+    public let title: String
+    public let goal: String
+    public let baseSha: String
+    public let branch: String
+    public let changedFiles: [String]
+    public let checkCommand: String?
+    public let githubRepo: String?
+    public let githubBase: String?
+    public let mergeSummary: String
+
+    public init(version: Int = 1, threadId: String, mode: DirectChatShipMode, canAutoMerge: Bool, autoMergeReason: String? = nil, termsDigest: String, title: String, goal: String, baseSha: String, branch: String, changedFiles: [String] = [], checkCommand: String? = nil, githubRepo: String? = nil, githubBase: String? = nil, mergeSummary: String) {
+        self.version = version
+        self.threadId = threadId
+        self.mode = mode
+        self.canAutoMerge = canAutoMerge
+        self.autoMergeReason = autoMergeReason
+        self.termsDigest = termsDigest
+        self.title = title
+        self.goal = goal
+        self.baseSha = baseSha
+        self.branch = branch
+        self.changedFiles = changedFiles
+        self.checkCommand = checkCommand
+        self.githubRepo = githubRepo
+        self.githubBase = githubBase
+        self.mergeSummary = mergeSummary
+    }
+}
+
+public struct DirectChatShippedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let ship: DirectChatShipSummary?
+    public let said: String?
+    public let error: String?
+    public let code: String?
+
+    public init(ok: Bool, ship: DirectChatShipSummary? = nil, said: String? = nil, error: String? = nil, code: String? = nil) {
+        self.ok = ok
+        self.ship = ship
+        self.said = said
+        self.error = error
+        self.code = code
+    }
+}
+
+public struct DirectChatAttachedResponse: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let artifact: DirectChatArtifact?
+    public let cloneRelativePath: String?
+    public let error: String?
+
+    public init(ok: Bool, artifact: DirectChatArtifact? = nil, cloneRelativePath: String? = nil, error: String? = nil) {
+        self.ok = ok
+        self.artifact = artifact
+        self.cloneRelativePath = cloneRelativePath
+        self.error = error
+    }
+}
+
+public struct LinkRedemptionRequest: Codable, Equatable, Sendable {
+    public let code: String
+
+    public init(code: String) {
+        self.code = code
+    }
+}
+

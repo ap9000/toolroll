@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "task": {"id": "t-live-watch", "root": "t-live-watch", "title": "Show live output for a running build", "state": "running", "project": "/Users/someone/toolroll"},
+  "chain": "plan-first", "headline": "Building", "liveRun": 41, "latestRun": 41, "models": null,
+  "cards": [
+    {"key": "plan", "label": "Plan", "state": "done", "mark": "done", "sentence": "Plan written by Claude",
+     "at": "2026-11-27T09:05:00.000Z", "needsYou": false, "inChain": true,
+     "agent": {"provider": "claude", "model": "claude-sonnet-5-5"},
+     "startedAt": "2026-11-27T09:03:00.000Z", "latestStartedAt": "2026-11-27T09:03:00.000Z", "finishedAt": "2026-11-27T09:05:00.000Z",
+     "costUsd": 0.19, "runs": [40]},
+    {"key": "approve", "label": "Approval", "state": "done", "mark": "done", "sentence": "Approved by you",
+     "at": "2026-11-27T09:08:00.000Z", "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []},
+    {"key": "build", "label": "Build", "state": "current", "mark": "live", "sentence": "Building · running the tests",
+     "at": null, "needsYou": false, "inChain": true,
+     "agent": {"provider": "claude", "model": "claude-opus-5-5"},
+     "startedAt": "2026-11-27T09:08:20.000Z", "latestStartedAt": "2026-11-27T09:08:20.000Z", "finishedAt": null,
+     "costUsd": 0.52, "runs": [41]},
+    {"key": "checks", "label": "Checks", "state": "todo", "mark": "todo", "sentence": "The project's checks run on the result",
+     "at": null, "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []},
+    {"key": "ready", "label": "Ready", "state": "todo", "mark": "todo", "sentence": "A result for you to review",
+     "at": null, "needsYou": false, "inChain": true, "agent": null,
+     "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": []}
+  ],
+  "review": null, "shell": {"run": 41, "why": null}, "failure": null, "waiting": null, "held": null, "retry": null,
+  "approval": {"by": "you", "you": true, "automatic": false},
+  "room": "task:t-live-watch", "landing": null, "planStopped": null, "plan": null, "planQueued": false,
+  "scopeDigest": null, "agentChoices": null, "pendingAgentChange": null
+}

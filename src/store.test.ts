@@ -2,12 +2,7 @@ import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { databasePath, isLifecycleNotification, openStore, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 test("notification provenance comes from trusted records and a duplicate cannot rebind its identity", () => {
   const store = openStore(":memory:");
@@ -131,7 +126,6 @@ describe("same task revision identity (read projection)", () => {
     } finally { store.close(); }
   });
 });
-
 
 /** The exact route authority a fixture PRESENTS at admission (v48 authority repair): the
  * store dictates nothing, so a routed row presents the leg it holds, exactly
@@ -451,11 +445,7 @@ function ready(store: Store, now: Date = later(5_000)): string[] {
 }
 
 describe("opening a database that already exists", () => {
-  test("adds a column the schema grew after the file was made", async () => {
-    // `CREATE TABLE IF NOT EXISTS` does nothing to a table already there, so a
-    // column added later never reaches an existing database — and every test
-    // against :memory: or a fresh path passes while the first real one fails
-    // on the next query. Which is exactly how this was found.
+  test("adopts tables the schema grew after the v190 compatible floor", async () => {
     const { mkdtemp, rm } = await import("node:fs/promises");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");
@@ -465,14 +455,14 @@ describe("opening a database that already exists", () => {
 
     const first = openStore(file);
     first.createTask({ id: "t-1", title: "before" }, T0);
-    // Put the file back the way an older build would have left it (sized routing's tier came in 0.9.28, after the v107 baseline).
-    first.handle.exec("ALTER TABLE task_ref DROP COLUMN route_tier");
-    // An older build's file reads older: every DDL change bumps the version since v114, and a current file is never repaired.
-    first.handle.exec("UPDATE schema_version SET version = 113");
+    // Put the file back to a v190 shape (before v191 chat attachments and v193 phone approvals).
+    first.handle.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy;");
+    first.handle.exec("UPDATE schema_version SET version = 190");
     first.close();
 
     const second = openStore(file);
-    expect(second.handle.prepare("SELECT route_tier FROM task_ref").all()).toEqual([{ route_tier: null }]);
+    expect(second.handle.prepare("SELECT name FROM sqlite_master WHERE name IN ('chat_attachment', 'companion_upload', 'phone_approval_policy') ORDER BY name").all())
+      .toEqual([{ name: "chat_attachment" }, { name: "companion_upload" }, { name: "phone_approval_policy" }]);
     expect(() => second.listReady(T0)).not.toThrow();
     second.close();
 

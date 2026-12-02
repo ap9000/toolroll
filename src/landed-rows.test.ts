@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
-import { recordActionWhole } from "./action-ledger.js";
+import { recordActionWhole, type LedgerSource } from "./action-ledger.js";
 import { LAND_DESTINATION, LAND_HANDOFF, LAND_HANDOFF_SETTLED, LAND_INTENT, LAND_SETTLED, landingHistoryOf } from "./local-landing.js";
 import { LANDED_GIT_READS, landedRowsOf, type LandedRow } from "./landed-rows.js";
 
@@ -32,7 +32,7 @@ function built(id: string, repo = REPO): void {
   heads[id] = head;
   runs[id] = run;
 }
-const ledger = (task: string | null, repo: string, run: number | null, action: string, outcome: string, detail: unknown, source = "work") =>
+const ledger = (task: string | null, repo: string, run: number | null, action: string, outcome: string, detail: unknown, source: LedgerSource = "work") =>
   recordActionWhole(store.handle, { at: NOW.toISOString(), actor: "toolroll", repo, taskId: task, runId: run, action, outcome, source }, detail);
 /** A settled landing of `candidate` as commit `commit` (an undo when `reverts` names the landing it reverts). */
 function landed(task: string, candidate: string, commit: string, reverts?: string): number {

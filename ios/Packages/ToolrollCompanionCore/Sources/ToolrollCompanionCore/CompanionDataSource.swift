@@ -4,14 +4,27 @@ import Foundation
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
+    /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
     func taskSteps(task: String) async throws -> StepCards
     /// The result's changed files (`run` nil: the task's current result).
     func taskDiff(task: String, run: Int?) async throws -> ResultDiff
     /// One file's hunks; `file` is the entry's index from `ResultDiff.files`.
     func taskDiffFile(task: String, run: Int, file: Int) async throws -> ResultDiffFile
     func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow
+    /// One window of a run's live records for `file` (`main` or `sub`).
+    func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow
     /// Live records as they happen. Ending the stream stops watching only; the run keeps going.
     func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+    /// Live records for `file` (`main` or `sub`).
+    func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+
+    // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
+    func agentsLive() async throws -> LiveFleetResponse
+    func liveRunDiff(runId: Int) async throws -> LiveRunDiff
+    func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
+    func pauseTask(id: String) async throws -> TaskPauseResumeResult
+    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult
 
     // MARK: Gate 2 Passkey Registration & Approvals (ADR 0005)
     func passkeyStatus() async throws -> PasskeyStatus
@@ -65,6 +78,43 @@ public protocol CompanionDataSource: Sendable {
     /// `task.ship` (merge the result's pull request) for the run the challenge bound.
     func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse
 
+    // MARK: APNs alert & Live Activity push registration (`push.register.v1`)
+    func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse
+
+    // MARK: Start work and send back (work.v1, CompanionWork.swift)
+    /// `task.projects`: where this account may file.
+    func workProjects() async throws -> WorkProjects
+    /// `task.link.read`: an issue or pull request, read through the Mac's own gh.
+    func readLink(project: String, url: String) async throws -> LinkPreview
+    /// `task.create`: files a task that waits for its plan's approval.
+    func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult
+    /// `task.revise`: sends a result back with comments, as one revision that waits for its plan's approval.
+    func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult
+    /// One part of a file's hunks (`part` from 0; the first part says how many there are).
+    func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart
+    /// Unchanged lines a hunk hides, read at the result's commit.
+    func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
+
+    // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
+    // Requirements, not only extension methods: the app calls them through `any CompanionDataSource`, and an
+    // extension-only method would always run the "Update Toolroll on your Mac" default.
+    /// `decision.answer`: answers a question (an irreversible choice needs this phone's approvals unlocked).
+    func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
+    /// `task.unhold`: lifts the exact hold the person saw.
+    func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    /// `task.requeue`: retries the exact build and plan the person saw.
+    func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
+    /// `task.plan`: plans again after a planner stop.
+    func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult
+    /// `task.steer`: a note for the running attempt.
+    func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult
+    /// `task.stop`: stops the running attempt.
+    func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult
+    /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
+    func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
+    /// `chat.card.dismiss`: dismisses a lead card.
+    func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult
+
     // MARK: App unlock ("Unlock approvals when I open Toolroll")
     /// Whether this source can run the unlock ceremony (the demo can't).
     var supportsApprovalsUnlock: Bool { get }
@@ -80,6 +130,85 @@ public protocol CompanionDataSource: Sendable {
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
     /// `chat.watch.subscribe`: the running reply and "read again" nudges. Ending the stream stops watching only.
     func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error>
+
+    // MARK: Lead chat attachments (chat.attach.v1)
+    /// `chat.send` with uploaded attachments (their Mac ids, in order).
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult
+    func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState
+    func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult
+    func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult
+    func chatUploadCancel(uploadId: String) async throws
+    func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece
+
+    // MARK: Resuming and this iPhone's approvals setting (Macs from v193)
+    /// `task.resume` for exactly the stop the challenge bound, or inside this iPhone's approvals window.
+    func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse
+    /// A live challenge bound to asking less often (`minutes`).
+    func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
+    /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
+    func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
+}
+
+/// A source that predates them (a test double, an older Mac's shape) says so.
+public extension CompanionDataSource {
+    /// A source with no order of its own (a fixture) lists its rows as they are.
+    func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
+        try await workRows(view: view, cursor: cursor)
+    }
+
+    func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        try await runWindow(run: run, cursor: cursor)
+    }
+
+    func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        try await watchRun(run: run, cursor: cursor)
+    }
+
+    func agentsLive() async throws -> LiveFleetResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
+    }
+
+    func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
+    }
+
+    func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
+    }
+
+    func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to pause running tasks.")
+    }
+
+    func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to resume paused tasks.")
+    }
+}
+
+public extension CompanionDataSource {
+    func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
+    }
+    func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
+    }
+    func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
+    }
+}
+
+/// A source without attachments (a test double, an older shape) says so; a send without any is the plain send.
+public extension CompanionDataSource {
+    func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
+        guard attachments.isEmpty else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
+        return try await chatSend(thread: thread, text: text, idempotencyKey: idempotencyKey)
+    }
+    func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState { throw Self.noAttachments }
+    func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult { throw Self.noAttachments }
+    func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult { throw Self.noAttachments }
+    func chatUploadCancel(uploadId: String) async throws { throw Self.noAttachments }
+    func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece { throw Self.noAttachments }
+    private static var noAttachments: CompanionRPCError { CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
 }
 
 /// A source that predates finishing from the phone (a test double) says so instead of failing to build.
@@ -95,12 +224,16 @@ public extension CompanionDataSource {
     func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Merge this on your Mac.")
     }
+
+    func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Push notifications need a newer Toolroll on your Mac.")
+    }
 }
 
 // MARK: - Live (RPCs over the relay)
 
 public struct LiveCompanionSource: CompanionDataSource {
-    private let client: CompanionRelayClient
+    let client: CompanionRelayClient
 
     public init(client: CompanionRelayClient) {
         self.client = client
@@ -109,6 +242,8 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct WorkParams: Encodable, Sendable {
         let view: String
         let cursor: String?
+        /// Sent only for Oldest first, so a Mac from before the sort reads the same request it always did.
+        var order: String? = nil
     }
 
     private struct TaskParams: Encodable, Sendable {
@@ -129,10 +264,47 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct RunParams: Encodable, Sendable {
         let run: String
         let cursor: String?
+        let file: String?
+
+        private enum CodingKeys: String, CodingKey { case run, cursor, file }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(run, forKey: .run)
+            try c.encodeIfPresent(cursor, forKey: .cursor)
+            if let file { try c.encode(file, forKey: .file) }
+        }
+    }
+
+    private struct LiveRunDiffParams: Encodable, Sendable {
+        let run: String
+        let file: Int?
+    }
+
+    private struct TaskIdParams: Encodable, Sendable {
+        let id: String
+    }
+
+    /// Exact params sent for `run.window.read` and `run.watch.subscribe` (omits `file` for default main stream).
+    static func runStreamParams(run: Int, cursor: String?, file: LiveStreamFile?) -> some Encodable & Sendable {
+        let fileParam: String? = (file == .sub) ? LiveStreamFile.sub.rawValue : nil
+        return RunParams(run: String(run), cursor: cursor, file: fileParam)
+    }
+
+    static func liveRunDiffParams(runId: Int, file: Int? = nil) -> some Encodable & Sendable {
+        LiveRunDiffParams(run: String(runId), file: file)
+    }
+
+    static func taskIdParams(id: String) -> some Encodable & Sendable {
+        TaskIdParams(id: id)
     }
 
     public func workRows(view: WorkView, cursor: String?) async throws -> WorkRows {
-        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor))
+        try await workRows(view: view, cursor: cursor, order: .newest)
+    }
+
+    public func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows {
+        try await client.call("work.rows", params: WorkParams(view: view.rawValue, cursor: cursor, order: order == .oldest ? "oldest" : nil))
     }
 
     public func taskSteps(task: String) async throws -> StepCards {
@@ -148,12 +320,40 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     public func runWindow(run: Int, cursor: String?) async throws -> LiveSessionWindow {
-        try await client.call("run.window.read", params: RunParams(run: String(run), cursor: cursor))
+        try await runWindow(run: run, cursor: cursor, file: nil)
+    }
+
+    public func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        try await client.call("run.window.read", params: Self.runStreamParams(run: run, cursor: cursor, file: file))
     }
 
     public func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
-        let raw = try await client.watch(method: "run.watch.subscribe", params: RunParams(run: String(run), cursor: cursor))
+        try await watchRun(run: run, cursor: cursor, file: nil)
+    }
+
+    public func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        let raw = try await client.watch(method: "run.watch.subscribe", params: Self.runStreamParams(run: run, cursor: cursor, file: file))
         return Self.decodeRecords(raw)
+    }
+
+    public func agentsLive() async throws -> LiveFleetResponse {
+        try await client.call("agents.live", params: EmptyParams())
+    }
+
+    public func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: nil))
+    }
+
+    public func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file))
+    }
+
+    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        try await client.call("task.pause", params: Self.taskIdParams(id: id))
+    }
+
+    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        try await client.call("task.resume", params: Self.taskIdParams(id: id))
     }
 
     private struct EmptyParams: Encodable, Sendable {}
@@ -378,6 +578,48 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("task.ship", params: Self.shipParams(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
     }
 
+    private struct ResumeParams: Encodable, Sendable {
+        let task: String
+        let runId: Int
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion?
+        let useFreshSession: Bool
+    }
+
+    /// The `task.resume` params exactly as sent (the assertion omitted inside the window).
+    static func resumeParams(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) -> some Encodable & Sendable {
+        ResumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession)
+    }
+
+    public func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        try await client.call("task.resume", params: Self.resumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession))
+    }
+
+    private struct PolicyChallengeParams: Encodable, Sendable {
+        let verb = "policy"
+        let minutes: Int
+    }
+
+    private struct PolicyParams: Encodable, Sendable {
+        let minutes: Int
+        let challenge: String?
+        let assertion: WebAuthnAssertion?
+    }
+
+    /// The `passkey.policy` params exactly as sent (no proof when asking more often).
+    static func policyParams(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) -> some Encodable & Sendable {
+        PolicyParams(minutes: minutes, challenge: challenge, assertion: assertion)
+    }
+
+    public func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: PolicyChallengeParams(minutes: minutes))
+    }
+
+    public func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse {
+        try await client.call("passkey.policy", params: Self.policyParams(minutes: minutes, challenge: challenge, assertion: assertion))
+    }
+
     /// The Mac answers `passkey.unlock`; an older Mac refuses the `unlock` verb (`invalid_params`) or the route, and the
     /// app then unlocks viewing only (AppLockPolicy.fallback).
     public var supportsApprovalsUnlock: Bool { true }
@@ -390,6 +632,10 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call(Self.unlockMethod, params: Self.unlockParams(minutes: minutes, challenge: challenge, assertion: assertion))
     }
 
+    public func registerPushToken(_ request: PushRegisterRequest) async throws -> PushRegisterResponse {
+        try await client.call(PushFeature.registerFlag, params: request)
+    }
+
     private struct ChatThreadParams: Encodable, Sendable {
         let thread: ChatThread
     }
@@ -398,11 +644,52 @@ public struct LiveCompanionSource: CompanionDataSource {
         let thread: ChatThread
         let text: String
         let idempotencyKey: String
+        /// Present only with attachments (an older Mac refuses the field).
+        let attachments: [String]?
+
+        private enum CodingKeys: String, CodingKey { case thread, text, idempotencyKey, attachments }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(thread, forKey: .thread)
+            try c.encode(text, forKey: .text)
+            try c.encode(idempotencyKey, forKey: .idempotencyKey)
+            if let attachments, !attachments.isEmpty { try c.encode(attachments, forKey: .attachments) }
+        }
     }
 
     /// The `chat.send` params exactly as sent.
-    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String) -> some Encodable & Sendable {
-        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey)
+    static func chatSendParams(thread: ChatThread, text: String, idempotencyKey: String, attachments: [String] = []) -> some Encodable & Sendable {
+        ChatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments)
+    }
+
+    private struct UploadIdParams: Encodable, Sendable { let uploadId: String }
+    private struct UploadPartParams: Encodable, Sendable { let uploadId: String; let offset: Int; let data: String }
+    private struct AttachmentReadParams: Encodable, Sendable { let id: String; let offset: Int; let length: Int; let variant: ChatAttachmentVariant }
+    private struct Cancelled: Decodable, Sendable { let cancelled: Bool? }
+
+    public func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
+        try await client.call("chat.send", params: Self.chatSendParams(thread: thread, text: text, idempotencyKey: idempotencyKey, attachments: attachments))
+    }
+
+    public func chatUploadBegin(_ promise: ChatUploadPromise) async throws -> ChatUploadState {
+        try await client.call("chat.upload.begin", params: promise)
+    }
+
+    public func chatUploadPart(uploadId: String, offset: Int, data: Data) async throws -> ChatUploadPartResult {
+        try await client.call("chat.upload.part", params: UploadPartParams(uploadId: uploadId, offset: offset, data: data.base64EncodedString()))
+    }
+
+    public func chatUploadFinish(uploadId: String) async throws -> ChatUploadFinishResult {
+        try await client.call("chat.upload.finish", params: UploadIdParams(uploadId: uploadId))
+    }
+
+    public func chatUploadCancel(uploadId: String) async throws {
+        let _: Cancelled = try await client.call("chat.upload.cancel", params: UploadIdParams(uploadId: uploadId))
+    }
+
+    public func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece {
+        try await client.call("chat.attachment.read", params: AttachmentReadParams(id: id, offset: offset, length: ChatAttachmentLimits.pieceBytes, variant: variant))
     }
 
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
@@ -589,6 +876,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         try await Task.sleep(for: latency)
         let wording = verb == .approve
             ? "Approve task \(task) plan (\((digest ?? "").prefix(12)))"
+            : verb == .resume ? "Resume task \(task) from attempt #\(runId ?? 0)"
             : "Accept task \(task) result (\((receiptDigest ?? "").prefix(12)))"
         return ApprovalChallengeResponse(
             challenge: "ZGVtby1jaGFsbGVuZ2U",
@@ -599,7 +887,9 @@ public struct DemoCompanionSource: CompanionDataSource {
             wording: wording,
             expiresAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(120)),
             freshApproved: false,
-            freshUntil: nil
+            freshUntil: nil,
+            // The demo binds exactly what was asked, as a real Mac would for a current card.
+            binding: ChallengeBinding(verb: verb.rawValue, taskId: task, runId: runId, receiptDigest: receiptDigest, publish: publish, sawDigest: digest)
         )
     }
 
@@ -662,6 +952,11 @@ public struct DemoCompanionSource: CompanionDataSource {
         return TaskShipResponse(ok: true, shipped: true, commit: "b1c2d3e4f5a6978877665544332211ffeeddccbb")
     }
 
+    public func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
+        try await Task.sleep(for: latency)
+        return TaskResumeResponse(ok: true, resumed: true, task: task, runId: runId)
+    }
+
     public var supportsApprovalsUnlock: Bool { false }
 
     public func approvalsUnlockChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
@@ -670,5 +965,106 @@ public struct DemoCompanionSource: CompanionDataSource {
 
     public func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo has nothing to unlock.")
+    }
+
+    public func runWindow(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> LiveSessionWindow {
+        guard file == .sub else { return try await runWindow(run: run, cursor: cursor) }
+        try await Task.sleep(for: latency)
+        let now = ISO8601DateFormatter().string(from: Date())
+        let records: [LiveRecord] = [
+            LiveRecord(kind: .child, at: now, stream: 1, parent: "step-1", desc: "Inspect diff helpers"),
+            LiveRecord(kind: .step, at: now, stepId: "sub-1", stepKind: "command", target: "swift test --filter LiveFleet", stream: 1),
+            LiveRecord(kind: .done, at: now, stepId: "sub-1", ok: true, out: ["Test run with 12 tests passed."], stream: 1),
+            LiveRecord(kind: .child, at: now, stream: 2, parent: "step-1", desc: "Check edge cases"),
+            LiveRecord(kind: .step, at: now, stepId: "sub-2", stepKind: "read", target: "Sources/CompanionLiveFleet.swift", stream: 2),
+        ]
+        return LiveSessionWindow(
+            version: 1,
+            session: LiveSessionRef(kind: "run", id: .run(run), task: nil),
+            room: "agent:\(run)",
+            live: true,
+            file: "sub",
+            window: LiveWindow(ok: true, records: records, cursor: "demo-sub-1", restarted: false, earlier: false, quarantined: 0, skipped: 0, more: false, reason: nil)
+        )
+    }
+
+    public func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error> {
+        guard file == .sub else { return try await watchRun(run: run, cursor: cursor) }
+        let interval = recordInterval
+        let (stream, continuation) = AsyncThrowingStream<LiveRecord, Error>.makeStream()
+        let task = Task {
+            try? await Task.sleep(for: interval)
+            if !Task.isCancelled {
+                let now = ISO8601DateFormatter().string(from: Date())
+                continuation.yield(LiveRecord(kind: .done, at: now, stepId: "sub-2", ok: true, out: ["Verified defensive decoding"], stream: 2))
+            }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
+    }
+
+    public func agentsLive() async throws -> LiveFleetResponse {
+        try await Task.sleep(for: latency)
+        let all = try CompanionDemoFixtures.workRows()
+        let running = all.rows.filter { $0.group == .building }
+        let tiles: [LiveFleetTile] = running.enumerated().map { idx, row in
+            LiveFleetTile(
+                runId: idx == 0 ? CompanionDemoFixtures.runningRun : CompanionDemoFixtures.runningRun + idx,
+                taskId: row.id,
+                title: row.title,
+                project: row.project,
+                role: "builder",
+                provider: "claude",
+                model: "sonnet",
+                state: "working",
+                now: row.detail ?? "Running unit tests",
+                subagentCount: 2,
+                changedFiles: 3,
+                insertions: 48,
+                deletions: 9,
+                startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-185)),
+                local: true
+            )
+        }
+        return LiveFleetResponse(version: 1, tiles: tiles)
+    }
+
+    public func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
+        try await Task.sleep(for: latency)
+        let sample = try CompanionDemoFixtures.diff(task: CompanionDemoFixtures.reviewTask)
+        return LiveRunDiff(
+            version: sample.version,
+            task: CompanionDemoFixtures.runningTask,
+            run: runId,
+            totals: sample.totals,
+            files: sample.files,
+            patchTruncated: sample.patchTruncated,
+            problem: sample.problem,
+            live: true
+        )
+    }
+
+    public func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
+        try await Task.sleep(for: latency)
+        let sample = try CompanionDemoFixtures.diffFile(task: CompanionDemoFixtures.reviewTask, file: file)
+        return LiveRunDiffFile(
+            version: sample.version,
+            task: CompanionDemoFixtures.runningTask,
+            run: runId,
+            file: sample.file,
+            linesTruncated: sample.linesTruncated,
+            live: true
+        )
+    }
+
+    public func pauseTask(id: String) async throws -> TaskPauseResumeResult {
+        try await Task.sleep(for: latency)
+        return TaskPauseResumeResult(ok: true, id: id, paused: true, resumed: false)
+    }
+
+    public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
+        try await Task.sleep(for: latency)
+        return TaskPauseResumeResult(ok: true, id: id, paused: false, resumed: true)
     }
 }

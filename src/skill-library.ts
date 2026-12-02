@@ -21,7 +21,6 @@ import {
 import { savedSkillPackageSchema } from "./contracts/project-skills.js";
 import {
   localSyncStatus,
-  setLocalSkillSync,
   syncEnabledLocalTools,
   type DetectedLocalTool,
   type LocalSkillTool,
@@ -38,7 +37,7 @@ export const LIBRARY_LIMITS = Object.freeze({
   maxFetchConcurrency: 8,
 });
 
-export type LibrarySkillChoice = {
+type LibrarySkillChoice = {
   sha: string;
   enabled: boolean;
   sourceId?: string | null;
@@ -67,7 +66,7 @@ export type SkillBundleRecord = {
   createdAt: string;
 };
 
-export type LibraryHistoryEntry = {
+type LibraryHistoryEntry = {
   revision: number;
   actor: string;
   at: string;
@@ -967,4 +966,4 @@ export function setBundleAutoUpdate(store: Store, id: string, enabled: boolean):
   if (Number(res.changes) === 0) throw Error("That skill bundle was not found.");
 }
 
-export { localSyncStatus, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool, type LocalSyncOutcome };
+export { syncEnabledLocalTools, type LocalSkillTool, type LocalSyncOutcome };

@@ -32,7 +32,7 @@ export function localCheckoutOf(store: Store, runId: number, local: { runner?: s
  * the answer is "not shown", the child is killed outright, and anything it says later is ignored. */
 export type RevealExec = (file: string, args: readonly string[], options: { cwd: string; env: Record<string, string> }, done: (error: Error | null) => void) => { kill: (signal: NodeJS.Signals) => unknown } | undefined;
 export const REVEAL_COMMAND = "/usr/bin/open";
-export const REVEAL_DEADLINE_MS = 10_000;
+const REVEAL_DEADLINE_MS = 10_000;
 export function revealInFinder(path: string, run: RevealExec = (file, args, options, done) => execFile(file, [...args], options, error => done(error)), deadlineMs = REVEAL_DEADLINE_MS, clock: () => number = () => performance.now()): Promise<boolean> {
   return new Promise(resolve => {
     let settled = false;

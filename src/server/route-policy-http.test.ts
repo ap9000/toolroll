@@ -60,7 +60,7 @@ test('a project-limited approver is refused at every console deny route without 
   const cookie = login.headers['set-cookie']!.map(one => one.split(';')[0]!).find(one => one.startsWith('standing-orders_session='))!;
   const tasks = await send('/tasks/new', 'GET', undefined, undefined, { cookie });
   expect(tasks.status).toBe(200);
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(tasks.body)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(tasks.body)![1]!;
 
   // Refusals append audit records and advance their workspace cursor; browser reads may touch last_seen.
   // Hash every other table/field, including credentials, approvals, task/run/flow data, sessions and settings.
@@ -78,8 +78,9 @@ test('a project-limited approver is refused at every console deny route without 
   const before = snapshot();
   const form = new URLSearchParams({ csrf, token: limited.token, password: limited.token, repo: REPO, path: REPO,
     name: 'invited-person', role: 'approver', access: 'all', confirm: 'yes', digest: 'a'.repeat(64), reason: 'Review access' });
+  const methodOf = (method: string): string => method === 'GET,HEAD' ? 'GET' : method;
   for (const row of ROUTES.filter(row => row.stage === 'console' && row.limited === 'deny')) {
-    const answer = await send(row.sample, row.method === 'POST' ? 'POST' : 'GET', undefined, undefined, { cookie, form });
+    const answer = await send(row.sample, methodOf(row.method), undefined, undefined, { cookie, form });
     expect([answer.status, answer.body], row.id).toEqual([403,
       expect.stringContaining('This area requires instance access. Your account operates within its assigned projects.')]);
     expect(snapshot(), row.id).toEqual(before);
@@ -92,12 +93,12 @@ test('a project-limited approver is refused at every console deny route without 
 test('an act bearer gets 403 at every cookie-only declaration before domain work', async () => {
   const rows = ROUTES.filter(row => row.callers.length === 1 && row.callers[0] === 'cookie');
   expect(rows.length).toBeGreaterThan(50);
-  for (const row of rows) expect((await send(row.sample, row.method === 'POST' ? 'POST' : 'GET', act)).status, row.id).toBe(403);
+  for (const row of rows) expect((await send(row.sample, row.method === 'GET,HEAD' ? 'GET' : row.method, act)).status, row.id).toBe(403);
 });
 
 test('a read bearer cannot enter any console act or step-up handler, even with a non-form body', async () => {
   const rows = ROUTES.filter(row => row.stage === 'console' && (row.scope === 'act' || row.scope === 'step-up'));
-  for (const row of rows) expect((await send(row.sample, 'POST', read)).status, row.id).toBe(403);
+  for (const row of rows) expect((await send(row.sample, row.method === 'GET,HEAD' ? 'GET' : row.method, read)).status, row.id).toBe(403);
 });
 
 test('edge unknown paths and wrong methods never invoke a protocol adapter', async () => {

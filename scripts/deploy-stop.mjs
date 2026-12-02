@@ -52,6 +52,8 @@ export function classify(command, { dists: named, database }) {
  * This service's processes among `rows`: `targets` resemble its supervisor, `up` or role children (a role only
  * when its parent resembles an `up` or the journal recorded its pid); `unproven` name its runtimes or database but are
  * none of these provably. `self` (this process) is never either.
+ * @param {{ pid: number, ppid: number, command: string }[]} rows
+ * @param {{ dists: string[], database: string, recorded?: number[], self?: number }} scope
  */
 export function serviceProcesses(rows, { dists, database, recorded = [], self = process.pid }) {
   const targets = [], unproven = [];
@@ -72,6 +74,8 @@ export function serviceProcesses(rows, { dists, database, recorded = [], self = 
  * Historical PIDs and argv are observations, never signalling authority. argv is writable by the process, ps birth
  * times have only second precision, and even a fresh read races PID reuse before kill(2). Without an OS-held process
  * handle this path must refuse. Normal launchd shutdown still runs; recovery resumes once exit is proved.
+ * @param {{ dists: string[], database: string, recorded?: number[], termMs?: number, killMs?: number }} scope termMs and killMs are what callers still pass; nothing is signalled here
+ * @param {{ list: () => { pid: number, ppid: number, command: string }[] | null, kill?: unknown, sleep?: unknown, say?: unknown }} effects
  */
 export function stopServiceProcesses({ dists, database, recorded = [] }, { list }) {
   const rows = list();
@@ -92,6 +96,7 @@ export function recordedStillRunning(rows, pid, _scope) {
  * run it against real processes: spawnSync (ps), kill(pid, signal), sleep(ms) (a promise), signal (cancellation),
  * say, loaded() (whether launchd still has the service). `graceMs` is how long the service gets to end by itself
  * after its bootout (launchd's own ExitTimeOut is 60 s); an elapsed grace period refuses without escalation.
+ * @param {{ database: string, spawnSync: typeof import("node:child_process").spawnSync, kill: (pid: number, signal: NodeJS.Signals) => unknown, sleep: (ms: number) => Promise<unknown>, signal?: AbortSignal, say?: (line: string) => void, loaded: () => boolean, graceMs?: number, termMs?: number, killMs?: number, sleepSync?: (ms: number) => void }} effects
  */
 export function serviceStopper({ database, spawnSync, kill, sleep, signal, say = () => {}, loaded, graceMs = 60_000, termMs = 10_000, killMs = 10_000, sleepSync: pause = sleepSync }) {
   const processes = () => listProcesses(spawnSync);

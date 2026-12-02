@@ -840,7 +840,7 @@ describe("sealing a park", () => {
       if (mode === "tampered") writeFileSync(join(evidenceRoot, store.getArtifact(sourceArtifact)!.key), "{}");
       const expected = store.getScope("t-1")!.digest;
       const result = finalize(store, "lease-a", {
-        kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: mode === "amendment" ? "Ignore the original contract" : initial.goal, plan: "Implement the specified change" }, artifact: null, repairRunId: child,
+        kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: mode === "amendment" ? "Ignore the original contract" : initial.goal, plan: "Implement the specified change", amendment: null }, artifact: null, repairRunId: child,
         ...(mode === "omitted" ? {} : { source, sourceArtifact, evidenceRoot }), now: later(1000)  });
       if (mode === "preserved") {
         expect(result).toMatchObject({ ok: true, changes: 0 });
@@ -980,6 +980,7 @@ describe("sealing a park", () => {
       touches: ["src/payouts.ts"],
       acceptance: [{ id: "c1", statement: "Rejected payouts fail closed.", how: null, evidence: ["check" as const] }],
       plan: "## Approach\nGuard the payout boundary.",
+      amendment: null,
     };
     expect(store.getRun(child)?.outcome).toBeNull();
 
@@ -1033,6 +1034,7 @@ describe("sealing a park", () => {
         touches: ["src/unsafe.ts"],
         acceptance: [{ id: "c1", statement: "The draft lands.", how: null, evidence: ["check"] }],
         plan: "## Approach\nThis must never land.",
+        amendment: null,
       },
       artifact: {
         key: `${root}/plan.md`,
@@ -1125,7 +1127,7 @@ describe("sealing a park", () => {
   });
 });
 
-describe("the resume and the attention budget", () => {
+describe("the resume and open decisions", () => {
   let store: Store;
   let task: number;
 
@@ -1210,8 +1212,8 @@ describe("the resume and the attention budget", () => {
     expect(store.answersFor(resume)).toHaveLength(1);
   });
 
-  test("above the budget, a measured parker steps aside; a first-timer does not", () => {
-    // Five open decisions on five other tasks fill the budget.
+  test("open decisions never hold a claim back, whatever a task's parking history (Alex, 2026-11-30: no attention budget)", () => {
+    // Five open decisions on five other tasks: once the old budget's limit.
     for (let i = 0; i < 5; i++) {
       store.createTask({ id: `other-${i}`, title: "x" }, T0);
       const ref = store.refFor("built-in", `other-${i}`).id;
@@ -1241,23 +1243,16 @@ describe("the resume and the attention budget", () => {
     store.finishRun(history, { outcome: "parked", reason: "decision:x", now: later(1_000) });
     expect(store.refForId(task)?.parkRate).toBe(1);
 
-    const refused = acquireIfReady(store, task, "runner-a", { token: tok("runner-a"), now: later(2_000) });
-    expect(refused).toMatchObject({ ok: false, reason: "attention-budget" });
+    const parker = acquireIfReady(store, task, "runner-a", { token: tok("runner-a"), now: later(2_000) });
+    expect(parker).toMatchObject({ ok: true });
 
-    // A task that has never parked is not punished for the backlog.
+    // A task that has never parked claims just the same.
     store.createTask({ id: "fresh", title: "x" }, T0);
     placeAll(store, "fresh");
     approveScopeFor(store, "fresh");
     const fresh = store.refFor("built-in", "fresh").id;
     const taken = acquireIfReady(store, fresh, "runner-a", { token: tok("runner-a"), now: later(2_000) });
     expect(taken).toMatchObject({ ok: true });
-
-    // And under the budget, the parker dispatches again.
-    const generous = acquireIfReady(store, task, "runner-a", {
-      token: tok("runner-a"), now: later(3_000),
-      maxOpenDecisions: 50,
-    });
-    expect(generous).toMatchObject({ ok: true });
   });
 
   test("the park rate is measured from concluded builder attempts", () => {

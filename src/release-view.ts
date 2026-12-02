@@ -8,7 +8,7 @@ import { nightlyReleaseLines } from "./nightly-github.js";
 import { releaseAuthorityOfTask, releaseCarries, type Store } from "./store.js";
 import { releaseStateAt } from "./release-authority.js";
 
-export type LandedView = { sha: string; task: string; files: { path: string; added: number; deleted: number }[] };
+type LandedView = { sha: string; task: string; files: { path: string; added: number; deleted: number }[] };
 export type ReleaseView = {
   kind: "anchor" | "carried";
   authority: number;

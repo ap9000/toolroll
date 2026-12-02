@@ -32,8 +32,8 @@
  *   POST /term/start                 start one (termStarted); a take-over names its task and build (solo-workbench T4)
  *                                    and attaches through the console's one WebSocket, GET /term/<id>/socket
  *
- * test/fixtures/engine-api/schemas.json is every schema here as JSON Schema with their digest (engineJsonSchemas), the
- * file a client generates its models from; engine-api.test.ts keeps it current.
+ * engineJsonSchemas is every schema here as JSON Schema; scripts/gen-client-models.mjs generates the Rust and Swift
+ * models and their contract-digest.txt from it, and engine-api.test.ts holds them to this contract's digest.
  */
 
 import { createHash } from "node:crypto";
@@ -112,8 +112,6 @@ export const threadTerminalSchema = z.strictObject({
   rows: z.number().int().min(2).max(500),
 });
 
-export type ThreadTerminalFacts = z.infer<typeof threadTerminalSchema>;
-
 /** A Flexible thread's facts beside its window: its level, its agent, its current turn and that turn's cost so far (null
  * until a call is charged; `costBasis` says how sure), and that turn's questions. */
 export const threadFactsSchema = z.object({
@@ -182,6 +180,8 @@ const workAskSchema = z.enum(["release", "approve", "answer", "flow", "wrong", "
 /** A Needs-you row as Work says it (browser-workspace.ts BrowserHomeRow). */
 const needRowSchema = z.object({
   id: z.string(), title: z.string(), href: z.string(), project: z.string().nullable(), age: z.string(),
+  /** When it began waiting (the moment `age` counts from); absent when unknown. What Newest / Oldest first sorts by. */
+  at: iso.optional(),
   state: z.enum(["needs", "running", "queued", "done"]),
   ask: workAskSchema.nullable(),
   group: z.enum(["decide", "review", "unblock"]).optional(),

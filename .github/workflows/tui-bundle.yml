@@ -10,7 +10,7 @@ name: Workbench bundle
 #     platform's binary built into dist/tui and checked (--bundle, --verify), the checkout packed and `npm i -g`'d into
 #     a throwaway prefix with its own npm cache, bare `toolroll` from that install must open the bundled workbench in a
 #     real pseudo-terminal (scripts/tui-e2e.mjs --expect bundled, no --tui-binary), and with the binary deleted from the
-#     install, the classic Ink screen with the launcher's one-line notice. On Linux x64 and macOS arm64.
+#     install, the unavailable notice and browser fallback. On Linux x64 and macOS arm64.
 #
 # Which runs: pull requests that touch the workbench, its launcher or contract, what gets packed, or this proof, and by
 # hand. Advisory, like the install smoke: none is one of REQUIRED_PR_CHECKS, and the release verdict leaves them out by
@@ -126,13 +126,13 @@ jobs:
         run: node scripts/tui-build.mjs --bundle dist/tui --targets "$PLATFORM"
       - name: Checked as npm publish would pack it
         run: node scripts/tui-build.mjs --verify --targets "$PLATFORM"
-      - name: A packed install opens the bundled workbench; without it, the classic screen
+      - name: A packed install opens the bundled workbench; without it, falls back cleanly
         timeout-minutes: 15
         env:
           TMPDIR: ${{ runner.temp }}
         run: node scripts/tui-bundle-smoke.mjs --out "$RUNNER_TEMP/tui-bundle"
       # The runtime-verification command against this checkout's own bundled workbench: the unit shards have no Rust
-      # binary (the launcher would open the classic screen), so its live run belongs here.
+      # binary, so its live run belongs here.
       - name: Runtime verification on the bundled workbench (scripts/verify.mjs)
         timeout-minutes: 15
         env:

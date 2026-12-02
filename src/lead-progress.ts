@@ -51,6 +51,7 @@ const TOOL_LABELS: Record<string, string> = {
   list_tasks: "Listing tasks",
   get_task: "Reading the task",
   get_task_conversation: "Reading the task's conversation",
+  get_attachment: "Reading the attached file",
   get_agents: "Checking the agents",
   list_decisions: "Reading decisions",
   get_decision: "Reading a decision",
@@ -72,6 +73,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_recent_updates: "Catching up on what changed while you were away",
   propose_direct_chat: "Preparing Direct Chat card",
   propose_report_followups: "Drafting tasks from Scout Report follow-ups",
+  shared_browser: "Checking the shared browser",
 };
 
 export function leadToolLabel(name: string): string {
@@ -108,7 +110,7 @@ export function leadToolFailureReason(name: string, message: string): string {
 /** The `text` of a structured answer still being written, when the answer
  * opens with it (`{"text": "…`); null until then. Escapes are decoded, and
  * an escape cut off at the end is left for the next chunk. */
-export function partialAnswerText(partial: string): string | null {
+function partialAnswerText(partial: string): string | null {
   const opening = /^\s*\{\s*"text"\s*:\s*"/.exec(partial);
   if (opening === null) return null;
   const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };

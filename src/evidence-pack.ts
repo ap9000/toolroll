@@ -20,9 +20,9 @@ import { approvalProofOf, personProof } from "./scope.js";
 import type { LedgerChainReport } from "./ledger-chain.js";
 import { html, htmlString, joinHtml, styleElement, type Html } from "./html.js";
 
-export const EVIDENCE_PACK_FORMAT = "standing-orders/evidence-pack/v1";
+const EVIDENCE_PACK_FORMAT = "standing-orders/evidence-pack/v1";
 /** How to recheck one entry's seal, for whoever reads the JSON. */
-export const SEAL_RECIPE = 'hash = sha256(prev + "\\n" + JSON.stringify([id, at, actor, repo, taskId, runId, action, outcome, source, detail]))';
+const SEAL_RECIPE = 'hash = sha256(prev + "\\n" + JSON.stringify([id, at, actor, repo, taskId, runId, action, outcome, source, detail]))';
 /** A pack carries up to this many of the task's own entries, and the newest this many requests made about it. */
 const MAX_ENTRIES = 5000;
 const MAX_REQUESTS = 500;
@@ -233,7 +233,7 @@ const usd = (value: number | null) => value === null ? "—" : `$${value.toFixed
 const link = (url: string): Html => /^https:\/\/[^\s"'<>]+$/.test(url) ? html`<a href="${url}">${url}</a>` : html`${url}`;
 const filer = (who: Filer | null): Html => who === null || who.name === null ? html`automation` : who.kind === "person" ? html`${who.name}` : html`${who.name} (${who.kind})`;
 
-export const EVIDENCE_PACK_CSS = `.evidence-pack{max-width:960px;min-width:0}.evidence-pack h1{margin:0}.evidence-pack h2{font-size:.9375rem;margin:24px 0 8px}.evidence-pack h3{font-size:.875rem;margin:16px 0 6px}` +
+const EVIDENCE_PACK_CSS = `.evidence-pack{max-width:960px;min-width:0}.evidence-pack h1{margin:0}.evidence-pack h2{font-size:.9375rem;margin:24px 0 8px}.evidence-pack h3{font-size:.875rem;margin:16px 0 6px}` +
   `.evidence-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:baseline}.evidence-pack dl{display:grid;grid-template-columns:minmax(120px,180px) minmax(0,1fr);gap:4px 16px;margin:0}` +
   `.evidence-pack dt{color:var(--muted-foreground);font-size:.8125rem}.evidence-pack dd{margin:0;min-width:0;overflow-wrap:anywhere}.evidence-pack table{width:100%;border-collapse:collapse;font-size:.8125rem}` +
   `.evidence-pack th,.evidence-pack td{text-align:left;padding:5px 8px 5px 0;border-bottom:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}.evidence-pack th{font-weight:500;color:var(--muted-foreground)}` +
@@ -244,7 +244,7 @@ export const EVIDENCE_PACK_CSS = `.evidence-pack{max-width:960px;min-width:0}.ev
   `.evidence-pack{max-width:none}.evidence-pack section{break-inside:avoid-page}.evidence-pack a{color:#000;text-decoration:none}}`;
 
 /** The pack as a page: the same facts, in the order an auditor reads them. No script. */
-export function evidencePackHtml(pack: EvidencePack): Html {
+function evidencePackHtml(pack: EvidencePack): Html {
   const task = pack.task;
   const chain = pack.ledger.chain.ok
     ? html`<p class="evidence-chain ok" data-evidence-chain="ok"><strong>Ledger chain verified</strong> · ${pack.ledger.chain.entries} entries · head ${short(pack.ledger.chain.head)}${pack.ledger.chain.checkedAt === null ? "" : html` · checked in full ${when(pack.ledger.chain.checkedAt)}`}${pack.ledger.checkpoint === null ? "" : html` · last checkpoint at entry #${pack.ledger.checkpoint.through}`}</p>`

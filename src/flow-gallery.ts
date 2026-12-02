@@ -15,13 +15,14 @@
  * Every template without its own send zone can end with "Send me the result" (a "Send to me" zone before its end),
  * off unless asked for (`send-result: yes`): what the flow did reaches the person in their chat apps.
  */
+import { viewerZone } from "./when.js";
 import { createHash } from "node:crypto";
 import { scanForSecrets } from "./evidence.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
 import { isToolrollRepo, planeReviewSteps } from "./flow-starters.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, rawAdmitsAnyone, scheduleFromWords, validateTriggerConfig } from "./flow-triggers.js";
-import { choiceTargets, clockTime, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowStage, type FlowStepInput } from "./flows.js";
+import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowStage, type FlowStepInput } from "./flows.js";
 import { connectionsOf, localConnectOf, oneClickOf } from "./mcp-connect.js";
 import type { TriggerInput } from "./contracts/flow.js";
 import { publishingOf } from "./pull-request-flow.js";
@@ -33,11 +34,11 @@ export const GALLERY_GROUPS = [
   { id: "users", label: "Hear from users" },
   { id: "ops", label: "Operations" },
 ] as const;
-export type GalleryGroup = (typeof GALLERY_GROUPS)[number]["id"];
+type GalleryGroup = (typeof GALLERY_GROUPS)[number]["id"];
 
 /** What a template may ask, besides the project. */
-export type AskKey = "label" | "branch" | "schedule" | "time" | "command" | "outdated" | "team";
-export type GalleryAsk = { key: AskKey; default: string; label: string; hint?: string };
+type AskKey = "label" | "branch" | "schedule" | "time" | "command" | "outdated" | "team";
+type GalleryAsk = { key: AskKey; default: string; label: string; hint?: string };
 
 /** Weekly upkeep's package managers: what each runs. A script that fails (exits non-zero) when something is out of date. */
 export const OUTDATED_COMMANDS: Record<"npm" | "pip" | "cargo", { label: string; command: string }> = {
@@ -491,10 +492,10 @@ export const galleryTemplateOf = (id: string): GalleryTemplate | null => id === 
 export type GalleryTool = { id: string; label: string; state: "connected" | "open" | "taken" | null; zones: string[] };
 
 /** A tool's name ("Mobbin", "Figma (desktop app)"); null for an id that's neither a one-click service nor an app on this computer. */
-export const galleryToolLabel = (id: string): string | null => oneClickOf(id)?.label ?? localConnectOf(id)?.label ?? null;
+const galleryToolLabel = (id: string): string | null => oneClickOf(id)?.label ?? localConnectOf(id)?.label ?? null;
 
 /** The zones that use a tool: a tool step on it, or a research or build step that names it ("With Mobbin, …"). */
-export function zonesUsing(definition: FlowDefinition, id: string): string[] {
+function zonesUsing(definition: FlowDefinition, id: string): string[] {
   const label = galleryToolLabel(id);
   if (label === null) return [];
   const word = new RegExp(`\\b${label.replace(/\s*\(.*\)$/, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`);
@@ -553,7 +554,7 @@ export function withSendResult(definition: FlowDefinition): FlowDefinition {
 }
 
 /** The answers, checked in plain words, with what they fill in. Throws. */
-export function checkAnswers(template: GalleryTemplate, given: GalleryAnswers): GalleryAnswers {
+function checkAnswers(template: GalleryTemplate, given: GalleryAnswers): GalleryAnswers {
   const answers: GalleryAnswers = {};
   // Off unless asked for; only said when on, so a template's answers read as before.
   if (given[SEND_RESULT.key] === "yes") answers[SEND_RESULT.key] = "yes";
@@ -571,8 +572,8 @@ export function checkAnswers(template: GalleryTemplate, given: GalleryAnswers): 
       const said = oneLine(value, 80, "schedule");
       if (scheduleFromWords(said) === null) throw new Error("Say when like “daily 02:00”, “weekdays 09:00” or “monday 09:00”.");
       // Said without a time zone, it runs in this computer's, like the plane review.
-      const zoned = /@/.test(scheduleFromWords(said)!) || /^every \d/i.test(said) ? null : scheduleFromWords(`${said} ${localTimeZone()}`);
-      answers["schedule"] = zoned === null ? said : `${said} ${localTimeZone()}`;
+      const zoned = /@/.test(scheduleFromWords(said)!) || /^every \d/i.test(said) ? null : scheduleFromWords(`${said} ${viewerZone()}`);
+      answers["schedule"] = zoned === null ? said : `${said} ${viewerZone()}`;
       answers["schedule-words"] = scheduleWords(said);
     } else if (ask.key === "command") answers["command"] = oneLine(value, 500, "test command");
     else if (ask.key === "team") {
@@ -588,10 +589,6 @@ export function checkAnswers(template: GalleryTemplate, given: GalleryAnswers): 
   return answers;
 }
 
-function localTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
-}
-
 /** "daily 02:00" as "every day at 02:00", the way a sentence says it. */
 function scheduleWords(said: string): string {
   const daily = /^(?:every day|daily)(?: at)? (\d{1,2}:\d{2})/i.exec(said);
@@ -605,11 +602,8 @@ function scheduleWords(said: string): string {
 
 /** Fill `{{ask.<key>}}` and `{{script.<name>}}` through a template's data; the card's own fill-ins stay. */
 function fill<T>(value: T, answers: GalleryAnswers, scripts: Record<string, string>, github: string | null): T {
-  if (typeof value === "string") return value.replace(/\{\{(ask|script)\.([a-z-]+)\}\}|\{\{github\}\}/g, (whole, kind: string | undefined, key: string | undefined) =>
-    kind === undefined ? github ?? "your GitHub repository" : (kind === "ask" ? answers[key!] : scripts[key!]) ?? whole) as T;
-  if (Array.isArray(value)) return value.map(one => fill(one, answers, scripts, github)) as T;
-  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, fill(one, answers, scripts, github)])) as T;
-  return value;
+  return fillJson(value, text => text.replace(/\{\{(ask|script)\.([a-z-]+)\}\}|\{\{github\}\}/g, (whole, kind: string | undefined, key: string | undefined) =>
+    kind === undefined ? github ?? "your GitHub repository" : (kind === "ask" ? answers[key!] : scripts[key!]) ?? whole)) as T;
 }
 
 export type GalleryBuilt = {
@@ -669,7 +663,7 @@ export function previewGallery(store: Store, template: GalleryTemplate, repo: st
 }
 
 /** What a preview showed: the template, the project and the answers. Creating checks the person saw these. */
-export function galleryDigest(id: string, repo: string, answers: GalleryAnswers): string {
+function galleryDigest(id: string, repo: string, answers: GalleryAnswers): string {
   return createHash("sha256").update(JSON.stringify([id, repo, Object.entries(answers).sort(([a], [b]) => a.localeCompare(b))])).digest("hex").slice(0, 24);
 }
 

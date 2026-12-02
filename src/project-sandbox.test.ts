@@ -9,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover, profileFromJson, propose } from "./scope.js";
+import { approvalSummaryOf } from "./approval-summary.js";
 import { describeScope } from "./approval-summary.js";
-import { profileWords } from "./server/render-tasks.js";
-import { htmlString } from "./html.js";
+import { sandboxTermsWords } from "./project-sandbox.js";
 import { runOperate, EXIT } from "./operate.js";
 import { parseReadDeny, readDenyPath, sandboxOf, validMachLookup, validReadDeny } from "./project-sandbox.js";
 import { launchSandboxOf } from "./agent-fence.js";
@@ -87,9 +87,12 @@ describe("the setting", () => {
     expect(cli).toMatch(/^ {15}Reads: your home folder, as in Anthropic's sandbox runtime/m);
     // Extra services are a risk: said in the open, never among the usual settings.
     expect(cli).toMatch(/^ {2}Note {9}It also reaches these macOS services: com\.apple\.trustd\.agent\.$/m);
-    const web = htmlString(profileWords(scope));
-    expect(web).toContain("data-scope-reads");
-    expect(web).toContain("Also reaches these macOS services: com.apple.trustd.agent");
+    const web = sandboxTermsWords(scope.profile!);
+    expect(web.reads).toContain("your home folder, as in Anthropic's sandbox runtime");
+    expect(web.mach).toContain("also reaches these macOS services: com.apple.trustd.agent");
+    const summary = approvalSummaryOf(scope);
+    expect(summary.usual.map(one => one.label)).toContain("Reads");
+    expect(JSON.stringify(summary.warnings)).toContain("also reaches these macOS services: com.apple.trustd.agent");
     expect(describeScope(store.getScope("t-1")!).join("\n")).toMatch(/^ {15}Reads: your home folder, as in Anthropic's sandbox runtime, except ~\/\.ssh/m);
     for (const kind of ["mode", "grant", "chat"] as const) expect(store.sealScopeApproval("t-2", "alex", new Date(), {}, { kind, modeDigest: "d" }, "person")).toBe(false);
     expect(store.sealScopeApproval("t-2", "alex", new Date())).toBe(true);
@@ -107,15 +110,12 @@ describe("the setting", () => {
 });
 
 test("the settings page and the doctor name the sandbox engine and its exact version", async () => {
-  const { projectSettingsHtml } = await import("./project-delete-ui.js");
   const { doctorLines } = await import("./doctor.js");
-  const { SANDBOX_RUNTIME } = await import("./sandbox-runtime.js");
+  const { SANDBOX_RUNTIME, sandboxRuntimeWords } = await import("./sandbox-runtime.js");
   const { readFileSync } = await import("node:fs");
   const pinned = (JSON.parse(readFileSync(join(import.meta.dirname, "..", "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies["@anthropic-ai/sandbox-runtime"];
   expect(SANDBOX_RUNTIME).toEqual({ name: "@anthropic-ai/sandbox-runtime", version: pinned });
-  const holdings = { tasks: 0, versions: 0, runs: 0, evidence: 0, checkouts: 0, chats: 0, flows: 0, cards: 0, subagents: 0, budgets: 0, settings: 0 };
-  const page = htmlString(projectSettingsHtml({ repo: REPO, name: "main", holdings, running: [], canDelete: false, sandbox: { setting: { readDeny: [], machLookup: [] }, canChange: false } }, {}));
-  expect(page).toMatch(new RegExp(`Anthropic(&#39;|&#x27;|')s sandbox-runtime ${pinned.replace(/\./g, "\\.")}`));
+  expect(sandboxRuntimeWords()).toBe(`Anthropic's sandbox-runtime ${pinned}`);
   const lines = doctorLines({ ok: true, checked: [], findings: [], unreadable: [], notes: [], sandbox: { engine: SANDBOX_RUNTIME.name, version: SANDBOX_RUNTIME.version, problem: null } });
   expect(lines).toContain(`Sandbox: Anthropic's sandbox-runtime ${pinned}, working here.`);
 });

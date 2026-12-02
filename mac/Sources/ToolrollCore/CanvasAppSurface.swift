@@ -233,12 +233,91 @@ public enum AppSurfaceStorage {
         return AppCaptureSet(index: index, folder: folder.path, isStale: index.stateKey != stateKey)
     }
 
+    public static func baselineCheckpointPath(
+        projectRoot: String,
+        surface: String,
+        screen: String,
+        appearance: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> URL {
+        surfaceCacheDir(projectRoot: projectRoot, surface: surface, home: home)
+            .appendingPathComponent("checkpoints", isDirectory: true)
+            .appendingPathComponent("\(screen)-\(appearance.lowercased()).png")
+    }
+
+    @discardableResult
+    public static func saveBaselineCheckpoint(
+        fromImagePath: String,
+        projectRoot: String,
+        surface: String,
+        screen: String,
+        appearance: String,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        guard isSlug(surface), isSlug(screen), appearanceWords.contains(appearance.lowercased()) else { return nil }
+        guard let data = readPlainFile(path: fromImagePath, cap: captureImageByteCap),
+              data.count >= pngMagic.count,
+              Array(data.prefix(pngMagic.count)) == pngMagic
+        else { return nil }
+        let dest = baselineCheckpointPath(
+            projectRoot: projectRoot,
+            surface: surface,
+            screen: screen,
+            appearance: appearance,
+            home: home
+        )
+        do {
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: dest, options: .atomic)
+            return dest.path
+        } catch {
+            return nil
+        }
+    }
+
+    public static func resolveBaselineImagePath(
+        projectRoot: String?,
+        surface: String,
+        screen: String,
+        appearance: String,
+        latestPath: String?,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
+    ) -> String? {
+        if let root = projectRoot, isSlug(surface), isSlug(screen), appearanceWords.contains(appearance.lowercased()) {
+            let checkpointURL = baselineCheckpointPath(
+                projectRoot: root,
+                surface: surface,
+                screen: screen,
+                appearance: appearance,
+                home: home
+            )
+            let checkpointDir = checkpointURL.deletingLastPathComponent().path
+            if captureImage(path: checkpointURL.path, within: checkpointDir, readAll: false) != nil {
+                return checkpointURL.path
+            }
+            if let latestPath,
+               let saved = saveBaselineCheckpoint(
+                   fromImagePath: latestPath,
+                   projectRoot: root,
+                   surface: surface,
+                   screen: screen,
+                   appearance: appearance,
+                   home: home
+               ) {
+                return saved
+            }
+        }
+        return latestPath
+    }
+
     public static func layoutAppArtboards(
         surface: AppSurface,
         captures: AppCaptureSet?,
         originX: Double = 60,
         originY: Double,
-        pairsPerRow: Int = 3
+        pairsPerRow: Int = 3,
+        projectRoot: String? = nil,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> [CanvasArtboard] {
         let w = CanvasViewportPreset.mobile.width
         let h = CanvasViewportPreset.mobile.height
@@ -267,7 +346,14 @@ public enum AppSurfaceStorage {
                 board.title = screen.title
                 if let path = captures?.imagePath(screen: screen.id, appearance: appearance) {
                     board.latestImagePath = path
-                    board.baselineImagePath = path
+                    board.baselineImagePath = resolveBaselineImagePath(
+                        projectRoot: projectRoot,
+                        surface: surface.id,
+                        screen: screen.id,
+                        appearance: appearance,
+                        latestPath: path,
+                        home: home
+                    )
                     board.cachedStateKey = captures?.index.stateKey
                 }
                 boards.append(board)

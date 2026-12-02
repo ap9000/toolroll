@@ -6,6 +6,7 @@
  * signature held up — and the People surface over real HTTP.
  */
 
+import { listenLocal } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import type { Server } from "node:http";
 import { liveInviteTerms, openStore, type Store } from "./store.js";
@@ -17,12 +18,7 @@ import { acquire, acquireIfReady } from "./claim.js";
 import { register } from "./runner.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
 import { createDecisionServer } from "./serve.js";
-
-/** A task with no scope presents the bare word `legacy` for the exact pair
- * it spends as (atomic authority closure): nothing opens unstamped. */
-const bareLegacy = (phase: "build" | "plan" | "repair" | "review", provider: string = "claude", model: string | null = null) => ({
-  route: { routeDigest: "legacy", phase, provider, model, chosen: "legacy" as const },
-});
+import { bareLegacy } from "../test/route-fixture.js";
 
 const T0 = new Date("2026-08-27T12:00:00.000Z");
 const REPO = "/repos/thing";
@@ -355,7 +351,7 @@ describe("the join road and the People screen, over HTTP", () => {
 
   const csrfOf = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/people"), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on the people page");
     return match[1] as string;
   };
@@ -366,10 +362,7 @@ describe("the join road and the People screen, over HTTP", () => {
     if (!added.ok) throw new Error("bootstrap");
     approverToken = added.token;
     server = createDecisionServer({ store, evidenceRoot: "/nonexistent", clock: () => new Date() });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    base = await listenLocal(server);
   });
 
   afterEach(async () => {

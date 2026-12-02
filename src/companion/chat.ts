@@ -14,48 +14,66 @@
  *    actions), and re-proves the iPhone before every step;
  *  - every watch record and every read fits its frame budget whole, the RPC envelope included.
  *
+ * Attachments (Slice 2, companion/attachments.ts): an iPhone uploads each file first (resumable, checked on the Mac), then
+ * names the finished ones in `chat.send`; a send's identity includes them (by id, in order), its durable receipt is
+ * looked up before their readiness (a replay after they were consumed still answers with the same message), and they
+ * become the message's in the same transaction as its queue row. `chat.read` lists each message's attachments and the
+ * lead's result images; `chat.attachment.read` returns one in pieces only through a row this account may see now (its
+ * own live thread, the task still visible), result images re-verified from their saved record on every read.
+ *
  * Nothing here confirms a card, approves, accepts, lands or ships: cards are read-only in Slice 1, and those acts stay on
  * the passkey verbs (daemon.ts Gate 2) and the Mac.
  */
 import { createHash } from "node:crypto";
+import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
+import { verifyResultImage } from "../chat-evidence.js";
 import { resolveChannelLead } from "../chat-channel.js";
 import { isDirectChatProvider } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
+import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
-import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
+import type { VerifiedApprover } from "../principal.js";
+import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
-import { decisionsFor, type LiveTurn } from "../server/render-chat.js";
-import { requestContext } from "../server/request-context.js";
+import { decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_THREAD, type LeadThreadScope, type Store, type TaskFamily } from "../store.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { TokenBucket } from "./framing.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
+import { ATTACHMENT_CHUNK_BYTES, ATTACHMENT_LIMITS, AttachmentError, AttachmentFiles, attachmentRow, attachmentsOfMessages, createChatAttachments, isAttachmentId,
+  phoneAttachmentOf, sanitizeAttachmentName, sweepChatAttachments, uploadPromiseOf, type ChatAttachments, type PhoneAttachment } from "./attachments.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
-export class CompanionChatError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-  }
-}
+export const CompanionChatError = EngineError;
+export type CompanionChatError = EngineError;
 
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatSend: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatCardConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatCardDismiss: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatWatchSubscribe: (
     principal: PairedDevicePrincipal,
     params: Record<string, unknown>,
     emit: (record: Buffer) => void,
     end?: (reason?: "denied") => void,
   ) => { ok: true; unsubscribe: () => void } | { ok: false; code: string; message: string };
+  /** Attachments (Slice 2): present only when this Mac keeps them (a file database); device.hello then says chat.attach.v1. */
+  attachments?: {
+    uploadBegin: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+    uploadPart: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+    uploadFinish: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+    uploadCancel: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+    attachmentRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown>;
+  };
 }
 
-export type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
+type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
 
 export interface CompanionChatDeps {
   runtime: CompanionChatRuntime;
@@ -72,6 +90,14 @@ export interface CompanionChatDeps {
   watchPollMs?: number;
   /** A demo reply's pace, one word per this many ms. */
   demoWordMs?: number;
+  /** Where attachment bytes are kept (beside the database), or null: no attachments here (an in-memory database). */
+  attachmentsRoot?: string | null;
+  /** Where results' saved images live (the lead's own images, re-verified on every read). */
+  evidenceRoot?: string;
+  /** Test seam: the thumbnail maker (sips on macOS). */
+  thumbnail?: (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
+  /** Called after a card confirmation or dismissal commits so live console/watches refresh immediately. */
+  onMutated?: () => void;
 }
 
 /** Each watch record, whole, must fit one frame with room to spare (framing.ts LiveWatchBuffer drops a bigger one). */
@@ -79,7 +105,7 @@ export const CHAT_WATCH_RECORD_BYTES = 56_000;
 /** A whole chat.read response, the RPC envelope included. */
 export const CHAT_READ_BYTES = 512 * 1024;
 /** Send limits: per iPhone 6 a minute and 60 an hour; per account, across its phones, 10 a minute and 120 an hour. */
-export const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
+const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** What a viewer sees instead of a conversation. */
 export const CHAT_NOT_APPROVER = "The lead talks with approvers. Ask an approver to change your role.";
 
@@ -92,8 +118,6 @@ const WATCH_TOOLS = 12;
 const WATCH_LABEL_CHARS = 120;
 const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
-const TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
-const IDEMPOTENCY_KEY = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 type ThreadAsked = { kind: "lead" } | { kind: "task"; task: string };
 type ThreadResolved = { scope: LeadThreadScope; key: string; family: TaskFamily | null };
@@ -112,8 +136,19 @@ function threadParam(params: Record<string, unknown>): ThreadAsked {
 }
 
 /** The canonical identity of one send (F5): what was asked, where, with what. The same key with another hash conflicts. */
-export function chatRequestHash(thread: { kind: "lead" } | { kind: "task"; key: string }, text: string, context: LeadQueueContext | null): string {
-  return createHash("sha256").update(JSON.stringify({ v: 1, thread: thread.kind, family: thread.kind === "task" ? thread.key : null, text, attachments: [], context })).digest("hex");
+function chatRequestHash(thread: { kind: "lead" } | { kind: "task"; key: string }, text: string, context: LeadQueueContext | null, attachments: readonly string[] = []): string {
+  return createHash("sha256").update(JSON.stringify({ v: 1, thread: thread.kind, family: thread.kind === "task" ? thread.key : null, text, attachments, context })).digest("hex");
+}
+
+/** A send's `attachments`: absent, or 1 to 19 distinct attachment ids (4 photos, 3 files and their PDFs' pages). */
+function attachmentsParam(params: Record<string, unknown>): string[] {
+  const raw = params["attachments"];
+  if (raw === undefined) return [];
+  const most = ATTACHMENT_LIMITS.imagesPerMessage + ATTACHMENT_LIMITS.filesPerMessage * (1 + ATTACHMENT_LIMITS.pagesPerPdf);
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > most || !raw.every(isAttachmentId) || new Set(raw).size !== raw.length) {
+    throw new CompanionChatError("invalid_params", `attachments must be 1 to ${most} distinct attachment ids`);
+  }
+  return raw as string[];
 }
 
 /** How a queued operator message reads on the phone. */
@@ -126,30 +161,6 @@ function deliveryOf(row: LeadQueueRow, ahead: boolean): Delivery {
     case "answered": return { state: "answered", detail: null };
     case "uncertain": return { state: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again." };
     default: return { state: "not_sent", detail: row.error ?? "It was not sent." };
-  }
-}
-
-/** One send's limits: a minute bucket and an hour bucket per device and per account, each its own; a send takes from all
- * four or from none. */
-class SendLimits {
-  private readonly buckets = new Map<string, TokenBucket>();
-  private bucket(key: string, perMin: number, burst: number, nowMs: number): TokenBucket {
-    let bucket = this.buckets.get(key);
-    if (bucket === undefined) {
-      if (this.buckets.size > 4_096) this.buckets.clear();
-      bucket = new TokenBucket(perMin, burst, nowMs);
-      this.buckets.set(key, bucket);
-    }
-    return bucket;
-  }
-  take(deviceId: string, account: string, nowMs: number): "ok" | "minute" | "hour" {
-    const { device, account: person } = CHAT_SEND_LIMITS;
-    const minute = [this.bucket(`d:m:${deviceId}`, device.perMinute, device.perMinute, nowMs), this.bucket(`a:m:${account}`, person.perMinute, person.perMinute, nowMs)];
-    const hour = [this.bucket(`d:h:${deviceId}`, device.perHour / 60, device.perHour, nowMs), this.bucket(`a:h:${account}`, person.perHour / 60, person.perHour, nowMs)];
-    if (minute.some(one => one.available(nowMs) < 1)) return "minute";
-    if (hour.some(one => one.available(nowMs) < 1)) return "hour";
-    for (const one of [...minute, ...hour]) one.take(1, nowMs);
-    return "ok";
   }
 }
 
@@ -176,12 +187,29 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
   return bytesOf(record) <= CHAT_WATCH_RECORD_BYTES ? record : { k: "changed", thread: key, seq };
 }
 
-type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true };
-type PhoneMessage = { id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[] };
+/** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
+type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
+type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+  /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
+   * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
+  act?: PhoneApprovalAct;
+  /** A tap card that also needs this phone's approvals unlocked (a steer Resume). */
+  unlock?: true };
+/** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
+ * images (`id` = `evidence:<turn>:<ordinal>`). */
+type PhoneFile = PhoneAttachment & { caption?: string };
+type PhoneMessage = { id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
+  attachments?: PhoneFile[] };
 
 /** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
 const READ_LIMITS = { cards: 8, cardBytes: 24 * 1024, label: 200, kind: 40, state: 20, task: 200, activity: 200, detail: 300, key: 64, createdAt: 40,
-  leadName: 80, problem: 500, title: 300, threadKey: 220 } as const;
+  leadName: 80, problem: 500, title: 300, threadKey: 220, attachments: 24, filename: 120, caption: 300 } as const;
+
+/** One listed attachment, every field capped. */
+const boundedFile = (file: PhoneFile): PhoneFile => ({
+  id: clip(file.id, 64), kind: file.kind, mime: clip(file.mime, 40), bytes: file.bytes, sha256: clip(file.sha256, 64), filename: clip(file.filename, READ_LIMITS.filename),
+  ...(file.caption === undefined ? {} : { caption: clip(file.caption, READ_LIMITS.caption) }), ...(file.unavailable === true ? { unavailable: true as const } : {}),
+});
 /** What a card that can't be shown here whole says instead of its terms (it never has an action on the phone). */
 export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
 
@@ -194,10 +222,18 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > CARD_LINE_CHARS)
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
-  const bounded: PhoneCard = cut
+  const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
+  // ADR 0006 F7: a cut/truncated card NEVER carries an action on the phone.
+  const bounded: PhoneCard = cut || card.truncated === true
     ? { ...head, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
       note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
-    : { ...head, lines: card.lines, said: card.said, note: card.note, ...(card.truncated === true ? { truncated: true as const } : {}) };
+    : { ...head, lines: card.lines, said: card.said, note: card.note,
+      ...(card.canConfirm === true ? { canConfirm: true } : {}),
+      ...(actionLabel === undefined ? {} : { actionLabel }),
+      // An approval act carries ids and digests only: one too long to be what the Mac makes is left off (never cut).
+      ...(card.act !== undefined && card.act.task.length <= READ_LIMITS.task && (card.act.kind !== "approve" || card.act.digest.length <= 128)
+        && (card.act.kind !== "accept" || card.act.receiptDigest.length <= 128) ? { act: card.act } : {}),
+      ...(card.unlock === true && card.canConfirm === true ? { unlock: true as const } : {}) };
   return bytesOf(bounded) <= READ_LIMITS.cardBytes ? bounded : unavailable;
 }
 
@@ -209,6 +245,7 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
     ...(message.delivery === undefined ? {} : { delivery: { state: message.delivery.state, detail: message.delivery.detail === null ? null : clip(message.delivery.detail, READ_LIMITS.detail) } }),
     cards: message.cards.slice(0, READ_LIMITS.cards).map(boundedCard),
+    ...(message.attachments === undefined || message.attachments.length === 0 ? {} : { attachments: message.attachments.slice(0, READ_LIMITS.attachments).map(boundedFile) }),
   };
 }
 
@@ -257,11 +294,11 @@ export function boundedRead(head: Record<string, unknown>, messages: PhoneMessag
   };
 }
 
-export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandlers & { turnStarted: (thread: number) => void } {
+export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandlers & { turnStarted: (thread: number) => void; close: () => void } {
   const { runtime } = deps;
   const store: Store = runtime.store;
   const nowMs = deps.nowMs ?? (() => runtime.clock().getTime());
-  const limits = new SendLimits();
+  const limits = new ActLimits(CHAT_SEND_LIMITS);
   const watchers = new Set<() => void>();
   /** `toolroll demo`: the phone's own sends to the scripted lead, by device and key (a replay returns the same one). */
   const demoReceipts = new Map<string, { hash: string; message: number }>();
@@ -270,28 +307,48 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   /** Watches told when a demo reply writes a word. */
   const demoListeners = new Set<(threadKey: string) => void>();
   let demoTurn = 0;
+  /** `toolroll demo`: the attachments each scripted exchange was sent with. */
+  const demoAttachments = new Map<number, string[]>();
 
-  function stands(principal: PairedDevicePrincipal): boolean {
-    const device = getPairedDevice(store.handle, principal.deviceId);
-    const identity = store.workspaceIdentity();
-    if (device === null || device.revokedAt !== null || device.activatedAt === null || device.recoveryGeneration !== identity.recoveryGeneration
-      || device.accountName !== principal.accountName || identity.recoveryGeneration !== principal.recoveryGeneration || identity.id !== principal.workspaceId) return false;
-    return deviceAccountStands(device, store.accountOf(principal.accountName));
+  // Attachments (Slice 2): the folder and the engine, made on first use; a sweep at most every 10 minutes.
+  const attachmentsRoot = deps.attachmentsRoot ?? null;
+  let files: AttachmentFiles | null = null;
+  let engine: ChatAttachments | null = null;
+  let sweptAt = 0;
+  const thumbnails = new ThumbnailPool({ maxRunning: 2, maxPending: 4, perOwner: 2 });
+  const thumbCache = new Map<string, { bytes: Buffer; mime: "image/png" | "image/jpeg" }>();
+  function attachmentEngine(): { files: AttachmentFiles; engine: ChatAttachments } {
+    if (attachmentsRoot === null) throw new CompanionChatError("unsupported", "Attachments aren't kept on this Mac.");
+    if (files === null || engine === null) {
+      files = new AttachmentFiles(attachmentsRoot, line => console.error(line));
+      engine = createChatAttachments({ store, files, nowMs });
+    }
+    return { files, engine };
   }
+  function sweep(force = false): void {
+    if (attachmentsRoot === null || (!force && nowMs() - sweptAt < 10 * 60_000)) return;
+    sweptAt = nowMs();
+    try {
+      const { files: kept } = attachmentEngine();
+      sweepChatAttachments(store, kept, runtime.clock(), deviceId => {
+        const device = getPairedDevice(store.handle, deviceId);
+        return device !== null && device.revokedAt === null && device.activatedAt !== null && deviceAccountStands(device, store.accountOf(device.accountName));
+      });
+    } catch { /* the next pass tries again */ }
+  }
+  const sweeper = attachmentsRoot === null ? null : setInterval(() => sweep(), 10 * 60_000);
+  sweeper?.unref?.();
 
-  const asAccount = <T>(principal: PairedDevicePrincipal, work: () => T): T =>
-    requestContext.run({ csrf: "", returnTo: "/", actor: principal.accountName }, work);
-
+  const gate = deviceActors(runtime, { sameWorkspace: true });
+  const { admit } = gate;
+  const asAccount = gate.as;
   /** The account as an approver over the projects the console admits for it now, or `not_approver`. */
-  function approverOf(principal: PairedDevicePrincipal): VerifiedApprover {
-    const account = store.accountOf(principal.accountName);
-    if (account === null || account.revokedAt !== null) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
-    if (account.role !== "approver") throw new CompanionChatError("not_approver", CHAT_NOT_APPROVER);
-    const repos = asAccount(principal, () => runtime.managedRepos());
-    const verified = verifyApproverStanding(store, principal.accountName, account.generation, repos);
-    if (!verified.ok) throw new CompanionChatError("not_approver", CHAT_NOT_APPROVER);
-    return verified.who;
-  }
+  const approverOf = (principal: PairedDevicePrincipal): VerifiedApprover => gate.approver(principal, CHAT_NOT_APPROVER);
+  const receipts = deviceReceipts(store, runtime.clock, admit, {
+    conflict: "This action was already sent with different details.",
+    unknown: "An earlier attempt didn't finish cleanly. Refresh to check the card.",
+    full: "This iPhone has acted as many times as Toolroll keeps for one phone. Remove it in Settings → Phone on your Mac and pair it again.",
+  }, () => { deps.onMutated?.(); for (const watcher of watchers) watcher(); });
 
   /** The thread asked for, as the console keys it (task-views.ts taskChatFocus: the family's root). */
   function resolveThread(principal: PairedDevicePrincipal, asked: ThreadAsked): ThreadResolved {
@@ -300,10 +357,6 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const visible = family !== null && family.problem === null && asAccount(principal, () => runtime.visible(family.current.repo) && runtime.visible(family.root.repo));
     if (family === null || !visible) throw new CompanionChatError("not_found", "No such task.");
     return { scope: { kind: "task", key: family.root.id }, key: `task:${family.root.id}`, family };
-  }
-
-  function admit(principal: PairedDevicePrincipal): void {
-    if (!stands(principal)) throw new CompanionChatError("standing_revoked", "This iPhone is no longer paired.");
   }
 
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
@@ -348,21 +401,61 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const queueRows = deps.queue.queue.forThread(thread.id);
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
     const keys = chatKeysOf(store.handle, principal.deviceId, thread.id);
+    const files = filesOf(messages);
+    const proposalById = new Map(proposals.map(p => [p.id, p] as const));
     const phoneMessages: PhoneMessage[] = projected.messages.map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.some(other => other.message < row.message && (other.status === "queued" || other.status === "running"));
       const key = keys.get(message.id);
+      const attached = files.get(message.id);
       return {
         id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: message.activity,
         ...(key === undefined ? {} : { key }),
         ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
-        cards: message.cards.map(card => ({
-          id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note,
-          task: card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null,
-        })),
+        ...(attached === undefined ? {} : { attachments: attached }),
+        cards: message.cards.map(card => {
+          const proposal = proposalById.get(card.id);
+          const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null;
+          const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
+          // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
+          if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
+            // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
+            if (phoneCardSuperseded(store, act)) return { id: card.id, kind: card.kind, label: card.label, state: "expired", lines: card.lines, said: null, note: CARD_SUPERSEDED, task };
+            const done = provedCardOf(store, act);
+            if (done !== null) return { id: card.id, kind: card.kind, label: card.label, state: "confirmed", lines: card.lines, said: done, note: null, task };
+            return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null ? { act } : {}) };
+          }
+          const canConfirm = card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
+          const actionLabel = card.primary?.kind === "confirm" ? card.primary.label : undefined;
+          return {
+            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task,
+            ...(canConfirm ? { canConfirm: true } : {}),
+            ...(actionLabel === undefined ? {} : { actionLabel }),
+            ...(canConfirm && proposal!.kind === "steer" && proposal!.payload["mode"] === "resume" ? { unlock: true as const } : {}),
+          };
+        }),
       };
     });
     return boundedRead(threadHead(resolved, who, pending !== null), phoneMessages, earlier);
+  }
+
+  /** Each message's files: the person's attachments (an operator message; PDF pages are the lead's copy, not listed) and
+   * the lead's result images (an assistant message, by its turn's evidence). */
+  function filesOf(messages: readonly { id: number; role: string; turn: number | null }[]): Map<number, PhoneFile[]> {
+    const out = new Map<number, PhoneFile[]>();
+    const operators = messages.filter(one => one.role === "operator").map(one => one.id);
+    for (const [message, rows] of attachmentsOfMessages(store, operators)) {
+      const shown = rows.filter(one => one.kind !== "page" && one.state === "attached").map(phoneAttachmentOf);
+      if (shown.length > 0) out.set(message, shown);
+    }
+    for (const message of messages) {
+      if (message.role !== "assistant" || message.turn === null) continue;
+      const evidence = store.listLeadTurnEvidence(message.turn);
+      if (evidence.length === 0) continue;
+      out.set(message.id, evidence.map(one => ({ id: `evidence:${one.turn}:${one.ordinal}`, kind: "image" as const, mime: one.format === "png" ? "image/png" : "image/jpeg",
+        bytes: one.bytes, sha256: one.sha256, filename: sanitizeAttachmentName(`result-${one.taskId}-${one.ordinal}.${one.format === "png" ? "png" : "jpg"}`), caption: one.caption })));
+    }
+    return out;
   }
 
   // ---- send --------------------------------------------------------------------------------------------------------
@@ -370,29 +463,39 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function sendMessage(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     // 1. Parameters.
     const asked = threadParam(params);
-    const key = params["idempotencyKey"], raw = params["text"];
-    if (typeof key !== "string" || !IDEMPOTENCY_KEY.test(key)) throw new CompanionChatError("invalid_params", "idempotencyKey must be a UUID");
+    const raw = params["text"];
+    idempotencyKeyOf(params);
+    // Kept as sent: its receipt and request id are keyed by it.
+    const key = params["idempotencyKey"] as string;
     if (typeof raw !== "string") throw new CompanionChatError("invalid_params", "text is required");
-    for (const extra of Object.keys(params)) if (!["thread", "text", "idempotencyKey"].includes(extra)) throw new CompanionChatError("invalid_params", `unknown parameter ${extra}`);
-    // 2. The words: 1 to 2,000 characters, and nothing that looks like a password or key — before anything is written.
+    onlyKeys(params, ["thread", "text", "idempotencyKey", "attachments"]);
+    const attachmentIds = attachmentsParam(params);
+    if (attachmentIds.length > 0 && attachmentsRoot === null && !store.isDemo()) throw new CompanionChatError("unsupported", "Attachments aren't kept on this Mac.");
+    // 2. The words: up to 2,000 characters (none only beside an attachment), and nothing that looks like a password or
+    // key — before anything is written.
     const text = raw.trim();
-    if (text === "") throw new CompanionChatError("empty_message", "Write a message first.");
+    if (text === "" && attachmentIds.length === 0) throw new CompanionChatError("empty_message", "Write a message first.");
     if (text.length > LEAD_MESSAGE_MAX_CHARS) throw new CompanionChatError("too_long", `That message is ${text.length.toLocaleString("en-US")} characters; the lead takes up to ${LEAD_MESSAGE_MAX_CHARS.toLocaleString("en-US")}. Nothing was sent.`);
     if (scanForSecrets(text).length > 0) throw new CompanionChatError("secret_in_message", "That message looks like it contains a password or key, so it wasn't sent or saved. Remove it and send again.");
     // Who and where, side-effect free (no thread opened, no session started).
     const who = approverOf(principal);
     const resolved = resolveThread(principal, asked);
     const context: LeadQueueContext | null = resolved.family === null ? null : { task: resolved.family.root.id };
-    const hash = chatRequestHash(resolved.family === null ? { kind: "lead" } : { kind: "task", key: resolved.family.root.id }, text, context);
-    if (store.isDemo()) return demoSend(principal, resolved, who, key, hash, text);
-    // 3. Attachments: none in Slice 1.
-    // 4. The durable receipt (F5): the same key and request is the same message, whatever session the person is in now.
+    // The request's identity names its attachments by id, in order: immutable, so a replay is recognised without reading
+    // their state (they were consumed by the first send).
+    const hash = chatRequestHash(resolved.family === null ? { kind: "lead" } : { kind: "task", key: resolved.family.root.id }, text, context, attachmentIds);
+    if (store.isDemo()) return demoSend(principal, resolved, who, key, hash, text, attachmentIds);
+    // 3. The durable receipt (F5): the same key and request is the same message, whatever session the person is in now,
+    // and whatever became of its attachments since.
     const receipt = chatReceiptOf(store.handle, principal.deviceId, key);
     if (receipt !== null) {
       if (receipt.requestHash !== hash) throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
       const row = deps.queue.queue.get(receipt.message);
       return { message: receipt.message, key, replayed: true, delivery: row === null ? { state: "not_sent", detail: "It was not sent." } : deliveryOf(row, false) };
     }
+    // 4. A new send's attachments: this iPhone's own, finished and unsent, within a message's limits.
+    const engineHere = attachmentIds.length === 0 ? null : attachmentEngine().engine;
+    if (engineHere !== null) attempt(() => engineHere.readyForSend({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds));
     // 5. Limits on new sends only: per iPhone and per account, a minute and an hour each.
     const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
     if (limited !== "ok") throw new CompanionChatError("rate_limited", limited === "minute" ? "You're sending quickly. Wait a moment, then send again." : "You've sent a lot this hour. Try again later, or use Toolroll on your Mac.");
@@ -420,6 +523,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       }, now);
       if (decided.kind === "conflict") throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
       if (decided.kind === "full") throw new CompanionChatError("queue_full", decided.message);
+      // The attachments become this message's in the same transaction: a race for one loses the whole send.
+      if (engineHere !== null && !decided.already) attempt(() => engineHere.attach({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds, decided.row.message, conversation.thread.id));
       return decided;
     });
     deps.queue.kick();
@@ -538,6 +643,124 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return JSON.stringify([last, queue, proposals, live !== null && live.thread === thread ? [live.id, live.state] : null]);
   }
 
+  // ---- attachments ---------------------------------------------------------------------------------------------------
+
+  /** An attachment refusal keeps its own code and words. */
+  function attempt<T>(work: () => T): T {
+    try { return work(); } catch (error) {
+      if (error instanceof AttachmentError) throw new CompanionChatError(error.code, error.message);
+      throw error;
+    }
+  }
+
+  /** Uploads are an approver's (a viewer can't send, so it has nothing to upload for); the device re-proved first. */
+  function uploader(principal: PairedDevicePrincipal): { deviceId: string; account: string } {
+    admit(principal);
+    approverOf(principal);
+    return { deviceId: principal.deviceId, account: principal.accountName };
+  }
+
+  /** Whether this account may see a lead thread now: its own, live, under its current ceiling — the central thread or a
+   * task it can still see (a project's thread is not the phone's). */
+  function threadReadable(principal: PairedDevicePrincipal, who: VerifiedApprover, threadId: number | null): boolean {
+    if (threadId === null) return store.isDemo();
+    const thread = store.getLeadThread(threadId);
+    if (thread === null || thread.approver !== who.name || thread.closedAt !== null || thread.ceilingDigest !== who.ceilingDigest) return false;
+    if (thread.scope.kind === "lead") return true;
+    if (thread.scope.kind !== "task") return false;
+    try { resolveThread(principal, { kind: "task", task: thread.scope.key }); return true; } catch { return false; }
+  }
+
+  const unavailable = (): CompanionChatError => new CompanionChatError("not_found", "That attachment isn't available.");
+
+  /** The bytes one listed attachment id names, for this account now, or a refusal that says nothing about why. */
+  function sourceOf(principal: PairedDevicePrincipal, who: VerifiedApprover, id: unknown): { bytes: Buffer; mime: string; sha256: string } {
+    if (typeof id !== "string") throw new CompanionChatError("invalid_params", "id is required");
+    const evidence = /^evidence:([0-9]{1,15}):([0-9]{1,4})$/.exec(id);
+    if (evidence !== null) {
+      // One of the lead's result images: its turn in a thread this account may see, then the saved record re-verified
+      // (the result still in the account's projects, the run still the task's, the file's hash still the recorded one).
+      const turn = store.getLeadTurn(Number(evidence[1]));
+      if (turn === null || turn.approver !== who.name || !threadReadable(principal, who, turn.thread) || deps.evidenceRoot === undefined) throw unavailable();
+      const row = store.listLeadTurnEvidence(turn.id).find(one => one.ordinal === Number(evidence[2]));
+      if (row === undefined) throw unavailable();
+      const verified = verifyResultImage(store, deps.evidenceRoot, who.repos, { taskId: row.taskId, run: row.run, artifact: row.artifact, sha256: row.sha256 });
+      if (!verified.ok) throw unavailable();
+      return { bytes: verified.bytes, mime: verified.format === "png" ? "image/png" : "image/jpeg", sha256: row.sha256 };
+    }
+    if (!isAttachmentId(id)) throw new CompanionChatError("invalid_params", "id must be an attachment id");
+    const row = attachmentRow(store, id);
+    // An attachment is read through its row only: this account's, and either attached in a thread it may see now or this
+    // very iPhone's own unsent upload. Never by its hash, never another device's unsent file, never another account's.
+    if (row === null || row.account !== who.name || row.state === "retired") throw unavailable();
+    if (row.state === "ready" ? row.deviceId !== principal.deviceId : !threadReadable(principal, who, row.thread)) throw unavailable();
+    const bytes = attachmentEngine().files.readBlob(row.sha256, row.bytes);
+    if (bytes === null) throw unavailable();
+    return { bytes, mime: row.mime, sha256: row.sha256 };
+  }
+
+  async function attachmentRead(principal: PairedDevicePrincipal, params: Record<string, unknown>): Promise<unknown> {
+    admit(principal);
+    const who = approverOf(principal);
+    onlyKeys(params, ["id", "offset", "length", "variant"]);
+    const variant = params["variant"] ?? "full";
+    if (variant !== "full" && variant !== "thumb") throw new CompanionChatError("invalid_params", "variant must be full or thumb");
+    const offset = params["offset"] ?? 0, length = params["length"] ?? ATTACHMENT_CHUNK_BYTES;
+    if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) throw new CompanionChatError("invalid_params", "offset must be a whole number");
+    if (typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > ATTACHMENT_CHUNK_BYTES) throw new CompanionChatError("invalid_params", `length must be 1 to ${ATTACHMENT_CHUNK_BYTES}`);
+    const source = sourceOf(principal, who, params["id"]);
+    let served = source;
+    if (variant === "thumb") {
+      if (source.mime !== "image/png" && source.mime !== "image/jpeg") throw new CompanionChatError("invalid_params", "only an image has a thumbnail");
+      // Made from bytes just verified above (a cached thumbnail is served only after its source verified again).
+      const cached = thumbCache.get(source.sha256);
+      const made = cached ?? await thumbnails.run(principal.deviceId, source.sha256, () => (deps.thumbnail ?? sipsThumbnail)(source.bytes))
+        .catch(() => ({ bytes: source.bytes, mime: source.mime as "image/png" | "image/jpeg" }));
+      if (cached === undefined) {
+        thumbCache.set(source.sha256, made);
+        if (thumbCache.size > 64) thumbCache.delete(thumbCache.keys().next().value!);
+      }
+      served = { bytes: made.bytes, mime: made.mime, sha256: createHash("sha256").update(made.bytes).digest("hex") };
+      // The conversion waited: everything is proved again before anything goes out — the device, the approver, the row or
+      // evidence and the thread or task it lives in — and the source must still be the very bytes the thumbnail was made from.
+      admit(principal);
+      const again = sourceOf(principal, approverOf(principal), params["id"]);
+      if (again.sha256 !== source.sha256) throw unavailable();
+    }
+    admit(principal);
+    if (offset > served.bytes.length) throw new CompanionChatError("invalid_params", "offset is past the end");
+    const piece = served.bytes.subarray(offset, Math.min(served.bytes.length, offset + length));
+    return { sha256: served.sha256, bytes: served.bytes.length, mime: served.mime, offset, length: piece.length, data: piece.toString("base64") };
+  }
+
+  const attachmentHandlers: CompanionChatHandlers["attachments"] = attachmentsRoot === null ? undefined : {
+    uploadBegin: (principal, params) => {
+      const who = uploader(principal);
+      onlyKeys(params, ["idempotencyKey", "kind", "mime", "filename", "sha256", "bytes", "source", "page"]);
+      const key = idempotencyKeyOf(params);
+      sweep();
+      return attempt(() => attachmentEngine().engine.begin(who, key, uploadPromiseOf(params)));
+    },
+    uploadPart: (principal, params) => {
+      const who = uploader(principal);
+      onlyKeys(params, ["uploadId", "offset", "data"]);
+      return attempt(() => attachmentEngine().engine.part(who, params["uploadId"], params["offset"], params["data"]));
+    },
+    uploadFinish: (principal, params) => {
+      const who = uploader(principal);
+      onlyKeys(params, ["uploadId"]);
+      const done = attempt(() => attachmentEngine().engine.finish(who, params["uploadId"]));
+      admit(principal);
+      return done;
+    },
+    uploadCancel: (principal, params) => {
+      const who = uploader(principal);
+      onlyKeys(params, ["uploadId"]);
+      return attempt(() => attachmentEngine().engine.cancel(who, params["uploadId"]));
+    },
+    attachmentRead,
+  };
+
   // ---- toolroll demo --------------------------------------------------------------------------------------------------
 
   function demoFingerprint(threadKey: string): string {
@@ -555,8 +778,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const at = new Date(0).toISOString();
       const mine = [...demoReceipts.entries()].find(([, value]) => value.message === exchange.id)?.[0].split("\0")[1];
       const still = writing !== undefined && writing.exchange === exchange.id && writing.shown < writing.text.length;
+      const attached = (demoAttachments.get(exchange.id) ?? []).map(id => attachmentRow(store, id)).filter(row => row !== null && row.state === "attached" && row.kind !== "page")
+        .map(row => phoneAttachmentOf(row!));
       messages.push({ id: exchange.id * 2 - 1, role: "operator", text: exchange.asked, createdAt: at, activity: null, ...(mine === undefined ? {} : { key: mine }),
-        delivery: still ? { state: "replying", detail: null } : { state: "answered", detail: null }, cards: [] });
+        delivery: still ? { state: "replying", detail: null } : { state: "answered", detail: null }, cards: [], ...(attached.length === 0 ? {} : { attachments: attached }) });
       if (still) continue;
       messages.push({ id: exchange.id * 2, role: "assistant", text: exchange.reply, createdAt: at, activity: null, cards: [{
         id: exchange.id, kind: "task", label: "New task", state: exchange.state === "proposed" ? "pending" : "confirmed",
@@ -587,7 +812,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     first.unref?.();
   }
 
-  function demoSend(principal: PairedDevicePrincipal, resolved: ThreadResolved, who: VerifiedApprover, key: string, hash: string, text: string): Record<string, unknown> {
+  function demoSend(principal: PairedDevicePrincipal, resolved: ThreadResolved, who: VerifiedApprover, key: string, hash: string, text: string, attachmentIds: readonly string[] = []): Record<string, unknown> {
     const receiptKey = `${principal.deviceId}\0${key}`;
     const seen = demoReceipts.get(receiptKey);
     if (seen !== undefined) {
@@ -598,9 +823,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (limited !== "ok") throw new CompanionChatError("rate_limited", "You're sending quickly. Wait a moment, then send again.");
     const lead = deps.demoLead?.() ?? null;
     if (lead === null) throw new CompanionChatError("chat_unavailable", "The demo lead isn't running.");
+    const demoEngine = attachmentIds.length === 0 ? null : attachmentEngine().engine;
+    if (demoEngine !== null) attempt(() => demoEngine.readyForSend({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds));
     const now = runtime.clock();
     if (resolved.family === null) {
-      const exchange = lead.ask(text, now);
+      const exchange = lead.ask(text === "" ? "(attachments)" : text, now);
+      if (demoEngine !== null) { attempt(() => demoEngine.attach({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds, exchange.id * 2 - 1, null)); demoAttachments.set(exchange.id, [...attachmentIds]); }
       demoReceipts.set(receiptKey, { hash, message: exchange.id });
       demoWrite(resolved.key, exchange.reply, exchange.id, () => undefined);
       return { message: exchange.id * 2 - 1, key, replayed: false, delivery: { state: "replying", detail: null } };
@@ -608,6 +836,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // A task's thread in the demo: the words are kept in that task's own thread, with a short scripted answer.
     const thread = store.openLeadThread(who.name, who.ceilingDigest, now, resolved.scope).thread;
     const message = store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text }, now);
+    if (demoEngine !== null) attempt(() => demoEngine.attach({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds, message, thread.id));
     demoReceipts.set(receiptKey, { hash, message });
     const title = resolved.family.root.title;
     const reply = `This demo lead is scripted, so it can't read "${title}" for real. On your own Mac, the lead reads the task and answers here.`;
@@ -615,11 +844,75 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return { message, key, replayed: false, delivery: { state: "replying", detail: null } };
   }
 
+  // ---- card confirm & dismiss (ADR 0006 Slice 3 / chat.cards.v1) ---------------------------------------------------
+
+  function parseCardAct(params: Record<string, unknown>): { cardId: number; key: string } {
+    onlyKeys(params, ["card", "idempotencyKey"]);
+    const cardId = params["card"];
+    if (typeof cardId !== "number" || !Number.isSafeInteger(cardId) || cardId < 1) refuse("invalid_params", "card must be a card id");
+    return { cardId: cardId as number, key: idempotencyKeyOf(params) };
+  }
+
+  /** A card act's common road: the device and the approver, no demo, the receipt, the limits, then the act with its
+   * receipt in one transaction (Codex Wave 2 #5, #6). */
+  function cardAct(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, act: (who: VerifiedApprover, cardId: number, defer: (signal: () => void) => void) => Record<string, unknown>): Record<string, unknown> {
+    const { cardId, key } = parseCardAct(params);
+    admit(principal);
+    const who = approverOf(principal);
+    if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+    const hash = createHash("sha256").update(JSON.stringify({ v: 1, method, card: cardId })).digest("hex");
+    const replay = receipts.replay(principal, key, method, hash);
+    if (replay !== null) return replay;
+    // Rate-limited like any other act from this iPhone (Codex Wave 2 #6).
+    if (limits.take(principal.deviceId, principal.accountName, nowMs()) !== "ok") refuse("rate_limited", "You're acting quickly. Wait a moment, then try again.");
+    return receipts.claim(principal, key, method, hash, defer => act(who, cardId, defer));
+  }
+
+  const cardConfirm = (principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> => cardAct(principal, params, "chat.card.confirm", (who, cardId, defer) => {
+    const now = runtime.clock();
+    const proposal = store.getLeadProposal(cardId);
+    const act = proposal === null ? null : phoneCardActOf(proposal);
+    // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
+    // only settles a card whose exact proof exists.
+    const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
+      ? settleProvedCard(store, who, cardId, now)
+      : confirmLeadProposal(store, who, cardId, now, {
+        authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer,
+        ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
+      });
+    if (!outcome.ok) {
+      const code = outcome.reason === "not-yours" ? "not_found"
+        : outcome.reason === "standing" ? "standing_revoked"
+        : outcome.reason === "needs-unlock" ? "passkey_step_up_required"
+        : outcome.reason === "needs-confirm" && act !== null && act.kind !== "tap" && act.kind !== "mac" ? "needs_passkey"
+        : outcome.reason === "not-confirmable" || outcome.reason === "needs-confirm" ? "not_confirmable"
+        : outcome.reason === "not-pending" ? "already_acted"
+        : "refused";
+      refuse(code, outcome.said);
+    }
+    const done = outcome as Extract<typeof outcome, { ok: true }>;
+    return { card: cardId, ok: true, state: done.awaiting === true ? "pending" : "confirmed", said: done.said, task: done.taskId ?? null };
+  });
+
+  const cardDismiss = (principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> => cardAct(principal, params, "chat.card.dismiss", (who, cardId) => {
+    if (!dismissLeadProposal(store, who, cardId, runtime.clock())) {
+      const proposal = store.getLeadProposal(cardId);
+      const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
+      if (proposal === null || thread === null || thread.approver !== who.name) refuse("not_found", "No such card.");
+      refuse("already_acted", "That card was already acted on.");
+    }
+    return { card: cardId, dismissed: true };
+  });
+
   return {
     chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },
     chatSend: (principal, params) => { admit(principal); return sendMessage(principal, params); },
+    chatCardConfirm: (principal, params) => cardConfirm(principal, params),
+    chatCardDismiss: (principal, params) => cardDismiss(principal, params),
     chatWatchSubscribe: watch,
+    ...(attachmentHandlers === undefined ? {} : { attachments: attachmentHandlers }),
     /** A reply starts in some thread (server/chat.ts beginLiveTurn): every watch looks now. */
     turnStarted: () => { for (const watcher of watchers) watcher(); },
+    close: () => { if (sweeper !== null) clearInterval(sweeper); },
   };
 }

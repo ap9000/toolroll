@@ -30,11 +30,11 @@ import { localWitnessSql, recordStopProofBlocked, settleRunStopByObservation, ty
 import { worktreeProcessOccupancy } from "./worktree.js";
 
 /** How long after a run finished its processes have to go on their own before Toolroll looks. */
-export const STOP_PROOF_GRACE_MS = 60_000;
+const STOP_PROOF_GRACE_MS = 60_000;
 /** `ps` gives ages in whole seconds: a process born this close to the run's start or end still counts as during it. */
 const BIRTH_SLACK_MS = 2_000;
 
-export type StopProofOutcome =
+type StopProofOutcome =
   /** Proven stopped and settled, in the ledger with its evidence. */
   | "settled"
   /** Not yet: inside the grace period, a live child is still tracked here, or a leftover was just stopped. */
@@ -63,7 +63,7 @@ export type StopProofOptions = StopOptions & {
 
 /** One pass's shared look at this computer: the process table, folders and command lines are read once for every
  * run the pass checks, and again after anything was stopped. */
-export function sharedLook(options: StopProofOptions = {}): StopProofOptions {
+function sharedLook(options: StopProofOptions = {}): StopProofOptions {
   let census: ProcessRow[] | null = null, folders: { pid: number; cwd: string }[] | null = null, lines: Map<number, string> | null = null;
   return {
     ...options,
@@ -86,7 +86,7 @@ export function processesInStrict(paths: readonly string[], listing: readonly { 
 }
 
 /** Every process's working directory, from the OS; throws when the listing can't be read. */
-export function processFolders(): { pid: number; cwd: string }[] {
+function processFolders(): { pid: number; cwd: string }[] {
   const found: { pid: number; cwd: string }[] = [];
   const note = (pid: number, cwd: string) => { found.push({ pid, cwd }); };
   if (process.platform === "linux" && existsSync("/proc")) {
@@ -118,7 +118,7 @@ export function processFolders(): { pid: number; cwd: string }[] {
 }
 
 /** Every process's command line, by pid. Read to match a folder's path in memory only; never stored or shown. */
-export function processCommandLines(): Map<number, string> {
+function processCommandLines(): Map<number, string> {
   if (process.platform === "win32") throw new Error("command lines can't be read here");
   const text = execFileSync("/bin/ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
   const lines = new Map<number, string>();

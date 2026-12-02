@@ -25,7 +25,7 @@ export const FLOW_WORDS = /^(?:<@[^>]+>\s*)?\/?flow(?:@[A-Za-z0-9_]{1,64})?\s+(o
 const TITLE_CHARS = 120;
 
 /** A channel's own id: Teams puts the thread's message id on the end of a channel conversation. */
-export const channelOf = (app: ChatApp, conversation: string): string => app === "teams" ? conversation.replace(/;messageid=[0-9]+$/, "") : conversation;
+const channelOf = (app: ChatApp, conversation: string): string => app === "teams" ? conversation.replace(/;messageid=[0-9]+$/, "") : conversation;
 
 /** The flow a channel feeds, if it feeds one. */
 export function watchedChannel(store: Store, app: ChatApp, installation: string, conversation: string): FlowTriggerRow | null {

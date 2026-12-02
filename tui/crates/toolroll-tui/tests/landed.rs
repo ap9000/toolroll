@@ -1,25 +1,13 @@
 //! Landed work reads as landed in the workbench (stranger 17): the list row and the head under the title say where it
 //! landed, as the task page leads with it, and Land on it answers with that fact, never a refusal.
-#[path = "common/pairs.rs"]
-mod pairs;
+mod common;
+use common::{parse, screen};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
-use serde_json::{json, Value};
+use serde_json::json;
 use toolroll_fake_engine as fake;
 use toolroll_tui::app::{App, Msg, Tone};
 use toolroll_tui::keys::Action;
 use toolroll_tui::palette::Pick;
-
-fn parse<T: serde::de::DeserializeOwned>(v: Value) -> T {
-    serde_json::from_value(v).expect("fixture shape")
-}
-fn screen(app: &mut App, w: u16, h: u16) -> String {
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| toolroll_tui::view::draw(f, app)).unwrap();
-    pairs::check(app, w, h);
-    term.backend().to_string()
-}
 
 /// t-old, Complete, its work landed on main (Work's `landed` and the step cards' own landing).
 fn landed(reverted: bool) -> App {

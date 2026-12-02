@@ -52,8 +52,10 @@
 /* Time and the message's acts: shown on hover or focus at a desk, always on touch. */
 .lc .lc-meta { display: flex; align-items: center; gap: 2px; min-height: 28px; margin-top: calc(-1 * var(--so-space-xs)); opacity: 0; transition: opacity var(--m-quick) var(--m-ease); }
 .lc .lc-lead .lc-meta { padding-left: var(--so-space-2xl); }
-.lc .lc-msg:hover .lc-meta, .lc .lc-msg:focus-within .lc-meta { opacity: 1; }
+.lc .lc-msg:hover .lc-meta, .lc .lc-msg:focus-within .lc-meta, .lc .lc-meta.lc-meta-undo { opacity: 1; }
 .lc .k-btn.lc-act { height: 24px; padding: 0 var(--so-space-sm); font-size: 12px; }
+.lc .k-btn.lc-take-back { color: var(--so-muted); }
+.lc .k-btn.lc-take-back:hover { color: var(--so-ink); }
 .lc .lc-said { padding-left: 30px; }
 .lc .lc-you .lc-said { padding-left: 0; }
 
@@ -189,3 +191,86 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 /* A Toolroll card in the lead chat. */
 .lc .lc-data { display: grid; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-md) var(--so-space-md); }
 .lc .lc-data-title { margin: 0; font: 600 13px/1.35 var(--so-font-sans); color: var(--so-ink); }
+
+/* Attachments rendered on operator messages. */
+.lc .lc-msg-files { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin: 0; padding: 0; list-style: none; max-width: min(80%, 560px); }
+.lc .lc-msg-file { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font-size: 12px; line-height: 1.3; }
+.lc .lc-msg-file-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.lc .lc-msg-file-size { color: var(--so-muted); font-variant-numeric: tabular-nums; }
+
+/* Chat's cards and the lead's proposals (lead-chat.tsx, ui/chat-card-view.tsx, card-render.ts, reply-blocks.tsx).
+ * Restored from the pre-M3 console sheet (src/server/console.css and the page CSS beside it, fe1499c3^): the rules for
+ * markup this console still draws, in their old order, the old aliases (--border, --muted-foreground, ...) written as
+ * the --so-* tokens they named. Tokens only; phones are 760px and narrower. */
+.chat-copy > :first-child { margin-top: 0; }
+.chat-copy > :last-child { margin-bottom: 0; }
+.chat-copy p { margin: .35rem 0 .7rem; }
+.chat-copy h3 { margin: 1rem 0 .35rem; color: var(--so-ink); font-size: .8125rem; }
+.chat-copy ul, .chat-copy ol { margin: .4rem 0 .75rem; padding-left: 1.3rem; }
+.chat-copy li { margin: .24rem 0; padding-left: .15rem; }
+.proposal-summary { margin: .45rem 0 0; color: var(--so-ink); white-space: pre-wrap; }
+.proposal-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem; margin: .75rem 0 0; }
+.proposal-facts div { min-width: 0; padding: .45rem .55rem; border-radius: calc(0.625rem - 5px); background: color-mix(in srgb, var(--so-raised) 65%, transparent); }
+.proposal-facts dt { color: var(--so-muted); font: 400 .6rem/1.25 var(--font-mono); text-transform: uppercase; letter-spacing: .04em; }
+.proposal-facts dd { margin: .18rem 0 0; overflow-wrap: anywhere; font-size: .72rem; }
+.proposal-rationale { margin-top: .75rem; padding: .65rem .75rem; border: 1px solid var(--so-line); border-radius: calc(0.625rem - 3px); background: var(--so-raised); }
+.proposal-rationale strong { display: block; margin-top: .2rem; }
+.proposal-rationale p { margin: .2rem 0 0; color: var(--so-muted); }
+.proposal-disclosure { margin-top: .7rem !important; font-size: .6875rem; }
+.chat-approval-stale { margin: .75rem 0 0; }
+.chat-approval-stale a { font-weight: 600; }
+@media (max-width: 760px) {
+  .proposal-facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.answer-options { list-style: none; padding: 0; margin: 0.4rem 0; }
+.answer-options li { padding: 0.35rem 0.6rem; border-left: 1px solid var(--so-line); margin: 0.25rem 0; }
+.answer-options li.picked { border-left-color: var(--so-ink); }
+.coordinator-proposals .card { margin: 0.5rem 0; }
+.tc-card { display: grid; gap: var(--so-space-sm); min-width: 0; font-size: 13px; line-height: 1.45; color: var(--so-ink); }
+.tc-part { display: grid; gap: 6px; min-width: 0; }
+.tc-part h4 { margin: 0; font-size: 12.5px; font-weight: 600; }
+.tc-text { margin: 0; }
+.tc-lead { display: grid; gap: 2px; padding-left: var(--so-space-sm); border-left: 2px solid var(--so-line); font-style: italic; }
+.tc-lead .tc-note { font-style: normal; }
+.tc-note { margin: 0; font-size: 11.5px; color: var(--so-muted); }
+.tc-rule { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--so-line); }
+.tc-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); gap: var(--so-space-sm); margin: 0; }
+.tc-facts > div { display: grid; gap: 1px; min-width: 0; }
+.tc-facts dt { font-size: 11.5px; color: var(--so-muted); }
+.tc-facts dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tc-scroll { max-width: 100%; overflow-x: auto; }
+.tc-table { width: 100%; border-collapse: collapse; }
+.tc-table th { font-size: 11.5px; font-weight: 500; color: var(--so-muted); text-align: left; white-space: nowrap; }
+.tc-table th, .tc-table td { padding: 5px var(--so-space-md) 5px 0; border-bottom: 1px solid var(--so-line); vertical-align: top; }
+.tc-table td { overflow-wrap: break-word; }
+.tc-table tr:last-child td { border-bottom: 0; }
+.tc-table .tc-num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.tc-bars { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tc-bars li { display: grid; grid-template-columns: minmax(0, 8rem) minmax(0, 1fr) auto; gap: var(--so-space-sm); align-items: center; }
+.tc-bar-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tc-bar-track { height: 8px; border-radius: 4px; background: var(--so-raised); }
+.tc-bar-fill { display: block; height: 100%; border-radius: 4px; background: var(--so-ink); }
+.tc-bar-value { font-variant-numeric: tabular-nums; }
+.tc-pie { display: flex; flex-wrap: wrap; align-items: center; gap: var(--so-space-md); }
+.tc-pie svg { flex: none; width: 88px; height: 88px; }
+.tc-legend { display: grid; flex: 1 1 140px; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.tc-legend li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tc-legend strong { margin-left: auto; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tc-key { flex: none; width: 9px; height: 9px; border-radius: 2px; background: currentColor; }
+.tc-line { margin: 0; display: grid; gap: var(--so-space-xs); }
+.tc-line svg { width: 100%; height: 90px; }
+.tc-line figcaption { font-size: 11.5px; color: var(--so-muted); }
+.tc-stroke { stroke: var(--so-ink); stroke-width: 1.5; }
+.tc-area { fill: var(--so-raised); }
+.tc-notes { display: grid; gap: var(--so-space-xs); margin: 0; padding-left: var(--so-space-md); overflow-wrap: anywhere; }
+.proposal-review-notes { margin: .5rem 0; padding-left: 1.15rem; overflow-wrap: anywhere; }
+.proposal-review-notes li + li { margin-top: .5rem; }
+.lead-brief-state { font-size: .75rem; font-weight: 600; padding: .15rem .5rem; border-radius: .375rem; background: var(--so-neutral-soft); color: var(--so-neutral-ink); white-space: nowrap; }
+.lead-brief li a.lead-brief-act { grid-column: 1/-1; justify-self: start; display: inline-flex; min-height: 40px; margin: .15rem 0 .4rem; font-weight: 600; }
+@media (max-width:760px) {
+  .lead-brief li a.lead-brief-act { justify-self: stretch; justify-content: center; min-height: 44px; }
+}
+.lead-brief-detail { grid-column: 1/-1; font-size: .85rem; color: var(--so-muted); overflow-wrap: anywhere; padding-bottom: .35rem; }
+@media (max-width:760px) {
+  .lead-brief-detail { margin-top: -.375rem; padding-bottom: 0; line-height: 1.35; pointer-events: none; }
+}

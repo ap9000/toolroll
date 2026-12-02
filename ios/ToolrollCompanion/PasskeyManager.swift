@@ -49,6 +49,9 @@ final class PasskeyManager: NSObject {
               let userId = CompanionRelayAuth.base64UrlDecode(userIdB64Url) else {
             throw PasskeyError.invalidChallenge
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if DebugSoftPasskey.isOn { return DebugSoftPasskey.register(challenge: challenge, rpId: rpId, userId: userId) }
+        #endif
         guard presentationWindow() != nil else {
             throw PasskeyError.noWindow
         }
@@ -70,6 +73,9 @@ final class PasskeyManager: NSObject {
         guard let challenge = CompanionRelayAuth.base64UrlDecode(challengeB64Url) else {
             throw PasskeyError.invalidChallenge
         }
+        #if DEBUG && targetEnvironment(simulator)
+        if DebugSoftPasskey.isOn { await DebugSoftPasskey.pause(); return try DebugSoftPasskey.assert(challenge: challenge, rpId: rpId, allowCredentialIds: allowCredentialIds) }
+        #endif
         guard presentationWindow() != nil else {
             throw PasskeyError.noWindow
         }

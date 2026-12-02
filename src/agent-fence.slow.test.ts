@@ -1175,7 +1175,8 @@ describe("another project's checkouts are out of reach", () => {
     expect(result.stdout.trim().split("\n"), result.stderr).toEqual([...HELD, ...WORKS(), "own-tools"]);
     expect(existsSync(join(theirs, "planted.txt"))).toBe(false);
     // Control: the same fence without the pool deny reads both, so the deny is what holds.
-    const open = wrapped(late, { ...grants, pool: undefined });
+    const { pool: _pool, ...unpooled } = grants;
+    const open = wrapped(late, unpooled);
     expect(spawnSync(open.file, open.args, { cwd: active, encoding: "utf8", env }).stdout).toContain(MARKER);
   }, 60_000);
 
@@ -1220,10 +1221,11 @@ describe("another project's checkouts are out of reach", () => {
     }
     // Control: the same sandbox without the pool policy reads the foreign marker.
     const { fence, grants } = launch("codex");
-    expect(spawnSync("codex", ["sandbox", ...codexFenceArgv(fence, true, { ...grants, pool: undefined }), "-P", "standing-orders", "--", "/bin/sh", "-c", probe(later(), false)], {
+    const { pool: _pool, ...unpooled } = grants;
+    expect(spawnSync("codex", ["sandbox", ...codexFenceArgv(fence, true, unpooled), "-P", "standing-orders", "--", "/bin/sh", "-c", probe(later(), false)], {
       cwd: active, encoding: "utf8", env: { ...process.env, CODEX_HOME: codexHome, NODE_OPTIONS: undefined }, timeout: 60_000,
     }).stdout).toContain(MARKER);
-    const control = spawnSync("codex", ["sandbox", ...codexFenceArgv(fence, true, { ...grants, pool: undefined }), "-P", "standing-orders", "--", "/bin/sh", "-c",
+    const control = spawnSync("codex", ["sandbox", ...codexFenceArgv(fence, true, unpooled), "-P", "standing-orders", "--", "/bin/sh", "-c",
       `ln -s ${q(join(active, "stash"))} ${q(join(pool, "new-project"))}`], {
       cwd: active, encoding: "utf8", env: { ...process.env, CODEX_HOME: codexHome, NODE_OPTIONS: undefined }, timeout: 60_000,
     });

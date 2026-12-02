@@ -20,7 +20,7 @@ export const OWNER_FILE = ".toolroll-temp-owner";
 export type TempOwner = { pid: number; startedAt: number };
 
 /** Name prefixes of what tests, journeys and scripts leave in the temp folder. */
-export const TEST_TEMP_PREFIXES: readonly string[] = [
+const TEST_TEMP_PREFIXES: readonly string[] = [
   "so-", "standing-orders-", "toolroll-", "no-wt", "epoch", "cancel-floor",
   "attest-", "budgets-", "chat-v66-", "check-levels-", "coding-context-", "console-url-", "console-v2-", "e2-attest-",
   "flow-goal-", "flow-scratch", "flows-chat-", "invoke-attest-", "knowledge-test-", "learning-", "peek-", "phone-origin-",

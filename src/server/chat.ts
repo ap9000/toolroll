@@ -10,13 +10,35 @@ import { chmodSync,rmSync as rmFileSync,writeFileSync as writeFsFileSync } from 
 import { dirname,join } from "node:path";
 import { assignmentCatchUp } from '../assignment-brief.js';
 import { assignmentOf,checkAssignmentAsOperator } from '../assignment.js';
-import { browserWorkActionHref,type BrowserCatchUpItem,type BrowserFirstRun,type BrowserHome,type BrowserHomeCount,type BrowserPhoneCard } from '../browser-workspace.js';
+import type {
+  BrowserActionReviewView,
+  BrowserChatFallbackView,
+  BrowserDemoChatView,
+  BrowserDemoResultView,
+} from "../browser/views/extra-types.js";
+import { browserWorkActionHref,type BrowserCatchUpBrief,type BrowserCatchUpItem,type BrowserChatControls,type BrowserFirstRun,type BrowserHome,type BrowserHomeCount,type BrowserPhoneCard } from '../browser-workspace.js';
 import { CHAT_ACTIONS,mintSharedActionReview,sharedActionPayload,sharedActionReviewPath } from '../chat-actions.js';
+import { TAKE_BACK_EXPIRED_MESSAGE, takeBackLeadMessage } from '../chat-take-back.js';
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
+import {
+  attachConsoleImages,
+  attachConsoleReady,
+  AttachmentError,
+  AttachmentFiles,
+  chatAttachmentsRootFor,
+  parseAttachmentIdsField,
+  readyConsoleAttachments,
+  saveConsoleAttachment,
+  turnAttachmentsForRows,
+  type AttachmentRow,
+} from "../companion/attachments.js";
+import { ATTACHMENTS_ONLY_MESSAGE } from "../lead-queue-runtime.js";
+import { remoteAllows } from "../operate-remote.js";
 import {
 buildDataDocument,
 composeRequest,
 isSubscriptionChatProvider,
+LEAD_MAX_IMAGES_PER_MESSAGE,
 parseAssistantEnvelope,
 parseLeadImagesField,
 performChatRequest,
@@ -26,22 +48,22 @@ settleForPrice,
 TURN_WALL_CLOCK_MS,
 worstCaseForPrice
 } from "../converse.js";
-import { DEMO_CHAT_SCRIPT,demoChatHtml,demoThreadHtml,type DemoResultView } from "../demo-chat.js";
+type DemoResultView = BrowserDemoResultView;
 import type { DemoExchange } from "../demo.js";
 import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../dispatch.js";
 import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
-import { run as execRun } from "../exec.js";
-import { findFirstTasks,firstTaskSuggestions,HOW_IT_WORKS,SANDBOX_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
-import { leadBriefHtml } from '../lead-context.js';
+import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
+import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
+import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStatus } from '../lead-follow.js';
 import { leadActivity } from "../lead-voice.js";
-import { limitsView } from "../limits-ui.js";
+import { limitsView } from "../settings-data.js";
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
 import type { LeadProgress } from "../lead-progress.js";
 import { createLiveReply } from "../live-reply.js";
 import type { ShapeOptions } from "../reply-shape.js";
 import { LEAD_MESSAGE_MAX_CHARS,runLeadTurn } from "../lead.js";
-import { livePin,modelOptions } from "../model-catalog.js";
+import { livePin } from "../model-catalog.js";
 import { verifyApproverByPassword,verifyApproverStanding,type VerifiedApprover } from "../principal.js";
 import {
 projectName
@@ -51,38 +73,40 @@ import { providerName } from "../provider-auth.js";
 import { validModelId } from "../provider.js";
 import { loadOrCreateVapidKeys,loadVapidKeys,validatePushEndpoint } from "../push.js";
 import {
-parseResultTab,
-RESULT_REVIEW_SCRIPT
+parseResultTab
 } from "../result-review.js";
-import type { DirectChatProviderId } from "../store.js";
+import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession } from "../store.js";
 import {
 type Store
 } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
-import { teamWorkspaceHtml } from '../team-ui.js';
-import { loadBotToken,redactToken } from "../telegram.js";
-import { WORK_INDEX_MAX_LIMIT,workIndexPage,type WorkIndexItem } from "../work-index.js";
+import { loadBotToken } from "../telegram.js";
+import { WORK_INDEX_MAX_LIMIT,type WorkIndexItem } from "../work-index.js";
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { binaryViewRunner, viewAllowedFor } from '../view-tools.js';
-import { html,htmlString,postForm,reauth } from "../html.js";
+import { html } from "../html.js";
 import { requestContext } from "./request-context.js";
-import { refuse,screen,whenTime,type Screen } from "./chrome.js";
+import { type Chrome,type Screen } from "./screen.js";
+import { chatMoney } from "./chrome-helpers.js";
+import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
-import { chatAckPage,chatPage,NOT_STARTED_SESSION,coordinatorProposalsSection,decisionsFor,leadAfterComposerHtml,leadChatVersion,leadMintCard,leadPage,leadThreadHtml,PHONE_CARD_FACT,TASK_COMPOSER_MODES,taskChatLiveRegion,teamProposalCardParts,type AssignmentChatSnapshot,type ChatEnablement,type LiveTurn,type TaskComposerMode } from "./render-chat.js";
-import { type ProjectPeek } from "./render-pages.js";
-import { completionForm,hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelHtml } from "./render-results.js";
+import { coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type AssignmentChatSnapshot,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
+import { type ProjectPeek } from "../task-projection.js";
+import { hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
+import { drawFocusTask,viewerOf } from "../workspace-ssr.js";
 import { browserCaller,oneLineUa,type ChatCandidate,type Session,type Who } from "./session.js";
 export function createChatHandlers(
   runtime: ServerRuntime,
   extras?: {
-    directChatHost?: () => import("../direct-chat.js").DirectChatHost | null;
+    directChatHost?: () => import("../agent-thread/direct-host.js").DirectChatHost | null;
     directChatStop?: (owner: string, threadId: string) => { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string };
     directChatDiff?: (owner: string, threadId: string) => { ok: true; diff: { changedFiles: string[]; diffText: string; dirty: boolean }; running: boolean } | { ok: false; status: number; error: string };
     publishDirectChat?: (threadId: string) => void;
+    sharedBrowser?: import("./shared-browser.js").SharedBrowserLeadRunner;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatKeyFor, chatCatalog, chatCatalogKnown, providerHome, mintApprovalNonce, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume, consumeApprovalNonce } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, mintApprovalNonce, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume, consumeApprovalNonce } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —
@@ -119,15 +143,6 @@ export function createChatHandlers(
     if (chatProject === undefined) return respond(response, 200, "application/json", JSON.stringify({ session: sessionId, unavailable: true, received }));
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
     const version = leadChatVersion({ ...rows, focusTask });
-    const known = url.searchParams.get("version") ?? "";
-    const csrf = who.session.csrf;
-    const fragments = known === version
-      ? null
-      : {
-          thread: htmlString(leadThreadHtml({ ...rows, focusTask, csrf, now, problem: takeLeadNote(csrf, session?.id ?? null), chatProject })),
-          after: htmlString(leadAfterComposerHtml({ messages: rows.messages, pending: rows.pending, focusTask })),
-          live: focusTask === null ? null : htmlString(taskChatLiveRegion(focusTask, csrf, true, rows.pending !== null)),
-        };
     return respond(response, 200, "application/json", JSON.stringify({
       session: sessionId,
       task: focusTask?.id ?? "",
@@ -135,7 +150,6 @@ export function createChatHandlers(
       pending: rows.pending !== null,
       received,
       approval: focusTask?.approval?.digest ?? "",
-      ...(fragments === null ? {} : { fragments }),
     }));
   }
   // `toolroll demo`: Chat is the scripted lead, never a model.
@@ -146,7 +160,7 @@ export function createChatHandlers(
     const exchanges = lead.exchanges();
     return respond(response, 200, "application/json", JSON.stringify({
       version: lead.version(), working: exchanges.some(one => one.state === "working"),
-      html: htmlString(demoThreadHtml(exchanges, demoResultView)),
+      exchanges,
     }));
   }
   async function chatView(ctx: HandlerContext): Promise<void> {
@@ -155,10 +169,12 @@ export function createChatHandlers(
       !["task", "result", "project", "conversation", "team", "proposal"].some(name => url.searchParams.has(name))) {
       const lead = demoLeadHere()!;
       const said = url.searchParams.get("said")?.slice(0, 300) ?? null;
-      return sendScreen(response, 200, screen("Chat", demoChatHtml({ exchanges: lead.exchanges(), version: lead.version(), problem: said, resultOf: demoResultView }), {
+      const exchanges = lead.exchanges();
+      return sendScreen(response, 200, {
+        title: "Chat",
         chrome: chromeFor(null, "chat", undefined, "all"),
-        functional: { script: DEMO_CHAT_SCRIPT, fetches: true },
-      }));
+        workspace: { view: demoChatViewData(exchanges, lead.version(), said, demoResultView) },
+      });
     }
     // Cookie sessions only (Codex v3 review, change 7): drafts live in
     // THIS session's memory; a bearer caller has nowhere to keep them.
@@ -169,7 +185,7 @@ export function createChatHandlers(
         operation: url.searchParams.has('conversation') ? 'show' : 'list',
         args: { ...(url.searchParams.has('conversation') ? { conversationId: url.searchParams.get('conversation') } : {}),
           ...(url.searchParams.has('lead') ? { leadId: url.searchParams.get('lead') } : {}) },
-      }), { name: who.name, generation: who.session.generation }, who.session.csrf);
+      }), { name: who.name, generation: who.session.generation });
       if (!reply.ok || !reply.snapshot) return refuse(response, who, 403, reply.message, '/chat?private=1');
       if (url.searchParams.has('proposal')) {
         const id = Number(url.searchParams.get('proposal')), selected = reply.snapshot.selected;
@@ -177,13 +193,19 @@ export function createChatHandlers(
         if (!selected || !proposal || proposal.thread !== selected.threadId) return refuse(response, who, 404, 'This proposal is unavailable.', '/chat');
         const back = '/chat?conversation=' + encodeURIComponent(selected.id);
         const decision = proposal.kind === 'answer' && typeof proposal.payload['decision'] === 'number' ? store.getDecision(proposal.payload['decision']) : null;
-        const card = teamProposalCardParts(store, { name: who.name, generation: who.session.generation }, proposal, reply.snapshot, who.session.csrf, decision, clock(), teamChatProvider).html;
-        return sendScreen(response, 200, screen('Review action', html`<p><a href="${back}">Back to conversation</a></p>${card}`, { chrome: chromeFor(null, 'chat', undefined, 'all') }));
+        const card = teamProposalCardData(store, { name: who.name, generation: who.session.generation }, proposal, reply.snapshot, decision, clock(), teamChatProvider);
+        return sendScreen(response, 200, {
+          title: 'Review action',
+          chrome: chromeFor(null, 'chat', undefined, 'all'),
+          workspace: { view: { kind: 'action-review', mode: 'team-proposal', backHref: back, card } },
+        });
       }
       const said = url.searchParams.get('said')?.slice(0, 1_000);
-      return sendScreen(response, 200, screen('Chat', html`<p class="problem" role="status" data-deprecated="team">${DEPRECATED_PAGE.team}</p>${said ? html`<p role="alert">${said}</p>` : ''}${teamWorkspaceHtml(reply.snapshot)}`, {
-        chrome: chromeFor(null, 'chat', undefined, 'all'), workspace: { team: reply.snapshot, notices: [DEPRECATED_PAGE.team, ...(said ? [said] : [])] },
-      }));
+      return sendScreen(response, 200, {
+        title: 'Chat',
+        chrome: chromeFor(null, 'chat', undefined, 'all'),
+        workspace: { team: reply.snapshot, notices: [DEPRECATED_PAGE.team, ...(said ? [said] : [])] },
+      });
     }
     // Settling a turn past its deadline (its spend) and expiring old proposals are the background passes' work, never a
     // page visit's (docs/plans/get-side-effects.md); the lead's follow pass sweeps every few seconds.
@@ -224,10 +246,10 @@ export function createChatHandlers(
     // Never offered where Complete is refused whatever is accepted (a failed check, a HIGH finding).
     const finishes = resultRun !== null && who.role === 'approver' && focusTask?.assignment?.state === 'ready-to-check' && focusTask.assignment.receipt?.runId === resultRun.id &&
       hardBlockerOf(focusTask.assignment) === null;
-    const resultPanel =
+    const resultPanelRendered =
       resultRun === null
         ? null
-        : html`${resultPanelHtml(resultDetailOf(resultRun, who, now), {
+        : resultPanelData(resultDetailOf(resultRun, who, now), {
             place: "chat",
             tab: parseResultTab(url.searchParams.get("tab")),
             csrf: who.session.csrf,
@@ -238,8 +260,19 @@ export function createChatHandlers(
             returnTo: resultLink(chatPanelResultHref(focusTask?.id ?? "", resultRun.id)),
             back: { href: roomId ? "/chat?conversation=" + encodeURIComponent(roomId) : taskChatHref(focusTask?.id ?? ""), label: "Back to chat" },
             finishes,
-          })}${finishes && focusTask?.assignment?.receipt != null
-            ? (completionForm(focusTask.assignment.receipt.taskId, resultRun.id, focusTask.assignment.receipt.digest, pullRequestTargetOf(resultRun.id), owedAcceptanceOf(focusTask.assignment.receipt))) : ''}`;
+          });
+    const resultCompletion = resultRun !== null && finishes && focusTask?.assignment?.receipt != null
+      ? {
+          action: `${taskHref(focusTask.assignment.receipt.taskId)}/complete`,
+          receipt: focusTask.assignment.receipt.digest,
+          run: resultRun.id,
+          pullRequestTo: pullRequestTargetOf(resultRun.id),
+          accept: owedAcceptanceOf(focusTask.assignment.receipt),
+        }
+      : null;
+    const resultPanelDataValue = resultPanelRendered !== null && resultRun !== null
+      ? { runId: resultRun.id, panel: resultPanelRendered, completion: resultCompletion }
+      : null;
     const focusProblem = requestedTask !== null && focusTask === null
       ? "That task is not available in this workspace."
       : requestedResult !== null && focusTask !== null && resultRun === null
@@ -249,14 +282,15 @@ export function createChatHandlers(
       const shared = await team.execute({ name: who.name, generation: who.session.generation }, { operation: 'show', args: { conversationId: roomId } });
       if (!shared.ok || !shared.snapshot?.selected) return refuse(response, who, 404, shared.message, '/chat');
       if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the conversation’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
-      return sendScreen(response, 200, screen('Chat', html`${teamWorkspaceHtml(shared.snapshot)}${resultPanel}`, {
-        chrome: chromeFor(null, 'chat', undefined, 'all'), functional: { script: RESULT_REVIEW_SCRIPT, fetches: true },
+      return sendScreen(response, 200, {
+        title: 'Chat',
+        chrome: chromeFor(null, 'chat', undefined, 'all'),
         workspace: { team: shared.snapshot,
-          focus: focusTask ? { id: focusTask.id, title: focusTask.title, html: htmlString(taskChatLiveRegion(focusTask, who.session.csrf, true, false, taskHref(focusTask.executionId) + "#approve")) } : null,
-          result: resultPanel && resultRun ? { runId: resultRun.id, html: htmlString(resultPanel) } : null,
+          focus: focusTask ? taskChatFocusData(focusTask, who.session.csrf, requestContext.getStore()?.workspaceRead === true, false, taskHref(focusTask.executionId) + "#approve") : null,
+          result: resultPanelDataValue,
           notices: focusProblem ? [focusProblem] : [],
         },
-      }));
+      });
     }
     // Pending cards, and the recently answered ones so the door's words are read (last 30).
     const repos = managedRepos();
@@ -286,7 +320,8 @@ export function createChatHandlers(
     // writes nothing (slice-2 review, finding 7) — the mint card below
     // starts a new conversation, and minting ends the old session.
     const ceilingStale = !notStarted && enabled.ok && leadSession !== null && principal !== null && leadSession.ceilingDigest !== principal.ceilingDigest;
-    const catchUp = leadBriefHtml(assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot));
+    const brief = assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot);
+    const catchUpData = leadBriefData(brief);
     const chatProjects = repos.map((repo, index) => {
       let peek: ProjectPeek | null = null;
       try {
@@ -324,7 +359,7 @@ export function createChatHandlers(
         return sendScreen(
           response,
           200,
-          withFirstRun(leadPage(chromeFor(null, "chat", undefined, "all"), {
+          withFirstRun(leadScreenData(chromeFor(null, "chat", undefined, "all"), {
             session: notStarted ? null : leadSession,
             approver: who.name,
             ...leadConversationRows(who, principal, focusTask, now, chatProject),
@@ -333,59 +368,54 @@ export function createChatHandlers(
             config: enabled.config,
             turnsToday: store.chatTurnsToday(who.name, now),
             weeklySpent: store.chatWeeklySpendMicrousd(enabled.credentialKey, now),
-            projects: chatProjects,
-            fleetSnapshot,
-            catchUp,
             follow: leadFollowStatus(store, who.name),
             focusTask,
             csrf: who.session.csrf,
             problem: url.searchParams.get("said") ?? focusProblem ?? said,
             now,
-            resultPanel,
+            catchUpData,
+            resultPanelData: resultPanelDataValue,
             resultRunId: resultRun?.id ?? null,
           })),
         );
       }
     }
+    const problemText = url.searchParams.get("said") ??
+      focusProblem ??
+      (ceilingStale ? "Project access changed. Your tasks and results are saved. Start a conversation with the current projects to continue." : null) ??
+      takeLeadNote(who.session.csrf, null);
+    const fallbackView = chatFallbackViewData({
+      firstRunShown: firstRun !== undefined,
+      enabled,
+      pending,
+      latched,
+      chat: who.session.chat ?? null,
+      recent: store.recentChatTurns(who.name, 10),
+      turnsToday: store.chatTurnsToday(who.name, now),
+      weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
+      projectsCount: chatProjects.length,
+      focusTask,
+      canManage: who.role === "approver",
+      problem: problemText,
+      coordinatorRows,
+      coordinatorDecisions: decisionsFor(store, coordinatorRows),
+      now,
+      returnTo: focusTask === null ? "/chat" : taskChatHref(focusTask.id),
+    });
+    const fallbackSensitive = enabled.ok && ((!isSubscriptionChatProvider(enabled.config.provider) && who.role === "approver") || fallbackView.candidates.length > 0);
     return sendScreen(
       response,
       200,
-      withFirstRun(chatPage(chromeFor(null, "chat", undefined, "all"), {
-        settingsOpen: settingsView,
-        firstRunShown: firstRun !== undefined,
-        enabled,
-        pending,
-        latched,
-        chat: who.session.chat ?? null,
-        recent: store.recentChatTurns(who.name, 10),
-        turnsToday: store.chatTurnsToday(who.name, now),
-        weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
-        projects: chatProjects,
-        fleetSnapshot,
-        catchUp,
-        focusTask,
-        canManage: who.role === "approver",
-        config: store.getChatConfig(),
-        keyFacts: (["anthropic-api", "openrouter-api"] as const).map(one => {
-          const found = chatKeyFor(one);
-          return {
-            provider: one,
-            state: found === null ? "none" : found.source,
-            tail: found === null || found.source === "environment" ? null : redactToken(found.key),
-          };
-        }),
-        openrouterModels: chatCatalogKnown()?.map(one => one.id) ?? null,
-        liveModels: [...modelOptions(store, "claude", now, providerHome), ...modelOptions(store, "codex", now, providerHome)],
-        csrf: who.session.csrf,
-        problem:
-          url.searchParams.get("said") ??
-          focusProblem ??
-          (ceilingStale ? "Project access changed. Your tasks and results are saved. Start a conversation with the current projects to continue." : null) ??
-          takeLeadNote(who.session.csrf, null),
-        resultPanel,
-        ...(enabled.ok && who.role === "approver" ? { leadMint: leadMintCard(enabled, focusTask === null ? "/chat" : taskChatHref(focusTask.id)) } : {}),
-        ...(who.role === "approver" ? { coordinatorProposals: coordinatorProposalsSection(coordinatorRows, decisionsFor(store, coordinatorRows), now, true, focusTask === null ? null : taskChatHref(focusTask.id)) } : {}),
-      })),
+      withFirstRun({
+        title: "chat",
+        chrome: chromeFor(null, "chat", undefined, "all"),
+        ...(fallbackSensitive ? { sensitive: true } : {}),
+        workspace: {
+          view: fallbackView,
+          ...(focusTask === null ? {} : { focus: taskChatFocusData(focusTask, who.session.csrf, requestContext.getStore()?.workspaceRead === true, false, taskHref(focusTask.executionId) + "#approve") }),
+          ...(resultPanelDataValue === null ? {} : { result: resultPanelDataValue }),
+        },
+      }),
     );
   }
   async function chatAck(ctx: HandlerContext): Promise<void> {
@@ -398,7 +428,26 @@ export function createChatHandlers(
     // The one nonce in chat — this screen restates exact financial terms
     // and re-enables spend, which is precisely what nonces are for.
     const nonce = mintApprovalNonce(who.name, `chat-ack-${turn.id}`, String(turn.reservedMicrousd));
-    return sendScreen(response, 200, chatAckPage(chromeFor(project, "chat"), turn, nonce, store.leadTurnOfStep(turn.id)));
+    const reply = store.leadTurnOfStep(turn.id);
+    const replyCharge = reply === null ? null : reply.settledMicrousd ?? reply.reservedMicrousd;
+    return sendScreen(response, 200, {
+      title: "chat",
+      chrome: chromeFor(project, "chat"),
+      sensitive: true,
+      workspace: {
+        view: {
+          kind: "action-review",
+          mode: "chat-ack",
+          turnId: turn.id,
+          provider: turn.provider,
+          model: turn.model,
+          failureReason: turn.failureReason ?? "crashed",
+          replyChargeWords: replyCharge === null ? null : chatMoney(replyCharge),
+          reservedWords: chatMoney(turn.reservedMicrousd),
+          nonce,
+        },
+      },
+    });
   }
   async function sharedActionReview(ctx: HandlerContext): Promise<void> {
     const { url, response } = ctx;
@@ -423,11 +472,22 @@ export function createChatHandlers(
         const flowId = savedAction.operation.startsWith('flow_') && Number.isSafeInteger(savedAction.request['flow']) ? Number(savedAction.request['flow']) : null;
         const destination = task ? taskHref(task) : flowId !== null ? `/flows/${flowId}` : `/settings/${savedAction.operation.startsWith('skill_')?'skills':'knowledge'}?repo=${encodeURIComponent(savedAction.repo)}`;
         const said = typeof saved.outcome?.['said']==='string' ? saved.outcome['said'] : saved.state==='dismissed'?'Action dismissed.':saved.state==='expired'?'This proposal expired. Ask for a fresh proposal.':'This action has no completed outcome yet.';
-        return sendScreen(response,200,screen('Action outcome',html`<h1>${savedAction.title}</h1><p>${said}</p><a class="button-link" href="${destination}">${task?'Open task':flowId!==null?'Open flow':'Open project settings'}</a>`,{chrome:chromeFor(savedAction.repo,'chat')}));
+        return sendScreen(response, 200, {
+          title: 'Action outcome',
+          chrome: chromeFor(savedAction.repo, 'chat'),
+          workspace: {
+            view: {
+              kind: 'action-review',
+              mode: 'outcome',
+              title: savedAction.title,
+              said,
+              destination,
+              linkLabel: task ? 'Open task' : flowId !== null ? 'Open flow' : 'Open project settings',
+            },
+          },
+        });
       }
       const review=mintSharedActionReview(store,principal,id,evidenceRoot,clock()),action=review.payload;
-      const terms=action.terms.map(term=>html`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${term}</p>`);
-      const evidenceLink=action.operation==='result_accept'?html`<a href="/r/${Number(action.request['run'])}">Inspect this result</a>`:'';
       // Cockpit B2: approving standard work may stand on a password remembered on this session, exactly as on the task
       // page (the same rule approve() applies when the form comes back); the field then may be left empty.
       // The one password rule every approve form reads (approval-password.ts).
@@ -445,11 +505,31 @@ export function createChatHandlers(
       const localScope=reviewTask===null?null:store.getScope(reviewTask);
       const localOk=who.authority==='local-owner'&&CHAT_ACTION_LOCAL_ACTS[action.operation]!==null&&(action.operation!=='scope_approve'||(reviewTask!==null&&localScope!==null&&approvalPasswordField(store,{name:who.name,taskId:reviewTask,scope:localScope,passwordless:false,localOwner:true,freshAt:null,returnTo:'/chat'}).field==='none'));
       const localWords=who.authority==='local-owner'&&!localOk?localOwnerRefusal(store.accountOf(who.name)?.passwordSet===true,'/chat'):null;
-      const passwordField=!CHAT_ACTIONS[action.operation].password||localOk?'':localWords!==null?html`<p class="approval-password-note">${localWords.message} <a href="${localWords.href}">${localWords.action}</a></p>`:reauth(freshSince===null
-        ?html`<label>Your password<input type="password" name="token" autocomplete="current-password" required></label>`
-        :html`<label>Your password<input type="password" name="token" autocomplete="current-password"></label><p class="approval-password-note" data-approval-fresh>Your password from ${whenTime(freshSince.toISOString())} is remembered on this computer — leave this blank to approve with it, or type it again.</p>`);
-      const content=html`<section class="shared-action"><h1>${action.title}</h1>${evidenceLink}${terms}${postForm(`/chat/proposal/${id}/confirm`,html`<label class="arm"><input type="checkbox" name="confirm" value="yes" required>I confirm this exact action</label>${passwordField}<button>${CHAT_ACTIONS[action.operation].label}</button>`,{returnTo:'/chat',hidden:{nonce:review.nonce}})}</section>`;
-      return sendScreen(response,200,screen('Review action',content,{chrome:chromeFor(action.repo,'chat')}));
+      const passwordMode: Extract<BrowserActionReviewView, { mode: 'confirm' }>['passwordMode'] =
+        !CHAT_ACTIONS[action.operation].password || localOk ? 'none'
+          : localWords !== null ? 'local-refusal'
+          : freshSince !== null ? 'remembered'
+          : 'required';
+      return sendScreen(response, 200, {
+        title: 'Review action',
+        chrome: chromeFor(action.repo, 'chat'),
+        ...(passwordMode === 'required' || passwordMode === 'remembered' ? { sensitive: true } : {}),
+        workspace: {
+          view: {
+            kind: 'action-review',
+            mode: 'confirm',
+            proposalId: id,
+            title: action.title,
+            evidenceRunId: action.operation === 'result_accept' ? Number(action.request['run']) : null,
+            terms: [...action.terms],
+            nonce: review.nonce,
+            label: CHAT_ACTIONS[action.operation].label,
+            passwordMode,
+            ...(localWords !== null ? { localRefusal: localWords } : {}),
+            ...(freshSince !== null ? { freshSince: freshSince.toISOString() } : {}),
+          },
+        },
+      });
     }catch(error){return refuse(response,who,409,error instanceof Error?error.message:'This action could not be reviewed.','/chat');}
   }
   // Session-gated: the key is not secret, but strangers get nothing.
@@ -493,7 +573,25 @@ export function createChatHandlers(
     const focus = taskChatFocus(url.searchParams.get("task"), now, who, { mintNonce: false });
     if (focus === null) return respond(response, 404, "text/plain; charset=utf-8", "this task is not available in this workspace");
     response.setHeader("cache-control", "no-store");
-    return respond(response, 200, "text/html; charset=utf-8", taskChatLiveRegion(focus, who.session.csrf, true));
+    const storeFacts = requestContext.getStore();
+    const ssoFacts = storeFacts?.sso;
+    const stepUp = ssoFacts === undefined ? undefined : {
+      label: ssoFacts.label,
+      fresh: ssoFacts.fresh,
+      confirmHref: `/login/sso?reauth=1&return=${encodeURIComponent(taskChatHref(focus.id))}`,
+    };
+    const rendered = drawFocusTask(
+      taskChatFocusData(focus, who.session.csrf, true),
+      who.session.csrf,
+      viewerOf(ctx.request.headers),
+      now.getTime(),
+      {
+        passwordless: storeFacts?.passwordless === true,
+        ...(stepUp === undefined ? {} : { stepUp }),
+        ...(storeFacts?.localStepUp === undefined ? {} : { localStepUp: storeFacts.localStepUp }),
+      },
+    );
+    return respond(response, 200, "text/html; charset=utf-8", rendered ?? html``);
   }
   // The scripted demo lead's acts: ask, approve, change a plan, complete or send back a result.
   async function demoAsk(ctx: HandlerContext): Promise<void> {
@@ -747,6 +845,58 @@ export function createChatHandlers(
     noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
+  async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
+    const body = readForm(posted, CONSOLE_FORMS.leadTakeBack);
+    const principal = resolveLeadPrincipal(who);
+    if (principal === null) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, said: "Your sign-in changed. Sign in again.", error: "standing" }));
+    }
+    const rawTask = body.get("task");
+    const requestedTask = rawTask === null || rawTask.trim() === "" ? null : rawTask.trim();
+    const focusTask = requestedTask === null ? null : taskChatFocus(requestedTask, now, who, { mintNonce: false });
+    if (requestedTask !== null && focusTask === null) {
+      return respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That task is not available in this workspace.", error: "not-found" }));
+    }
+    const chatProject = focusTask !== null ? null : chatProjectOf(body.getAll("project").filter(one => one !== ""));
+    if (chatProject === undefined) {
+      return respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That project is not available in this workspace.", error: "not-found" }));
+    }
+    const rawMessageId = body.get("messageId");
+    let messageId: number | null = null;
+    if (rawMessageId !== null && rawMessageId.trim() !== "") {
+      const parsed = Number(rawMessageId.trim());
+      if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return respond(response, 400, "application/json", JSON.stringify({ ok: false, said: "Invalid message id.", error: "invalid_params" }));
+      }
+      messageId = parsed;
+    }
+    const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
+    if (found === null || found.ceilingDigest !== principal.ceilingDigest) {
+      return respond(response, 409, "application/json", JSON.stringify({ ok: false, said: TAKE_BACK_EXPIRED_MESSAGE, error: TAKE_BACK_EXPIRED_MESSAGE }));
+    }
+    const result = takeBackLeadMessage(store, { approver: who.name, threadId: found.id, messageId, now });
+    if (!result.ok) {
+      return respond(response, result.status, "application/json", JSON.stringify({ ok: false, said: result.reason, error: result.reason }));
+    }
+    endLiveTurn(result.threadId, false);
+    const live = liveTurns.get(result.threadId);
+    if (live !== undefined) {
+      if (live.expiry) clearTimeout(live.expiry);
+      liveTurns.delete(result.threadId);
+    }
+    runtime.personalQueue.kick();
+    return respond(response, 200, "application/json", JSON.stringify({
+      ok: true,
+      messageId: result.messageId,
+      restoredText: result.restoredText,
+      attachmentIds: result.attachmentIds,
+      attachments: result.attachments,
+    }));
+  }
+  const leadTakeBack = (ctx: HandlerContext): Promise<void> => takeBackLead(ctx, { allowBearer: false });
+  const engineChatTakeBack = (ctx: HandlerContext): Promise<void> => takeBackLead(ctx, { allowBearer: true });
   const chatProposalAct = (op: "confirm" | "dismiss") => async (ctx: HandlerContext): Promise<void> => {
     const { url, who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadProposal);
@@ -798,7 +948,7 @@ export function createChatHandlers(
           accountGeneration: who.session.generation,
           requestId: randomBytes(16).toString("hex"),
           repo: proposedAction.repo,
-          provider: String(req["provider"]) as import("../direct-chat.js").DirectChatProvider,
+          provider: String(req["provider"]) as import("../agent-thread/direct-host.js").DirectChatProvider,
           modelId: String(req["model"] ?? ""),
           ...(typeof req["effort"] === "string" && req["effort"] !== "" ? { effort: req["effort"] } : {}),
           prompt: String(req["prompt"] ?? ""),
@@ -895,10 +1045,64 @@ export function createChatHandlers(
     }
     return redirect(response, outcome.ok || outcome.reason !== "needs-confirm" ? back : `${back}${back.includes("?") ? "&" : "?"}said=${encodeURIComponent(outcome.said)}`);
   };
-  async function chatSend(ctx: HandlerContext): Promise<void> {
+  let cachedAttachmentFiles: AttachmentFiles | null | undefined;
+  const resolveAttachmentFiles = (): AttachmentFiles | null => {
+    if (cachedAttachmentFiles !== undefined) return cachedAttachmentFiles;
+    const root = chatAttachmentsRootFor(store);
+    if (root === null) { cachedAttachmentFiles = null; return null; }
+    try { cachedAttachmentFiles = new AttachmentFiles(root, line => console.error(line)); } catch { cachedAttachmentFiles = null; }
+    return cachedAttachmentFiles;
+  };
+
+  const resolveLeadPrincipal = (who: Who): VerifiedApprover | null => {
+    if (who.via === "cookie") return who.role === "approver" ? leadPrincipal(who) : null;
+    if (who.role !== "approver") return null;
+    const account = store.accountOf(who.name);
+    if (account === null || account.role !== "approver") return null;
+    const allowedRepos = who.principal !== undefined
+      ? runtime.managedRepos().filter(repo => remoteAllows(store, who.principal!, repo))
+      : runtime.managedRepos();
+    const verified = verifyApproverStanding(store, who.name, who.generation, allowedRepos);
+    return verified.ok ? verified.who : null;
+  };
+
+  /** POST /chat/attachments: upload one Lead chat attachment (image, PDF, text/markdown/JSON/code) and return its id. */
+  async function chatUploadAttachment(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    const principal = resolveLeadPrincipal(who);
+    if (principal === null) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "standing", message: "Sign in as an approver to attach files in Lead chat." }));
+    }
+    const body = readForm(posted, CONSOLE_FORMS.chatAttachment);
+    const filename = (body.get("filename") ?? "").trim();
+    const mime = (body.get("mime") ?? "").trim();
+    const dataBase64 = body.get("dataBase64") ?? "";
+    if (filename === "" || mime === "" || dataBase64.trim() === "") {
+      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "invalid_params", message: "filename, mime, and dataBase64 are required." }));
+    }
+    const files = resolveAttachmentFiles();
+    if (files === null) {
+      return respond(response, 503, "application/json", JSON.stringify({ ok: false, error: "unavailable", message: "Attachments aren't available on this database." }));
+    }
+    try {
+      const saved = saveConsoleAttachment(store, files, { account: who.name, filename, mime, dataBase64 }, now);
+      return respond(response, 200, "application/json", JSON.stringify({
+        ok: true,
+        attachment: { id: saved.id, filename: saved.filename, mime: saved.mime, bytes: saved.bytes },
+      }));
+    } catch (err) {
+      if (err instanceof AttachmentError) {
+        const status = err.code === "too_large" ? 413 : err.code === "unsupported_type" ? 415 : err.code === "unavailable" ? 503 : 400;
+        return respond(response, status, "application/json", JSON.stringify({ ok: false, error: err.code, message: err.message }));
+      }
+      return respond(response, 500, "application/json", JSON.stringify({ ok: false, error: "internal", message: "Couldn't store that attachment." }));
+    }
+  }
+
+  async function sendLeadMessage(ctx: HandlerContext, mode: { forceJson: boolean; allowBearer: boolean }): Promise<void> {
     const { who, request, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.chat);
-    if (who.via !== "cookie") return refuse(response, who, 403, "chat is a browser surface");
+    if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "chat is a browser surface");
     const requestedTask = body.get("task");
     const focusTask = taskChatFocus(requestedTask, now, who);
     const chatProject = focusTask !== null ? null : chatProjectOf(body.getAll("project"));
@@ -907,7 +1111,7 @@ export function createChatHandlers(
     // answer differs. A fetch that asks for JSON gets the refusal's
     // words or an acceptance instead of a redirect; nothing is retried,
     // cleared, or authorized here that the native POST would not.
-    const wantsJson = String(request.headers["accept"] ?? "").includes("application/json");
+    const wantsJson = mode.forceJson || String(request.headers["accept"] ?? "").includes("application/json");
     if (requestedTask !== null && focusTask === null) {
       return wantsJson
         ? respond(response, 404, "application/json", JSON.stringify({ ok: false, said: "That task is not available in this workspace.", session: null }))
@@ -921,6 +1125,13 @@ export function createChatHandlers(
     const back = focusTask !== null ? taskChatHref(focusTask.id) : chatProject !== null ? projectChatHref(chatProject) : "/chat";
     const said = (status: number, words: string, session: number | null = null): void =>
       wantsJson ? respond(response, status, "application/json", JSON.stringify({ ok: false, said: words, session })) : redirect(response, chatReturnWithSaid(back, words));
+    const parsedAttach = parseAttachmentIdsField(body.get("attachmentIds") ?? body.get("attachments"));
+    if (!parsedAttach.ok) return said(400, parsedAttach.message);
+    const attachmentIds = parsedAttach.ids;
+    const userImages = parseLeadImagesField(body.get("images"));
+    const hasAttachments = attachmentIds.length > 0 || userImages.length > 0;
+    const rawMessage = (body.get("message") ?? "").trim();
+    const effectiveMessage = rawMessage === "" && hasAttachments ? ATTACHMENTS_ONLY_MESSAGE : rawMessage;
     const resultValue = body.get("result");
     const viewedRun = resultValue === null ? null : /^[0-9]{1,15}$/.test(resultValue) ? store.getRun(Number(resultValue)) : null;
     if (resultValue !== null && (body.getAll("result").length !== 1 || viewedRun === null || focusTask === null || !runVisible(viewedRun) || !focusTask.family.versions.some(one => one.refId === viewedRun.taskRef))) {
@@ -949,7 +1160,7 @@ export function createChatHandlers(
     const unbound = binding.length === 0 || (binding.length === 1 && binding[0] === String(NOT_STARTED_SESSION));
     if (!unbound && leadSession === null && store.activeLeadSession(who.name) !== null) return said(409, "The Lead conversation changed. Reload and send your message again.");
     if (who.role === "approver" && enabled.billing === "subscription" && unbound) {
-      const principal = leadPrincipal(who);
+      const principal = resolveLeadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
       const sentRequest = body.get("request");
       if (sentRequest !== null && (body.getAll("request").length !== 1 || !/^[a-f0-9]{32}$/.test(sentRequest))) return said(409, "This conversation changed. Reload it before sending your message.");
@@ -964,9 +1175,12 @@ export function createChatHandlers(
         if (binding.length === 1) return said(409, "This conversation changed. Reload it before sending your message.", leadSession.id);
       } else {
         // Nothing starts for a message that would be refused anyway.
-        const message = (body.get("message") ?? "").trim();
-        if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`);
-        if (scanForSecrets(message).length > 0) return said(400, "that looks like a credential — chat never forwards or stores those");
+        if (effectiveMessage === "" || rawMessage.length > LEAD_MESSAGE_MAX_CHARS) return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`);
+        if (rawMessage !== "" && scanForSecrets(rawMessage).length > 0) return said(400, "that looks like a credential — chat never forwards or stores those");
+        if (attachmentIds.length > 0) {
+          try { readyConsoleAttachments(store, who.name, attachmentIds, now); }
+          catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again."); }
+        }
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
         const started = startLeadConversation(who, principal, enabled, 0, false, now, scope, sentRequest ?? undefined);
@@ -982,11 +1196,15 @@ export function createChatHandlers(
       }
       // Every send has one identity (a form without one gets it here): a message that waits is known by it.
       const requestId = sentRequest ?? randomBytes(16).toString("hex");
-      const principal = leadPrincipal(who);
+      const principal = resolveLeadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
-      const message = (body.get("message") ?? "").trim();
-      if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) {
+      if (effectiveMessage === "" || rawMessage.length > LEAD_MESSAGE_MAX_CHARS) {
         return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`, leadSession.id);
+      }
+      let readyRows: AttachmentRow[] = [];
+      if (attachmentIds.length > 0) {
+        try { readyRows = readyConsoleAttachments(store, who.name, attachmentIds, now); }
+        catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
       }
       const opened = store.openLeadThread(who.name, principal.ceilingDigest, now, chatScopeOf(focusTask, chatProject));
       // The personal queue (docs/plans/lead-message-queue.md): while this person's lead is busy, or something of theirs
@@ -994,12 +1212,18 @@ export function createChatHandlers(
       const queueContext: LeadQueueContext | null = focusTask !== null
         ? { task: focusTask.id, ...(viewedRun === null ? {} : { result: viewedRun.id }), ...(modeValue === null ? {} : { mode: modeValue }) }
         : chatProject !== null ? { project: chatProject } : null;
+      // The images and uploaded attachments sent with it wait with it (kept beside the database as the message's
+      // attachments; the queue gives them to its turn), exactly as they go with a message that runs now.
       const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
-        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: message, requestId, context: queueContext }, clock());
+        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: rawMessage, requestId, context: queueContext,
+        ...(userImages.length > 0 ? { images: userImages } : {}),
+        ...(attachmentIds.length > 0 ? { attachmentIds } : {}) }, clock());
       // A message the engine would refuse for a secret never waits (nothing stored): it goes straight to the engine,
       // which refuses it before any row exists, exactly as when the lead is free.
-      if (scanForSecrets(message).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
-        const decided = queueIt();
+      if (scanForSecrets(rawMessage).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
+        let decided: ReturnType<typeof queueIt>;
+        try { decided = queueIt(); }
+        catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
         if (decided.kind === "conflict") return said(409, "This message was already sent with different words. Reload the conversation to see it.", leadSession.id);
         if (decided.kind === "full") return said(409, decided.message, leadSession.id);
         if (decided.kind === "queued") {
@@ -1009,22 +1233,37 @@ export function createChatHandlers(
             : redirect(response, chatReturnWithLatest(back));
         }
       }
+      // Idle-turn attachments: prepare images + DATA entries before admission (so secret scanning & budget reservation
+      // cover them), bind rows atomically to `messageId` inside `onAdmitted`, and pass `attachments` for `get_attachment`.
+      const files = resolveAttachmentFiles();
+      const prepared = readyRows.length > 0 ? turnAttachmentsForRows(files, readyRows) : { images: [], entries: [] };
+      const turnImages = [...prepared.images, ...userImages].slice(0, LEAD_MAX_IMAGES_PER_MESSAGE);
       // The live display starts once this message holds a turn: a refusal (a secret, a turn still running) never blanks
       // the display of a reply that is still running in the same conversation.
       let onProgress: ((event: LeadProgress) => void) | undefined;
       // Partials are shaped as the final reply is: for this message, with this console's own addresses.
-      const liveShape: ShapeOptions = { asked: message, appOrigin: requestContext.getStore()?.appOrigins ?? null };
+      const liveShape: ShapeOptions = { asked: effectiveMessage, appOrigin: requestContext.getStore()?.appOrigins ?? null };
       const ended = (ok: boolean) => { if (onProgress !== undefined) endLiveTurn(opened.thread.id, ok, onProgress); };
       // JSON senders keep the draft until admission or queueing. Admission happens before the model runs.
       type Admission = { refused: string } | { queued: boolean };
       const { promise: admission, resolve: finishAdmission } = deferredAdmission<Admission>();
       // Detached work never carries this request's browser session (Passwordless reads it): it runs with no session facts.
-      const canActLocally = viewAllowed(request, who);
+      const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
-      const userImages = parseLeadImagesField(body.get("images"));
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message,
-        ...(userImages.length > 0 ? { images: userImages } : {}),
-        onAdmitted: () => { onProgress = beginLiveTurn(opened.thread.id, liveShape); finishAdmission({ queued: false }); }, onProgress: event => onProgress?.(event), channel: "console", requestId,
+      const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage,
+        ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
+        ...(turnImages.length > 0 ? { images: turnImages } : {}),
+        ...(prepared.entries.length > 0 ? { attachmentFiles: prepared.entries } : {}),
+        ...(files !== null ? { attachments: files } : {}),
+        onAdmitted: (_turn, messageId) => {
+          if (messageId !== undefined) {
+            if (attachmentIds.length > 0) attachConsoleReady(store, who.name, attachmentIds, messageId, opened.thread.id, clock());
+            if (userImages.length > 0 && files !== null) attachConsoleImages(store, files, { account: who.name, message: messageId, thread: opened.thread.id, images: userImages }, clock());
+          }
+          onProgress = beginLiveTurn(opened.thread.id, liveShape);
+          finishAdmission({ queued: false });
+        }, onProgress: event => onProgress?.(event), channel: "console", requestId,
         // The workbench's look and safe reversible local actions are this computer's person's own: a browser session
         // from this computer, signed in as this computer's local owner, or as the one person of a single-person install.
         ...(canActLocally ? {
@@ -1033,36 +1272,47 @@ export function createChatHandlers(
           ...(extras?.directChatStop === undefined ? {} : { directChatStop: extras.directChatStop }),
           ...(extras?.directChatDiff === undefined ? {} : { directChatDiff: extras.directChatDiff }),
           ...(extras?.publishDirectChat === undefined ? {} : { publishDirectChat: extras.publishDirectChat }),
+          ...(extras?.sharedBrowser === undefined ? {} : { sharedBrowser: extras.sharedBrowser }),
         } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : { context: `Current task: ${focusTask.id}. Read it with get_task before answering or proposing changes. Read its currentExecution next and bind new actions to that exact execution. Never replace the target of a prior proposal with a newer revision. Keep this turn about that task unless the operator explicitly asks to broaden it.${resultContext}${modeContext}` }), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot }))
         .then(outcome => {
           // Lost a race to another turn of this person's between deciding and admission: it waits instead of being refused.
-          if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog") && queueIt().kind === "queued") {
-            finishAdmission({ queued: true });
-            ended(false);
-            return;
+          if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog")) {
+            try {
+              if (queueIt().kind === "queued") {
+                finishAdmission({ queued: true });
+                ended(false);
+                return;
+              }
+            } catch { /* fall through to refusal */ }
           }
           // A turn that saved its outcome in the thread (one stopped at its deadline) is said there, once. Any other turn
           // that ended failed is said from its saved row (leadConversationRows `failure`), which a restart keeps; only a
           // refusal before any turn existed is said from memory.
-          if (!outcome.ok && !("saved" in outcome && outcome.saved === true) && !("turn" in outcome)) noteLead(who.session.csrf, null, outcome.message);
+          if (!outcome.ok && !("saved" in outcome && outcome.saved === true) && !("turn" in outcome)) noteForCookie(outcome.message);
           finishAdmission(outcome.ok ? { queued: false } : { refused: outcome.message });
           ended(outcome.ok);
         })
-        .catch(() => { finishAdmission({ refused: "Lead could not start this message. Try again." }); noteLead(who.session.csrf, null, "the turn failed unexpectedly"); ended(false); })
+        .catch(err => {
+          const msg = err instanceof AttachmentError ? err.message : "Lead could not start this message. Try again.";
+          finishAdmission({ refused: msg });
+          noteForCookie(err instanceof AttachmentError ? err.message : "the turn failed unexpectedly");
+          ended(false);
+        })
         // A personal turn ended: the next waiting message (this person's or anyone's) may start now.
         .finally(() => runtime.personalQueue.kick());
       if (wantsJson) {
-        // Browser clients poll their request receipt. The TUI treats this response as its acknowledgement.
-        const terminal = request.headers["x-toolroll-client"] === "terminal";
-        const result = terminal ? await admission : { queued: false };
+        // Browser clients poll their request receipt. The TUI and engine/chat/send treat this response as acknowledgement.
+        const waitForAdmission = mode.forceJson || request.headers["x-toolroll-client"] === "terminal";
+        const result = waitForAdmission ? await admission : { queued: false };
         if ("refused" in result) return said(409, result.refused, leadSession.id);
-        if (terminal && !store.leadRequestReceived(leadSession.id, requestId)) return said(409, "Lead did not receive the message. Send it again.", leadSession.id);
+        if (waitForAdmission && !result.queued && !store.leadRequestReceived(leadSession.id, requestId)) return said(409, "Lead did not receive the message. Send it again.", leadSession.id);
         return respond(response, 202, "application/json", JSON.stringify({ ok: true, ...(result.queued ? { queued: true } : {}),
           session: leadSession.id, task: focusTask?.id ?? "", ...(chatProject === null ? {} : { project: chatProject }), request: requestId }));
       }
       return redirect(response, chatReturnWithLatest(back));
     }
     if (wantsJson) return said(409, "This conversation ended. Reload to continue.");
+    if (who.via !== "cookie") return said(409, "Start a Lead conversation first.");
     if (focusTask !== null) {
       return redirect(response, chatReturnWithSaid(back, "Start the conversation first, then ask about this task without another password prompt."));
     }
@@ -1141,6 +1391,8 @@ export function createChatHandlers(
     void runChatTurn(opened.id, who.session, enabled, message, document, turnRepos);
     return redirect(response, "/chat#latest");
   }
+  const chatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: false, allowBearer: false });
+  const engineChatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: true, allowBearer: true });
   async function chatFile(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.chatFile);
@@ -1222,14 +1474,16 @@ export function createChatHandlers(
     const taskFiled = steps.find(one => one.key === "task")?.done ?? true;
     const agent = steps.find(one => one.key === "agent");
     const lead = leadWords();
+    const detectedAgents = browserFirstRunAgentsFromCache(runtime.localAgents, runtime.localSignIn);
     return {
       steps,
       suggestions: taskFiled || repo === null ? [] : firstTasksFor(repo),
-      sandbox: agent !== undefined && !agent.done && !agent.checking ? SANDBOX_COMMAND : null,
+      sandbox: null,
       intro: HOW_IT_WORKS,
       lead: lead === null ? null : { words: `Chat uses ${lead}`, href: "/settings/lead" },
       // With no lead yet and no agent signed in, the page asks this computer again on its own.
       recheck: store.getChatConfig() === null && agent !== undefined && !agent.done ? "/lead/check" : null,
+      ...(detectedAgents === null ? {} : { detectedAgents }),
     };
   }
   /** After the first Ready result, once (onboarding): the phone, by a chat app or the console over Tailscale. */
@@ -1584,12 +1838,16 @@ export function createChatHandlers(
     "chat.mate-follow": leadFollow,
     "chat.mate-end": leadEnd,
     "chat.mate-stop": leadStop,
+    "chat.mate-take-back": leadTakeBack,
     "chat.queued-remove": leadQueuedRemove,
     "chat.proposal.confirm": chatProposalAct("confirm"),
     "chat.proposal.dismiss": chatProposalAct("dismiss"),
     "coordinator.proposal.confirm": coordinatorProposalAct("confirm"),
     "coordinator.proposal.dismiss": coordinatorProposalAct("dismiss"),
     "chat.send": chatSend,
+    "chat.attachments": chatUploadAttachment,
+    "engine.chat.send": engineChatSend,
+    "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
     "chat.ack-send": chatAckSend,
   });
@@ -1606,4 +1864,215 @@ function deferredAdmission<T>(): { promise: Promise<T>; resolve: (value: T) => v
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
   return { promise, resolve };
+}
+
+function demoChatViewData(
+  exchanges: readonly DemoExchange[],
+  version: number,
+  problem: string | null,
+  resultOf: (exchange: DemoExchange) => DemoResultView | null,
+): BrowserDemoChatView {
+  const results: BrowserDemoChatView["results"] = {};
+  for (const ex of exchanges) {
+    if (ex.state === "ready" || ex.state === "complete" || ex.state === "sent-back") {
+      results[ex.id] = resultOf(ex);
+    }
+  }
+  return {
+    kind: "demo-chat",
+    exchanges: exchanges.map(ex => ({
+      id: ex.id,
+      asked: ex.asked,
+      reply: ex.reply,
+      plan: {
+        project: ex.plan.project,
+        title: ex.plan.title,
+        goal: ex.plan.goal,
+        boundaries: [...ex.plan.boundaries],
+        checks: [...ex.plan.checks],
+        conclusion: ex.plan.conclusion,
+      },
+      note: ex.note,
+      state: ex.state,
+      stage: ex.stage ?? "",
+      progress: ex.progress,
+    })),
+    results,
+    version,
+    problem,
+    startCommand: START_COMMAND,
+  };
+}
+
+function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
+  session: LeadSession | null;
+  approver: string;
+  chatProject: string | null;
+  follow: { enabled: boolean; detail: string };
+  resultRunId: number | null;
+  latched: ChatTurn[];
+  config: ChatConfig;
+  turnsToday: number;
+  weeklySpent: number;
+  catchUpData: BrowserCatchUpBrief["brief"];
+  csrf: string;
+  problem: string | null;
+  now: Date;
+  resultPanelData: import("../browser-workspace.js").BrowserWorkspace["result"];
+}): Screen {
+  const subscription = isSubscriptionChatProvider(data.config.provider);
+  const chatProject = data.focusTask === null ? data.chatProject ?? null : null;
+  const returnTo = data.focusTask !== null ? taskChatHref(data.focusTask.id) : chatProject !== null ? projectChatHref(chatProject) : "/chat";
+  const sessionId = data.session?.id ?? NOT_STARTED_SESSION;
+  const approver = data.session?.approver ?? data.approver;
+  const controls: BrowserChatControls = {
+    returnTo,
+    provider: data.config.provider,
+    model: data.config.model,
+    subscription,
+    turnsToday: data.turnsToday,
+    dailyTurns: data.config.dailyTurns,
+    spentWords: chatMoney(data.session?.spentMicrousd ?? 0),
+    ceilingWords: chatMoney(data.session?.ceilingMicrousd ?? 0),
+    weeklySpentWords: chatMoney(data.weeklySpent),
+    weeklyCeilingWords: chatMoney(data.config.weeklyCeilingMicrousd),
+    startedAt: data.session === null ? null : `${data.session.mintedAt.slice(0, 16).replace("T", " ")}Z`,
+    follow: data.session === null ? null : { enabled: data.follow.enabled, detail: data.follow.detail },
+    recentTurns: data.recent.map(turn => ({
+      id: turn.id,
+      state: turn.state,
+      failureReason: turn.failureReason,
+      costWords: subscription ? "membership" : chatMoney(turn.settledMicrousd ?? turn.reservedMicrousd),
+    })),
+  };
+  const catchUpReturn = data.focusTask === null ? null : returnTo;
+  const catchUpBrief: BrowserCatchUpBrief = {
+    brief: data.focusTask === null ? data.catchUpData ?? null : null,
+    coordinatorProposals: data.coordinatorProposals.map(one =>
+      coordinatorProposalData(one, data.now, data.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, catchUpReturn)),
+    latchedTurns: data.latched.map(turn => turn.id),
+  };
+  return {
+    title: "chat",
+    chrome,
+    workspace: {
+      conversation: {
+        sessionId,
+        user: approver,
+        version: leadChatVersion(data),
+        messages: leadBrowserMessages(data, data.focusTask === null && chatProject === null ? null : returnTo, { task: data.focusTask?.id ?? null, project: chatProject }),
+        pendingTurnId: data.pending?.id ?? null,
+        requestId: randomBytes(16).toString("hex"),
+        maxChars: LEAD_MESSAGE_MAX_CHARS,
+        taskId: data.focusTask?.id ?? null,
+        resultRunId: data.resultRunId ?? null,
+        project: chatProject,
+        failure: data.pending === null ? data.failure ?? null : null,
+        ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
+      },
+      focus: data.focusTask === null ? null : taskChatFocusData(data.focusTask, data.csrf, requestContext.getStore()?.workspaceRead === true, data.pending !== null),
+      result: data.resultPanelData ?? null,
+      catchUp: catchUpBrief,
+      controls,
+      notices: data.problem === null ? [] : [data.problem],
+    },
+  };
+}
+
+function chatFallbackViewData(data: {
+  firstRunShown: boolean;
+  enabled: { ok: true; billing: "metered" | "subscription"; config: ChatConfig } | { ok: false; why: string; code?: string };
+  pending: ChatTurn | null;
+  latched: ChatTurn[];
+  chat: { candidates: Map<string, { key: string; draft: import("../converse.js").ChatDraft; repoPath: string }>; lastTurn: { id: number; reply: string | null; staticError: string | null; proposalsDiscarded: boolean } | null } | null;
+  recent: ChatTurn[];
+  turnsToday: number;
+  weeklySpent: number;
+  projectsCount: number;
+  focusTask: TaskChatFocus | null;
+  canManage: boolean;
+  problem: string | null;
+  coordinatorRows: CoordinatorProposal[];
+  coordinatorDecisions: Map<number, Decision>;
+  now: Date;
+  returnTo: string;
+}): BrowserChatFallbackView {
+  const heading = data.focusTask === null ? "Chat" : data.focusTask.title;
+  if (!data.enabled.ok) {
+    return {
+      kind: "chat-fallback",
+      heading,
+      projectsCount: data.projectsCount,
+      problem: data.problem,
+      startCommand: START_COMMAND,
+      disabledState: {
+        code: data.enabled.code ?? "off",
+        why: data.enabled.why,
+        canManage: data.canManage,
+        firstRunShown: data.firstRunShown,
+      },
+      canManage: data.canManage,
+      subscription: false,
+      provider: "",
+      model: "",
+      turnsToday: data.turnsToday,
+      dailyTurns: 0,
+      weeklySpentWords: chatMoney(data.weeklySpent),
+      weeklyCeilingWords: "$0.00",
+      latched: [],
+      pending: null,
+      mint: null,
+      coordinatorProposals: [],
+      lastTurn: null,
+      candidates: [],
+      recentTurns: [],
+    };
+  }
+  const config = data.enabled.config;
+  const subscription = isSubscriptionChatProvider(config.provider);
+  return {
+    kind: "chat-fallback",
+    heading,
+    projectsCount: data.projectsCount,
+    problem: data.problem,
+    startCommand: START_COMMAND,
+    disabledState: null,
+    canManage: data.canManage,
+    subscription,
+    provider: config.provider,
+    model: config.model,
+    turnsToday: data.turnsToday,
+    dailyTurns: config.dailyTurns,
+    weeklySpentWords: chatMoney(data.weeklySpent),
+    weeklyCeilingWords: chatMoney(config.weeklyCeilingMicrousd),
+    latched: data.latched.map(t => ({ id: t.id, reservedWords: chatMoney(t.reservedMicrousd) })),
+    pending: data.pending === null ? null : { id: data.pending.id, details: `${data.pending.provider} · ${data.pending.model}` },
+    mint: !data.canManage ? null : {
+      subscription: data.enabled.billing === "subscription",
+      providerLabel: providerName(config.provider),
+      weeklyCeilingWords: chatMoney(config.weeklyCeilingMicrousd),
+      returnTo: data.returnTo,
+    },
+    coordinatorProposals: data.canManage
+      ? data.coordinatorRows.map(one => coordinatorProposalData(one, data.now, data.coordinatorDecisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, data.returnTo))
+      : [],
+    lastTurn: data.chat?.lastTurn ?? null,
+    candidates: [...(data.chat?.candidates.values() ?? [])].map(one => ({
+      key: one.key,
+      title: one.draft.title,
+      kind: one.draft.kind,
+      goal: one.draft.goal,
+      outOfScope: one.draft.outOfScope ?? null,
+      touches: [...(one.draft.touches ?? [])],
+      repoName: projectName(one.repoPath),
+    })),
+    recentTurns: data.recent.map(t => ({
+      id: t.id,
+      state: t.state,
+      failureReason: t.failureReason,
+      tokensIn: t.tokensIn,
+      tokensOut: t.tokensOut,
+      costWords: subscription ? "membership" : chatMoney(t.settledMicrousd ?? t.reservedMicrousd),
+    })),
+  };
 }

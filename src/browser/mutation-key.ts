@@ -12,7 +12,7 @@ const HEADER = "x-toolroll-key";
 const SHAPE = /^[0-9a-f]{64}$/;
 
 /** The key this origin holds, or null (none, unreadable storage, or a malformed value). */
-export function mutationKey(): string | null {
+function mutationKey(): string | null {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE) ?? null;
     if (raw === null) return null;

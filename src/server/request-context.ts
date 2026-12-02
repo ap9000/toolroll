@@ -2,18 +2,23 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ServerResponse } from "node:http";
 import { provideAdvancedShown } from "../advanced-view.js";
-import { provideFormToken, providePasswordless, type Html } from "../html.js";
+import { provideFormToken, providePasswordless } from "../html.js";
+import type { BrowserRefusalView } from "../browser/views/extra-types.js";
 import type { workCountsByProject, WorkIndexPage } from "../work-index.js";
 
 export type RequestFacts = {
   appOrigins?: readonly (string | null)[];
   sso?: { label: string; fresh: boolean } | undefined;
-  refusal?: (response: ServerResponse, status: number, body: Html) => void;
+  refusal?: (response: ServerResponse, status: number, view: BrowserRefusalView) => void;
   theme?: "light" | "dark" | null;
   accent?: string | null;
   updateSeen?: string | null;
   /** The signed-in browser session's form token ("" for an API token): every POST form carries it (postForm). */
   csrf: string;
+  /** The request's Accept-Encoding: a page answer may go compressed in a coding it names (compress.ts). */
+  acceptEncoding?: string;
+  /** How a page's server render writes times (workspace-ssr.ts): the viewer's remembered zone and locale. */
+  viewer?: { zone: string; locale: string; width: number };
   returnTo: string;
   actor?: string;
   createdTask?: string;

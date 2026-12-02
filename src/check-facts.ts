@@ -31,16 +31,16 @@ import { CHECK_REPORT_PREFIX, isExactCase, learnLineSchema, learnRequest, LEARN_
 import { nightlyTaskRef, releaseTaskRef, type Store, type VerifyCommand } from "./store.js";
 
 /** The sources a result can come from, and the states it can have. */
-export const CHECK_RESULT_SOURCES = Object.freeze(["receipt", "report", "log", "learn"] as const);
+const CHECK_RESULT_SOURCES = Object.freeze(["receipt", "report", "log", "learn"] as const);
 export type CheckResultSource = typeof CHECK_RESULT_SOURCES[number];
 export type CheckResultState = "failed" | "passed" | "skipped" | "passed-on-retry";
 /** The receipt's whole-check identity, and the one a failed check with nothing else named records. */
-export const WHOLE_CHECK = "check";
-export const UNEXPLAINED = "unexplained";
+const WHOLE_CHECK = "check";
+const UNEXPLAINED = "unexplained";
 /** How many result rows one check records at most (a report's own bounds are far above any real check). */
-export const MAX_RESULTS_PER_CHECK = 20_000;
+const MAX_RESULTS_PER_CHECK = 20_000;
 /** How old a tracked observation may be and still be asked about (docs/plans/learning-loops.md, 90-day window). */
-export const OBSERVATION_WATCH_MS = 90 * 24 * 60 * 60 * 1000;
+const OBSERVATION_WATCH_MS = 90 * 24 * 60 * 60 * 1000;
 /** How long per-identity results are kept (docs/plans/learning-loops.md, "Per table"). */
 const RESULT_RETAIN_MS = 180 * 24 * 60 * 60 * 1000;
 
@@ -85,7 +85,7 @@ export function captureCheckConditions(input: { repo: string | null; head: strin
 }
 
 /** Why the task's check ran: a release's or the nightly's purpose, read from the plane's own records. */
-export function checkPurposeOf(store: Store, taskRef: number): "release" | "nightly" | "ordinary" {
+function checkPurposeOf(store: Store, taskRef: number): "release" | "nightly" | "ordinary" {
   if (nightlyTaskRef(store, taskRef)) return "nightly";
   if (releaseTaskRef(store, taskRef)) return "release";
   const terms = store.handle.prepare(`SELECT s.release_terms_json, s.release_check_json FROM task_scope s JOIN task_ref r ON r.external_id = s.task_id AND r.backend = 'built-in' WHERE r.id = ?`).get(taskRef);
@@ -131,7 +131,7 @@ type Row = { identity: string; state: CheckResultState; source: CheckResultSourc
 const RANK: Record<CheckResultState, number> = { passed: 0, skipped: 1, "passed-on-retry": 2, failed: 3 };
 
 /** The report's lines as results: every case it names; a file, group, version or part only when it didn't simply pass. */
-export function reportResults(report: CheckReport): Row[] {
+function reportResults(report: CheckReport): Row[] {
   const rows: Row[] = [];
   const add = (identity: string, state: CheckResultState) => rows.push({ identity, state, source: "report" });
   for (const one of report.units?.identities ?? []) add(`unit:${one.file}::${one.name}`, one.state === "passed" && one.flaky ? "passed-on-retry" : one.state);

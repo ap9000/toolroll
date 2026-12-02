@@ -32,10 +32,10 @@ import { LAND_HANDOFF, LAND_HANDOFF_SETTLED, LAND_INTENT, LAND_SETTLED } from ".
 
 /** The world's clock: every row, every page and every relative age reads this instant. */
 export const WIRE_NOW = new Date("2026-11-02T15:00:00.000Z");
-export const WIRE_SHAPE = { projects: 8, tasks: 10_000, revisionShare: 0.15 } as const;
+const WIRE_SHAPE = { projects: 8, tasks: 10_000, revisionShare: 0.15 } as const;
 const PROJECT_NAMES = ["payments-api", "web-app", "mobile", "billing", "search", "infra", "docs-site", "data-pipeline"] as const;
 /** The measured result page's family root. */
-export const RESULT_TASK = "receipt-rounding";
+const RESULT_TASK = "receipt-rounding";
 
 /** mulberry32: a small seeded PRNG, the world's only source of randomness. */
 export function seeded(seed: number): () => number {
@@ -105,8 +105,9 @@ const PATHS = ["src/total.ts", "src/total.test.ts", "src/receipts/client.ts", "s
   "web/pages/checkout.test.tsx", "src/retry.ts", "src/retry.test.ts", "README.md"];
 
 /** A unified diff of `files` files, `hunks` hunks each, built from real-looking source lines. */
-function diffOf(random: () => number, files: number, hunksPerFile: number): { patch: string; stat: DiffStat["files"] } {
-  const parts: string[] = [], stat: DiffStat["files"] = [];
+type TextFileStat = DiffStat["files"][number] & { additions: number; deletions: number };
+function diffOf(random: () => number, files: number, hunksPerFile: number): { patch: string; stat: TextFileStat[] } {
+  const parts: string[] = [], stat: TextFileStat[] = [];
   const offset = Math.floor(random() * PATHS.length);
   for (let f = 0; f < files; f++) {
     const path = PATHS[(offset + f) % PATHS.length]!;

@@ -3,19 +3,20 @@
  * the model drafts, the ceremony approves.
  */
 
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import type { DecisionServer } from "./server/session.js";
+import { createTestWorld } from "../test/test-world.js";
+import { describe, test, expect, beforeEach } from "vitest";
 import { sizingOn } from "../test/sizing-on.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
 import { saveSlackCredentials } from "./slack-api.js";
 import { mintApiToken } from "./api-tokens.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Server } from "node:http";
-import { leadTimeoutNotice, openStore, type Store } from "./store.js";
-import { release } from "./claim.js";
+import { leadTimeoutNotice, type Store } from "./store.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
+import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
 import { leadFailureText } from "./lead.js";
@@ -23,10 +24,13 @@ import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.
 import { TeamLeads } from './team-leads.js';
 import { installFilingSizer } from "./task-sizing.js";
 import type { TeamOperation, TeamResponse } from './team-contract.js';
+import { htmlString } from "./html.js";
 
 describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
+  const T0 = new Date("2026-08-14T12:00:00.000Z");
+  const w = createTestWorld({ approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
   let base: string;
   let approverToken: string;
   let evidenceRoot: string;
@@ -34,22 +38,9 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
   let fetcherResult: () => Promise<Response>;
   let clockNow: Date;
 
-  const url = (path: string) => `${base}${path}`;
-  const T0 = new Date("2026-08-14T12:00:00.000Z");
-
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), {
-      method: "POST",
-      body: new URLSearchParams({ name: "alex", token: approverToken }),
-      redirect: "manual",
-    });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
-
   const csrfFrom = async (cookie: string): Promise<string> => {
     const html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
@@ -78,45 +69,20 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
   };
 
   const boot = async (options: Record<string, unknown> = {}) => {
-    server = createDecisionServer({
-      store,
-      evidenceRoot,
-      clock: () => clockNow,
-      repo: repoDir,
-      chatEnv: { ANTHROPIC_API_KEY: "sk-test-key" },
-      chatFetcher: (async () => fetcherResult()) as typeof fetch,
-      ...options,
-    });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
+    await w.boot({ clock: () => clockNow, repo: repoDir, chatEnv: { ANTHROPIC_API_KEY: "sk-test-key" }, chatFetcher: (async () => fetcherResult()) as typeof fetch, ...options });
+    base = w.base;
   };
 
   beforeEach(() => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v24: approvals bind exact routing
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-chat-ev-"));
-    repoDir = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-chat-repo-")));
+    ({ store, evidenceRoot, approverToken } = w);
+    repoDir = w.dir("standing-orders-chat-repo-", true);
     clockNow = T0;
     fetcherResult = async () => anthropicWrapper(envelope("all quiet"));
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
     store.setChatConfig(
       { provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 },
       "alex",
       T0,
     );
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-    rmSync(repoDir, { recursive: true, force: true });
   });
 
   test("a demo database refuses chat outright", async () => {
@@ -139,22 +105,12 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     const csrf = await csrfFrom(cookie);
 
     // No password (and the sign-in's remembered one forgotten: cockpit B2) → no turn.
-    await fetch(url("/session/forget-password"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, return: "/chat" }), redirect: "manual" });
-    const refused = await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "anything stuck?" }),
-      redirect: "manual",
-    });
+    await w.post("/session/forget-password", cookie, { csrf, return: "/chat" });
+    const refused = await w.post("/chat", cookie, { csrf, message: "anything stuck?" });
     expect(refused.headers.get("location") ?? "").toContain("password");
     expect(store.recentChatTurns("alex", 5)).toHaveLength(0);
 
-    const asked = await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "anything stuck?", token: approverToken }),
-      redirect: "manual",
-    });
+    const asked = await w.post("/chat", cookie, { csrf, message: "anything stuck?", token: approverToken });
     expect(asked.status).toBe(303);
     await settle();
     const turn = store.recentChatTurns("alex", 1)[0];
@@ -168,12 +124,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     if (fileAction === undefined) throw new Error("no file form");
 
     // Filing also takes the password; then the door files it UNAPPROVED.
-    const filed = await fetch(url(fileAction), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, token: approverToken }),
-      redirect: "manual",
-    });
+    const filed = await w.post(fileAction, cookie, { csrf, token: approverToken });
     expect(filed.status).toBe(303);
     const where = filed.headers.get("location") as string;
     expect(where).toMatch(/^\/t\//);
@@ -181,12 +132,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(store.getScope(taskId)?.approvedAt).toBeNull();
     expect(store.filedViaOf(taskId)).toBe("chat:anthropic-api");
     // The draft is spent: filing again 404s.
-    const again = await fetch(url(fileAction), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, token: approverToken }),
-      redirect: "manual",
-    });
+    const again = await w.post(fileAction, cookie, { csrf, token: approverToken });
     expect(again.status).toBe(404);
   });
 
@@ -199,12 +145,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    const posted = await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "my token is ghp_" + "a".repeat(36), token: approverToken }),
-      redirect: "manual",
-    });
+    const posted = await w.post("/chat", cookie, { csrf, message: "my token is ghp_" + "a".repeat(36), token: approverToken });
     expect(posted.headers.get("location") ?? "").toContain("credential");
     expect(store.recentChatTurns("alex", 5)).toHaveLength(0);
     expect(called).toBe(0);
@@ -215,12 +156,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "hello", token: approverToken }),
-      redirect: "manual",
-    });
+    await w.post("/chat", cookie, { csrf, message: "hello", token: approverToken });
     await settle();
     let html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toContain("malformed and was discarded");
@@ -228,12 +164,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
 
     fetcherResult = async () => anthropicWrapper(envelope('<script>alert(1)</script>'));
     const csrf2 = await csrfFrom(cookie);
-    await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf: csrf2, message: "again", token: approverToken }),
-      redirect: "manual",
-    });
+    await w.post("/chat", cookie, { csrf: csrf2, message: "again", token: approverToken });
     await settle();
     html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toContain("&lt;script&gt;");
@@ -247,44 +178,24 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const csrf = await csrfFrom(cookie);
-    await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "hello", token: approverToken }),
-      redirect: "manual",
-    });
+    await w.post("/chat", cookie, { csrf, message: "hello", token: approverToken });
     await settle();
     const turn = store.recentChatTurns("alex", 1)[0];
     expect(turn?.unknownSpend).toBe(true);
 
     // Latched: the next ask refuses.
-    const blocked = await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "again", token: approverToken }),
-      redirect: "manual",
-    });
+    const blocked = await w.post("/chat", cookie, { csrf, message: "again", token: approverToken });
     expect(blocked.headers.get("location") ?? "").toContain("unknown");
 
     // The ceremony: read the terms, nonce + password, acknowledged.
     const screen = await (await fetch(url(`/chat/ack/${turn?.id}`), { headers: { cookie } })).text();
     expect(screen).toContain("worst case");
     const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(screen)?.[1] as string;
-    const acked = await fetch(url(`/chat/ack/${turn?.id}`), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, nonce, token: approverToken }),
-      redirect: "manual",
-    });
+    const acked = await w.post(`/chat/ack/${turn?.id}`, cookie, { csrf, nonce, token: approverToken });
     expect(acked.status).toBe(303);
     expect(store.getChatTurn(turn?.id as number)?.settledMicrousd).toBe(turn?.reservedMicrousd);
     fetcherResult = async () => anthropicWrapper(envelope("back"));
-    const unblocked = await fetch(url("/chat"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, message: "back?", token: approverToken }),
-      redirect: "manual",
-    });
+    const unblocked = await w.post("/chat", cookie, { csrf, message: "back?", token: approverToken });
     expect(unblocked.headers.get("location")).toBe("/chat#latest");
   });
 
@@ -293,8 +204,8 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
-    const save = (fields: Record<string, string>) => fetch(url("/settings/lead/identity"), { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, ...fields }) });
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const save = (fields: Record<string, string>) => w.post("/settings/lead/identity", cookie, { csrf, ...fields });
     // A name that isn't plain words is refused and nothing is saved.
     const refused = await save({ name: "<b>Maya</b>", persona: "x" });
     expect(refused.headers.get("location")).toContain("said=");
@@ -311,8 +222,8 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     await boot();
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
-    const save = (about: string) => fetch(url("/settings/lead/about"), { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, about }) });
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const save = (about: string) => w.post("/settings/lead/about", cookie, { csrf, about });
     const refused = await save(Array.from({ length: 21 }, (_, index) => `Line ${index}`).join("\n"));
     expect(decodeURIComponent(refused.headers.get("location") ?? "")).toContain("Keep it to 20 lines.");
     expect(store.leadAbout("alex")).toEqual([]);
@@ -320,7 +231,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(saved.headers.get("location")).toBe("/settings/lead?saved=about");
     expect(store.leadAbout("alex")).toEqual(["Keep copy terse.", "I test changes myself."]);
     // Saving the name and persona keeps the note.
-    await fetch(url("/settings/lead/identity"), { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, name: "Maya", persona: "Short." }) });
+    await w.post("/settings/lead/identity", cookie, { csrf, name: "Maya", persona: "Short." });
     expect(store.leadAbout("alex")).toEqual(["Keep copy terse.", "I test changes myself."]);
   });
 
@@ -330,35 +241,20 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     const cookie = await login();
     const html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
     // The setup form is in Settings → Lead (Advanced), and it says where the key lives.
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
 
     // Wrong password: nothing written.
-    const refused = await fetch(url("/chat/config"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "10", token: "wrong" }),
-      redirect: "manual",
-    });
+    const refused = await w.post("/chat/config", cookie, { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "10", token: "wrong" });
     expect(refused.headers.get("location") ?? "").toContain("password");
     expect(store.getChatConfig()).toBeNull();
 
     // Unpriced model: refused with the reason.
-    const unpriced = await fetch(url("/chat/config"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, provider: "anthropic-api", model: "gpt-99", "weekly-usd": "10", token: approverToken }),
-      redirect: "manual",
-    });
+    const unpriced = await w.post("/chat/config", cookie, { csrf, provider: "anthropic-api", model: "gpt-99", "weekly-usd": "10", token: approverToken });
     expect(unpriced.headers.get("location") ?? "").toContain("pinned");
     expect(store.getChatConfig()).toBeNull();
 
     // The real thing: written whole, audited under the session's name.
-    const set = await fetch(url("/chat/config"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "12.50", "daily-turns": "25", token: approverToken }),
-      redirect: "manual",
-    });
+    const set = await w.post("/chat/config", cookie, { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "12.50", "daily-turns": "25", token: approverToken });
     expect(set.status).toBe(303);
     expect(store.getChatConfig()).toMatchObject({
       provider: "anthropic-api",
@@ -369,12 +265,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     });
 
     // Off again — password too.
-    const off = await fetch(url("/chat/config"), {
-      method: "POST",
-      headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, off: "1", token: approverToken }),
-      redirect: "manual",
-    });
+    const off = await w.post("/chat/config", cookie, { csrf, off: "1", token: approverToken });
     expect(off.status).toBe(303);
     expect(store.getChatConfig()).toBeNull();
   });
@@ -387,26 +278,16 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
       await boot({ chatEnv: {}, configDir });
       const cookie = await login();
       let html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
 
       // A password pasted as a "key" is refused loudly, nothing stored.
-      const badKey = await fetch(url("/chat/config"), {
-        method: "POST",
-        headers: { cookie, origin: base },
-        body: new URLSearchParams({ csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "5", key: "hunter2", token: approverToken }),
-        redirect: "manual",
-      });
+      const badKey = await w.post("/chat/config", cookie, { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "5", key: "hunter2", token: approverToken });
       expect(decodeURIComponent(badKey.headers.get("location") ?? "")).toContain("does not look like an API key");
       expect(existsSync(join(configDir, "chat-key-anthropic-api"))).toBe(false);
 
       // The real thing: config + key in one authenticated save.
       const secret = "sk-ant-" + "a".repeat(40);
-      const set = await fetch(url("/chat/config"), {
-        method: "POST",
-        headers: { cookie, origin: base },
-        body: new URLSearchParams({ csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "5", key: secret, token: approverToken }),
-        redirect: "manual",
-      });
+      const set = await w.post("/chat/config", cookie, { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "5", key: secret, token: approverToken });
       expect(set.status).toBe(303);
       const keyFile = join(configDir, "chat-key-anthropic-api");
       expect(readFileSync(keyFile, "utf8").trim()).toBe(secret);
@@ -422,12 +303,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
       expect(store.installationFact("chat-key")).toBeNull();
 
       // Forgetting removes the file (password again).
-      const forget = await fetch(url("/chat/config"), {
-        method: "POST",
-        headers: { cookie, origin: base },
-        body: new URLSearchParams({ csrf, "forget-key": "anthropic-api", token: approverToken }),
-        redirect: "manual",
-      });
+      const forget = await w.post("/chat/config", cookie, { csrf, "forget-key": "anthropic-api", token: approverToken });
       expect(forget.status).toBe(303);
       expect(existsSync(keyFile)).toBe(false);
       html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
@@ -446,9 +322,8 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
       condition: { kind: "time", at: new Date(T0.getTime() + 3_600_000).toISOString() } }, T0);
     let html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
     expect(html).toContain("Tell you when the release check passes");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(html)?.[1] as string;
-    const cancelled = await fetch(url("/settings/lead/promise/cancel"), { method: "POST", headers: { cookie, origin: base },
-      body: new URLSearchParams({ csrf, promise: String(made.id) }), redirect: "manual" });
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html)?.[1] as string;
+    const cancelled = await w.post("/settings/lead/promise/cancel", cookie, { csrf, promise: String(made.id) });
     expect(cancelled.status).toBe(303);
     expect(getCommitment(store, made.id)).toMatchObject({ state: "cancelled", closedBy: "alex" });
     html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
@@ -462,8 +337,11 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
 });
 
 describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversation whose acts are cards", () => {
+  const T0 = new Date("2026-09-02T12:00:00.000Z");
+  const w = createTestWorld({ phasesAt: T0, approverAt: T0, serve: false });
+  const { url, login } = w;
   let store: Store;
-  let server: Server;
+  let server: DecisionServer;
   let base: string;
   let approverToken: string;
   let evidenceRoot: string;
@@ -482,25 +360,18 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   /** What the stood-in workbench writer was asked to do. */
   let viewCalls: { verb: string; input?: string }[];
 
-  const url = (path: string) => `${base}${path}`;
-  const T0 = new Date("2026-09-02T12:00:00.000Z");
   type Block = { type: "text"; text: string } | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> };
   const answer = (blocks: Block[]) =>
     new Response(JSON.stringify({ type: "message", content: blocks, usage: { input_tokens: 100, output_tokens: 20 } }), { status: 200, headers: { "content-type": "application/json" } });
 
-  const login = async (): Promise<string> => {
-    const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name: "alex", token: approverToken }), redirect: "manual" });
-    expect(response.status).toBe(303);
-    return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
-  };
   const page = async (cookie: string): Promise<string> => (await fetch(url("/chat"), { headers: { cookie } })).text();
   const csrfFrom = (html: string): string => {
-    const match = /name="csrf" value="([0-9a-f]{64})"/.exec(html);
+    const match = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(html);
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
-    fetch(url(path), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams(fields), redirect: "manual" });
+    w.post(path, cookie, fields);
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 200; i++) {
       if (store.liveLeadTurnFor("alex") === null) return;
@@ -517,12 +388,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
   };
 
   beforeEach(async () => {
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", T0);
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", T0); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", T0);
-    evidenceRoot = mkdtempSync(join(tmpdir(), "standing-orders-mate-ev-"));
-    repoDir = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-mate-repo-")));
+    ({ store, evidenceRoot, approverToken } = w);
+    repoDir = w.dir("standing-orders-mate-repo-", true);
     admittedRepos = [repoDir];
     clockNow = T0;
     script = [];
@@ -530,17 +397,12 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     subscriptionRequests = [];
     sentBodies = [];
     viewCalls = [];
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
     store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
     for (const id of ["a", "b"]) {
       const made = store.createConsoleTask({ id, title: `task ${id}`, repo: repoDir, goal: `do ${id}`, acceptance: [{ id: "c1", statement: `${id} is done.`, evidence: ["manual-review"] }], filedVia: "cli" }, T0);
       if (!made.ok) throw new Error(made.reason);
     }
-    server = createDecisionServer({
-      store,
-      evidenceRoot,
+    await w.boot({
       clock: () => clockNow,
       repo: repoDir,
       admittedRepos: () => admittedRepos,
@@ -564,24 +426,15 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
         return { ok: true, answer: next };
       },
     });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(evidenceRoot, { recursive: true, force: true });
-    rmSync(repoDir, { recursive: true, force: true });
+    base = w.base;
+    server = w.server;
   });
 
   /** The status poll's JSON (package 2). */
   const status = async (cookie: string, query = ""): Promise<Record<string, unknown>> => (await fetch(url(`/chat/mate/status${query}`), { headers: { cookie } })).json() as Promise<Record<string, unknown>>;
   /** The enhanced send: the same endpoint and fields, asking for JSON. */
   const sendJson = (cookie: string, fields: Record<string, string>) =>
-    fetch(url("/chat"), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams(fields), redirect: "manual" });
+    w.postTo("/chat", { cookie, origin: base, accept: "application/json" }, fields);
 
   describe("restyling the workbench (toolroll_view_set) through the real chat route", () => {
     const VIEW_REFUSAL = "person's own conversation in the console on this computer";
@@ -639,8 +492,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       const minted = mintApiToken();
       store.createApiToken({ id: minted.id, account: "alex", name: "alex-agent", secretHash: minted.hash, access: "act", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
       for (const authorization of [`Bearer alex:${approverToken}`, `Bearer ${minted.token}`]) {
-        const refused = await fetch(url("/chat"), { method: "POST", headers: { authorization, origin: base, accept: "application/json" },
-          body: new URLSearchParams({ message: "Make my workbench light" }), redirect: "manual" });
+        const refused = await w.postTo("/chat", { authorization, origin: base, accept: "application/json" }, { message: "Make my workbench light" });
         expect([401, 403]).toContain(refused.status);
       }
       expect(script).toHaveLength(3);
@@ -680,8 +532,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(snapshot.proposals).toMatchObject([{ id: held, turnId: turn.id, state: 'pending', card: { kind: 'hold', state: 'pending', primary: { kind: 'confirm', label: 'Hold' }, dismissable: true } }, { id: dismissed }, { id: unauthorized }]);
     const inline = snapshot.proposals![0]!.card!;
     const review = async () => (await fetch(url(snapshot.proposals![0]!.href), { headers: { cookie } })).text();
-    expect(await review()).toContain(inline.body);
-    expect(await review()).toContain(`action="/chat/proposal/${held}/confirm"`);
+    expect(await review()).toContain("Hold");
+    expect(await review()).toContain("Wait for the audit.");
+    expect(await review()).toContain('data-card-confirm="true"');
     const workspace = await (await fetch(url(`/chat?conversation=${conversationId}&format=workspace`), { headers: { cookie } })).json();
     expect(workspace.team.proposals).toEqual(snapshot.proposals);
     const cli = await (await fetch(url(`/api/team?conversation=${conversationId}`), { headers: { authorization: `Bearer alex:${approverToken}` } })).json() as TeamResponse;
@@ -689,18 +542,21 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 
     // Provider terms changed after rendering: inline, Review and direct POST agree.
     const config = store.getChatConfig()!;
-    store.setChatConfig({ ...config, dailyTurns: config.dailyTurns + 1 }, 'alex', T0);
+    const { priceInMicrousd, priceOutMicrousd } = config;
+    if (priceInMicrousd === null || priceOutMicrousd === null) throw Error('priced');
+    const terms = { ...config, priceInMicrousd, priceOutMicrousd };
+    store.setChatConfig({ ...terms, dailyTurns: config.dailyTurns + 1 }, 'alex', T0);
     snapshot = await read();
     expect(snapshot.proposals![0]!.card).toMatchObject({ primary: null, dismissable: false, note: 'Enable chat in this conversation before acting on a proposal.' });
     expect(await review()).toContain(snapshot.proposals![0]!.card!.note!);
-    expect(await review()).not.toContain(`action="/chat/proposal/${held}/confirm"`);
+    expect(await review()).not.toContain('data-card-confirm');
     const before = store.getLeadProposal(held);
-    const stale = await fetch(url(`/chat/proposal/${held}/confirm`), { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, body: new URLSearchParams({ csrf }), redirect: 'manual' });
+    const stale = await w.postTo(`/chat/proposal/${held}/confirm`, { cookie, origin: base, accept: 'application/json' }, { csrf });
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual({ ok: false, said: snapshot.proposals![0]!.card!.note, taskId: null });
     expect(store.getLeadProposal(held)).toEqual(before);
     expect(store.handle.prepare('SELECT 1 FROM hold').get()).toBeUndefined();
-    store.setChatConfig(config, 'alex', T0);
+    store.setChatConfig(terms, 'alex', T0);
 
     store.handle.prepare("UPDATE team_participant SET role='viewer' WHERE conversation=? AND account='alex'").run(conversationId);
     snapshot = await read();
@@ -716,7 +572,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     snapshot = await read();
     expect(snapshot.proposals![0]!.card).toMatchObject({ primary: null, dismissable: false, note: 'Available when the current reply finishes.' });
     expect(await review()).toContain('Available when the current reply finishes.');
-    const decide = (id: number, verb: 'confirm' | 'dismiss', token = csrf) => fetch(url(`/chat/proposal/${id}/${verb}`), { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, body: new URLSearchParams({ csrf: token }), redirect: 'manual' });
+    const decide = (id: number, verb: 'confirm' | 'dismiss', token = csrf) => w.postTo(`/chat/proposal/${id}/${verb}`, { cookie, origin: base, accept: 'application/json' }, { csrf: token });
     const holdOf = (task: string) => store.handle.prepare('SELECT reason FROM hold WHERE task_ref=?').get(store.lookupRef(task)!.id);
     // A direct POST mid-turn gets the card's words and changes nothing; dismissing stays available.
     let refused = await decide(held, 'confirm');
@@ -757,7 +613,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login(); const csrf = await mint(cookie);
     const initial = await fetch(url('/chat'), { headers: { cookie } });
     const initialHtml = await initial.text();
-    const module = /<script type="module" src="(\/assets\/workspace\.[0-9a-f]{64}\.js)" nonce="([^"]+)"><\/script>/.exec(initialHtml);
+    // The page the server drew asks for its bundle from its one inline script, under the same nonce as every script.
+    const loader = /<script nonce="([^"]+)">(?:(?!<\/script>)[\s\S])*?document\.currentScript\.nonce(?:(?!<\/script>)[\s\S])*?s\.src="(\/assets\/workspace\.[0-9a-f]{64}\.js)"/.exec(initialHtml);
+    const module = loader === null ? null : [loader[0], loader[2]!, loader[1]!];
     expect(module).not.toBeNull();
     expect(initial.headers.get('content-security-policy')).toContain(`script-src 'nonce-${module![2]}'`);
     expect(initial.headers.get('content-security-policy')).not.toContain("script-src 'self'");
@@ -769,12 +627,13 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const read = async (query = '') => {
       const response = await fetch(url(`/chat?format=workspace${query}`), { headers: { cookie } });
       expect(response.headers.get('content-type')).toContain('application/json');
-      return response.json() as Promise<import('./browser-workspace.js').BrowserWorkspace>;
+      // As the page reads it: its form token restored from the answer's masks (csrf-mask.ts).
+      return parseWorkspaceText(await response.text()) as import('./browser-workspace.js').BrowserWorkspace;
     };
     const before = await read();
     expect(before).toMatchObject({ version: 1, user: 'alex', csrf, conversation: { messages: [], taskId: null } });
     expect(before.crew.map(one => one.id).sort()).toEqual(['a', 'b']);
-    expect(before.crew.every(one => one.href.startsWith('/chat?task='))).toBe(true);
+    expect(before.crew.every(one => one.href.startsWith("/chat?task="))).toBe(true);
     const request = before.conversation!.requestId;
     script.push(() => answer([{ type: 'text', text: 'Inspect <script>unsafe</script> as text.' }]));
     expect((await sendJson(cookie, { csrf, message: 'Summarize current work', request, 'request-session': String(before.conversation!.sessionId) })).status).toBe(202);
@@ -782,7 +641,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const after = await read(`&request=${request}`);
     expect(after.receipt).toEqual({ request, received: true });
     expect(after.conversation!.messages.map(one => one.role)).toEqual(['operator', 'assistant']);
-    expect(after.conversation!.messages.at(-1)!.html).toContain('&lt;script&gt;unsafe&lt;/script&gt;');
+    expect(after.conversation!.messages.at(-1)!.text).toContain('Inspect <script>unsafe</script> as text.');
+    expect(await page(cookie)).toContain('&lt;script&gt;unsafe&lt;/script&gt;');
     await read(`&request=${request}`);
     expect(store.recentLeadTurns('alex', 10)).toHaveLength(1);
     expect((await fetch(url('/chat?format=workspace'), { headers: { authorization: `Bearer alex:${approverToken}` } })).status).toBe(403);
@@ -802,7 +662,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Said once: in the thread, not again as a one-off warning above it, and still there after a refresh.
     for (let view = 0; view < 2; view++) {
       const html = await page(cookie);
-      expect(html.match(/data-message-role="assistant"[^>]*><div class="chat-copy"><p>The reply took too long/g)).toHaveLength(1);
+      expect(html.match(/<div class="lc-body">[\s\S]*?<p>The reply took too long/g)).toHaveLength(1);
       expect(html).not.toContain('<div class="problem"');
     }
     const proposal = store.listLeadProposals(store.liveLeadThreadFor('alex')!.id)[0]!;
@@ -811,7 +671,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(stopped.map(one => one.role)).toEqual(['operator', 'assistant']);
     expect(stopped[1]!.text).toBe(leadTimeoutNotice(true));
     expect(stopped.map(one => one.cards.length)).toEqual([0, 1]);
-    expect(stopped[1]!.cardsHtml).toContain(`/chat/proposal/${proposal.id}/confirm`);
+    expect(stopped[1]!.cards[0]).toMatchObject({ id: proposal.id, primary: { kind: "confirm" } });
     script.push(() => answer([{ type: 'text', text: 'Nothing else needs you.' }]));
     expect((await sendJson(cookie, { csrf, message: 'Anything else?' })).status).toBe(202);
     await settle();
@@ -834,9 +694,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
         buffer += decoder.decode(chunk.value, { stream: true });
         for (let cut = buffer.indexOf('\n\n'); cut >= 0; cut = buffer.indexOf('\n\n')) {
           const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
-          if (block.startsWith('event: turn\n')) turns.push(JSON.parse(block.split('\ndata: ')[1]!));
-          if (block.startsWith('event: gone\n')) gone.push(JSON.parse(block.split('\ndata: ')[1]!).room);
-          if (block.startsWith('event: change\n')) changes.push(JSON.parse(block.split('\ndata: ')[1]!).room);
+          if (block.startsWith("event: turn\n")) turns.push(JSON.parse(block.split('\ndata: ')[1]!));
+          if (block.startsWith("event: gone\n")) gone.push(JSON.parse(block.split('\ndata: ')[1]!).room);
+          if (block.startsWith("event: change\n")) changes.push(JSON.parse(block.split('\ndata: ')[1]!).room);
         }
       }
       return turns;
@@ -1129,11 +989,12 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // A retry of the same request is the same message, not a second one.
     expect(await (await sendJson(cookie, { csrf, message: 'Second question.', request: 'b'.repeat(32), 'request-session': '1' })).json()).toMatchObject({ queued: true, message: queued.message });
     const third = await (await sendJson(cookie, { csrf, message: 'Never mind that.', request: 'c'.repeat(32), 'request-session': '1' })).json() as { message: number };
-    const removed = await fetch(url(`/chat/queued/${third.message}/remove`), { method: 'POST', headers: { cookie, origin: base, accept: 'application/json' }, body: new URLSearchParams({ csrf }), redirect: 'manual' });
+    const removed = await w.postTo(`/chat/queued/${third.message}/remove`, { cookie, origin: base, accept: 'application/json' }, { csrf });
     expect(removed.status).toBe(200);
     // The thread shows it waiting, with Remove; the removed one says it was not sent.
-    const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { html: string }[] } };
-    const html = shown.conversation.messages.map(one => one.html).join('\n');
+    const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { blocks: unknown[] }[] } };
+    expect(JSON.stringify(shown.conversation.messages)).toContain(`"messageId":${queued.message}`);
+    const html = await page(cookie);
     expect(html).toContain(`data-queued="${queued.message}" data-queue-state="queued"`);
     expect(html).toContain(`/chat/queued/${queued.message}/remove`);
     expect(html).toContain(`data-queued="${third.message}" data-queue-state="cancelled"`);
@@ -1235,17 +1096,18 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(data.view?.kind).toBe('task');
     const task = data.view as import('./browser-workspace.js').BrowserTaskView;
     expect(task).toMatchObject({ id: 'a', title: 'task a', tabs: [{ label: 'Overview', href: '/t/a', active: true }, { label: 'Ask', active: false }] });
-    expect(task.status).toMatchObject({ label: 'Needs you', tone: 'attention', action: null });
-    expect(task.approval).toContain('id="approve"');
-    expect(task.approval).toContain('type="password"');
+    expect(task.status).toMatchObject({ status: { headline: 'Needs you' } });
+    expect(task.approve).toMatchObject({ action: '/t/a/approve' });
+    expect(task.approve!.facts.passwordless).toBe(false);
     expect(task.facts.find(fact => fact.label === 'Plan')?.parts).toEqual(['not approved']);
     expect(task.sections.map(one => one.id)).toContain('scope');
     expect(task.manage.map(one => one.id)).toContain('task-diagnostics');
-    expect(task.cancel).toMatchObject({ open: false });
-    expect(task.cancel!.html).toContain('action="/t/a/cancel"');
-    // Every fold body is the server's own markup, byte for byte.
-    for (const one of [...task.sections, ...task.manage]) expect(data.pageHtml).toContain(one.html);
-    expect(data.pageHtml).toContain(task.approval);
+    expect(task.cancel).toMatchObject({ open: false, action: '/t/a/cancel' });
+    const { drawView } = await import('./workspace-ssr.js');
+    const rendered = htmlString(drawView(task, data.csrf, { zone: 'UTC', locale: 'en-US', width: 1280 }, Date.now())!);
+    expect(rendered).toContain('data-task-approval="true"');
+    expect(rendered).toContain('data-approval-kind="standard"');
+    expect(rendered).toContain('action="/t/a/cancel"');
   });
 
   test('React project links narrow reads without changing the selected project', async () => {
@@ -1263,7 +1125,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(tasksView.tabs.map(tab => tab.label)).toEqual(['All', 'Needs you', 'Ready', 'Running', 'Queued', 'Complete']);
     expect(tasksView.tabs.find(tab => tab.active)?.label).toBe('All');
     expect(tasksView.rows.map(row => row.id).sort()).toEqual(['a', 'b']);
-    expect(tasksView.rows.every(row => row.href.startsWith('/t/'))).toBe(true);
+    expect(tasksView.rows.every(row => row.href.startsWith("/t/"))).toBe(true);
     expect((await fetch(url('/?project=%2Fforeign&format=workspace'), { headers: { cookie } })).status).toBe(404);
     expect((await fetch(url(`/?project=${encodeURIComponent(repoDir)}&project=%2Fforeign&format=workspace`), { headers: { cookie } })).status).toBe(404);
   });
@@ -1288,10 +1150,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const thread = await page(cookie);
     const workspace = workspaceOf(thread);
     expect(workspace).toMatchObject({ csrf, user: 'alex', conversation: { sessionId: session!.id, pendingTurnId: null, taskId: null } });
-    expect(workspace.controlsHtml).not.toContain('name="token"');
+    expect(JSON.stringify(workspace.controls)).not.toContain('name="token"');
     expect(thread).not.toContain('name="token"');
-    expect(thread).toContain("this conversation: $0.00 of $5.00");
-    expect(thread).toContain('action="/chat/mate/end"');
+    expect(workspace.controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$5.00" });
+    expect(workspace.controls?.startedAt).toBeDefined();
   });
 
   test("a Start card on web chat: Review and start opens the whole terms; I confirm this exact action files, approves and marks one small task and wakes the builder", async () => {
@@ -1306,7 +1168,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       expect((await post(cookie, "/chat", { csrf, message: "just fix the typo in the footer" })).status).toBe(303);
       await settle();
       const html = await page(cookie);
-      const card = /<article[^>]*data-card-kind="action"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1] ?? "";
+      const card = /<li[^>]*data-card-kind="action"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1] ?? "";
       expect(card).toContain("Start work in ");
       expect(card).toContain("Review and start");
       // The web card leaves the terms to the review page and confirms nothing itself.
@@ -1339,13 +1201,13 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect((await post(cookie, "/chat", { csrf, message: "Show task a and propose pausing b" })).status).toBe(303);
     await settle();
     const html = await page(cookie);
-    const card = /<article[^>]*data-card-kind="control"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1];
+    const card = /<li[^>]*data-card-kind="control"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1];
     expect(card).toBeDefined();
     expect(card?.match(/<a /g)).toHaveLength(1);
     expect(card).not.toMatch(/pending|proposed by|Open control|<form/);
-    const hold = /<article[^>]*data-card-kind="hold"[^>]*>([\s\S]*?)<\/article>/.exec(html)?.[1];
-    expect(hold).toContain("Pending");
-    expect(hold).toContain("/confirm");
+    const hold = /<li[^>]*data-card-kind="hold"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[1];
+    expect(hold).toContain("Needs you");
+    expect(hold).toContain("data-card-confirm");
     expect(store.activeHold(store.refFor("built-in", "b").id, clockNow)).toBeNull();
   });
 
@@ -1376,16 +1238,17 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
 
     let html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
-    expect(html).toContain('<div class="approval-row"><dt>Goal</dt><dd><p class="approval-goal">do a</p></dd></div>');
-    expect(html).toContain('<div class="approval-row"><dt>Done when</dt>');
-    expect(html).toContain("Type your password to approve.");
-    expect(html.match(/<button type="submit" data-primary-action>Approve<\/button>/g)).toHaveLength(1);
+    expect(html).toContain('<p class="plan-sheet-lead">do a</p>');
+    expect(html).toContain('<h3 class="plan-sheet-h">Done when</h3>');
+    expect(html).toContain('type="password"');
+    expect(html.match(/<button type="submit" data-primary-action="">Approve<\/button>/g)).toHaveLength(1);
     expect(html).toContain('action="/t/a/approve"');
     expect(html).toContain('name="return" value="/chat?task=a"');
-    expect(html).toContain('data-poll="0"');
+    // Under its open approval form the status doesn't follow the task's room (focus.live; the form keeps its terms).
+    expect(workspaceOf(html).focus?.live).toBeNull();
     const csrf = csrfFrom(html);
     const safeFragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
-    expect(safeFragment).toContain('data-primary-action>Review plan</a>');
+    expect(safeFragment).toContain('data-primary-action="">Review plan</a>');
     expect(safeFragment).not.toContain('type="password"');
 
     const nonce = /name="nonce" value="([0-9a-f]+)"/.exec(html)?.[1];
@@ -1396,11 +1259,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(approved.headers.get("location")).toBe("/chat?task=a");
     expect(approvalOf(store.getScope("a"))).toMatchObject({ approved: true, by: "alex" });
     html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
-    expect(html).toContain('data-poll="1"');
+    // Approved, the status follows the task's room again: the page reads itself on its change (live-task.tsx).
+    expect(workspaceOf(html).focus?.live).toEqual({ room: "task:a" });
     expect(html).not.toContain('action="/t/a/approve"');
     const fragment = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
     expect(fragment).toContain('id="task-chat-live"');
-    expect(fragment).toContain('data-poll="1"');
 
     const minted = await post(cookie, "/chat/mate/mint", { csrf, "ceiling-usd": "5", token: approverToken, return: "/chat?task=a" });
     expect(minted.status).toBe(303);
@@ -1427,7 +1290,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain("Guidance for the agent");
     expect(html).toContain("The task’s scope doesn’t change.");
     expect(html).toContain('name="task" value="a"');
-    expect(html).toContain('name="return" value="/chat?task=a"');
+    expect(html).toContain("data-card-confirm");
     expect(html).toContain("I drafted focused guidance for the next attempt.");
     expect(store.listSteerNotes(store.refFor("built-in", "a").id)).toEqual([]);
 
@@ -1463,7 +1326,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.recentLeadTurns("alex", 1)[0]).toMatchObject({ state: "answered" });
     expect(store.getLeadProposal(1)).toMatchObject({ kind: "agents", state: "pending", payload: expect.objectContaining({ task: "a", phase: "plan", provider: "codex", model: "gpt-5-codex", approval: "approved", before: "claude · sonnet plans, builds, and repairs" }) });
     // The card: the role, the exact agent, the approval consequence.
-    html = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
+    html = (await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text()).replace(/<!-- -->/g, "");
     expect(html).toContain('data-card-kind="agents"');
     expect(html).toContain("Agents change");
     expect(html).toContain("planner on <span class=\"mono\">codex · gpt-5-codex</span>");
@@ -1503,7 +1366,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const csrf = csrfFrom(html);
     expect(html).toContain("Needs your answer");
     expect(html).toContain('The old structure is removed.');
-    expect(html).toContain('Irreversible');
+    expect(html).toContain('Can&#x27;t be undone');
     expect(html).toContain(`action="/d/${decision}/answer"`);
     expect(html).toContain('name="return" value="/chat?task=a"');
     expect(html).toContain(`/d/${decision}?return=%2Fchat%3Ftask%3Da`);
@@ -1577,9 +1440,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // A membership conversation starts on its own; its settings live one tap away.
     html = await (await fetch(url("/chat?settings=1"), { headers: { cookie } })).text();
     expect(html).toContain("membership login · no dollar limit");
-    expect(html).toContain('href="/settings/lead">Chat settings</a>');
+    expect(html).toContain('href="/settings/lead"');
+    expect(html).toContain('Chat settings');
     html = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
-    expect(html).toContain("No dollar maximum.");
+    expect(html).toContain("no dollar spend");
     expect(html).not.toContain('name="ceiling-usd"');
     expect(html).not.toMatch(/name="weekly-usd"[^>]*value="[^"]+"/);
 
@@ -1597,7 +1461,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 
     html = await page(cookie);
     expect(html).not.toContain("<script>bad()</script>");
-    expect(html).toContain("membership login · no dollar limit");
+    expect(workspaceOf(html).controls).toMatchObject({ subscription: true });
     expect(html).not.toContain("this session: $0.00 of $0.00");
     expect(html).not.toContain('name="token"');
     const turn = store.recentLeadTurns("alex", 1)[0];
@@ -1616,7 +1480,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await settle();
     const proposal = store.getLeadProposal(1)!;
     expect(proposal.state).toBe("pending");
-    const confirm = () => fetch(url("/chat/proposal/1/confirm"), { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf }), redirect: "manual" });
+    const confirm = () => w.postTo("/chat/proposal/1/confirm", { cookie, origin: base, accept: "application/json" }, { csrf });
     const before = store.queuePosition("b")?.position;
     // A live turn in the same thread: the card waits and the door says why.
     const session = store.activeLeadSession("alex")!;
@@ -1664,10 +1528,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain("proposed 1");
     expect(html).toContain("2 steps");
     expect(html).toContain('data-card-kind="next"');
-    expect(html).toContain('action="/chat/proposal/1/confirm"');
-    expect(html).toContain('action="/chat/proposal/1/dismiss"');
+    expect(html).toContain('data-card-confirm="true"');
+    expect(html).toContain('data-card-dismiss="true"');
     // No csrf: the central gate refuses, nothing moves.
-    const forged = await fetch(url("/chat/proposal/1/confirm"), { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({}), redirect: "manual" });
+    const forged = await w.post("/chat/proposal/1/confirm", cookie, {});
     expect(forged.status).toBe(403);
     expect(store.getLeadProposal(1)?.state).toBe("pending");
     const confirmed = await post(cookie, "/chat/proposal/1/confirm", { csrf });
@@ -1676,7 +1540,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.queuePosition("b")?.position).toBe(1);
     html = await page(cookie);
     expect(html).toContain("b moved to the front of its column");
-    expect(html).not.toContain('action="/chat/proposal/1/confirm"');
+    expect(html).not.toContain('data-card-confirm="true"');
     // A second act on the same card is a no-op with a note.
     await post(cookie, "/chat/proposal/1/confirm", { csrf });
     expect(store.getLeadProposal(1)?.state).toBe("confirmed");
@@ -1696,7 +1560,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Session spend is the two turns' settled cost, shown on the page.
     const session = store.activeLeadSession("alex");
     expect(session?.spentMicrousd).toBe(4 * (100 * 3 + 20 * 15));
-    expect(html).toContain("this conversation: $0.00 of $50.00");
+    expect(workspaceOf(html).controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$50.00" });
   });
 
   test("unified chat renders and confirms a rich dependency repair card", async () => {
@@ -1718,7 +1582,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(html).toContain('data-card-kind="repair"');
     expect(html).toContain("Task is waiting");
     expect(html).toContain("task b may be ready to run once it no longer waits for task a");
-    expect(html).toContain(">continue without it</button>");
+    expect(html).toContain(">Continue without it</span></button>");
     expect(store.blockers("b")).toEqual(["a"]);
 
     const confirmed = await post(cookie, "/chat/proposal/1/confirm", { csrf });
@@ -1739,9 +1603,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await post(cookie, "/chat", { csrf, message: "tidy up" });
     await settle();
     let html = await page(cookie);
-    expect(html).toContain("Cancelling is armed on the task itself");
-    expect(html).not.toContain('action="/chat/proposal/1/confirm"');
-    expect(html).toContain('action="/chat/proposal/2/confirm"');
+    expect(html).toContain("Cancelling is confirmed on the task itself.");
+    const firstCard = /<li[^>]*data-action-card="1"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[0] ?? "";
+    const secondCard = /<li[^>]*data-action-card="2"[^>]*>([\s\S]*?)<\/li>/.exec(html)?.[0] ?? "";
+    expect(firstCard).not.toContain('data-card-confirm');
+    expect(secondCard).toContain('data-card-confirm="true"');
     await post(cookie, "/chat/proposal/1/confirm", { csrf });
     expect(store.getLeadProposal(1)?.state).toBe("pending");
     await post(cookie, "/chat/proposal/2/dismiss", { csrf });
@@ -1770,7 +1636,8 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(counts()).toEqual({ sessions: 0, threads: 0 });
     expect(html).not.toContain('action="/chat/mate/mint"');
     expect(html).not.toContain('autocomplete="current-password"');
-    expect(html).toContain('href="/settings/lead">Chat settings</a>');
+    expect(html).toContain('href="/settings/lead"');
+    expect(html).toContain('Chat settings');
     expect(html).toContain('name="request-session" value="0"');
     // The first message starts it: one session, one thread.
     subscriptionAnswers.push({ text: "Hello.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
@@ -1827,8 +1694,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     store.setChatConfig({ ...config, provider: "claude-subscription" }, "alex", T0);
     const cookie = await login(), csrf = csrfFrom(await page(cookie));
     const send = (message: string, request: string, session: number) =>
-      fetch(url("/chat"), { method: "POST", headers: { cookie, accept: "application/json", "x-toolroll-client": "terminal" },
-        body: new URLSearchParams({ csrf, message, request: request.repeat(32), "request-session": String(session) }), redirect: "manual" });
+      w.postTo("/chat", { cookie, accept: "application/json", "x-toolroll-client": "terminal" }, { csrf, message, request: request.repeat(32), "request-session": String(session) });
     const answer = { text: "Ready.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null };
     subscriptionAnswers.push(answer);
     expect((await send("Hello", "a", 0)).status).toBe(202);
@@ -1892,10 +1758,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const cookie = await login();
     const counts = () => store.raw().prepare(`SELECT (SELECT COUNT(*) FROM lead_session) AS sessions, (SELECT COUNT(*) FROM lead_thread) AS threads,
       (SELECT COUNT(*) FROM mate_turn) AS turns`).get();
-    const status = await (await fetch(url("/chat/mate/status?task=a&version=old"), { headers: { cookie } })).json() as { session: number | null; task: string; fragments?: { live: string | null } };
+    const status = await (await fetch(url("/chat/mate/status?task=a&version=old"), { headers: { cookie } })).json() as { session: number | null; task: string };
     expect(status.session).toBe(0);
     expect(status.task).toBe("a");
-    expect(status.fragments?.live).toContain("task-chat-live");
+    const liveHtml = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
+    expect(liveHtml).toContain("task-chat-live");
     // A finished build's result page: its task's conversation docks beside it, not started.
     sealScopeFixture(store, "a", approverToken);
     const ref = store.refFor("built-in", "a").id;
@@ -1972,15 +1839,15 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const csrf = csrfFrom(await page(cookie));
     // A viewer, joined through the real invite road.
     const invite = store.mintInvite("viewer", "alex", clockNow);
-    const joined = await fetch(url(`/join/${invite.token}`), { method: "POST", headers: { origin: base }, body: new URLSearchParams({ name: "vic", password: "watching-only-1" }), redirect: "manual" });
+    const joined = await w.postTo(`/join/${invite.token}`, { origin: base }, { name: "vic", password: "watching-only-1" });
     expect(joined.status).toBe(303);
     const viewerCookie = (joined.headers.get("set-cookie") ?? "").split(";")[0] as string;
     const viewerPage = await (await fetch(url("/chat"), { headers: { cookie: viewerCookie } })).text();
     expect(viewerPage).not.toContain('action="/chat/mate/mint"');
     expect(viewerPage).not.toContain('action="/chat/config"');
     expect(viewerPage).toContain("Read-only view");
-    const viewerCsrf = /name="csrf" value="([0-9a-f]{64})"/.exec(viewerPage)?.[1] ?? csrf;
-    const viewerMint = await fetch(url("/chat/mate/mint"), { method: "POST", headers: { cookie: viewerCookie, origin: base }, body: new URLSearchParams({ csrf: viewerCsrf, "ceiling-usd": "5", token: "watching-only-1" }), redirect: "manual" });
+    const viewerCsrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(viewerPage)?.[1] ?? csrf;
+    const viewerMint = await w.postTo("/chat/mate/mint", { cookie: viewerCookie, origin: base }, { csrf: viewerCsrf, "ceiling-usd": "5", token: "watching-only-1" });
     expect(viewerMint.status).toBe(403);
     expect(store.activeLeadSession("vic")).toBeNull();
     // The approver's session, minted under a different repo order than the server holds: the page says so and changes nothing.
@@ -2015,9 +1882,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     if (!opened.ok) throw new Error(opened.reason);
     expect(store.startLeadTurn(opened.id, clockNow)).toMatchObject({ ok: true });
 
-    let html = await page(cookie);
-    expect(html).toContain('action="/chat/mate/stop"');
-    expect(html).toContain(`name="turn" value="${opened.id}"`);
+    const html = await page(cookie);
+    expect(workspaceOf(html).conversation?.pendingTurnId).toBe(opened.id);
+    expect(html).toContain('class="k-send k-stop"');
     const stopped = await post(cookie, "/chat/mate/stop", { csrf, turn: String(opened.id) });
     expect(stopped.status).toBe(303);
     expect(stopped.headers.get("location")).toBe("/chat#latest");
@@ -2038,7 +1905,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(proposeAsCoordinator(store, minted.token, "next", { ref: "b" }, clockNow)).toMatchObject({ ok: true, id: 1 });
     expect(proposeAsCoordinator(store, minted.token, "answer", { decision: 1, option: "go", rationale: "tests are green" }, clockNow, { readDecisions: new Set([1]) })).toMatchObject({ ok: true, id: 2 });
     const cookie = await login();
-    let html = await page(cookie);
+    const html = await page(cookie);
     const csrf = csrfFrom(html);
     expect(html).toContain('action="/proposals/1/confirm"');
     expect(html).toContain('action="/proposals/2/confirm"');
@@ -2074,10 +1941,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await settle();
     let html = await page(cookie);
     expect(html).toContain("malformed");
-    expect(html).toContain("Chat is paused.");
+    expect(html).toContain("so chat is paused.");
     html = await page(cookie);
     expect(html).not.toContain("malformed and was discarded");
-    const bearer = await fetch(url("/chat/mate/mint"), { method: "POST", headers: { authorization: `Bearer ${approverToken}`, origin: base }, body: new URLSearchParams({ "ceiling-usd": "5", token: approverToken }), redirect: "manual" });
+    const bearer = await w.postTo("/chat/mate/mint", { authorization: `Bearer ${approverToken}`, origin: base }, { "ceiling-usd": "5", token: approverToken });
     expect([401, 403]).toContain(bearer.status);
   });
   test("package 2: the status poll versions the displayed facts — no churn on time or minted nonces — and returns fragments only on change, bound to the lens", async () => {
@@ -2090,42 +1957,39 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Ten minutes later, with nothing changed, the version is the same:
     // relative ages are not facts, and no token was minted.
     clockNow = new Date(T0.getTime() + 10 * 60_000);
-    expect((await status(cookie, `?version=${version}`))["fragments"]).toBeUndefined();
     expect((await status(cookie, `?version=${version}`))["version"]).toBe(version);
-    // A caller with an older version gets the three fragments.
-    const fragments = (await status(cookie, "?version=stale"))["fragments"] as Record<string, string | null>;
-    expect(fragments["live"]).toBeNull();
-    // A reply changes the version; the fragment carries the keyed message
-    // and card, and the thinking card while a turn is live.
+    // A reply changes the version; the workspace carries the pending turn and message.
     let finish!: (value: Response) => void;
     script.push(() => new Promise<Response>(resolve => { finish = resolve; }) as unknown as Response);
     await post(cookie, "/chat", { csrf, message: "What is queued?" });
     const live = await status(cookie, `?version=${version}`);
     expect(live["pending"]).toBe(true);
     expect(live["version"]).not.toBe(version);
-    expect((live["fragments"] as Record<string, string>)["thread"]).toContain('data-key="pending"');
+    const liveWs = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(liveWs.conversation?.pendingTurnId).not.toBeNull();
     finish(answer([{ type: "text", text: "Two tasks are queued." }])); await settle();
     const answered = await status(cookie, `?version=${String(live["version"])}`);
     expect(answered["pending"]).toBe(false);
     expect(answered["version"]).not.toBe(live["version"]);
-    expect((answered["fragments"] as Record<string, string>)["thread"]).toContain('data-message-role="assistant" data-key="m2" id="latest"');
+    const answeredWs = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(answeredWs.conversation?.messages.at(-1)).toMatchObject({ role: "assistant", text: "Two tasks are queued." });
     // The task lens: its own version, its approval digest, a live fragment
     // WITHOUT a password or a nonce, and no churn across polls.
     const focused = await (await fetch(url("/chat?task=a"), { headers: { cookie } })).text();
     const focusedVersion = /data-chat-version="([a-f0-9]{16})"/.exec(focused)?.[1] ?? "";
     const digest = /name="digest" value="([0-9a-f]+)"/.exec(focused)?.[1];
-    expect(focused).toContain(`data-chat-approval="${digest}"`);
+    expect(focused).toContain(`data-approval="${digest}"`);
     const lens = await status(cookie, `?task=a&version=${focusedVersion}`);
     expect(lens).toMatchObject({ session: 1, task: "a", version: focusedVersion, approval: digest });
-    expect(lens["fragments"]).toBeUndefined();
-    const lensFragments = (await status(cookie, "?task=a&version=stale"))["fragments"] as Record<string, string | null>;
-    expect(lensFragments["live"]).toContain('id="task-chat-live"');
-    expect(lensFragments["live"]).toContain('data-primary-action>Review plan</a>');
-    expect(lensFragments["live"]).not.toContain('type="password"');
-    expect(lensFragments["live"]).not.toContain('name="nonce"');
+    const lensLive = await (await fetch(url("/chat/task-status?task=a"), { headers: { cookie } })).text();
+    expect(lensLive).toContain('id="task-chat-live"');
+    expect(lensLive).toContain('data-primary-action="">Review plan</a>');
+    expect(lensLive).not.toContain('type="password"');
+    expect(lensLive).not.toContain('name="nonce"');
     // The task keeps its own thread (v77): the lead conversation's message
     // is not in it.
-    expect(lensFragments["thread"]).not.toContain('data-key="m1"');
+    const lensWs = await (await fetch(url("/chat?task=a&format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(lensWs.conversation?.messages).toEqual([]);
     expect(focusedVersion).not.toBe(String(answered["version"]));
     // Another lens answers with ITS task; an unavailable one says so.
     expect(await status(cookie, "?task=b&version=x")).toMatchObject({ task: "b" });
@@ -2212,9 +2076,9 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Each task keeps its own thread (v77): the lead conversation shows
     // neither message, and each lens's page shows only its own.
     const unified = await page(cookie);
-    expect(unified.match(/data-message-role="operator"/g)).toBeNull();
+    expect(unified.match(/class="lc-msg lc-you/g)).toBeNull();
     expect(unified).toContain('data-chat-task=""');
-    for (const lens of ["a", "b"]) expect((await (await fetch(url(`/chat?task=${lens}`), { headers: { cookie } })).text()).match(/data-message-role="operator"/g)).toHaveLength(1);
+    for (const lens of ["a", "b"]) expect((await (await fetch(url(`/chat?task=${lens}`), { headers: { cookie } })).text()).match(/class="lc-msg lc-you/g)).toHaveLength(1);
   });
 
   test("package 2: changed terms during password entry — the stale form is refused by the server, the status names the new digest, and the fresh page's form approves", async () => {
@@ -2295,15 +2159,16 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       const allBody = await all.json() as Record<string, unknown>;
       expect(allBody).toMatchObject({ task: "", pending: false, received: false, approval: "" });
       expect(typeof allBody["session"]).toBe("number");
-      expect((allBody["fragments"] as Record<string, unknown>)["thread"]).toContain('id="chat-thread"');
+      expect(typeof allBody["version"]).toBe("string");
       // A task lens in EITHER admitted project answers with its live region, still without choosing a project.
       for (const id of ["a", "c"]) {
         const lens = await (await poll(`?task=${id}&version=x`)).json() as Record<string, unknown>;
         expect(lens).toMatchObject({ task: id, pending: false });
-        expect((lens["fragments"] as Record<string, string | null>)["live"]).toContain(`id="task-chat-live" aria-live="polite" data-task="${id}"`);
         const fragment = await fetch(`${twoBase}/chat/task-status?task=${id}`, { headers: { cookie }, redirect: "manual" });
         expect(fragment.status).toBe(200);
-        expect(await fragment.text()).toContain(`data-task="${id}"`);
+        const liveHtml = await fragment.text();
+        expect(liveHtml).toContain('id="task-chat-live"');
+        expect(liveHtml).toContain(`data-task="${id}"`);
         expect((await fetch(`${twoBase}/chat?task=${id}`, { headers: { cookie }, redirect: "manual" })).status).toBe(200);
       }
       // A task outside the ceiling, like an unknown one, is unavailable — never rendered, never a redirect.
@@ -2365,12 +2230,17 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
 });
 
 describe("scout tasks and the digest card on the console (mate arc §10)", () => {
+  let dir: string;
+  const w = createTestWorld({ serve: world => {
+    dir = world.dir("standing-orders-serve-scout-");
+    writeFileSync(join(dir, "telegram-token"), "777000:AAExampleExampleExample123\n", { mode: 0o600 });
+    return { clock: () => new Date(), telegramTokenFile: join(dir, "telegram-token") };
+  } });
   let store: Store;
-  let server: Server;
   let base: string;
   let evidenceRoot: string;
-  let dir: string;
   let approverToken: string;
+  beforeEach(() => { ({ store, base, evidenceRoot, approverToken } = w); });
 
   const login = async (at = base): Promise<string> => {
     const response = await fetch(`${at}/login`, {
@@ -2381,37 +2251,12 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     return (response.headers.get("set-cookie") ?? "").split(";")[0] as string;
   };
 
-  beforeEach(async () => {
-    const { mkdtempSync, writeFileSync } = await import("node:fs");
-    store = openStore(":memory:");
-    store.setPhaseConfig("installation", "build", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z")); // v47: every phase names an exact model
-    store.setPhaseConfig("installation", "review", "claude", "sonnet", "test", new Date("2026-08-11T00:00:00.000Z"));
-    dir = mkdtempSync(join(tmpdir(), "standing-orders-serve-scout-"));
-    evidenceRoot = join(dir, "evidence");
-    mkdirSync(evidenceRoot, { recursive: true });
-    writeFileSync(join(dir, "telegram-token"), "777000:AAExampleExampleExample123\n", { mode: 0o600 });
-    const added = addApprover(store, "alex", T0);
-    if (!added.ok) throw new Error("bootstrap failed");
-    approverToken = added.token;
-    server = createDecisionServer({ store, evidenceRoot, clock: () => new Date(), telegramTokenFile: join(dir, "telegram-token") });
-    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (typeof address !== "object" || address === null) throw new Error("no address");
-    base = `http://127.0.0.1:${address.port}`;
-  });
-
-  afterEach(async () => {
-    await new Promise<void>(resolve => server.close(() => resolve()));
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
 
   test("the new-task form files a scout; the task page says so; the report renders verified and a follow-up files with the scout's authorship", async () => {
     const cookie = await login();
     const form = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
     expect(form).toContain('name="scout"');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const revision = /name="projectRevision" value="(\d+)"/.exec(form)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2424,7 +2269,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     const ref = store.refFor("built-in", taskId);
     expect(ref.deliverable).toBe("report");
     let page = await (await fetch(`${base}/t/${taskId}`, { headers: { cookie } })).text();
-    expect(page).toContain("delivers a report, never a branch");
+    expect(page).toContain("research only");
     // Said INSIDE the ceremony: the yes buys a report, not a branch.
     expect(page).toContain("Read-only: it reports back and changes nothing in the repository.");
 
@@ -2482,21 +2327,21 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
   test("the approval ceremony says the yes buys a report, not a branch (v4 review, finding 9)", async () => {
     const cookie = await login();
     const form = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(form)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(form)?.[1] ?? "";
     const revision = /name="projectRevision" value="(\d+)"/.exec(form)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ acceptance: "c1: ok | manual-review", csrf, projectRevision: revision, title: "scout me", goal: "find out", repo: "/repo/main", scout: "1" }), redirect: "manual" });
     const taskPath = /^\/t\/[^/?#]+/.exec(filed.headers.get("location") ?? "")?.[0] ?? "";
     expect(taskPath).not.toBe("");
-    const ceremony = new RegExp(`<form method="post" action="${taskPath}/approve"(.*?)</form>`, "s").exec(await (await fetch(`${base}${taskPath}`, { headers: { cookie } })).text())?.[1] ?? "";
-    expect(ceremony).toContain('name="token"');
+    const ceremony = new RegExp(`<form[^>]*action="${taskPath}/approve"[^>]*>(.*?)</form>`, "s").exec(await (await fetch(`${base}${taskPath}`, { headers: { cookie } })).text())?.[1] ?? "";
+    expect(ceremony).toContain("data-ink-approve");
     expect(ceremony).toContain("Read-only: it reports back and changes nothing in the repository.");
-    expect(ceremony.indexOf("Read-only: it reports back")).toBeLessThan(ceremony.indexOf('name="token"'));
+    expect(ceremony.indexOf("Read-only: it reports back")).toBeLessThan(ceremony.indexOf("data-ink-approve"));
   });
 
   test("Settings → Notifications saves each person's own choice: Only when I'm needed, Every step, an evening digest", async () => {
     const cookie = await login();
-    let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ mode: "loud" })).status).toBe(400);
     expect((await post({ mode: "quiet", digest: "25:00" })).status).toBe(400);
@@ -2519,8 +2364,8 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     store.upsertProject("/repo/main", "main", T0);
     store.upsertProject("/repo/side", "side", T0);
     const cookie = await login();
-    let page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const page = await (await fetch(`${base}/settings`, { headers: { cookie } })).text();
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const post = (fields: Record<string, string>) => fetch(`${base}/settings/notifications/mute`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, ...fields }), redirect: "manual" });
     expect((await post({ repo: "/repo/nowhere" })).status).toBe(400);
     // A switch turned off sends no `pings`: the project is muted.
@@ -2547,7 +2392,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     store.setNotificationPreference("alex", { mode: "all" }, "alex", T0);
     page = await (await fetch(`${base}/settings/alerts`, { headers: { cookie } })).text();
     expect(page).toContain("Telegram digest");
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)?.[1] ?? "";
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)?.[1] ?? "";
     const bad = await fetch(`${base}/settings/telegram-digest`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, every: "17" }), redirect: "manual" });
     expect(bad.status).toBe(400);
     const saved = await fetch(`${base}/settings/telegram-digest`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, every: "240" }), redirect: "manual" });
@@ -2570,7 +2415,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     // Settings → Chat apps and alerts: one row per chat app, each saying its state.
     const overview = async () => {
       const page = (await (await fetch(`${at}/settings/alerts`, { headers: { cookie } })).text()).replace(/<script[\s\S]*?<\/script>/g, "");
-      const chat = Object.fromEntries([...page.matchAll(/<a class="k-slink noico" href="\/settings\/(telegram|slack|discord|teams)">[\s\S]*?<span>([^<]+)<\/span>[\s\S]*?<span class="k-sl-h">([^<]+)<\/span>/g)].map(match => [match[2]!, match[3]!]));
+      const chat = Object.fromEntries([...page.matchAll(/<a class="k-slink" href="\/settings\/(telegram|slack|discord|teams)">[\s\S]*?<span class="k-slink-t">([^<]+)(?:<!-- -->)?(?:<span class="k-count">[^<]*<\/span>)?<\/span>[\s\S]*?<span class="k-slink-s">([^<]+)<\/span>/g)].map(match => [match[2]!, match[3]!]));
       return { page, chat };
     };
     try {
@@ -2588,7 +2433,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
       store.setTelegramPush("777000", { url: "https://console.example/telegram", problem: "Telegram could not reach that address" }, T0);
       ({ page, chat } = await overview());
       expect(chat.Telegram).toBe("Has a problem");
-      expect(page).toContain('<span class="k-sflag">1 item needs you</span>');
+      expect(page).toContain('<span class="k-count">1</span>');
       const hub = await (await fetch(`${at}/settings`, { headers: { cookie } })).text();
       expect(hub).toContain("Telegram isn’t delivering");
     } finally {
@@ -2596,14 +2441,17 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     }
   });
 
+  const radioChecked = (source: string, name: string, value: string): boolean =>
+    [...source.matchAll(/<input\b[^>]*>/g)].some(([tag]) => tag.includes(`name="${name}"`) && tag.includes(`value="${value}"`) && /\bchecked(?:="")?(?=[\s/>])/.test(tag));
+
   test("Settings chooses the global permission default and each task can override the sealed profile", async () => {
     store.createTask({ id: "existing-auto", title: "existing automatic task" }, T0);
     propose(store, { taskId: "existing-auto", goal: "keep the current permission profile", now: T0 });
     const cookie = await login();
     let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="permission-mode" value="auto" checked');
-    expect(settings).toContain('name="quality-mode" value="default" checked');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
+    expect(radioChecked(settings, "permission-mode", "auto")).toBe(true);
+    expect(radioChecked(settings, "quality-mode", "default")).toBe(true);
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     // Widening to Full access takes the password (chat-management.md §0a.3): without it nothing changes.
     const unproved = await fetch(`${base}/settings/permission-default`, {
@@ -2624,11 +2472,11 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.permissionDefault()).toMatchObject({ mode: "bypassPermissions", updatedBy: "alex" });
 
     const existingPage = await (await fetch(`${base}/t/existing-auto`, { headers: { cookie } })).text();
-    const existingPermissionField = /<fieldset class="permission-field">[\s\S]*?<\/fieldset>/.exec(existingPage)?.[0] ?? "";
-    expect(existingPermissionField).toContain('name="permission-mode" value="auto" checked');
+    const existingPermissionField = /<div class="permission-toggle"[^>]*aria-label="agent permissions">[\s\S]*?<\/div>/.exec(existingPage)?.[0] ?? "";
+    expect(radioChecked(existingPermissionField, "permission-mode", "auto")).toBe(true);
 
     const fresh = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    expect(fresh).toContain('name="permission-mode" value="bypassPermissions" checked');
+    expect(radioChecked(fresh, "permission-mode", "bypassPermissions")).toBe(true);
     const revision = /name="projectRevision" value="(\d+)"/.exec(fresh)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2651,8 +2499,8 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.refFor("built-in", taskId).permissionMode).toBe("bypassPermissions");
     expect(full?.profile).toMatchObject({ provider: "claude", permissionArgv: "bypassPermissions" });
 
-    let taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
-    expect(taskPage).toContain('name="permission-mode" value="bypassPermissions" checked');
+    const taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
+    expect(radioChecked(taskPage, "permission-mode", "bypassPermissions")).toBe(true);
     const sawDigest = /name="sawDigest" value="([0-9a-f]{32})"/.exec(taskPage)?.[1] ?? "";
     const changed = await fetch(`${base}/t/${encodeURIComponent(taskId)}/scope`, {
       method: "POST",
@@ -2673,7 +2521,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.refFor("built-in", taskId).permissionMode).toBe("auto");
     expect(automatic?.profile).toMatchObject({ provider: "claude", permissionArgv: "auto" });
     settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="permission-mode" value="bypassPermissions" checked');
+    expect(radioChecked(settings, "permission-mode", "bypassPermissions")).toBe(true);
 
     // A Codex task also keeps the profile it already filed if the global
     // starting value changes later; editing unrelated scope text must not
@@ -2689,15 +2537,15 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     });
     store.setPermissionDefault("auto", "alex", T0);
     const codexPage = await (await fetch(`${base}/t/existing-codex-full`, { headers: { cookie } })).text();
-    const codexPermissionField = /<fieldset class="permission-field">[\s\S]*?<\/fieldset>/.exec(codexPage)?.[0] ?? "";
-    expect(codexPermissionField).toContain('name="permission-mode" value="bypassPermissions" checked');
+    const codexPermissionField = /<div class="permission-toggle"[^>]*aria-label="agent permissions">[\s\S]*?<\/div>/.exec(codexPage)?.[0] ?? "";
+    expect(radioChecked(codexPermissionField, "permission-mode", "bypassPermissions")).toBe(true);
   });
 
   test("Settings chooses the global quality default and a task can sign its own override", async () => {
     const cookie = await login();
-    let settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
-    expect(settings).toContain('name="quality-mode" value="default" checked');
-    const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
+    const settings = await (await fetch(`${base}/settings/approval`, { headers: { cookie } })).text();
+    expect(radioChecked(settings, "quality-mode", "default")).toBe(true);
+    const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(settings)?.[1] ?? "";
 
     const global = await fetch(`${base}/settings/quality-default`, {
       method: "POST",
@@ -2709,7 +2557,7 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.qualityDefault()).toMatchObject({ mode: "strict", updatedBy: "alex" });
 
     const fresh = await (await fetch(`${base}/tasks/new`, { headers: { cookie } })).text();
-    expect(fresh).toContain('<option value="strict" selected>Strict (release)</option>');
+    expect(fresh).toMatch(/<option[^>]*value="strict"[^>]*selected[^>]*>Strict \(release\)<\/option>/);
     const revision = /name="projectRevision" value="(\d+)"/.exec(fresh)?.[1] ?? "0";
     const filed = await fetch(`${base}/tasks/add`, {
       method: "POST",
@@ -2733,6 +2581,6 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(store.getScope(taskId)?.qualityMode).toBe("default");
 
     const taskPage = await (await fetch(`${base}/t/${encodeURIComponent(taskId)}`, { headers: { cookie } })).text();
-    expect(taskPage).toContain('name="quality-mode" value="default" checked');
+    expect(radioChecked(taskPage, "quality-mode", "default")).toBe(true);
   });
 });

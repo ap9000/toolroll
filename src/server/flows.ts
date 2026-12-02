@@ -4,52 +4,66 @@ import { createHash } from "node:crypto";
 import { type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type {
+  BrowserFlowImportView,
+  BrowserFlowsListView,
+  BrowserGalleryUseView,
+  BrowserKitView,
+  BrowserNewFlowView,
+  BrowserRecipeEditorView,
+  BrowserRecipePreviewView,
+  BrowserRecipeRunView,
+  BrowserSubagentDetailView,
+  BrowserSubagentsListView,
+  FlowsListRow,
+} from "../browser/views/extra-types.js";
 import { resolveAgentAuthority } from "../agentconfig.js";
-import { checkResponse,CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
+import { checkResponse, CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { stageReferenceProblems } from "../contracts/stage-output.js";
 import { LIMITS } from "../decision.js";
 import { run as execRun } from "../exec.js";
 import { setFlowSecret } from "../flow-actions.js";
-import { addCardToFlow,advanceFlows,cancelFlowCard,crossProjectProblem,decideFlowCard,flowDefinitionOf,moveCardInFlow } from "../flow-engine.js";
-import { galleryUseHtml,newFlowHtml } from "../flow-gallery-ui.js";
-import { startersHtml } from "../flow-starters-ui.js";
-import { starterOf,startersFor } from "../flow-starters.js";
-import { galleryAdmitsAnyone,galleryDefaults,galleryDiagram,galleryTemplateOf,galleryToolsOf,previewGallery,useGalleryTemplate,type GalleryAnswers,type GalleryPreview } from "../flow-gallery.js";
+import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowDefinitionOf, moveCardInFlow } from "../flow-engine.js";
+import { starterOf, startersFor } from "../flow-starters.js";
+import { BLANK, GALLERY, GALLERY_GROUPS, galleryAdmitsAnyone, galleryDefaults, galleryDiagram, galleryTemplateOf, galleryToolsOf, OUTDATED_COMMANDS, previewGallery, SEND_RESULT, sendsAlready, useGalleryTemplate, type GalleryAnswers, type GalleryPreview, type GalleryTemplate, type GalleryTool } from "../flow-gallery.js";
 import { flowInsights } from "../flow-insights.js";
-import { assignFlowCard,commentOnFlowCard,watchFlowCard } from "../flow-people.js";
+import { assignFlowCard, commentOnFlowCard, watchFlowCard } from "../flow-people.js";
 import { saveScript } from "../flow-scripts.js";
+import { describeSchedule, parseSchedule, scheduleFields } from "../flow-schedule.js";
 import { chooseFlowCard } from "../flow-send.js";
-import { exportFlow,fetchFlowFile,FlowFileError,importFlow,parseFlowFile,planFlowImport,type FlowImportPlan } from "../flow-share.js";
+import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFlow, parseFlowFile, planFlowImport, type FlowFile, type FlowImportPlan } from "../flow-share.js";
 import { addFlowTriggerTo, checkFlowTriggerNow, pressFlowButton, removeFlowTrigger, removeLinearKey, setFlowTriggerOn, renewFlowHook, saveHooksBase, saveLinearKey, saveSigningSecret, setUpFlowHook, changeFlowHookSender, setFlowHookScope, shareFlowButton, stopSharingFlowButton, rawTakesDeliveries, rawAdmitsAnyone } from "../flow-triggers.js";
-import { automationsOf,FLOW_IMPORT_SCRIPT,flowFallbackHtml,flowImportHtml,flowsListHtml,flowView } from "../flows-ui.js";
-import { checkEngineResponse,ENGINE_API_VERSION } from "../contracts/engine-api.js";
-import { localActNow,localOwnerRefusal,type LocalOwnerAct } from "../local-owner.js";
-import { FLOW_TEMPLATES,FlowContractError,validateFlowDefinition,withZoneNames } from "../flows.js";
+import { flowView } from "../flow-view-data.js";
+import { automationFacts, automationsOf, type AutomationGroup } from "../flow-view-data.js";
+import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
+import { localActNow, localOwnerRefusal, type LocalOwnerAct } from "../local-owner.js";
+import { choiceTargets, FLOW_TEMPLATES, FlowContractError, validateFlowDefinition, withZoneNames, type FlowDefinition, type FlowStage } from "../flows.js";
 import { revokeFlowBrowser, signFlowBrowser } from "../flow-browser.js";
-import { prepareUnattendedCandidates,parseUnattendedAsk,revokeUnattended,signUnattended,untilWords } from "../flow-unattended.js";
+import { prepareUnattendedCandidates, parseUnattendedAsk, revokeUnattended, signUnattended, untilWords } from "../flow-unattended.js";
 import { keyStatus } from "../keys.js";
-import { kitPageHtml,kitRowsHtml } from "../kits-ui.js";
-import { addKitGithubTrigger,addKitSample,kitOf,setUpKit } from "../kits.js";
+import { addKitGithubTrigger, addKitSample, kitChecklist, kitInstalled, kitOf, KITS, setUpKit, type Kit } from "../kits.js";
+import { agoWords } from "../lead-voice.js";
 import { connectionsOf } from "../mcp-connect.js";
-import {
-  authorizedProject, projectName,
-} from "../project.js";
-import { recipeAnswersFromForm,recipeDefinitionPreviewHtml,recipeEditorHtml,recipeFromForm,recipeRowsHtml,recipeRunHtml,recipeScript,workflowPreviewHtml } from "../recipe-ui.js";
-import { createWorkflowPreview,exportRecipe,findRecipe,importRecipe,launchWorkflow,prepareRecipeRun,RecipeError,savedRecipes,saveWorkflowRecipe,starterRecipes,workflowPreview } from "../recipes.js";
+import { authorizedProject, projectName } from "../project.js";
+import { projectToolsOf } from "../project-tools.js";
+import { createWorkflowPreview, exportRecipe, findRecipe, importRecipe, launchWorkflow, prepareRecipeRun, RECIPE_INPUT_LIMIT, RecipeError, recipeAnswersFromForm, recipeFromForm, recipeScheduleWords, savedRecipes, saveWorkflowRecipe, starterRecipes, workflowPreview, workflowSteps, type Recipe, type WorkflowPreview } from "../recipes.js";
 import { isAlive as runnerAlive } from "../runner.js";
-import { createSubagentFrom,labelOf,nameOf,saveSoul,sendSubagentSummaries,setSubagentState,subagentSettings } from "../subagent-admin.js";
-import { addRoutine,removeRoutine,runRoutine } from "../subagent-desk.js";
-import { ACCEPT as ACCEPT_SUGGESTION,editMemory,forgetMemory,tellSubagent } from "../subagent-memory.js";
-import { grantTool,revokeTool,rulesFromForm,setToolRules } from "../subagent-tools.js";
-import { sendSubagentWeeklies,undoCall } from "../subagent-week.js";
+import { ACCEPTANCE_LIMITS } from "../scope.js";
+import type { FlowRow, Store, SubagentRow } from "../store.js";
+import { createSubagentFrom, labelOf, nameOf, saveSoul, sendSubagentSummaries, setSubagentState, SUBAGENT_MODELS, subagentSettings, summaryOf, zonesOf } from "../subagent-admin.js";
+import { addRoutine, deskOf, localZone, removeRoutine, routinesOf, runRoutine } from "../subagent-desk.js";
+import { ACCEPT as ACCEPT_SUGGESTION, editMemory, forgetMemory, MEMORY_CHARS, searchMemories, tellSubagent } from "../subagent-memory.js";
+import { callWords, defaultRule, grantTool, numberFields, receiptWords, revokeTool, rulesFromForm, setToolRules } from "../subagent-tools.js";
+import { sendSubagentWeeklies, undoCall, weekOf, weekWords } from "../subagent-week.js";
 import { answerSubagentQuestion } from "../subagent-work.js";
-import { BLANK_SOUL,subagentPageHtml,subagentsListHtml } from "../subagents-ui.js";
+import { BLANK_SOUL, SUBAGENT_TEMPLATES } from "../subagents.js";
+import { TASK_TEXT_LIMITS } from "../task-text.js";
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { requestContext } from "./request-context.js";
-import { refuse,screen } from "./chrome.js";
-import { redirect,respond,SAFETY,taskHref } from "./http.js";
-import { html, type Html } from "../html.js";
+import { refuse } from "./refuse.js";
+import { redirect, respond, SAFETY, taskHref } from "./http.js";
+import { html } from "../html.js";
 import { type Who } from "./session.js";
 export function createFlowsHandlers(runtime: ServerRuntime) {
   const { identities, store, clock, sendScreen, chromeFor, consoleProjects, options, visible, liveCeiling, providerHome, toolHome, restricted, evidenceRoot, authenticateApprover, authenticateCredential, projectOf, unscopedMode, ceiling, authorizeMutation } = runtime;
@@ -63,9 +77,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     try { preview = previewGallery(store, template, repo, answers, who.name, clock()); }
     catch (error) { problem = error instanceof Error ? error.message : "That can't be made here."; }
     const diagram = preview?.built.definition ?? galleryDiagram(template);
-    const page = galleryUseHtml({ template, projects: projects.map(path => ({ path, name: projectName(path) })), repo, answers, name, preview, problem,
-      csrf: who.via === "cookie" ? who.session.csrf : "", diagram, tools: preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo)), said });
-    return sendScreen(response, problem !== null && preview === null && notice !== null ? 400 : 200, screen(template.name, page, { chrome: chromeFor(repo, "flows") }));
+    const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo));
+    const canAct = who.via === "cookie";
+    const sensitive = (preview !== null && galleryAdmitsAnyone(template)) || (canAct && tools.some(t => t.state !== "connected" && t.state !== "taken"));
+    return sendScreen(response, problem !== null && preview === null && notice !== null ? 400 : 200, {
+      title: template.name,
+      body: html``,
+      chrome: chromeFor(repo, "flows"),
+      ...(sensitive ? { sensitive: true } : {}),
+      workspace: {
+        view: galleryUseViewData({ template, projects, repo, answers, name, preview, problem, diagram, tools, said, canAct }),
+      },
+    });
   }
   // ---- path parameters and shared lookups ------------------------------------
 
@@ -104,7 +127,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       askError = "Describe what should happen first.";
     }
     // One-time work: the open project's recipes (recipe screens work in the open project).
-    let recipes: Html;
+    let recipes: BrowserNewFlowView["recipes"];
     try {
       const revision = who.via === "cookie" ? who.session.projectRevision : 0;
       const recent = project === null ? [] : store.handle.prepare("SELECT document,task_id,flow_id FROM workflow_preview WHERE repo=? AND (task_id IS NOT NULL OR flow_id IS NOT NULL) ORDER BY created_at DESC LIMIT 12").all(project).map(row => {
@@ -114,18 +137,36 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         const on = flow !== null && flow.state === "active" && store.flowTriggers(flow.id).some(one => one.kind === "schedule" && one.state === "active");
         return { name: d.name, href: task !== null ? taskHref(task.id) : `/flows/${Number(row["flow_id"])}`, state: task?.state ?? (flow === null || flow.state !== "active" ? "Archived" : on ? "Scheduled" : "Paused") };
       });
-      recipes = recipeRowsHtml(starterRecipes(), project === null ? [] : savedRecipes(store, who.name, project), project, project === null ? null : projectName(project), revision, recent);
+      recipes = recipeRowsData(starterRecipes(), project === null ? [] : savedRecipes(store, who.name, project), project, project === null ? null : projectName(project), revision, recent);
     } catch (error) {
       if (!(error instanceof RecipeError)) throw error;
-      recipes = html`<p class="k-notice" role="alert">${error.message}</p>`;
+      recipes = { error: error.message, rows: [], project, projectName: project === null ? null : projectName(project), revision: 0, recent: [] };
     }
-    const starters = repo === null ? html`` : startersHtml({ repo, projectName: projectName(repo), starters: startersFor(store, repo), canSwitch: approver && !store.isDemo(),
-      suggested: starterOf(url.searchParams.get("starter") ?? "")?.id ?? null });
     const said = url.searchParams.get("said"), problem = url.searchParams.get("problem");
-    const page = newFlowHtml({ repo, projects: projects.map(path => ({ path, name: projectName(path) })), canUse, group: url.searchParams.get("group") ?? "all",
-      connections: repo === null ? null : connectionsOf(store, repo), ask: { value: described ?? "", error: askError }, kits: kitRowsHtml(store, repo), recipes, starters,
-      said: said === null ? null : said.slice(0, 400), problem: problem === null ? null : problem.slice(0, 400) });
-    return sendScreen(response, 200, screen("New flow", page, { chrome: chromeFor(repo ?? project, "flows"), functional: { script: FLOW_IMPORT_SCRIPT } }));
+    const view = newFlowViewData({
+      store,
+      repo,
+      projects: projects.map(path => ({ path, name: projectName(path) })),
+      canUse,
+      group: url.searchParams.get("group") ?? "all",
+      connections: repo === null ? null : connectionsOf(store, repo),
+      ask: { value: described ?? "", error: askError },
+      recipes,
+      starters: repo === null ? null : (() => {
+        const suggested = starterOf(url.searchParams.get("starter") ?? "")?.id ?? null;
+        const rows = startersFor(store, repo).map(one => ({ id: one.id, name: one.name, summary: one.summary, onFlowId: one.on?.flow ?? null, blocked: one.blocked, does: [...one.does], never: one.never }));
+        if (suggested !== null) rows.sort((a, b) => (a.id === suggested ? -1 : b.id === suggested ? 1 : 0));
+        return { repo, projectName: projectName(repo), canSwitch: approver && !store.isDemo(), suggested, rows };
+      })(),
+      said: said === null ? null : said.slice(0, 400),
+      problem: problem === null ? null : problem.slice(0, 400),
+    });
+    return sendScreen(response, 200, {
+      title: "New flow",
+      body: html``,
+      chrome: chromeFor(repo ?? project, "flows"),
+      workspace: { view },
+    });
   }
 
   async function galleryTemplatePage(ctx: HandlerContext): Promise<void> {
@@ -147,7 +188,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
     const flows = store.listFlows(projects);
-    return sendScreen(response, 200, screen("Flows", flowsListHtml(store, flows, projects, who.via === "cookie" && who.role === "approver", url.searchParams.get("problem"), url.searchParams.get("project"), clock()), { chrome: chromeFor(project, "flows"), functional: { script: FLOW_IMPORT_SCRIPT } }));
+    return sendScreen(response, 200, {
+      title: "Flows",
+      body: html``,
+      chrome: chromeFor(project, "flows"),
+      workspace: {
+        view: flowsListViewData(store, flows, projects, who.via === "cookie" && who.role === "approver", url.searchParams.get("problem"), url.searchParams.get("project"), clock()),
+      },
+    });
   }
 
   /** GET /engine/automations (the Mac app's Automations screen): the flows /flows lists, from the same projects, as data
@@ -199,7 +247,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       { dir: options.configDir ?? null, repos: consoleProjects(), startTrigger: Number.isSafeInteger(start) && start > 0 ? start : null,
         sortReady: keyStatus("openrouter", providerHome).set, toolHome, now: clock() });
     if (url.searchParams.get("format") === "json") return respond(response, 200, "application/json; charset=utf-8", JSON.stringify(checkResponse("flowView", view)));
-    return sendScreen(response, 200, screen(flow.name, html`<p><a href="/flows">Flows</a></p><h1>${flow.name}</h1>${flowFallbackHtml(view)}`, { chrome: chromeFor(flow.repo, "flows"), workspace: { view } }));
+    return sendScreen(response, 200, { title: flow.name, body: html``, chrome: chromeFor(flow.repo, "flows"), workspace: { view } });
   }
 
   // ---- starter kits: the gallery, and each kit's checklist in a project ------
@@ -218,7 +266,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const kit = kitOf(pathPart(url, 2));
     const repo = url.searchParams.get("repo") ?? (projects.length === 1 ? projects[0]! : "");
     if (kit === null || !projects.includes(repo)) return redirect(response, "/flows/new?group=kits");
-    return sendScreen(response, 200, screen(kit.name, kitPageHtml(store, kit, repo, options.configDir ?? null, canSetUp, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") }, projectName), { chrome: chromeFor(repo, "flows") }));
+    const view = kitViewData(store, kit, repo, options.configDir ?? null, canSetUp, { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") });
+    return sendScreen(response, 200, {
+      title: kit.name,
+      body: html``,
+      chrome: chromeFor(repo, "flows"),
+      ...(canSetUp && view.steps.some(s => !s.done && s.action === "github") ? { sensitive: true } : {}),
+      workspace: { view },
+    });
   }
 
   // ---- v92 / D5: the lead's subagents — the list, and one page per subagent ----
@@ -226,8 +281,18 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   async function subagentsPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, project } = ctx;
     const projects = consoleProjects();
-    return sendScreen(response, 200, screen("Subagents", html`<p><a href="/settings/lead">Lead</a></p><h1>Subagents</h1>${(subagentsListHtml(store, store.subagents(projects), projects, projectName, who.via === "cookie" && who.role === "approver",
-      { said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), adding: url.searchParams.get("add") === "1" }))}`, { chrome: chromeFor(project, "settings") }));
+    return sendScreen(response, 200, {
+      title: "Subagents",
+      body: html``,
+      chrome: chromeFor(project, "settings"),
+      workspace: {
+        view: subagentsListViewData(store, store.subagents(projects), projects, who.via === "cookie" && who.role === "approver", {
+          said: url.searchParams.get("said"),
+          problem: url.searchParams.get("problem"),
+          adding: url.searchParams.get("add") === "1",
+        }),
+      },
+    });
   }
 
   /** D5: subagents were teammates; an old link lands on the same page under Settings → Lead. */
@@ -242,8 +307,21 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const mate = visibleSubagent(who, Number(pathPart(url, 4)));
     if (mate === null) return refuse(response, who, 404, "No such subagent in your projects.", "/settings/lead/subagents");
     const approvers = store.listApprovers().map(one => one.name).filter(name => store.accountCanAccess(name, mate.repo));
-    return sendScreen(response, 200, screen(labelOf(mate), html`<p><a href="/settings/lead">Lead</a></p><h1>${labelOf(mate)}</h1>${(subagentPageHtml(store, mate, who.name, projectName, who.via === "cookie" && who.role === "approver", approvers,
-      { said: url.searchParams.get("said"), problem: url.searchParams.get("problem"), backupDraft: url.searchParams.get("backupDraft"), query: url.searchParams.get("q") }))}`, { chrome: chromeFor(mate.repo, "settings") }));
+    const canManage = who.via === "cookie" && who.role === "approver";
+    const view = subagentDetailViewData(store, mate, who.name, canManage, approvers, {
+      said: url.searchParams.get("said"),
+      problem: url.searchParams.get("problem"),
+      backupDraft: url.searchParams.get("backupDraft"),
+      query: url.searchParams.get("q"),
+    });
+    const hasPassword = canManage || view.questions.some(q => q.mine && q.isSuggestion);
+    return sendScreen(response, 200, {
+      title: labelOf(mate),
+      body: html``,
+      chrome: chromeFor(mate.repo, "settings"),
+      ...(hasPassword ? { sensitive: true } : {}),
+      workspace: { view },
+    });
   }
 
   async function subagentSoulFile(ctx: HandlerContext): Promise<void> {
@@ -268,7 +346,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const { url, who, response, now, project } = ctx;
     try {
       const revision = who.via === "cookie" ? who.session.projectRevision : 0;
-      const render = (page: Html) => sendScreen(response, 200, screen("Workflow recipes", page, { chrome: chromeFor(project, "recipes"), functional: { script: recipeScript() } }));
+      const sendRecipe = (view: BrowserRecipeRunView | BrowserRecipeEditorView | BrowserRecipePreviewView) =>
+        sendScreen(response, 200, { title: "Workflow recipes", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view } });
       if (project === null) return refuse(response, who, 400, "Open a project to customize a recipe.", "/projects");
       const token = url.searchParams.get("preview");
       const preview = token === null ? null : workflowPreview(store, who.name, project, token);
@@ -297,10 +376,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       }
       if (shown === "run") {
         if (recipe === null || recipe.repo === null) throw new RecipeError("Save a project recipe before using it here.", 404);
-        return render(recipeRunHtml(recipe, project, revision, null, undefined, url.searchParams.get("saved") === "1"));
+        return sendRecipe(recipeRunViewData(recipe, project, revision, null, undefined, url.searchParams.get("saved") === "1"));
       }
       if (shown === "preview" && preview !== null) {
-        if (preview.document.version === 2 || url.searchParams.get("purpose") === "recipe") return render(recipeDefinitionPreviewHtml(preview, revision));
+        if (preview.document.version === 2 || url.searchParams.get("purpose") === "recipe") return sendRecipe(recipePreviewViewData(preview, revision, "recipe", [], false, now));
         const agents = resolveAgentAuthority(store, project, preview.document.acceptance, now);
         const workers = store.listRunners().filter(one => one.retiredAt === null && one.repos.includes(project) && runnerAlive(one, now));
         const mode = store.activeMode(project, now);
@@ -310,14 +389,14 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
           { title: workers.length ? "Worker connected" : "Worker needed", detail: workers.length ? `${workers.length} worker${workers.length === 1 ? " is" : "s are"} answering for this project.` : "Open Toolroll on the machine with this project. Work waits safely until a worker connects." },
           { title: "Approval", detail: mode?.signedBy === who.name ? "Your signed project policy is available. Its scope, expiry, and approval options will be checked at filing." : "Review and approve the created work before it starts.", ...(!restricted() ? { href: "/mode" } : {}) },
         ];
-        return render(workflowPreviewHtml(preview, revision, now, readiness, mode?.signedBy === who.name));
+        return sendRecipe(recipePreviewViewData(preview, revision, "workflow", readiness, mode?.signedBy === who.name, now));
       }
       if (recipe === null) return refuse(response, who, 404, "No recipe in this project.", "/recipes");
       if (shown === "export") {
         response.setHeader("Content-Disposition", 'attachment; filename="toolroll-recipe.json"');
         return respond(response, 200, "application/json; charset=utf-8", exportRecipe(recipe.document));
       }
-      if (shown === "start" || shown === "new" || shown === "edit" || shown === "from-task") return render(recipeEditorHtml(recipe, project, revision, null, undefined, shown === "new" || shown === "from-task" || (shown === "start" && recipe.repo !== null) || recipe.document.version === 2 || url.searchParams.get("purpose") === "recipe"));
+      if (shown === "start" || shown === "new" || shown === "edit" || shown === "from-task") return sendRecipe(recipeEditorViewData(recipe, project, revision, null, undefined, shown === "new" || shown === "from-task" || (shown === "start" && recipe.repo !== null) || recipe.document.version === 2 || url.searchParams.get("purpose") === "recipe"));
       return refuse(response, who, 404, "No recipe screen here.", "/recipes");
     } catch (error) {
       if (error instanceof RecipeError) return refuse(response, who, error.status, error.message, "/recipes");
@@ -406,7 +485,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       const saved = saveSoul(store, mate, soul, who.name, now);
       if (!saved.ok) {
         const approvers = store.listApprovers().map(one => one.name).filter(name => store.accountCanAccess(name, mate.repo));
-        return sendScreen(response, 400, screen(labelOf(mate), html`<h1>${labelOf(mate)}</h1>${subagentPageHtml(store, mate, who.name, projectName, true, approvers, { problem: saved.said, soulDraft: soul })}`, { chrome: chromeFor(mate.repo, "flows") }));
+        const view = subagentDetailViewData(store, mate, who.name, true, approvers, { problem: saved.said, soulDraft: soul });
+        return sendScreen(response, 400, { title: labelOf(mate), body: html``, chrome: chromeFor(mate.repo, "flows"), sensitive: true, workspace: { view } });
       }
       return redirect(response, `${back}?said=${encodeURIComponent(saved.said)}`);
     }
@@ -545,9 +625,12 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const given = Object.fromEntries(file.parameters.flatMap(one => body.has(`param.${one.id}`) ? [[one.id, body.get(`param.${one.id}`) ?? ""]] : []));
     // What was previewed: the file and every value it resolved to (a default the first preview filled in included).
     const previewedOf = (plan: FlowImportPlan | null) => createHash("sha256").update(`${document}\0${JSON.stringify(plan?.values ?? given)}`).digest("hex").slice(0, 32);
-    const csrf = who.via === "cookie" ? who.session.csrf : "";
-    const page = (plan: FlowImportPlan | null, problem: string | null, status: number) => sendScreen(response, status, screen(`Import ${file.name}`,
-      flowImportHtml({ plan, file, document, repo, csrf, values: given, previewed: previewedOf(plan), problem }), { chrome: chromeFor(repo, "flows") }));
+    const page = (plan: FlowImportPlan | null, problem: string | null, status: number) => sendScreen(response, status, {
+      title: `Import ${file.name}`,
+      body: html``,
+      chrome: chromeFor(repo, "flows"),
+      workspace: { view: flowImportViewData({ plan, file, document, repo, values: given, previewed: previewedOf(plan), problem }) },
+    });
     let plan: FlowImportPlan;
     try { plan = planFlowImport(store, repo, file, given, who.name); }
     catch (error) {
@@ -849,12 +932,12 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
           return redirect(response, `/recipes/preview?preview=${preview.token}`);
         } catch (error) {
           if (!(error instanceof RecipeError)) throw error;
-          return sendScreen(response, error.status, screen("Use recipe", recipeRunHtml(recipe, project, revision, error.message, body.sent), { chrome: chromeFor(project, "recipes"), functional: { script: recipeScript() } }));
+          return sendScreen(response, error.status, { title: "Use recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeRunViewData(recipe, project, revision, error.message, body.sent) } });
         }
       }
       if (step === "import") {
         const document = importRecipe(body.get("document") ?? "");
-        return sendScreen(response, 200, screen("Imported recipe", recipeEditorHtml({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true), { chrome: chromeFor(project, "recipes"), functional: { script: recipeScript() } }));
+        return sendScreen(response, 200, { title: "Imported recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeEditorViewData({ id: "imported", revision: 1, repo: project, document, digest: "", author: who.name }, project, revision, null, undefined, true) } });
       }
       if (step === "preview") {
         const purpose = body.get("purpose") ?? "workflow";
@@ -869,7 +952,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
         catch (error) {
           if (!(error instanceof RecipeError)) throw error;
           const fallback = original ?? { ...starterRecipes().find(one => one.id === "small-feature")!, id: source };
-          return sendScreen(response, error.status, screen("Customize recipe", recipeEditorHtml(fallback, project, revision, error.message, body.sent, purpose === "recipe"), { chrome: chromeFor(project, "recipes"), functional: { script: recipeScript() } }));
+          return sendScreen(response, error.status, { title: "Customize recipe", body: html``, chrome: chromeFor(project, "recipes"), workspace: { view: recipeEditorViewData(fallback, project, revision, error.message, body.sent, purpose === "recipe") } });
         }
         const preview = createWorkflowPreview(store, who.name, project, document, source, now);
         return redirect(response, `/recipes/preview?preview=${preview.token}${purpose === "recipe" || document.version === 2 ? "&purpose=recipe" : ""}`);
@@ -973,4 +1056,629 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     "recipes.launch-send": recipeAct("launch"),
   });
   return { registrations, sendGalleryUse };
+}
+
+function galleryMainPath(definition: FlowDefinition): FlowStage[] {
+  const byId = new Map(definition.stages.map(one => [one.id, one]));
+  const path: FlowStage[] = [];
+  for (let at = byId.get(definition.start); at !== undefined && at.kind !== "done" && !path.includes(at);) {
+    path.push(at);
+    const ways = [...(at.sort?.answers.map(one => one.to) ?? []), ...choiceTargets(at), at.next, ...(at.routes?.map(one => one.to) ?? [])].map(id => id === null ? undefined : byId.get(id));
+    if (at.kind === "check") ways.push(at.onFail === null ? undefined : byId.get(at.onFail));
+    at = at.kind === "check" ? ways.find(one => one !== undefined && one.kind !== "done") : ways.find(one => one !== undefined);
+  }
+  return path;
+}
+
+function galleryStepsData(definition: FlowDefinition): { name: string; highlight: boolean }[] {
+  return galleryMainPath(definition).map(one => ({
+    name: one.kind === "choose" ? "You choose" : one.kind === "approval" ? "You approve" : one.kind === "send" ? "Sent to you" : one.title,
+    highlight: one.kind === "choose" || one.kind === "approval",
+  }));
+}
+
+function galleryNeedsWords(template: GalleryTemplate): string {
+  return template.needs.length > 0 ? `Needs ${template.needs.join(", ")}` : (template.tools ?? []).length > 0 ? "" : "Nothing to connect";
+}
+
+export function galleryUseViewData(input: {
+  template: GalleryTemplate; projects: readonly string[]; repo: string; answers: GalleryAnswers; name: string;
+  preview: GalleryPreview | null; problem: string | null; diagram: FlowDefinition; tools: readonly GalleryTool[];
+  said: string | null; canAct: boolean;
+}): BrowserGalleryUseView {
+  const { template } = input;
+  return {
+    kind: "gallery-use",
+    template: {
+      id: template.id,
+      name: template.name,
+      promise: template.promise,
+      asks: template.asks.map(ask => ({
+        key: ask.key,
+        label: ask.label,
+        ...(ask.hint === undefined ? {} : { hint: ask.hint }),
+        value: input.answers[ask.key] ?? ask.default,
+        ...(ask.key === "outdated" ? { options: Object.entries(OUTDATED_COMMANDS).map(([value, cmd]) => ({ value, label: cmd.label })) } : {}),
+      })),
+    },
+    projects: input.projects.map(path => ({ path, name: projectName(path) })),
+    repo: input.repo,
+    name: input.name,
+    steps: galleryStepsData(input.diagram),
+    needsWords: galleryNeedsWords(template),
+    tools: input.tools.map(t => ({ id: t.id, label: t.label, state: t.state, zones: [...t.zones] })),
+    sendResult: { show: !sendsAlready(template), key: SEND_RESULT.key, title: SEND_RESULT.title, checked: input.answers[SEND_RESULT.key] === "yes" },
+    preview: input.preview === null ? null : {
+      digest: input.preview.digest,
+      does: [...input.preview.built.does],
+      never: input.preview.built.never,
+      startsFrom: [...input.preview.startsFrom],
+      steps: input.preview.steps.map(one => one.replace(/^\d+\.\s/, "")),
+      anyone: galleryAdmitsAnyone(template),
+    },
+    problem: input.problem,
+    said: input.said,
+    canAct: input.canAct,
+  };
+}
+
+function recipeRowsData(
+  starters: Recipe[],
+  saved: Recipe[],
+  project: string | null,
+  projName: string | null,
+  revision: number,
+  recent: { name: string; href: string; state: string }[],
+): BrowserNewFlowView["recipes"] {
+  const rowOf = (recipe: Recipe, reusable: boolean) => ({
+    id: recipe.id,
+    revision: recipe.revision,
+    name: recipe.document.name,
+    description: recipe.document.description,
+    line: `${recipe.document.deliverable === "report" ? "Report" : "Code change"} · ${recipe.document.schedule === null ? "runs once as a task" : "repeats on a schedule"}${recipe.document.version === 2 ? ` · ${recipe.document.inputs.length} question${recipe.document.inputs.length === 1 ? "" : "s"}` : ""}`,
+    href: project === null ? null : `/recipes/${reusable ? "run" : "start"}?recipe=${recipe.id}&revision=${recipe.revision}`,
+  });
+  return {
+    error: null,
+    rows: [...saved.map(one => rowOf(one, true)), ...starters.map(one => rowOf(one, false))],
+    project,
+    projectName: projName,
+    revision,
+    recent,
+  };
+}
+
+export function newFlowViewData(input: {
+  store: Store;
+  repo: string | null;
+  projects: { path: string; name: string }[];
+  canUse: boolean;
+  group: string;
+  connections: readonly { id: string; state: "connected" | "open" | "taken" }[] | null;
+  ask: { value: string; error: string | null };
+  recipes: BrowserNewFlowView["recipes"];
+  starters: BrowserNewFlowView["starters"];
+  said: string | null;
+  problem: string | null;
+}): BrowserNewFlowView {
+  const validGroups = new Set(["all", ...GALLERY_GROUPS.map(g => g.id), "kits", "recipes", "starters"]);
+  const groupKey = validGroups.has(input.group) ? input.group : "all";
+  const repoSuffix = input.repo === null ? "" : `?repo=${encodeURIComponent(input.repo)}`;
+  return {
+    kind: "new-flow",
+    repo: input.repo,
+    projects: input.projects,
+    canUse: input.canUse,
+    group: groupKey,
+    ask: input.ask,
+    said: input.said,
+    problem: input.problem,
+    templateGroups: GALLERY_GROUPS.map(g => ({
+      id: g.id,
+      label: g.label,
+      rows: GALLERY.filter(t => t.group === g.id).map(t => {
+        const def = galleryDiagram(t);
+        return {
+          id: t.id,
+          name: t.name,
+          promise: t.promise,
+          href: input.canUse ? `/flows/new/${t.id}${repoSuffix}` : null,
+          steps: galleryStepsData(def),
+          tools: galleryToolsOf(t, def, input.repo === null ? null : input.connections).map(tool => ({ id: tool.id, label: tool.label, state: tool.state })),
+          needsWords: galleryNeedsWords(t),
+        };
+      }),
+    })),
+    kits: KITS.map(kit => {
+      const here = input.repo !== null && kitInstalled(input.store, kit, input.repo) !== null;
+      const tmpl = SUBAGENT_TEMPLATES.find(one => one.id === kit.subagent.template);
+      const subagentWords = tmpl === undefined ? kit.subagent.handle : tmpl.label.toLowerCase();
+      const agentName = kit.subagent.handle.charAt(0).toUpperCase() + kit.subagent.handle.slice(1);
+      return {
+        id: kit.id,
+        name: kit.name,
+        promise: kit.promise,
+        line: `${agentName} (${subagentWords}) and the ${kit.flowName} flow${kit.tools.length === 0 ? "" : ` · works with ${kit.tools.map(one => one.label).join(" and ")}`}`,
+        href: input.repo === null ? null : `/kits/${kit.id}?repo=${encodeURIComponent(input.repo)}`,
+        actionLabel: here ? "Open" : "Set it up",
+      };
+    }),
+    recipes: input.recipes,
+    starters: input.starters,
+    blankHref: input.canUse && groupKey === "all" ? `/flows/new/${BLANK.id}${repoSuffix}` : null,
+  };
+}
+
+function nextTriggerWords(at: string, now: Date): string {
+  const minutes = Math.max(0, Math.round((Date.parse(at) - now.getTime()) / 60_000));
+  if (!Number.isFinite(minutes) || minutes < 1) return "now";
+  if (minutes < 60) return `in ${minutes} min`;
+  const hours = Math.round(minutes / 60);
+  return hours < 24 ? `in ${hours} h` : `in ${Math.round(hours / 24)} day${Math.round(hours / 24) === 1 ? "" : "s"}`;
+}
+
+function flowsListViewData(
+  store: Store,
+  flows: readonly FlowRow[],
+  projects: readonly string[],
+  canCreate: boolean,
+  problem: string | null,
+  filter: string | null,
+  now: Date,
+): BrowserFlowsListView {
+  const scope = filter !== null && projects.includes(filter) ? filter : null;
+  const shown = scope === null ? flows : flows.filter(one => one.repo === scope);
+  const showProject = scope === null && projects.length > 1;
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  const grouped = new Map<AutomationGroup, FlowsListRow[]>([["needs", []], ["running", []], ["on", []], ["paused", []]]);
+
+  for (const flow of shown) {
+    const { automation: facts, firstWaiting, button, active } = automationFacts(store, flow, now);
+    const { trouble, starts, waiting } = facts;
+    const next = active.map(one => one.nextAt).filter((one): one is string => one !== null).sort()[0];
+    const nextWords = next !== undefined && active.length > 0 && waiting === 0 ? `Next ${nextTriggerWords(next, now)}` : null;
+    const start = button !== undefined && canCreate ? { label: button.label, href: `/flows/${flow.id}?start=${button.id}` } : null;
+    const tail = trouble === null ? "" : ` · ${trouble}`;
+    const base = { id: flow.id, href: `/flows/${flow.id}`, name: flow.name, projectName: showProject ? projectName(flow.repo) : null, nextWords };
+
+    if (facts.group === "needs" && firstWaiting !== null) {
+      const first = firstWaiting.card;
+      const said = waiting === 1 ? `${first.title} waits for your decision` : `${plural(waiting, "card")} wait for your decision`;
+      grouped.get("needs")!.push({
+        ...base,
+        chip: { label: firstWaiting.choose ? "Choose" : "Approve", tone: "ask", dot: true },
+        desc: `${starts} · ${said}${tail}`,
+        wait: true,
+        action: { label: "Review", href: `/flows/${flow.id}?card=${first.id}` },
+      });
+    } else if (facts.group === "running") {
+      grouped.get("running")!.push({
+        ...base,
+        chip: { label: "Working", tone: "running", dot: true },
+        desc: `${starts} · ${plural(facts.inProgress, "card")} in progress${tail}`,
+        wait: false,
+        action: start,
+      });
+    } else if (facts.group === "on") {
+      const failing = active.find(one => one.failures > 0);
+      const last = active.filter(one => one.lastAt !== null).sort((a, b) => (b.lastAt ?? "").localeCompare(a.lastAt ?? ""))[0];
+      const chipNow = failing !== undefined || trouble !== null
+        ? { label: "Problem", tone: "failed" as const, dot: true }
+        : last === undefined
+          ? { label: "Not run yet", tone: "" as const, dot: false }
+          : { label: "Finished", tone: "finished" as const, dot: true };
+      const lastWords = failing !== undefined
+        ? `last check failed ${agoWords(failing.lastAt ?? failing.updatedAt, now)}${failing.lastOutcome ? `: ${failing.lastOutcome}` : ""}`
+        : last === undefined ? "not run yet" : `last ran ${agoWords(last.lastAt!, now)}${last.lastOutcome ? `: ${last.lastOutcome}` : ""}`;
+      grouped.get("on")!.push({
+        ...base,
+        chip: chipNow,
+        desc: `${starts} · ${lastWords}${tail}`,
+        wait: false,
+        action: start,
+      });
+    } else {
+      const paused = facts.triggers.length > 0;
+      grouped.get("paused")!.push({
+        ...base,
+        chip: { label: paused ? "Paused" : "Off", tone: "", dot: false },
+        desc: paused ? `${starts} · paused${tail}` : `${starts} · nothing starts it on its own${tail}`,
+        wait: false,
+        action: null,
+      });
+    }
+  }
+
+  const groupLabels: ReadonlyArray<readonly [AutomationGroup, string]> = [["needs", "Needs you"], ["running", "Running"], ["on", "Turned on"], ["paused", "Paused"]];
+  return {
+    kind: "flows-list",
+    canCreate,
+    scope,
+    projects: projects.map(path => ({ path, name: projectName(path) })),
+    problem,
+    groups: groupLabels.map(([key, label]) => ({ key, label, rows: grouped.get(key)! })).filter(g => g.rows.length > 0),
+    totalFlows: flows.length,
+    maxFileBytes: FLOW_FILE_MAX_BYTES,
+  };
+}
+
+function flowImportViewData(input: {
+  plan: FlowImportPlan | null;
+  file: FlowFile;
+  document: string;
+  repo: string;
+  values: Record<string, string>;
+  previewed: string;
+  problem: string | null;
+}): BrowserFlowImportView {
+  const { plan, file } = input;
+  return {
+    kind: "flow-import",
+    fileName: file.name,
+    repo: input.repo,
+    projectName: projectName(input.repo),
+    document: input.document,
+    previewed: input.previewed,
+    problem: input.problem,
+    parameters: file.parameters.map(one => ({
+      id: one.id,
+      about: one.about,
+      optional: one.optional === true,
+      value: input.values[one.id] ?? plan?.values[one.id] ?? one.default ?? "",
+    })),
+    plan: plan === null ? null : {
+      about: plan.parts.about,
+      steps: [...plan.parts.steps],
+      triggers: [...plan.parts.triggers],
+      scripts: plan.scripts.add.map((one, index) => ({ text: plan.parts.scripts[index] ?? "", body: one.body ?? null })),
+      kept: [...plan.parts.kept],
+      notes: [...plan.parts.notes, ...(plan.parts.needs === null ? [] : [plan.parts.needs])],
+    },
+  };
+}
+
+function kitViewData(
+  store: Store,
+  kit: Kit,
+  repo: string,
+  dir: string | null,
+  canSetUp: boolean,
+  notice: { said: string | null; problem: string | null },
+): BrowserKitView {
+  const tmpl = SUBAGENT_TEMPLATES.find(one => one.id === kit.subagent.template);
+  const subagentWords = tmpl === undefined ? kit.subagent.handle : tmpl.label.toLowerCase();
+  const agentName = kit.subagent.handle.charAt(0).toUpperCase() + kit.subagent.handle.slice(1);
+  return {
+    kind: "kit",
+    kit: {
+      id: kit.id,
+      name: kit.name,
+      promise: kit.promise,
+      flowName: kit.flowName,
+      agentDesc: `${agentName} (${subagentWords})`,
+      toolsWords: kit.tools.length === 0 ? null : kit.tools.map(one => one.label).join(" and "),
+    },
+    repo,
+    projectName: projectName(repo),
+    backHref: `/flows/new?group=kits&repo=${encodeURIComponent(repo)}`,
+    installed: kitInstalled(store, kit, repo) !== null,
+    canSetUp,
+    said: notice.said,
+    problem: notice.problem,
+    steps: kitChecklist(store, kit, repo, dir).map(step => ({
+      id: step.id,
+      said: step.said,
+      done: step.done,
+      href: step.href,
+      action: step.action ?? null,
+    })),
+  };
+}
+
+function subagentsListViewData(
+  store: Store,
+  mates: readonly SubagentRow[],
+  projects: readonly string[],
+  canCreate: boolean,
+  notice: { said: string | null; problem: string | null; adding: boolean },
+): BrowserSubagentsListView {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const startDay = day.toISOString();
+  return {
+    kind: "subagents",
+    mates: mates.map(mate => ({
+      id: mate.id,
+      handle: mate.handle,
+      label: labelOf(mate),
+      projectName: projectName(mate.repo),
+      state: mate.state === "active" ? "active" : "paused",
+      today: store.subagentTurnsSince(mate.id, startDay),
+      openQuestions: store.openSubagentQuestions([mate.id]).length,
+    })),
+    projects: projects.map(path => ({ path, name: projectName(path) })),
+    canCreate,
+    adding: notice.adding,
+    templates: SUBAGENT_TEMPLATES.map(one => ({ id: one.id, label: one.label, about: one.about })),
+    said: notice.said,
+    problem: notice.problem,
+  };
+}
+
+function subagentDetailViewData(
+  store: Store,
+  mate: SubagentRow,
+  viewer: string,
+  canManage: boolean,
+  approvers: readonly string[],
+  notice: { said?: string | null; problem?: string | null; soulDraft?: string | null; backupDraft?: string | null; query?: string | null },
+): BrowserSubagentDetailView {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  const startDay = day.toISOString();
+  const versions = store.subagentVersions(mate.id);
+  const latest = versions[0];
+  const week = weekOf(store, mate, new Date());
+  const tools = projectToolsOf(store, mate.repo);
+  const grants = store.subagentGrants(mate.id);
+  const desk = deskOf(store, mate);
+  const routines = routinesOf(store, mate);
+  const allMemories = store.subagentMemories(mate.id, { limit: 500 });
+  const query = notice.query ?? null;
+  const shownMemories = query === null || query.trim() === "" ? allMemories.slice(0, 30) : searchMemories(store, mate, query);
+  const events = [
+    ...store.subagentEvents(mate.id, 40).filter(one => one.kind !== "note").map(one => ({ kind: one.kind as string, said: one.said, card: one.card, at: one.at })),
+    ...store.subagentCallsOf(mate.id, 40).map(one => ({ kind: "call", said: `Used ${callWords(one.tool, one.action, one.input, 200)} · ${receiptWords(store, one)}`, card: one.card as number | null, at: one.createdAt })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 40);
+
+  return {
+    kind: "subagent",
+    mate: {
+      id: mate.id,
+      handle: mate.handle,
+      name: nameOf(mate),
+      label: labelOf(mate),
+      repo: mate.repo,
+      projectName: projectName(mate.repo),
+      state: mate.state === "active" ? "active" : "paused",
+      manager: mate.manager,
+      version: mate.version,
+      soul: mate.soul,
+      model: mate.model ?? "default",
+      dailyTurns: mate.dailyTurns,
+      codexBackupModel: mate.codexBackupModel,
+    },
+    canManage,
+    approvers: [...new Set([mate.manager, ...approvers])],
+    models: [...SUBAGENT_MODELS],
+    todaySummary: summaryOf(store, mate, startDay).said,
+    localZone: localZone(),
+    latestVersion: latest === undefined ? null : { savedBy: latest.savedBy, savedAt: latest.savedAt },
+    questions: store.openSubagentQuestions([mate.id]).map(question => {
+      const card = store.getFlowCard(question.card);
+      const flow = card === null ? null : store.getFlow(card.flow);
+      return {
+        id: question.id,
+        createdAt: question.createdAt,
+        askedOf: question.askedOf,
+        mine: question.askedOf === viewer,
+        isSuggestion: question.suggestion !== null,
+        card: card === null || flow === null ? null : { flowId: flow.id, cardId: card.id, title: card.title },
+        question: question.question,
+        options: question.options.map(one => ({ id: one.id, label: one.label })),
+      };
+    }),
+    week: {
+      summary: weekWords(mate, week),
+      overrides: week.overrides.map(one => ({ said: one.said, href: one.href, at: one.at })),
+      undoable: week.undoable.map(one => ({ call: one.call, words: one.words, at: one.at, href: one.href, undo: one.undo })),
+    },
+    zones: zonesOf(store, mate).map(one => ({ flowId: one.flow, flowName: one.flowName, kind: one.kind, title: one.title })),
+    tools: {
+      toolsPageHref: `/settings/tools?repo=${encodeURIComponent(mate.repo)}`,
+      grants: grants.map(grant => ({
+        tool: grant.tool,
+        gone: !tools.some(one => one.name === grant.tool),
+        hasUndo: grant.actions.some(one => !one.readOnly),
+        actions: grant.actions.map(action => {
+          const rule = grant.rules[action.name] ?? defaultRule(action);
+          const use = rule.use === "free" && rule.limit !== undefined ? "limit" : rule.use;
+          return {
+            name: action.name,
+            about: action.about,
+            use,
+            words: rule.use === "never" ? "Never" : rule.use === "ask" ? "Ask first" : rule.limit === undefined ? "Do it" : `Do it up to ${rule.limit.field} ${rule.limit.over}, ask first above`,
+            numbers: numberFields(action),
+            limitField: rule.limit?.field ?? null,
+            limitOver: rule.limit === undefined ? "" : String(rule.limit.over),
+            readOnly: action.readOnly,
+            undo: rule.undo ?? "",
+          };
+        }),
+      })),
+      ungranted: tools.filter(one => !grants.some(grant => grant.tool === one.name)).map(one => ({ name: one.name, about: one.spec.about.slice(0, 80) })),
+    },
+    desk: {
+      deskFlowId: desk?.id ?? null,
+      routines: routines.map(one => {
+        const parsed = parseSchedule(one.schedule);
+        return {
+          id: one.id,
+          scheduleWords: parsed === null ? one.schedule : describeSchedule(parsed),
+          text: one.text,
+          state: one.state,
+          nextAt: one.nextAt,
+          lastAt: one.lastAt,
+          lastOutcome: one.lastOutcome,
+        };
+      }),
+    },
+    memory: {
+      maxChars: MEMORY_CHARS,
+      query,
+      olderCount: query === null ? Math.max(0, allMemories.length - shownMemories.length) : 0,
+      items: shownMemories.map(one => {
+        const card = one.card === null ? null : store.getFlowCard(one.card);
+        return {
+          id: one.id,
+          source: one.source,
+          text: one.text,
+          createdBy: one.createdBy,
+          updatedAt: one.updatedAt,
+          card: card === null ? null : { flowId: card.flow, id: card.id, title: card.title.slice(0, 60) },
+        };
+      }),
+    },
+    events: events.map(one => {
+      const card = one.card === null ? null : store.getFlowCard(one.card);
+      return { kind: one.kind, said: one.said, at: one.at, cardHref: card === null ? null : `/flows/${card.flow}?card=${card.id}` };
+    }),
+    said: notice.said ?? null,
+    problem: notice.problem ?? null,
+    soulDraft: notice.soulDraft ?? null,
+    backupDraft: notice.backupDraft ?? null,
+  };
+}
+
+function recipeRunViewData(
+  recipe: Recipe,
+  repo: string,
+  projectRevision: number,
+  problem: string | null = null,
+  values?: URLSearchParams,
+  saved = false,
+): BrowserRecipeRunView {
+  const d = recipe.document;
+  const inputs = d.version === 2 ? d.inputs : [];
+  return {
+    kind: "recipe-run",
+    recipe: {
+      id: recipe.id,
+      revision: recipe.revision,
+      name: d.name,
+      description: d.description,
+      goal: d.goal,
+      outOfScope: d.outOfScope,
+      touches: [...d.touches],
+      acceptanceStatements: d.acceptance.map(one => one.statement),
+      schedule: d.schedule,
+    },
+    repo,
+    projectRevision,
+    saved,
+    problem,
+    inputs: inputs.map(input => ({ key: input.key, label: input.label, value: values?.get(`answer-${input.key}`) ?? input.defaultValue ?? "" })),
+  };
+}
+
+function recipeEditorViewData(
+  recipe: Recipe,
+  repo: string,
+  projectRevision: number,
+  problem: string | null = null,
+  values?: URLSearchParams,
+  creator = false,
+): BrowserRecipeEditorView {
+  const d = recipe.document;
+  const value = (name: string, fallback: string) => values?.get(name) ?? fallback;
+  const parsed = d.schedule === null ? null : parseSchedule(d.schedule);
+  const schedFields: Record<string, string> = values?.has("repeat") ? Object.fromEntries(values) : parsed === null ? {} : scheduleFields(parsed);
+  const repeatRaw = schedFields.repeat ?? "daily";
+  const repeat: "daily" | "weekly" | "custom" = repeatRaw === "weekly" ? "weekly" : repeatRaw === "custom" ? "custom" : "daily";
+  const unitRaw = schedFields["interval-unit"] ?? "minutes";
+  const intervalUnit: "minutes" | "hours" | "days" = unitRaw === "hours" ? "hours" : unitRaw === "days" ? "days" : "minutes";
+
+  const criteriaCount = values
+    ? Math.min(ACCEPTANCE_LIMITS.criteria, Math.max(d.acceptance.length + 1, ...[...values.keys()].map(key => Number(/^criterion-(\d+)-statement$/.exec(key)?.[1] ?? -1) + 1)))
+    : Math.min(ACCEPTANCE_LIMITS.criteria, d.acceptance.length + 1);
+  const criteria = Array.from({ length: criteriaCount }, (_, i) => {
+    const prefix = `criterion-${i}-`;
+    const c = d.acceptance[i];
+    return {
+      id: value(`${prefix}id`, c?.id ?? `c${i + 1}`),
+      statement: value(`${prefix}statement`, c?.statement ?? ""),
+      evidence: values ? values.getAll(`${prefix}evidence`) : c?.evidence ?? ["check"],
+      how: value(`${prefix}how`, c?.how ?? ""),
+    };
+  });
+
+  const docInputs = d.version === 2 ? d.inputs : [];
+  const submittedInputs = values ? [...values.keys()].filter(key => /^input-[0-7]-/.test(key)).map(key => Number(key.split("-")[1]) + 1) : [];
+  const questionsCount = Math.min(RECIPE_INPUT_LIMIT, Math.max(1, docInputs.length, ...submittedInputs));
+  const questions = Array.from({ length: questionsCount }, (_, i) => ({
+    key: value(`input-${i}-key`, docInputs[i]?.key ?? ""),
+    label: value(`input-${i}-label`, docInputs[i]?.label ?? ""),
+    defaultValue: value(`input-${i}-default`, docInputs[i]?.defaultValue ?? ""),
+  }));
+
+  return {
+    kind: "recipe-editor",
+    creator,
+    repo,
+    projectName: projectName(repo),
+    projectRevision,
+    problem,
+    source: recipe.id,
+    sourceRevision: recipe.revision,
+    sourceFormat: value("sourceFormat", String(d.version)),
+    initial: {
+      name: value("name", d.name),
+      description: value("description", d.description),
+      goal: value("goal", d.goal),
+      not: value("not", d.outOfScope ?? ""),
+      touches: value("touches", d.touches.join("\n")),
+      deliverable: value("deliverable", d.deliverable) === "report" ? "report" : "branch",
+      planning: (["auto", "required", "skip"].includes(value("planning", d.planning)) ? value("planning", d.planning) : "auto") as "auto" | "required" | "skip",
+      cadence: value("cadence", d.schedule === null ? "once" : "repeat") === "repeat" ? "repeat" : "once",
+      repeat,
+      time: schedFields.time ?? "09:00",
+      weekday: schedFields.weekday ?? "1",
+      interval: schedFields.interval ?? "60",
+      intervalUnit,
+      timezone: schedFields.timezone ?? "UTC",
+      ceiling: value("ceiling", d.costCeilingUsd === null ? "" : String(d.costCeilingUsd)),
+      criteria,
+      questions,
+    },
+    maxTextChars: TASK_TEXT_LIMITS.text,
+    maxCriteria: ACCEPTANCE_LIMITS.criteria,
+    maxQuestions: RECIPE_INPUT_LIMIT,
+  };
+}
+
+function recipePreviewViewData(
+  preview: WorkflowPreview,
+  projectRevision: number,
+  mode: "recipe" | "workflow",
+  readiness: { title: string; detail: string; href?: string }[],
+  auto: boolean,
+  now: Date,
+): BrowserRecipePreviewView {
+  const d = preview.document;
+  return {
+    kind: "recipe-preview",
+    mode,
+    token: preview.token,
+    repo: preview.repo,
+    projectRevision,
+    document: {
+      name: d.name,
+      description: d.description,
+      goal: d.goal,
+      outOfScope: d.outOfScope,
+      touches: [...d.touches],
+      acceptance: d.acceptance.map(c => ({ statement: c.statement, evidence: [...c.evidence], how: c.how })),
+      deliverable: d.deliverable,
+      planning: d.planning,
+      schedule: d.schedule,
+      costCeilingUsd: d.costCeilingUsd,
+    },
+    inputs: d.version === 2 ? d.inputs.map(one => ({ key: one.key, label: one.label, defaultValue: one.defaultValue })) : [],
+    saved: preview.savedId ? { id: preview.savedId, revision: preview.savedRevision! } : null,
+    targetHref: preview.taskId === null ? (preview.flowId === null ? null : `/flows/${preview.flowId}`) : taskHref(preview.taskId),
+    steps: workflowSteps(d),
+    readiness,
+    scheduleWords: recipeScheduleWords(d, now),
+    auto,
+  };
 }

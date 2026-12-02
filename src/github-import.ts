@@ -117,8 +117,14 @@ export function importedGoal(item: GithubItem): string {
 export async function fileGithubItem(store: Store, input: { url: string; repo: string; actor: string; shownHead?: string | null }, now: Date, deps: ImportDeps = {}): Promise<{ ok: true; taskId: string; item: GithubItem } | ImportRefusal> {
   const read = await readGithubItem(store, input, deps);
   if (!read.ok) return read;
+  if (read.item.kind === "pull" && input.shownHead != null && input.shownHead !== read.item.head) return no("head-moved", "That pull request moved since you read it. Read it again.");
+  return fileReadGithubItem(store, read, input, now);
+}
+
+/** The filing half of fileGithubItem, for an item just read (readGithubItem) and checked against what was shown: one
+ * transaction, so a caller may put its own writes beside it (the iPhone's receipt, companion/work.ts). */
+export function fileReadGithubItem(store: Store, read: { item: GithubItem; gh: string }, input: { repo: string; actor: string }, now: Date): { ok: true; taskId: string; item: GithubItem } | ImportRefusal {
   const item = read.item;
-  if (item.kind === "pull" && input.shownHead != null && input.shownHead !== item.head) return no("head-moved", "That pull request moved since you read it. Read it again.");
   const label = `${item.kind === "pull" ? "Pull request" : "Issue"} #${item.number} on ${item.owner}/${item.repo}`;
   return store.transact(() => {
     const filed = fileTaskProposal(store, {

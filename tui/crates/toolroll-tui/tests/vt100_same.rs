@@ -1,9 +1,6 @@
-//! The Terminal tab's emulator is upstream vt100 0.16.2 vendored with faster scrolling (tui/vendor/vt100): rows that
-//! scroll are reused, and clearing one touches only the cells written. This checks the copy against upstream on the
-//! same bytes, split at the same random places: every cell (text, colours, attributes, wide halves), the cursor, the
-//! formatted screen and every scrollback line agree, through scroll regions, inserts and deletes, erases in colour,
-//! wide characters, resizes, the alternate screen and resets.
-use vt100_upstream as upstream;
+//! The Terminal tab's emulator is upstream vt100 0.16.2 and `Pane` strictly clamps its minimum screen size to 2x2
+//! (`MIN_SIDE = 2`). These tests verify that 2x2+ screens handle arbitrary ANSI/UTF-8/resize streams cleanly and that
+//! `Pane` never instantiates or resizes the emulator below 2x2.
 
 /// A small deterministic generator (xorshift), so a failure repeats.
 struct Rng(u64);
@@ -47,7 +44,6 @@ fn stream(rng: &mut Rng, len: usize) -> Vec<u8> {
             24 => format!("\x1b[{n}T").into_bytes(),
             25 => format!("\x1b[{};{}r", rng.below(30), rng.below(70)).into_bytes(),
             26 => b"\x1b[r".to_vec(),
-            // Colours and attributes, background ones included (erases then fill with them).
             27 => format!(
                 "\x1b[{};{};{}m",
                 30 + rng.below(8),
@@ -83,175 +79,29 @@ fn stream(rng: &mut Rng, len: usize) -> Vec<u8> {
     out
 }
 
-fn assert_same(ours: &mut vt100::Parser, theirs: &mut upstream::Parser, at: &str) {
-    let (a, b) = (ours.screen(), theirs.screen());
-    assert_eq!(a.size(), b.size(), "{at}: size");
-    assert_eq!(a.cursor_position(), b.cursor_position(), "{at}: cursor");
-    assert_eq!(
-        a.contents_formatted(),
-        b.contents_formatted(),
-        "{at}: formatted screen"
-    );
-    let (rows, cols) = a.size();
-    for r in 0..rows {
-        for c in 0..cols {
-            let (x, y) = (a.cell(r, c).unwrap(), b.cell(r, c).unwrap());
-            let mine = (
-                x.contents(),
-                format!("{:?}/{:?}", x.fgcolor(), x.bgcolor()),
-                (x.bold(), x.dim(), x.italic(), x.underline(), x.inverse()),
-                (x.is_wide(), x.is_wide_continuation()),
-            );
-            let upstream = (
-                y.contents(),
-                format!("{:?}/{:?}", y.fgcolor(), y.bgcolor()),
-                (y.bold(), y.dim(), y.italic(), y.underline(), y.inverse()),
-                (y.is_wide(), y.is_wide_continuation()),
-            );
-            assert_eq!(mine, upstream, "{at}: cell {r},{c}");
-        }
-    }
-    // Every scrollback line, as the pane scrolls back through it.
-    ours.screen_mut().set_scrollback(usize::MAX);
-    theirs.screen_mut().set_scrollback(usize::MAX);
-    let most = ours.screen().scrollback();
-    assert_eq!(
-        most,
-        theirs.screen().scrollback(),
-        "{at}: scrollback length"
-    );
-    for back in (1..=most).rev().step_by(7) {
-        ours.screen_mut().set_scrollback(back);
-        theirs.screen_mut().set_scrollback(back);
-        let mine: Vec<Vec<u8>> = ours.screen().rows_formatted(0, cols).collect();
-        let upstream: Vec<Vec<u8>> = theirs.screen().rows_formatted(0, cols).collect();
-        assert_eq!(mine, upstream, "{at}: scrolled back {back}");
-    }
-    ours.screen_mut().set_scrollback(0);
-    theirs.screen_mut().set_scrollback(0);
-}
-
+/// Screens at `MIN_SIDE = 2` (`2x2`, `2x80`, `40x2`) take arbitrary streams without panicking and keep the cursor valid.
 #[test]
-fn the_vendored_emulator_draws_what_upstream_draws() {
+fn two_by_two_screens_take_any_output() {
     for (seed, rows, cols, scrollback) in [
-        (1u64, 24u16, 80u16, 100usize),
-        (2, 60, 200, 5000),
-        (3, 5, 10, 0),
-        (4, 30, 100, 3),
-        // (Not one row or one column: upstream itself overflows there, on wrapping and on a wide character.)
-        (5, 2, 3, 10),
+        (11u64, 2u16, 2u16, 0usize),
+        (12, 2, 2, 50),
+        (13, 2, 80, 0),
+        (14, 2, 80, 100),
+        (15, 40, 2, 0),
+        (16, 40, 2, 100),
     ] {
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
-        let mut ours = vt100::Parser::new(rows, cols, scrollback);
-        let mut theirs = upstream::Parser::new(rows, cols, scrollback);
-        for round in 0..60 {
-            let bytes = stream(&mut rng, 6000);
-            // The same bytes, split at the same random places (upstream first: a panic there is upstream's own).
-            let mut at = 0;
-            while at < bytes.len() {
-                let end = (at + 1 + rng.below(700) as usize).min(bytes.len());
-                theirs.process(&bytes[at..end]);
-                ours.process(&bytes[at..end]);
-                at = end;
-            }
-            if round % 9 == 4 {
-                let (r, c) = (2 + rng.below(70) as u16, 2 + rng.below(220) as u16);
-                ours.screen_mut().set_size(r, c);
-                theirs.screen_mut().set_size(r, c);
-            }
-            assert_same(
-                &mut ours,
-                &mut theirs,
-                &format!("seed {seed} round {round}"),
-            );
-        }
-    }
-}
-
-/// Each way a row's cells change, on a fresh line, then that row scrolled away and reused (in a scroll region, and
-/// through a full scrollback): a reused row must come back blank, never with a cell of what it held.
-#[test]
-fn a_reused_row_comes_back_blank_after_every_kind_of_write() {
-    let writes: [&[u8]; 12] = [
-        b"plain text",
-        // Erases in colour, from the far end of a blank row (ECH, EL to the end, EL whole, ED below).
-        b"\x1b[44m\x1b[1;70H\x1b[5X\x1b[0m",
-        b"\x1b[45m\x1b[1;60H\x1b[0K\x1b[0m",
-        b"\x1b[46m\x1b[2K\x1b[0m",
-        b"\x1b[41m\x1b[1;75H\x1b[0J\x1b[0m",
-        // A wide character at the last column, then the column before it overwritten (its other half cleared).
-        "\x1b[1;79H日\x1b[1;79Hx".as_bytes(),
-        "\x1b[1;78H日本\x1b[1;80Hz".as_bytes(),
-        // Inserts and deletes shifting cells along the row.
-        b"abc\x1b[1;1H\x1b[5@",
-        b"\x1b[1;70Hxyz\x1b[1;1H\x1b[4P",
-        // Erasing a wide character's second half.
-        "\x1b[1;50H日\x1b[1;51H\x1b[X".as_bytes(),
-        // Background colour filling a scrolled-in line, then text.
-        b"\x1b[42m\n\x1b[0mtext",
-        b"\x1b[1;80Hq\x1b[1;80H\x1b[43m\x1b[X\x1b[0m",
-    ];
-    for (i, write) in writes.iter().enumerate() {
-        for (rows, scrollback, region) in [
-            (6u16, 0usize, true),
-            (6, 0, false),
-            (6, 3, false),
-            (6, 3, true),
-        ] {
-            let mut ours = vt100::Parser::new(rows, 80, scrollback);
-            let mut theirs = upstream::Parser::new(rows, 80, scrollback);
-            let mut bytes = Vec::new();
-            if region {
-                bytes.extend_from_slice(b"\x1b[2;5r");
-            }
-            // Fill the scrollback first, so the rows it gives back are reused too.
-            for n in 0..12 {
-                bytes.extend_from_slice(format!("\x1b[{rows};1Hfill {n}\r\n").as_bytes());
-            }
-            for round in 0..3 {
-                bytes.extend_from_slice(format!("\x1b[{};1H", 2 + round).as_bytes());
-                bytes.extend_from_slice(write);
-                // Scroll it (and the rows around it) away, and back in as blank rows.
-                bytes.extend_from_slice(format!("\x1b[{rows};1H").as_bytes());
-                bytes.extend_from_slice(&b"\n".repeat(usize::from(rows) + 4));
-            }
-            ours.process(&bytes);
-            theirs.process(&bytes);
-            assert_same(
-                &mut ours,
-                &mut theirs,
-                &format!("write {i} rows {rows} scrollback {scrollback} region {region}"),
-            );
-        }
-    }
-}
-
-/// One row, one column, or both: upstream 0.16.2 overflows there (a wrap on a one-row screen, a wide character on a
-/// one-column one) and, built for release, unwraps a row or cell that doesn't exist. The vendored copy takes the same
-/// streams there without a panic, keeps the cursor on the screen, and still draws what fits.
-#[test]
-fn one_row_or_one_column_screens_take_any_output() {
-    for (seed, rows, cols, scrollback) in [
-        (11u64, 1u16, 1u16, 0usize),
-        (12, 1, 1, 50),
-        (13, 1, 80, 0),
-        (14, 1, 200, 100),
-        (15, 40, 1, 0),
-        (16, 60, 1, 100),
-    ] {
-        let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ seed);
-        let mut ours = vt100::Parser::new(rows, cols, scrollback);
-        // The cases upstream fell over on, first, then the random mix.
-        ours.process("日本\r\n日\x1b[1;1H日y\r\nwrapping text past the edge 日本".as_bytes());
+        let mut parser = vt100::Parser::new(rows, cols, scrollback);
+        parser.process("日本\r\n日\x1b[1;1H日y\r\nwrapping text past the edge 日本".as_bytes());
         for _ in 0..40 {
             let bytes = stream(&mut rng, 4000);
             let mut at = 0;
             while at < bytes.len() {
                 let end = (at + 1 + rng.below(300) as usize).min(bytes.len());
-                ours.process(&bytes[at..end]);
+                parser.process(&bytes[at..end]);
                 at = end;
             }
-            let screen = ours.screen();
+            let screen = parser.screen();
             let (r, c) = screen.size();
             let (cr, cc) = screen.cursor_position();
             assert!(
@@ -260,10 +110,9 @@ fn one_row_or_one_column_screens_take_any_output() {
             );
             let _ = screen.contents_formatted();
         }
-        // Still draws what fits after all that.
-        ours.process(b"\x1b[0m\x1b[r\x1bc\x1b[1;1Hx");
+        parser.process(b"\x1b[0m\x1b[r\x1bc\x1b[1;1Hx");
         assert_eq!(
-            ours.screen().cell(0, 0).unwrap().contents(),
+            parser.screen().cell(0, 0).unwrap().contents(),
             "x",
             "seed {seed}"
         );

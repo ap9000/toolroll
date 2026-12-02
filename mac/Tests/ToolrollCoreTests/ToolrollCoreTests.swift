@@ -582,7 +582,7 @@ struct ToolrollCoreTests {
         let liveClient = ToolrollClient(localSession: liveCreds)
         let state = try await liveClient.fetchTerminals()
         #expect(state.available == true)
-        let projects = state.projects ?? []
+        let projects = state.projects
         #expect(!projects.isEmpty)
         let term = try await liveClient.startOrReuseTerminal(
             taskId: "smoke-test",
@@ -831,6 +831,76 @@ struct ToolrollCoreTests {
         #expect(geminiMsgs.count == 2)
         #expect(geminiMsgs[0].role == "user")
         #expect(geminiMsgs[1].role == "assistant")
+    }
+
+    @Test("LocalWorkspaceDiscovery detects all 8 Tier-1 CLI binaries across enriched PATH and surfaces detectedReadyAgents")
+    func testLocalWorkspaceDiscoveryTier1Agents() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("toolroll-tier1-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let localBin = root.appendingPathComponent(".local/bin", isDirectory: true)
+        let grokBin = root.appendingPathComponent(".grok/bin", isDirectory: true)
+        let nvmBin = root.appendingPathComponent(".nvm/versions/node/v22.14.0/bin", isDirectory: true)
+        for dir in [localBin, grokBin, nvmBin] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+
+        func installExecutable(_ name: String, in dir: URL) throws {
+            let url = dir.appendingPathComponent(name)
+            try "#!/bin/sh\nexit 0\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        try installExecutable("claude", in: localBin)
+        try installExecutable("codex", in: localBin)
+        try installExecutable("gemini", in: nvmBin)
+        try installExecutable("grok", in: grokBin)
+        try installExecutable("copilot", in: localBin)
+        try installExecutable("kiro-cli", in: localBin)
+        try installExecutable("amp", in: nvmBin)
+        try installExecutable("droid", in: localBin)
+
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".grok", isDirectory: true), withIntermediateDirectories: true)
+        try "{\"token\":\"ok\"}".write(to: root.appendingPathComponent(".grok/auth.json"), atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".gemini", isDirectory: true), withIntermediateDirectories: true)
+        try "{\"access\":\"ok\"}".write(to: root.appendingPathComponent(".gemini/oauth_creds.json"), atomically: true, encoding: .utf8)
+
+        let enriched = LocalWorkspaceDiscovery.enrichedSearchPaths(environment: ["PATH": "/usr/bin"], home: root)
+        #expect(enriched.contains("/opt/homebrew/bin"))
+        #expect(enriched.contains("/usr/local/bin"))
+        #expect(enriched.contains(localBin.path))
+        #expect(enriched.contains(grokBin.path))
+        #expect(enriched.contains(nvmBin.path))
+
+        let summary = LocalWorkspaceDiscovery.detectedReadyAgents(
+            environment: ["PATH": "/usr/bin", "ANTHROPIC_API_KEY": "test-key", "AMP_API_KEY": "amp-key"],
+            home: root,
+            searchPaths: [localBin.path, grokBin.path, nvmBin.path]
+        )
+
+        #expect(summary.agents.count == 8)
+        #expect(summary.agents.allSatisfy { $0.executablePath != nil })
+        #expect(summary.readyAgents.map(\.id) == [.claude, .gemini, .grok, .amp])
+        #expect(summary.recommendedDefault == .claude)
+        #expect(summary.agents.first(where: { $0.id == .claude })?.recommended == true)
+        #expect(summary.agents.first(where: { $0.id == .codex })?.status == .needsSignIn)
+        #expect(summary.agents.first(where: { $0.id == .codex })?.signInCommand == "codex login")
+        #expect(summary.agents.first(where: { $0.id == .kiro })?.binary == "kiro-cli")
+        #expect(summary.readinessSummary == "4 agents ready (Claude Code, Gemini CLI, Grok Build, Amp) — pick a repo to start.")
+
+        let emptyRoot = root.appendingPathComponent("empty-home", isDirectory: true)
+        try FileManager.default.createDirectory(at: emptyRoot, withIntermediateDirectories: true)
+        let noneSummary = LocalWorkspaceDiscovery.detectedReadyAgents(
+            environment: [:],
+            home: emptyRoot,
+            searchPaths: [emptyRoot.path]
+        )
+        #expect(noneSummary.readyAgents.isEmpty)
+        #expect(noneSummary.recommendedDefault == nil)
+        #expect(noneSummary.agents.allSatisfy { $0.status == .notInstalled })
+        #expect(noneSummary.readinessSummary.contains("npm install -g @anthropic-ai/claude-code"))
     }
 
     @Test("ToolrollClient.parseProjectSettingsHTML extracts live-view nonce, network switches, and concurrency")
@@ -1354,6 +1424,7 @@ struct ToolrollCoreTests {
         let dirs = enriched.split(separator: ":").map(String.init)
         #expect(dirs.first == "/opt/homebrew/bin")
         #expect(dirs.contains("/Users/alex/.local/bin"))
+        #expect(dirs.contains("/Users/alex/.grok/bin"))
         #expect(dirs.contains("/Users/alex/.npm-global/bin"))
         #expect(dirs.contains("/Users/alex/Library/pnpm"))
         #expect(dirs.contains("/usr/bin"))

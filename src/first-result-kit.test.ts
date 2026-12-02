@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-// @ts-expect-error plain ESM script without declarations
 import { Screen, plainText, looksLikeStackTrace, createTrace, countsOf, splitsOf, totalOf, launchPlan, packageSource, realRunRefusal, PERSON_SECONDS } from "../scripts/first-result-kit.mjs";
 
 describe("the first-result screen", () => {

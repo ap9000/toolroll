@@ -30,7 +30,7 @@ import type { ServerResponse } from "node:http";
 import type { Store } from "./store.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 
-export type LiveChange = { revision: string };
+type LiveChange = { revision: string };
 
 export type LiveBus = {
   subscribe: (listener: (change: LiveChange) => void) => () => void;
@@ -136,7 +136,7 @@ export function liveOrderAfter(previous: number): number {
 }
 
 /** About every 30 s a room checks itself; a keep-alive goes between. */
-export const SAFETY_NET_MS = 30_000;
+const SAFETY_NET_MS = 30_000;
 export const KEEP_ALIVE_MS = 15_000;
 /** What a page's stream may hold unsent before it is "behind". */
 export const STREAM_LIMIT_BYTES = 32 * 1024;

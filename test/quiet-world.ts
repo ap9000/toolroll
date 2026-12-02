@@ -19,7 +19,7 @@ import type { ServeOptions } from "../src/server/http.js";
 import { setLimitOverride } from "../src/request-budget.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "../src/modes.js";
 
-export const QUIET_T0 = new Date("2026-10-27T12:00:00.000Z");
+const QUIET_T0 = new Date("2026-10-27T12:00:00.000Z");
 
 /** What a read may write (the plan's "Allowed bookkeeping"): whole tables, and per-row exceptions. */
 const BOOKKEEPING_TABLES = ["action_ledger", "ledger_seal", "request_budget_usage", "agent_seen", "run_efficiency", "ceremony_nonce", "agent_view", "oauth_client", "oauth_code",
@@ -99,7 +99,7 @@ export async function openQuietWorld(note: (what: string) => void, extra: Partia
       const login = await send("/login", "POST", { "content-type": "application/x-www-form-urlencoded" }, new URLSearchParams({ name: "alex", token: operator.token }).toString());
       if (login.status !== 303) throw Error(`sign-in ${login.status}`);
       const cookie = login.headers["set-cookie"]!.map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
-      const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec((await send("/projects", "GET", { cookie })).body)![1]!;
+      const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await send("/projects", "GET", { cookie })).body)![1]!;
       if ((await post("/projects/select", cookie, { csrf, path: repo })).status !== 303) throw Error("open project");
       return { cookie, csrf };
     },

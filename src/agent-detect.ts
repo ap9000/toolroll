@@ -95,10 +95,15 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   cursor: { kind: "none" },
   cline: { kind: "none" },
   antigravity: { kind: "file", path: home => join(home, ".gemini", "oauth_creds.json"), how: "Google account" },
+  grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
+  copilot: { kind: "none" },
+  kiro: { kind: "none" },
+  amp: { kind: "none" },
+  droid: { kind: "none" },
 };
 
 /** Every agent Toolroll supports, in preference order. */
-export const DETECTED_AGENTS: readonly Row[] = [
+const DETECTED_AGENTS: readonly Row[] = [
   { id: "claude", name: "Claude Code", binary: "claude", signIn: "claude auth login", install: "npm install -g @anthropic-ai/claude-code", login: { kind: "checker" } },
   { id: "codex", name: "Codex", binary: "codex", signIn: "codex login", install: "npm install -g @openai/codex", login: { kind: "checker" } },
   { id: "gemini", name: "Gemini CLI", binary: "gemini", signIn: "gemini", install: null, login: { kind: "gemini" } },
@@ -106,7 +111,7 @@ export const DETECTED_AGENTS: readonly Row[] = [
   ...ACP_PROVIDER_IDS.map((id): Row => ({ id, name: ACP_AGENTS[id].name, binary: ACP_AGENTS[id].binary, signIn: ACP_AGENTS[id].signIn, install: null, login: ACP_LOGIN[id] })),
 ];
 /** The agents Toolroll can give a first task with nothing else to choose, in order. */
-export const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
+const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
 const GEMINI_KEY_SIGN_IN = "toolroll keys set gemini --key-file <file>";
 const CHOOSE_MODELS = "To give it tasks, choose its models in Settings → Models.";
 const CHOOSE_AGENT = "To give it tasks, choose it in Settings → Models.";
@@ -298,7 +303,7 @@ export function detectionReport(detection: AgentDetection): string[] {
 
 /** One command Toolroll may run for a person in a terminal pane: a program found as a trusted install on PATH
  * (status-probe.ts resolveStatusBinary) and arguments that are Toolroll's own constants. */
-export type AgentCommand = { binary: string; args: readonly string[] };
+type AgentCommand = { binary: string; args: readonly string[] };
 
 /**
  * How each agent is added, all Toolroll's own constants (never text from the agent, a page or the environment):
@@ -344,6 +349,14 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
   antigravity: { install: null, installRun: null, signIn: ACP_AGENTS.antigravity.signIn,
     signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
     note: "Uses your Google account through Antigravity ACP (`agy acp`). Run `agy install` if `agy` is not on PATH." },
+  grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
+  copilot: { ...npm("@github/copilot"), signIn: ACP_AGENTS.copilot.signIn, signInRun: { binary: "copilot", args: [] }, key: null, check: ACP_CHECK("copilot"),
+    note: "Its sign-in starts GitHub Copilot CLI: type /login and finish in the browser, then exit." },
+  kiro: { install: "curl -fsSL https://cli.kiro.dev/install | bash", installRun: null, signIn: ACP_AGENTS.kiro.signIn,
+    signInRun: { binary: "kiro-cli", args: ["login"] }, key: null, check: ACP_CHECK("kiro"), note: null },
+  amp: { ...npm("amp-acp"), signIn: ACP_AGENTS.amp.signIn, signInRun: { binary: "amp", args: ["login"] }, key: null, check: ACP_CHECK("amp"),
+    note: "Requires Amp CLI (`amp login`) alongside the `amp-acp` bridge." },
+  droid: { ...npm("droid"), signIn: ACP_AGENTS.droid.signIn, signInRun: { binary: "droid", args: [] }, key: null, check: ACP_CHECK("droid"), note: null },
 });
 
 /** An agent's setup, or null for an id Toolroll doesn't support. */

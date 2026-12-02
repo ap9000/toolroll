@@ -42,7 +42,7 @@ import {
 const BD = "bd";
 
 /** Local work, so a local bound. */
-export const BEADS_TIMEOUT_MS = 10_000;
+const BEADS_TIMEOUT_MS = 10_000;
 
 export type BeadsOptions = {
   repo: string;

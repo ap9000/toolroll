@@ -20,7 +20,7 @@ import { enrollOwnerPassword, initLocalMode, localModeOf, openStore, type Store 
 import { mintApiToken } from "./api-tokens.js";
 import { createDecisionServer, type DecisionServer } from "./serve.js";
 import { removeStaleSavedLogin } from "./login-secrets.js";
-import { loginPage } from "./server/render-people.js";
+import { loginPage } from "./server/bare-auth-pages.js";
 import { htmlString } from "./html.js";
 import { loginHelpOf, shownPath } from "./server/login-help.js";
 import { hashPassword } from "./scope.js";

@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Independent proof that the tagged commit was tested before it merged (scripts/release-proof.mjs): it is on main, it
+  # Independent proof that the tagged commit was tested before it merged (scripts/release-verify.mjs): it is on main, it
   # is the squash merge of exactly one merged pull request whose head commit has the same tree, and on that head every
   # check below passed in the newest GitHub Actions run of its workflow for that pull request (ci.yml, and the release
   # candidate workflow on a release-* branch). Missing, skipped, different or unreadable: no publish.
@@ -72,7 +72,7 @@ jobs:
       - name: The tagged tree passed every required check on its pull request
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/release-proof.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS" --tag "$GITHUB_REF_NAME"
+        run: node scripts/release-verify.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS" --tag "$GITHUB_REF_NAME"
 
   # The package, built and checked with no publishing right (package-build.yml, the one definition tui-bundle.yml also
   # runs on every pull request that touches it): the terminal workbench's four binaries, each built, signed (macOS) and
@@ -149,7 +149,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node scripts/release-proof.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
+          node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
           npm publish "$RUNNER_TEMP/package/$TARBALL" --access public --ignore-scripts --provenance
 
       - name: GitHub release from the changelog
@@ -167,5 +167,5 @@ jobs:
             echo
             echo "Install: \`npx toolroll up\` · \`npm i -g toolroll\` · \`brew install ap9000/toolroll/toolroll\` — https://toolroll.dev/install"
           } >> release-notes.md
-          node scripts/release-proof.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
+          node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --title "Toolroll $version" --notes-file release-notes.md --verify-tag

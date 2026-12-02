@@ -8,7 +8,7 @@ import { handlersOf } from './handler-registry.js';
 /** tasks handlers, moved without changing their route bodies. */
 import { type IncomingMessage,type ServerResponse } from "node:http";
 import { handleCliHttp,type RunOperateAs } from '../cli-http.js';
-import { CodingWorkspace } from '../coding-workspace.js';
+import { CodingWorkspace } from '../agent-thread/coding-compat.js';
 import { createMcpHttp } from "../mcp-http.js";
 import { createOAuthHttp,resourceMetadataUrl } from "../mcp-oauth.js";
 import { reproveRemote,type Principal } from "../operate-remote.js";
@@ -23,6 +23,7 @@ import type { EdgeContext } from './handler-context.js';
 import { flowHook,telegramHook,type RemoteHookContext } from "./remote-hooks.js";
 import { respond,type ServeOptions } from "./http.js";
 import { type Who } from "./session.js";
+import { csrfMatches } from "./csrf-mask.js";
 
 export interface RemoteRuntime {
   identify: (request: IncomingMessage, touch?: boolean, limited?: boolean, refusedToken?: { principal?: Principal; elsewhere?: boolean; }) => Who | null;
@@ -31,7 +32,7 @@ export interface RemoteRuntime {
   admitBearer: (request: IncomingMessage, actor: { name: string; principal?: Principal; }) => Admission;
   allowedHost: (host: string | undefined) => boolean;
   team: { execute: import("../team-contract.js").TeamExecute; start: () => void; close: () => Promise<void>; pass: () => Promise<void>; cursor: (actor: import("../team-contract.js").TeamActor, conversationId?: string) => number | null; domain: import("../team-leads.js").TeamLeads; };
-  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }, csrf: string) => TeamResponse;
+  teamBrowserReply: (reply: TeamResponse, actor: { name: string; generation: number; }) => TeamResponse;
   requestBudget: RequestBudget;
   options: ServeOptions;
   coding: CodingWorkspace | null;
@@ -123,13 +124,13 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       if (named !== null && !allowedHost(named.replace(/^https?:\/\//, '').split('/')[0])) return false;
       // Easy-start C2: and, on a protected loopback install, the session's key (its header), which a cookie holder on
       // another port can't read.
-      return request.headers['x-csrf-token'] === who.session.csrf && runtime.browserKeys.check(who, request, null) === null;
+      return csrfMatches(typeof request.headers['x-csrf-token'] === 'string' ? request.headers['x-csrf-token'] : null, who.session.csrf) && runtime.browserKeys.check(who, request, null) === null;
     },
     execute: async (actor, input) => {
       const reply = await team.execute(actor, input);
       if (actor.principal !== undefined) return reply;
       const who = identify(request, false);
-      return who?.via === 'cookie' ? teamBrowserReply(reply, actor, who.session.csrf) : reply;
+      return who?.via === 'cookie' ? teamBrowserReply(reply, actor) : reply;
     },
   });
   // Remote CLI: one live API token names the person; the shared command boundary decides everything else.

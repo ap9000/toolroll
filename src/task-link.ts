@@ -13,7 +13,7 @@
 export type TaskLinkSection = "summary" | "changes" | "checks";
 
 /** What a form came back with: `noted` (a note was saved), `refused` (a refusal's code, said on the page). */
-export type TaskLinkFeedback = { noted?: boolean; refused?: string | null };
+type TaskLinkFeedback = { noted?: boolean; refused?: string | null };
 
 export type TaskLink = {
   /** The task, or one of its versions (its page shows that version). */
@@ -89,4 +89,18 @@ export function taskLinkFromLegacy(href: string): string | null {
     return taskLinkOf({ task, run, section: section(url.searchParams.get("tab")), anchor });
   }
   return null;
+}
+
+/** Only an https github.com pull URL earns an anchor (audit IV-11) — a
+ * corrupted row renders as text, never as navigation. */
+export function safePrUrl(url: string | null): string | null {
+  if (url === null) return null;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.hostname !== "github.com") return null;
+    if (!/^\/[^/]+\/[^/]+\/pull\/[0-9]+$/.test(parsed.pathname)) return null;
+    return parsed.href;
+  } catch {
+    return null;
+  }
 }

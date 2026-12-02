@@ -4,24 +4,23 @@
  * destinations and keeps every old one, an old payload lands on its own destination through the old service worker
  * and the new one alike, a new payload lands on an allowed page through the old one, and no rendered link points at a
  * retired page. */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { createTestWorld } from "../test/test-world.js";
+import { beforeEach, describe, expect, test } from "vitest";
+import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createContext, runInContext } from "node:vm";
-import type { Server } from "node:http";
 import { addApprover } from "./scope.js";
-import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { type Store } from "./store.js";
 import { safePushLink } from "./push.js";
 import { PWA_WORKER } from "./server/pages-assets.js";
 import { ROUTES } from "./server/route-table.js";
 import { T0 } from "../test/serve-kit.js";
+import { nativePage } from "../test/native-page.js";
 
-let store: Store, server: Server, base: string, evidenceRoot: string, repoA: string, repoB: string;
+const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
+const { url } = w;
+let store: Store, base: string, evidenceRoot: string, repoA: string, repoB: string;
 const tokens: Record<string, string> = {};
-const url = (path: string) => `${base}${path}`;
 async function login(name: string): Promise<string> {
   const response = await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name, token: tokens[name]! }), redirect: "manual" });
   expect(response.status).toBe(303);
@@ -36,10 +35,9 @@ const task = (id: string, title: string, repo: string): number => {
 };
 
 beforeEach(async () => {
-  store = openStore(":memory:");
-  evidenceRoot = mkdtempSync(join(tmpdir(), "so-retired-ev-"));
-  repoA = realpathSync(mkdtempSync(join(tmpdir(), "so-retired-a-")));
-  repoB = realpathSync(mkdtempSync(join(tmpdir(), "so-retired-b-")));
+  ({ store, evidenceRoot } = w);
+  repoA = w.dir("so-retired-a-", true);
+  repoB = w.dir("so-retired-b-", true);
   for (const repo of [repoA, repoB]) execFileSync("git", ["init", "-q", repo]);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("alex");
@@ -48,17 +46,8 @@ beforeEach(async () => {
   if (!sam.ok) throw new Error("sam");
   tokens["sam"] = sam.token;
   expect(store.setAccountProjects("sam", [repoA], "alex", T0)).toEqual({ ok: true });
-  server = createDecisionServer({ store, evidenceRoot, repos: [repoA, repoB], clock: () => new Date() });
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (typeof address !== "object" || address === null) throw new Error("no address");
-  base = `http://127.0.0.1:${address.port}`;
-});
-afterEach(async () => {
-  server.closeAllConnections?.();
-  await new Promise<void>(resolve => server.close(() => resolve()));
-  store.close();
-  for (const dir of [evidenceRoot, repoA, repoB]) rmSync(dir, { recursive: true, force: true });
+  await w.boot({ repos: [repoA, repoB], clock: () => new Date() });
+  base = w.base;
 });
 
 describe("retired pages redirect for good", () => {
@@ -103,7 +92,8 @@ describe("retired pages redirect for good", () => {
     const outside = await get(`/n/${theirs}`, sam), unknown = await get("/n/999999", sam);
     expect(outside.status).toBe(404);
     expect(unknown.status).toBe(404);
-    const strip = (html: string) => html.replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
+    // The form token is masked afresh in every compressed answer (csrf-mask.ts): its masks are left out too.
+    const strip = (html: string) => nativePage(html).replace(/<input type="hidden" name="csrf"[^>]*>/g, "").replace(/\bm[0-9a-f]{128}\b/g, "").replace(/nonce="[^"]*"/g, "").replace(/\/n\/[0-9]+/g, "/n/N");
     expect(strip(await outside.text())).toBe(strip(await unknown.text()));
   });
 

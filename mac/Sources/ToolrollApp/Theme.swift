@@ -3,6 +3,7 @@ import ImageIO
 import Observation
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 @MainActor
 @Observable
@@ -27,6 +28,7 @@ public final class WorkspaceThemeEngine {
 
     public func apply(
         theme: String? = nil,
+        accent: String? = nil,
         density: String? = nil,
         listSide: String? = nil,
         showCosts: Bool? = nil,
@@ -37,6 +39,7 @@ public final class WorkspaceThemeEngine {
     ) {
         WorkspaceThemeStore.savePreferences(
             theme: theme,
+            accent: accent,
             density: density,
             listSide: listSide,
             showCosts: showCosts,
@@ -51,6 +54,7 @@ public final class WorkspaceThemeEngine {
     public func resetToSignal() {
         apply(
             theme: "signal",
+            accent: SignalAccent.defaultHex,
             density: "comfortable",
             listSide: "left",
             showCosts: true,
@@ -105,14 +109,7 @@ public final class WorkspaceThemeEngine {
 @MainActor
 public enum ToolrollPalette {
     private static func dynamic(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            let hex = isDark ? dark : light
-            let r = CGFloat((hex >> 16) & 0xFF) / 255.0
-            let g = CGFloat((hex >> 8) & 0xFF) / 255.0
-            let b = CGFloat(hex & 0xFF) / 255.0
-            return NSColor(srgbRed: r, green: g, blue: b, alpha: 1.0)
-        })
+        ToolrollColor.dynamic(light: light, dark: dark)
     }
 
     private static func fromHex(_ raw: String?) -> Color? {
@@ -161,8 +158,20 @@ public enum ToolrollPalette {
     public static var danger: Color {
         fromHex(custom?.danger) ?? dynamic(light: 0xC4320A, dark: 0xFF977D)
     }
+    public static var signal: Color {
+        ToolrollColor.signal(for: WorkspaceThemeEngine.shared.config.accent, fallback: ink)
+    }
+
+    public static var onSignal: Color {
+        ToolrollColor.onSignal(for: WorkspaceThemeEngine.shared.config.accent, fallback: inverseInk)
+    }
+
+    public static var signalSoft: Color {
+        ToolrollColor.signalSoft(for: WorkspaceThemeEngine.shared.config.accent, fallback: raised)
+    }
+
     public static var warning: Color {
-        fromHex(custom?.warning) ?? dynamic(light: 0xAB6400, dark: 0xFFCA16)
+        fromHex(custom?.warning) ?? signal
     }
     public static var codeBg: Color {
         fromHex(custom?.ground) ?? dynamic(light: 0xFAFAFA, dark: isHighContrast ? 0x040404 : 0x111111)
@@ -177,13 +186,6 @@ public enum ToolrollPalette {
         return dynamic(light: 0xE5E5E5, dark: 0x262626)
     }
 
-    private static func relativeLuminance(_ rgb: (r: Double, g: Double, b: Double)) -> Double {
-        func linear(_ c: Double) -> Double {
-            c <= 0.04045 ? (c / 12.92) : pow((c + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(rgb.r) + 0.7152 * linear(rgb.g) + 0.0722 * linear(rgb.b)
-    }
-
     public static var chatBubble: Color {
         fromHex(custom?.chatBubble) ?? raised
     }
@@ -193,7 +195,7 @@ public enum ToolrollPalette {
             return explicit
         }
         if let rgb = WorkspaceThemeStore.parseHex(custom?.chatBubble) {
-            let lum = relativeLuminance(rgb)
+            let lum = ToolrollColor.relativeLuminance(r: rgb.r, g: rgb.g, b: rgb.b)
             return lum > 0.28
                 ? Color(red: 0x17 / 255.0, green: 0x17 / 255.0, blue: 0x17 / 255.0)
                 : Color(red: 0xEF / 255.0, green: 0xEF / 255.0, blue: 0xF1 / 255.0)
@@ -215,9 +217,7 @@ public struct HairlineDivider: View {
         self.vertical = vertical
     }
     public var body: some View {
-        Rectangle()
-            .fill(ToolrollPalette.line)
-            .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+        ToolrollSharedUI.HairlineDivider(vertical: vertical, color: ToolrollPalette.line)
     }
 }
 
@@ -255,7 +255,7 @@ public struct StatusChip: View {
 
     private var dotColor: Color {
         switch tone {
-        case .needs: return ToolrollPalette.warning
+        case .needs: return ToolrollPalette.signal
         case .running: return ToolrollPalette.live
         case .finished: return ToolrollPalette.success
         case .failed: return ToolrollPalette.danger
@@ -265,7 +265,7 @@ public struct StatusChip: View {
 
     private var foregroundColor: Color {
         switch tone {
-        case .needs: return ToolrollPalette.inverseInk
+        case .needs: return ToolrollPalette.onSignal
         case .running: return ToolrollPalette.ink
         case .queued, .unknown: return ToolrollPalette.muted
         case .finished: return ToolrollPalette.ink
@@ -275,7 +275,7 @@ public struct StatusChip: View {
 
     private var backgroundColor: Color {
         switch tone {
-        case .needs: return ToolrollPalette.ink
+        case .needs: return ToolrollPalette.signal
         case .failed: return ToolrollPalette.danger.opacity(0.08)
         default: return ToolrollPalette.raised
         }
@@ -338,7 +338,7 @@ private struct KitButtonBody: View {
 
     private var foreground: Color {
         switch variant {
-        case .primary: return ToolrollPalette.inverseInk
+        case .primary: return ToolrollPalette.onSignal
         case .ghost: return ToolrollPalette.ink
         case .danger: return ToolrollPalette.danger
         }
@@ -347,9 +347,9 @@ private struct KitButtonBody: View {
     private var background: Color {
         switch variant {
         case .primary:
-            if configuration.isPressed { return ToolrollPalette.ink.opacity(0.85) }
-            if isHovered && isEnabled { return ToolrollPalette.ink.opacity(0.92) }
-            return ToolrollPalette.ink
+            if configuration.isPressed { return ToolrollPalette.signal.opacity(0.85) }
+            if isHovered && isEnabled { return ToolrollPalette.signal.opacity(0.92) }
+            return ToolrollPalette.signal
         case .ghost:
             if configuration.isPressed { return ToolrollPalette.selection }
             if isHovered && isEnabled { return ToolrollPalette.raised }
@@ -369,8 +369,8 @@ private struct KitButtonBody: View {
 }
 
 @MainActor
-public final class CanvasImageCache {
-    public static let shared = CanvasImageCache()
+public final class CanvasThumbnailCache {
+    public static let shared = CanvasThumbnailCache()
     private let cache = NSCache<NSString, NSImage>()
 
     private init() {
@@ -436,6 +436,12 @@ public struct WindowGlassConfigurator: NSViewRepresentable {
         }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
+        if window.toolbar == nil {
+            let toolbar = NSToolbar(identifier: "ToolrollUnifiedChrome")
+            toolbar.showsBaselineSeparator = false
+            window.toolbar = toolbar
+        }
+        window.toolbarStyle = .unified
         if window.isOpaque {
             window.isOpaque = false
             window.backgroundColor = .clear
@@ -626,7 +632,7 @@ public extension Color {
             case 0: return Color(red: 0.15, green: 0.15, blue: 0.15)
             case 1: return ToolrollPalette.danger
             case 2: return ToolrollPalette.success
-            case 3: return ToolrollPalette.warning
+            case 3: return Color(red: 0.90, green: 0.72, blue: 0.16)
             case 4: return ToolrollPalette.live
             case 5: return Color(red: 0.62, green: 0.36, blue: 0.82)
             case 6: return Color(red: 0.12, green: 0.62, blue: 0.68)
@@ -634,7 +640,7 @@ public extension Color {
             case 8: return ToolrollPalette.muted.opacity(0.8)
             case 9: return ToolrollPalette.danger
             case 10: return ToolrollPalette.success
-            case 11: return ToolrollPalette.warning
+            case 11: return Color(red: 1.0, green: 0.79, blue: 0.09)
             case 12: return ToolrollPalette.live
             case 13: return Color(red: 0.78, green: 0.50, blue: 0.94)
             case 14: return Color(red: 0.25, green: 0.78, blue: 0.84)

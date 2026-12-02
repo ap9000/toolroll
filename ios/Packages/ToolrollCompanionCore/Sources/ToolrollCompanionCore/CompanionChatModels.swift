@@ -105,7 +105,7 @@ public enum ChatRole: String, Codable, Equatable, Sendable {
     case assistant
 }
 
-/// One of the lead's proposals, as a read-only card in Slice 1.
+/// One of the lead's proposals; allowlisted reversible cards can be confirmed inline on `chat.cards.v1` Macs.
 public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let id: Int
     public let kind: String
@@ -116,9 +116,20 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let note: String?
     public let task: String?
     public let truncated: Bool
+    /// True only when this card is pending, un-truncated, and on the Mac's phone-confirmable allowlist.
+    public let canConfirm: Bool
+    /// The console's primary verb for this card (e.g. "Create task", "Stop task").
+    public let actionLabel: String?
+    /// An approval card (Macs from v193): its passkey act, bound to the card's own task and terms. nil otherwise.
+    public let approval: PhoneApprovalAct?
+    /// A tap card that also needs this iPhone's approvals unlocked (a steer Resume).
+    public let needsUnlock: Bool
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
-                note: String? = nil, task: String? = nil, truncated: Bool = false) {
+                note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false) {
+        self.approval = truncated ? nil : approval
+        self.needsUnlock = !truncated && needsUnlock
         self.id = id
         self.kind = kind
         self.label = label
@@ -128,9 +139,11 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.note = note
         self.task = task
         self.truncated = truncated
+        self.canConfirm = truncated ? false : canConfirm
+        self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated }
+    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -142,8 +155,199 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         said = try? c.decodeIfPresent(String.self, forKey: .said)
         note = try? c.decodeIfPresent(String.self, forKey: .note)
         task = try? c.decodeIfPresent(String.self, forKey: .task)
-        truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        let isTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        truncated = isTruncated
+        canConfirm = isTruncated ? false : ((try? c.decodeIfPresent(Bool.self, forKey: .canConfirm)) ?? false)
+        actionLabel = isTruncated ? nil : (try? c.decodeIfPresent(String.self, forKey: .actionLabel))
+        // A card cut short never acts here; an act missing what it binds is no act (the card then offers the Mac).
+        approval = isTruncated ? nil : ((try? c.decodeIfPresent(PhoneApprovalAct.self, forKey: .act)) ?? nil)
+        needsUnlock = !isTruncated && ((try? c.decodeIfPresent(Bool.self, forKey: .unlock)) ?? false)
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(kind, forKey: .kind); try c.encode(label, forKey: .label); try c.encode(state, forKey: .state)
+        try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)
+        try c.encodeIfPresent(task, forKey: .task); try c.encode(truncated, forKey: .truncated); try c.encode(canConfirm, forKey: .canConfirm)
+        try c.encodeIfPresent(actionLabel, forKey: .actionLabel); try c.encodeIfPresent(approval, forKey: .act)
+        if needsUnlock { try c.encode(true, forKey: .unlock) }
+    }
+
+    /// Whether confirming this card is a Stop (a deliberate act: it asks before it's sent).
+    public var isStop: Bool { kind == "task_action" && (actionLabel ?? "").localizedCaseInsensitiveContains("stop") }
+}
+
+/// An approval card's act (lead-doors.ts phoneCardActOf): the passkey verb and exactly what the Mac bound on the card.
+/// The phone acts on these values, never on the card's words; the Mac refuses any other terms.
+public enum PhoneApprovalAct: Codable, Equatable, Sendable {
+    case approve(task: String, digest: String)
+    case accept(task: String, runId: Int, receiptDigest: String)
+    case resume(task: String, runId: Int)
+
+    public var label: String {
+        switch self {
+        case .approve: return "Approve"
+        case .accept: return "Accept"
+        case .resume: return "Resume"
+        }
+    }
+
+    public var task: String {
+        switch self {
+        case .approve(let task, _), .accept(let task, _, _), .resume(let task, _): return task
+        }
+    }
+
+    /// The passkey act bound to the card's own terms (never a publish, never a note).
+    public var intent: ApprovalIntent {
+        switch self {
+        case .approve(let task, let digest): return .approve(task: task, digest: digest)
+        case .accept(let task, let runId, let receipt): return .accept(task: task, runId: runId, receiptDigest: receipt, note: nil, publish: false)
+        case .resume(let task, let runId): return .resume(task: task, runId: runId)
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey { case kind, task, digest, runId, receiptDigest }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String? {
+            guard let value = (try? c.decodeIfPresent(String.self, forKey: key)) ?? nil, !value.isEmpty else { return nil }
+            return value
+        }
+        let run = (try? c.decodeIfPresent(Int.self, forKey: .runId)) ?? nil
+        guard let task = text(.task) else { throw Self.incomplete }
+        switch text(.kind) {
+        case "approve":
+            guard let digest = text(.digest) else { throw Self.incomplete }
+            self = .approve(task: task, digest: digest)
+        case "accept":
+            guard let run, let receipt = text(.receiptDigest) else { throw Self.incomplete }
+            self = .accept(task: task, runId: run, receiptDigest: receipt)
+        case "resume":
+            guard let run else { throw Self.incomplete }
+            self = .resume(task: task, runId: run)
+        default:
+            throw Self.incomplete
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .approve(let task, let digest):
+            try c.encode("approve", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(digest, forKey: .digest)
+        case .accept(let task, let run, let receipt):
+            try c.encode("accept", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(run, forKey: .runId); try c.encode(receipt, forKey: .receiptDigest)
+        case .resume(let task, let run):
+            try c.encode("resume", forKey: .kind); try c.encode(task, forKey: .task); try c.encode(run, forKey: .runId)
+        }
+    }
+
+    private static var incomplete: DecodingError { DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "an approval act without what it binds")) }
+}
+
+/// An approval card made ready to confirm: the Mac's challenge for exactly the card's terms, checked to match before
+/// anything is shown. `asksPasskey`: whether confirming will show the passkey sheet (false inside the unlocked window).
+public struct PreparedCardApproval: Equatable, Sendable {
+    public let card: Int
+    public let act: PhoneApprovalAct
+    public let challenge: ApprovalChallengeResponse
+    public let asksPasskey: Bool
+    /// The Mac's own words for what is being approved (shown before confirming), then the bound facts.
+    public let wording: String
+    public let facts: [String]
+
+    /// Refuses (nothing shown, nothing sent) unless the Mac bound exactly what the card says: the same verb, task and
+    /// digest, run and receipt, or stopped attempt.
+    public static func make(card: Int, act: PhoneApprovalAct, challenge: ApprovalChallengeResponse, alwaysAsk: Bool) throws -> PreparedCardApproval {
+        let mismatch = ApprovalLocalRefusal("What your Mac would approve doesn't match this card. Nothing was done. Open the task to see what's current.")
+        guard let binding = challenge.binding else { throw ApprovalLocalRefusal("Your Mac sent something this \(CompanionDeviceName.current) can't read. Update Toolroll on both.") }
+        var facts: [String] = []
+        switch act {
+        case .approve(let task, let digest):
+            guard binding.verb == "approve", challenge.verb == "approve", binding.taskId == task, binding.sawDigest == digest else { throw mismatch }
+            facts = ["Task \(task)", "Plan \(digest.prefix(12))"]
+        case .accept(let task, let runId, let receipt):
+            guard binding.verb == "accept", challenge.verb == "accept", binding.taskId == task, binding.receiptDigest == receipt, binding.runId == runId,
+                  binding.publish != true else { throw mismatch }
+            facts = ["Task \(task)", "Result of build #\(runId)", "Receipt \(receipt.prefix(12))"]
+        case .resume(let task, let runId):
+            guard binding.verb == "resume", challenge.verb == "resume", binding.taskId == task, binding.runId == runId else { throw mismatch }
+            facts = ["Task \(task)", "Stopped attempt #\(runId)"]
+        }
+        let live = alwaysAsk || challenge.freshApproved != true
+        if live && challenge.challenge.isEmpty { throw mismatch }
+        return PreparedCardApproval(card: card, act: act, challenge: challenge, asksPasskey: live, wording: challenge.wording, facts: facts)
+    }
+}
+
+public struct ChatCardActRequest: Codable, Equatable, Sendable {
+    public let card: Int
+    public let idempotencyKey: String
+
+    public init(card: Int, idempotencyKey: String) {
+        self.card = card
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct ChatCardConfirmResult: Codable, Equatable, Sendable {
+    public let card: Int
+    public let ok: Bool
+    public let state: String?
+    public let said: String?
+    public let task: String?
+    public let replayed: Bool?
+}
+
+public struct ChatCardDismissResult: Codable, Equatable, Sendable {
+    public let card: Int
+    public let dismissed: Bool
+    public let replayed: Bool?
+}
+
+/// A file on a message (chat.attach.v1): one the person attached (`id` is its attachment id), or one of the lead's result
+/// images (`id` is `evidence:<turn>:<ordinal>`). Read in pieces with `chat.attachment.read`.
+public struct PhoneChatAttachment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: String
+    public let kind: String
+    public let mime: String
+    public let bytes: Int
+    public let sha256: String
+    public let filename: String
+    public let caption: String?
+    public let unavailable: Bool
+
+    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, caption: String? = nil, unavailable: Bool = false) {
+        self.id = id
+        self.kind = kind
+        self.mime = mime
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.filename = filename
+        self.caption = caption
+        self.unavailable = unavailable
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, mime, bytes, sha256, filename, caption, unavailable }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "file"
+        mime = (try? c.decodeIfPresent(String.self, forKey: .mime)) ?? "application/octet-stream"
+        bytes = (try? c.decodeIfPresent(Int.self, forKey: .bytes)) ?? 0
+        sha256 = (try? c.decodeIfPresent(String.self, forKey: .sha256)) ?? ""
+        filename = (try? c.decodeIfPresent(String.self, forKey: .filename)) ?? "Attachment"
+        caption = try? c.decodeIfPresent(String.self, forKey: .caption)
+        unavailable = (try? c.decodeIfPresent(Bool.self, forKey: .unavailable)) ?? false
+    }
+
+    public var isImage: Bool { mime == "image/jpeg" || mime == "image/png" }
+    public var isPDF: Bool { mime == "application/pdf" }
+    /// One of the lead's result images (not something the person attached).
+    public var isEvidence: Bool { id.hasPrefix("evidence:") }
 }
 
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
@@ -157,9 +361,11 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let key: String?
     public let delivery: ChatDelivery?
     public let cards: [PhoneChatCard]
+    /// The person's attachments (an operator message) or the lead's result images (an assistant message).
+    public let attachments: [PhoneChatAttachment]
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
-                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = []) {
+                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
         self.id = id
         self.role = role
         self.text = text
@@ -169,9 +375,10 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.key = key
         self.delivery = delivery
         self.cards = cards
+        self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards, attachments }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -185,6 +392,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
         // A card this build can't read is dropped, never fatal for the message.
         cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
+        attachments = ((try? c.decodeIfPresent([Lenient<PhoneChatAttachment>].self, forKey: .attachments)) ?? nil)?.compactMap(\.value) ?? []
     }
 }
 
@@ -273,6 +481,15 @@ public enum ChatErrorCode {
     public static let keyConflict = "idempotency_key_conflict"
     public static let unavailable = "chat_unavailable"
     public static let standingRevoked = "standing_revoked"
+    // Attachments (chat.attach.v1)
+    public static let wrongOffset = "wrong_offset"
+    public static let hashMismatch = "hash_mismatch"
+    public static let incomplete = "incomplete"
+    public static let quotaExceeded = "quota_exceeded"
+    public static let attachmentNotFound = "attachment_not_found"
+    public static let photoMetadata = "photo_metadata"
+    public static let secretInFile = "secret_in_file"
+    public static let unsupportedType = "unsupported_type"
 }
 
 public enum ChatLimits {
@@ -284,6 +501,13 @@ public enum ChatLimits {
     public static let retryHorizon: TimeInterval = 24 * 60 * 60
     /// The Mac serves lead chat when its hello lists this.
     public static let feature = "chat.v1"
+    /// The Mac takes attachments when its hello lists this.
+    public static let attachFeature = "chat.attach.v1"
+    /// The Mac confirms and dismisses allowlisted chat cards when its hello lists this.
+    public static let cardsFeature = "chat.cards.v1"
+    /// A message takes up to this many photos and files (a PDF's rendered pages ride along with it).
+    public static let maxImages = 4
+    public static let maxFiles = 3
 }
 
 // MARK: - chat.watch.subscribe
@@ -477,17 +701,38 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: Date
     public var state: State
     public var attempts: Int
+    /// What the message carries, already uploaded (the Mac's attachment ids, in order — part of the send's identity).
+    public let attachments: [ChatOutboxAttachment]
 
     public var id: String { key }
 
-    public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0) {
+    public init(key: String, threadKey: String, text: String, createdAt: Date, state: State = .sending, attempts: Int = 0,
+                attachments: [ChatOutboxAttachment] = []) {
         self.key = key
         self.threadKey = threadKey
         self.text = text
         self.createdAt = createdAt
         self.state = state
         self.attempts = attempts
+        self.attachments = attachments
     }
+
+    private enum CodingKeys: String, CodingKey { case key, threadKey, text, createdAt, state, attempts, attachments }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        threadKey = try c.decode(String.self, forKey: .threadKey)
+        text = try c.decode(String.self, forKey: .text)
+        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        state = try c.decode(State.self, forKey: .state)
+        attempts = (try? c.decodeIfPresent(Int.self, forKey: .attempts)) ?? 0
+        // A book saved before attachments has none.
+        attachments = (try? c.decodeIfPresent([ChatOutboxAttachment].self, forKey: .attachments)) ?? []
+    }
+
+    /// Every id the send names, in order: shown files first, then the PDF pages that ride along.
+    public var attachmentIds: [String] { attachments.map(\.id) + attachments.flatMap(\.pages) }
 
     /// Whether an ambiguous send may still be retried automatically with its key.
     public func withinRetryHorizon(now: Date) -> Bool {
@@ -498,6 +743,51 @@ public struct ChatOutboxEntry: Codable, Equatable, Sendable, Identifiable {
     public static func retryDelay(attempt: Int) -> TimeInterval {
         let steps: [TimeInterval] = [2, 5, 15, 30, 60]
         return steps[min(max(attempt, 1), steps.count) - 1]
+    }
+}
+
+/// One uploaded attachment of a send, as the bubble shows it before the Mac's conversation does.
+public struct ChatOutboxAttachment: Codable, Equatable, Hashable, Sendable, Identifiable {
+    /// The Mac's attachment id.
+    public let id: String
+    public let kind: String
+    public let mime: String
+    public let bytes: Int
+    public let sha256: String
+    public let filename: String
+    /// A PDF's rendered pages (their attachment ids), sent with it for the lead.
+    public let pages: [String]
+    /// The Mac's upload ids it came from (the file's and each page's): what cancels it there if it is removed unsent.
+    public let uploadIds: [String]
+
+    public init(id: String, kind: String, mime: String, bytes: Int, sha256: String, filename: String, pages: [String] = [], uploadIds: [String] = []) {
+        self.id = id
+        self.kind = kind
+        self.mime = mime
+        self.bytes = bytes
+        self.sha256 = sha256
+        self.filename = filename
+        self.pages = pages
+        self.uploadIds = uploadIds
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, kind, mime, bytes, sha256, filename, pages, uploadIds }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        kind = try c.decode(String.self, forKey: .kind)
+        mime = try c.decode(String.self, forKey: .mime)
+        bytes = try c.decode(Int.self, forKey: .bytes)
+        sha256 = try c.decode(String.self, forKey: .sha256)
+        filename = try c.decode(String.self, forKey: .filename)
+        pages = (try? c.decodeIfPresent([String].self, forKey: .pages)) ?? []
+        uploadIds = (try? c.decodeIfPresent([String].self, forKey: .uploadIds)) ?? []
+    }
+
+    /// As a message attachment (for the same rendering path as the Mac's copy).
+    public var asMessageAttachment: PhoneChatAttachment {
+        PhoneChatAttachment(id: id, kind: kind, mime: mime, bytes: bytes, sha256: sha256, filename: filename)
     }
 }
 

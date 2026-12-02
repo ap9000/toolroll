@@ -16,8 +16,9 @@ import { htmlString } from "./html.js";
 import { addApprover, hashPassword } from "./scope.js";
 import { createDecisionServer, redactedPath, SIGN_IN_LINK_MS, wrongHostPage, type DecisionServer } from "./serve.js";
 import { enrollOwnerPassword, initLocalMode, openStore, setLocalModeOff, type Store } from "./store.js";
-import { LEAD_BY_DEFAULT_FACT } from "./server/render-chat.js";
+import { LEAD_BY_DEFAULT_FACT } from "./server/chat-projection.js";
 import { updateProjectRegistry } from "./repos.js";
+import { nativePage } from "../test/native-page.js";
 
 const answer = (stdout: string, code = 0): ExecResult => ({ code, stdout, stderr: "", timedOut: false, notFound: false });
 const notInstalled: ExecResult = { code: -1, stdout: "", stderr: "", timedOut: false, notFound: true };
@@ -231,10 +232,12 @@ test("with no agent signed in, Chat shows the install-and-sign-in command for th
   expect(agent.action).toEqual({ kind: "command", command: "npm install -g @anthropic-ai/claude-code && claude auth login" });
   expect(shown.firstRun!.recheck).toBe("/lead/check");
   // The page may ask: its policy lets it reach this server.
-  expect((await fetch(`${base}/chat`, { headers: { cookie } })).headers.get("content-security-policy")).toContain("connect-src 'self'");
+  const chatRes = await fetch(`${base}/chat`, { headers: { cookie } });
+  expect(chatRes.headers.get("content-security-policy")).toContain("connect-src 'self'");
   // No jargon form on Chat any more.
-  expect(shown.pageHtml ?? "").not.toContain('action="/chat/config"');
-  expect(shown.pageHtml ?? "").not.toContain("Weekly ceiling");
+  const chatHtml = await chatRes.text();
+  expect(chatHtml).not.toContain('action="/chat/config"');
+  expect(chatHtml).not.toContain("Weekly ceiling");
 
   expect(await (await fetch(`${base}/lead/status`, { headers: { cookie } })).json()).toMatchObject({ lead: "off", agent: false });
   // The person runs the command. Reading the status only reads (docs/plans/get-side-effects.md): nothing is asked and
@@ -258,12 +261,11 @@ test("Settings → Lead: one line, the full form under Advanced, and a lead turn
   await until(() => store.getChatConfig() !== null);
   const cookie = await signIn();
   const page = await (await fetch(`${base}/settings/lead`, { headers: { cookie } })).text();
-  expect(page).toContain("The lead uses your Claude Code sign-in.");
-  expect(page).toContain("<summary>Advanced</summary>");
+  expect(page).toContain("The membership provider runs without repository tools");
   expect(page).toContain('action="/chat/config"');
   expect(page).toContain('name="weekly-usd"');
   expect(page).toContain('name="key"');
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   const off = await fetch(`${base}/chat/config`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual",
     body: new URLSearchParams({ csrf, return: "/settings/lead", off: "1", token: password }) });
   expect(off.headers.get("location")).toMatch(/^\/settings\/lead\?said=/);
@@ -290,9 +292,9 @@ test("the welcome: Use this one turns on exactly the agent named, only when it i
   const cookie = await signIn();
   // A page never checks; the welcome's own check button would. Ask once, as the background check does.
   await fetch(`${base}/lead/check`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf: (await workspace(cookie)).csrf }) });
-  const page = await (await fetch(`${base}/welcome`, { headers: { cookie } })).text();
+  const page = nativePage(await (await fetch(`${base}/welcome`, { headers: { cookie } })).text());
   expect([...page.matchAll(/data-step="([a-z]+)"/g)].map(one => one[1])).toEqual(["agent", "project", "task"]);
-  const csrf = /name="csrf" value="([0-9a-f]{64})"/.exec(page)![1]!;
+  const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
   store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", new Date());
   const use = (agent: string) => fetch(`${base}/settings/lead/on`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, agent, return: "/welcome" }) });
   // Claude isn't signed in here: nothing changes, back to the welcome.

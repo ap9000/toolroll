@@ -16,10 +16,10 @@ import { LIVE_EVENT } from "./live.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
 import { readPage } from "./workspace-client.js";
 
-export const PREFETCH_REST_MS = 65;
+const PREFETCH_REST_MS = 65;
 export const PREFETCH_TTL_MS = 10_000;
 export const PREFETCH_MAX_PAGES = 20;
-export const PREFETCH_MAX_READS = 2;
+const PREFETCH_MAX_READS = 2;
 
 /** The addresses the server reads ahead (server/in-place.ts PREFETCH_ROUTES); the server still decides. Never an
  * opened agent (`/agents?run=`): opening one is an act (it is seen, or watched), so its page is never shown ahead. */
@@ -30,7 +30,7 @@ export function mayPrefetch(url: URL): boolean {
 }
 
 /** One page's key: its path and query, without the hash or the parts a page read ignores. */
-export function prefetchKey(url: URL): string {
+function prefetchKey(url: URL): string {
   const query = new URLSearchParams(url.search);
   for (const name of ["format", "request", "draft"]) query.delete(name);
   const search = query.toString();
@@ -47,14 +47,14 @@ let now: () => number = () => Date.now();
 export function setPrefetchClock(next: () => number): () => void { const before = now; now = next; return () => { now = before; }; }
 
 /** Whether reading ahead is on at all: not when the browser asks to save data, not in a hidden tab. */
-export function prefetchAllowed(): boolean {
+function prefetchAllowed(): boolean {
   if (document.hidden) return false;
   const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
   return connection?.saveData !== true;
 }
 
 /** Drop every page read ahead and every read under way. */
-export function dropPrefetched(): void {
+function dropPrefetched(): void {
   generation += 1;
   pages.clear();
   for (const read of reads.values()) read.stop.abort();
