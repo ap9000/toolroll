@@ -125,6 +125,28 @@ impl App {
         }
     }
 
+    /// Jump directly into a live agent PTY for `(task, run, provider)` from `L` Live Fleet (`i`).
+    pub(crate) fn jump_to_live_agent_pty(
+        &mut self,
+        task: String,
+        run: i64,
+        provider: &str,
+    ) -> Vec<Effect> {
+        let program = match provider.trim().to_ascii_lowercase().as_str() {
+            "codex" => "codex",
+            "gemini" | "neon" | "antigravity" => "antigravity",
+            _ => "claude",
+        }
+        .to_string();
+        if run > 0 && !task.is_empty() {
+            self.tab = Tab::Terminal;
+            self.focus = Focus::Detail;
+            self.confirmed.insert((task.clone(), run, program.clone()));
+            return self.open_take_over(task, run, program);
+        }
+        self.take_over_agent()
+    }
+
     /// `i`: open an interactive agent session (`claude` or `codex`, matching the task's builder) on an isolated copy
     /// of this task's build, pre-loaded with the task goal and latest build status. Works on finished, failed, and
     /// running builds alike.

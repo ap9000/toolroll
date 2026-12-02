@@ -115,6 +115,8 @@ fn context_rank(app: &App, pick: &Pick) -> i64 {
                 | Action::ThreadEnd => -100,
                 Action::Open
                 | Action::LeadChat
+                | Action::SwitchLead
+                | Action::HandoffAgent
                 | Action::DockChat
                 | Action::NewTask
                 | Action::NextNeedsYou
@@ -301,7 +303,10 @@ pub fn matches(app: &App, query: &str) -> Vec<Entry> {
         .into_iter()
         .enumerate()
         .filter_map(|(i, e)| {
-            let hay = format!("{} {}", e.label, e.kind);
+            let hay = match &e.pick {
+                Pick::Action(a) => format!("{} {} {}", e.label, e.kind, a.id()),
+                _ => format!("{} {}", e.label, e.kind),
+            };
             score(query, &hay).map(|s| (s, context_rank(app, &e.pick), i, e))
         })
         .collect();

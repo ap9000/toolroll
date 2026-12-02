@@ -481,7 +481,7 @@ async fn end_to_end_fake_engine_chat_send_proposal_and_sse_turn() {
 
 #[test]
 fn provider_failure_offers_checked_memberships_and_keeps_a_retry_explicit() {
-    use toolroll_tui::chat_providers::Membership;
+    use toolroll_tui::chat_providers::CoordinatorProvider;
     let mut app = loaded_app();
     app.key(key('C'));
     let mut data = app.chat.data.clone().unwrap();
@@ -503,6 +503,19 @@ fn provider_failure_offers_checked_memberships_and_keeps_a_retry_explicit() {
         .find(|row| row.id == "codex")
         .unwrap()
         .state = "signed-in".into();
+    agents
+        .agents
+        .iter_mut()
+        .find(|row| row.id == "codex")
+        .unwrap()
+        .ready = true;
+    // Also mark Claude not-ready so Codex sorts first in this test!
+    agents
+        .agents
+        .iter_mut()
+        .find(|row| row.id == "claude")
+        .unwrap()
+        .ready = false;
     app.update(Msg::LeadProvidersChecked(Ok(agents)));
     let click = |app: &mut App, key| {
         let area = app
@@ -521,24 +534,26 @@ fn provider_failure_offers_checked_memberships_and_keeps_a_retry_explicit() {
     };
     for theme in [ThemeName::Light, ThemeName::Dark] {
         app.prefs.theme = Theme::build(theme, Depth::TrueColor, None, &[]).0;
-        pairs::check(&mut app, 48, 24);
-        assert!(render(&mut app, 48, 24).contains("Codex membership"));
+        pairs::check(&mut app, 60, 26);
+        assert!(render(&mut app, 60, 26).contains("Codex · Ready"));
     }
+    let expected = CoordinatorProvider::new("codex", "Codex", None, "signed-in", true);
     assert!(click(&mut app, KeyCode::Char('1')).is_empty());
-    assert_eq!(app.mode, Mode::LeadProviders(Some(Membership::Codex)));
-    let confirmed = render(&mut app, 48, 24);
+    assert_eq!(app.mode, Mode::LeadProviders(Some(expected.clone())));
+    let confirmed = render(&mut app, 60, 26);
     assert!(confirmed.contains("50 turns"));
     assert_eq!(
         click(&mut app, KeyCode::Enter),
-        [Effect::SwitchLead(Membership::Codex)]
+        [Effect::SwitchLead(expected.clone())]
     );
     assert!(app.key(code(KeyCode::Enter)).is_empty());
     let effects = app.update(Msg::LeadSwitched(
-        Membership::Codex,
+        expected,
         Ok(toolroll_api::ActOutcome::Done("Saved".into())),
     ));
     assert_eq!(effects, [Effect::FetchLeadChat]);
     assert_eq!(app.mode, Mode::ChatCompose("What needs me?".into()));
+    assert_eq!(app.chat.active_coordinator.as_deref(), Some("Codex"));
     assert!(!app
         .update(Msg::LeadChat(Ok(data)))
         .contains(&Effect::CheckLeadProviders));
@@ -561,7 +576,7 @@ fn provider_check_is_available_without_an_error_and_never_steals_a_new_draft() {
         [Effect::CheckLeadProviders]
     );
     let checked = render(&mut app, 100, 30);
-    assert!(checked.contains("Checking local sign-ins"));
+    assert!(checked.contains("Checking local agents"));
     app.update(Msg::LeadProvidersChecked(Err(
         toolroll_api::ApiError::Unreachable("Offline".into()),
     )));
@@ -590,14 +605,13 @@ fn a_missing_membership_opens_the_correct_agent_setup() {
     app.key(key('C'));
     app.key(code(KeyCode::F(2)));
     let mut agents: toolroll_api::AgentsRead = parse(fake::scenario().agents);
-    agents
-        .agents
-        .iter_mut()
-        .find(|row| row.id == "codex")
-        .unwrap()
-        .state = "not-installed".into();
+    for row in &mut agents.agents {
+        row.ready = false;
+        row.state = "not-installed".into();
+    }
+    agents.agents.retain(|row| row.id == "codex");
     app.update(Msg::LeadProvidersChecked(Ok(agents)));
-    assert!(render(&mut app, 80, 24).contains("Codex membership · Install"));
+    assert!(render(&mut app, 80, 24).contains("Codex · Install"));
     let fx = app.key(key('1'));
     assert!(fx.contains(&Effect::FetchModels));
     assert_eq!(

@@ -232,6 +232,13 @@ pub(crate) fn draw_right(f: &mut Frame, app: &mut App, area: Rect) {
         title_spans.push(Span::raw("  "));
         title_spans.push(sheet::badge(&presence, crate::theme::Role::Running));
     }
+    if let Some(chain) = app.relay_chains.get(&item.id).filter(|c| !c.is_empty()) {
+        title_spans.push(Span::raw("  "));
+        title_spans.push(sheet::badge(
+            &toolroll_api::format_relay_chain(chain),
+            crate::theme::Role::Fill,
+        ));
+    }
     if let Some(cands) = app.candidates.get(&item.id) {
         let pending = cands.iter().filter(|c| c.promoted_at.is_none()).count();
         if pending > 0 {
@@ -722,8 +729,8 @@ pub(super) fn draw_first_run(f: &mut Frame, app: &App, area: Rect) {
     );
 }
 
-/// New task's line: "In shop · to Claude Code · ⏎ Just code · Tab plan first" (or, with Tab, the other way round).
-/// The context line above a new thread's first message: its project and agent, and what Enter does.
+/// The context line above a new thread / Direct Chat session's first message:
+/// project + multi-agent quick picker (`1` Claude, `2` Codex, `3` Gemini / Neon, `4` Grok, …) + Enter action.
 pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
     let project = app
         .project
@@ -731,26 +738,57 @@ pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
         .and_then(|p| std::path::Path::new(p).file_name())
         .map(|n| clean(&n.to_string_lossy()))
         .unwrap_or_else(|| "no project".into());
-    // Threads run Claude Code only for now, whoever takes this computer's tasks: said whole when it fits, never cutting
-    // what Enter does.
-    let later = " · Codex threads come later";
-    let enter = format!(" · {} shows its terms first", marks().enter);
-    let fits = 3
-        + project.chars().count()
-        + " · with Claude Code".len()
-        + later.chars().count()
-        + enter.chars().count()
-        <= w;
+    let picker = &app.threads.agent_picker;
     let mut spans = vec![
         Span::styled("In ", dim()),
         Span::styled(project, ink()),
-        Span::styled(" · with ", dim()),
-        Span::styled("Claude Code", ink()),
     ];
-    if fits {
-        spans.push(Span::styled(later, dim()));
+    if picker.options.len() > 1 {
+        spans.push(Span::styled(" · ", dim()));
+        let fills = crate::theme::fills();
+        for (i, opt) in picker.options.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::raw(" "));
+            }
+            let active = i == picker.selected;
+            let text = if fills {
+                format!(" {} {} ", i + 1, clean(&opt.name))
+            } else if active {
+                format!("[{} {}]", i + 1, clean(&opt.name))
+            } else {
+                format!("{} {}", i + 1, clean(&opt.name))
+            };
+            let style = if active {
+                crate::theme::tab_on()
+            } else {
+                crate::theme::tab_off()
+            };
+            spans.push(Span::styled(text, style));
+        }
+        spans.push(Span::styled(
+            format!(" · Tab switch · {} start", marks().enter),
+            dim(),
+        ));
+    } else {
+        let agent_name = picker
+            .current()
+            .map(|a| clean(&a.name))
+            .unwrap_or_else(|| "Claude Code".into());
+        spans.push(Span::styled(" · with ", dim()));
+        spans.push(Span::styled(agent_name, ink()));
+        spans.push(Span::styled(
+            format!(
+                " · {} {}",
+                marks().enter,
+                if picker.explicit {
+                    "starts Direct Chat"
+                } else {
+                    "shows its terms first"
+                }
+            ),
+            dim(),
+        ));
     }
-    spans.push(Span::styled(enter, dim()));
     fit_line(Line::from(spans), w)
 }
 

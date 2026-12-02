@@ -10,6 +10,8 @@ impl App {
                     Ok(read) => {
                         self.agents = Some(read);
                         crate::agents::on_agents(self);
+                        crate::handoff::on_agents_loaded(self);
+                        self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     // Only an ended session matters here: the lines are a first-run nicety, never a reason to stop.
                     Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
@@ -571,12 +573,18 @@ impl App {
                 self.chat.switching_provider = false;
                 match result {
                     Ok(toolroll_api::ActOutcome::Done(_)) => {
+                        let label = plan.header_label();
+                        self.chat.active_coordinator = Some(label.clone());
                         if matches!(self.mode, Mode::LeadProviders(_)) {
-                            self.mode = Mode::ChatCompose(self.chat.draft.clone());
+                            self.mode = if self.chat_visible() {
+                                Mode::ChatCompose(self.chat.draft.clone())
+                            } else {
+                                Mode::Normal
+                            };
                         }
                         self.say(
                             Tone::Said,
-                            format!("Lead uses {}. Send your message when ready.", plan.name()),
+                            format!("Coordinator switched to {label}. Send your message when ready."),
                         );
                         vec![Effect::FetchLeadChat]
                     }
@@ -593,6 +601,36 @@ impl App {
                     }
                 }
             }
+            Msg::HandoffPreview(task_id, result) => crate::handoff::on_preview(self, task_id, result),
+            Msg::AgentHandedOff(result) => crate::handoff::on_handed_off(self, result),
+            Msg::DirectChats(result) => {
+                match result {
+                    Ok(list) => {
+                        self.threads.direct_chats_available = list.available;
+                        self.threads.direct_models = list.models;
+                        self.threads.refresh_agent_picker(self.agents.as_ref());
+                    }
+                    Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
+                    Err(_) => {}
+                }
+                vec![]
+            }
+            Msg::DirectChatStarted { provider, result } => match result {
+                Ok(toolroll_api::DirectChatStarted::Started { thread_id, .. }) => {
+                    let name = toolroll_api::agent_display_name(&provider);
+                    self.say(
+                        Tone::Said,
+                        format!("Started Direct Chat session with {name}."),
+                    );
+                    self.filed = Some(thread_id);
+                    self.refresh()
+                }
+                Ok(toolroll_api::DirectChatStarted::Refused { error, .. }) => {
+                    self.say(Tone::Refused, clean(&error));
+                    vec![]
+                }
+                Err(e) => self.failed(e),
+            },
             Msg::ChatSent(result) => {
                 self.chat.sending = false;
                 match result {

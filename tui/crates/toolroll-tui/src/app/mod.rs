@@ -48,6 +48,8 @@ pub struct App {
     pub presence: toolroll_api::PresenceSnapshot,
     /// Uploaded Local Checkout Candidates keyed by task id (`GET /api/handoff/task/<task>/candidates`).
     pub candidates: std::collections::HashMap<String, Vec<toolroll_api::HandoffCandidate>>,
+    /// Recorded Agent Relay Chains keyed by task or session id (e.g. `["neon", "claude", "codex"]`).
+    pub relay_chains: std::collections::HashMap<String, Vec<String>>,
     /// Where the last run left off, until the first work list has been read (state.rs).
     pub restore: Option<crate::state::Resume>,
     restore_scroll: Option<(String, usize)>,
@@ -248,6 +250,7 @@ impl App {
             remote_badge: None,
             presence: toolroll_api::PresenceSnapshot::default(),
             candidates: std::collections::HashMap::new(),
+            relay_chains: std::collections::HashMap::new(),
             restore: None,
             restore_scroll: None,
             restore_diff: None,

@@ -4,8 +4,9 @@ use crate::text::clean;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use toolroll_api::{
-    ActOutcome, AgentsRead, ApiError, ApprovalCard, ChatSendOutcome, LeadChat, LiveFleetResponse,
-    LiveRecord, LiveRunDiff, LiveRunDiffFile, LiveSessionWindow, LiveSignal, LiveThreads, NeedRow,
+    ActOutcome, AgentHandoffOutcome, AgentHandoffPreview, AgentsRead, ApiError, ApprovalCard,
+    ChatSendOutcome, DirectChatStarted, DirectChatsList, LeadChat, LiveFleetResponse, LiveRecord,
+    LiveRunDiff, LiveRunDiffFile, LiveSessionWindow, LiveSignal, LiveThreads, NeedRow,
     ProposalActOutcome, Question, ResultDiff, ResultDiffContext, ResultDiffFile, StepCards,
     TermEvent, TermSend, WorkRow, WorkRows,
 };
@@ -523,7 +524,9 @@ pub enum Mode {
     ListFilter(String),
     /// Typing a message to the central Lead (`s`/`i` while Lead chat is focused).
     ChatCompose(String),
-    LeadProviders(Option<crate::chat_providers::Membership>),
+    LeadProviders(Option<crate::chat_providers::CoordinatorProvider>),
+    /// 1-Key Agent Handoff modal (`H`): hand a task or Direct Chat session to another agent.
+    AgentHandoff(crate::handoff::HandoffModal),
     /// Confirming a Lead proposal card (pinned lines, `seen_end` gate, and explicit arming if irreversible).
     ConfirmProposal(crate::chat::ProposalPin),
     /// Compact Live Fleet Overview modal (`L`): active agents, selection, focus/split/pause/steer/stop.
@@ -969,7 +972,33 @@ pub enum Effect {
     /// Look for this computer's agents again (POST /engine/agents/check), then the agents read.
     CheckAgents,
     CheckLeadProviders,
-    SwitchLead(crate::chat_providers::Membership),
+    SwitchLead(crate::chat_providers::CoordinatorProvider),
+    /// Fetch the agent handoff preview packet (`GET /engine/tasks/:id/handoff-preview`).
+    FetchHandoffPreview(String),
+    /// Hand a task worktree off to another agent (`POST /engine/tasks/:id/handoff`).
+    HandoffTask {
+        task_id: String,
+        to_agent: String,
+        to_model: Option<String>,
+        note: Option<String>,
+    },
+    /// Hand a Direct Chat session off to another agent (`POST /engine/direct-chats/:id/handoff`).
+    HandoffDirectChat {
+        thread_id: String,
+        to_agent: String,
+        to_model: Option<String>,
+        note: Option<String>,
+    },
+    /// List multi-agent Direct Chat sessions (`GET /engine/direct-chats`).
+    FetchDirectChats,
+    /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
+    StartDirectChat {
+        project: String,
+        prompt: String,
+        provider: String,
+        model: Option<String>,
+        request: String,
+    },
     /// An agent's own sign-in, or its confirmed install (`confirm`: the exact command shown), in a pane: started by
     /// the console from its own command for that agent (POST /term/agent/<kind>), then attached.
     AgentTerm {
@@ -1102,9 +1131,20 @@ pub enum Msg {
     /// Central Lead message send outcome (POST /chat).
     LeadProvidersChecked(Result<toolroll_api::AgentsRead, ApiError>),
     LeadSwitched(
-        crate::chat_providers::Membership,
+        crate::chat_providers::CoordinatorProvider,
         Result<toolroll_api::ActOutcome, ApiError>,
     ),
+    /// Handoff preview packet (`GET /engine/tasks/:id/handoff-preview`).
+    HandoffPreview(String, Result<AgentHandoffPreview, ApiError>),
+    /// Result of handing a task or Direct Chat off to another agent.
+    AgentHandedOff(Result<AgentHandoffOutcome, ApiError>),
+    /// Direct chats list (`GET /engine/direct-chats`).
+    DirectChats(Result<DirectChatsList, ApiError>),
+    /// Outcome of starting a multi-agent Direct Chat session (`POST /engine/direct-chats`).
+    DirectChatStarted {
+        provider: String,
+        result: Result<DirectChatStarted, ApiError>,
+    },
     ChatSent(Result<ChatSendOutcome, ApiError>),
     /// Central Lead proposal confirm/dismiss outcome.
     ProposalActed {

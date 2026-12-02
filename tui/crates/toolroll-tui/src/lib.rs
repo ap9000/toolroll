@@ -8,6 +8,7 @@ pub mod chat_providers;
 pub mod editor;
 pub mod fleet;
 pub mod guard;
+pub mod handoff;
 pub mod keys;
 pub mod link;
 pub mod notify;

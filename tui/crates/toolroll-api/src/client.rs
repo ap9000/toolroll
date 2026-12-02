@@ -822,6 +822,227 @@ impl Client {
         versioned(read, |r| r.version)
     }
 
+    async fn post_json_raw(
+        &self,
+        path: &str,
+        body: String,
+        timeout_secs: u64,
+    ) -> Result<(u16, String), ApiError> {
+        let req = match &*self.auth {
+            ClientAuth::Remote(r) => self
+                .http
+                .post(format!("{}{}", self.origin, path))
+                .header("authorization", r.bearer.as_str())
+                .header("x-toolroll-client", "terminal-remote")
+                .header("x-toolroll-workspace", &r.workspace_id)
+                .header("x-toolroll-recovery", &r.recovery_generation),
+            ClientAuth::Local(c) => self
+                .http
+                .post(format!("{}{}", self.origin, path))
+                .header("cookie", c.cookie.as_str())
+                .header("origin", &self.origin)
+                .header("x-csrf-token", c.csrf.as_str())
+                .header("x-toolroll-key", c.key.as_str())
+                .header("x-toolroll-client", "terminal"),
+        };
+        let res = req
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body)
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        Ok((status, text))
+    }
+
+    /// Switch the active Coordinator (Lead provider) via `POST /engine/lead/provider` with JSON `{ provider, model? }`.
+    /// Gracefully falls back to the legacy `POST /settings/lead/on` form when talking to older consoles (404 / 405).
+    pub async fn switch_lead_provider(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Result<ActOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("provider".into(), serde_json::json!(provider));
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            payload.insert("model".into(), serde_json::json!(m));
+        }
+        let (status, text) = self
+            .post_json_raw(
+                "/engine/lead/provider",
+                serde_json::Value::Object(payload).to_string(),
+                30,
+            )
+            .await?;
+        if status == 404 || status == 405 {
+            return self
+                .act(
+                    "/settings/lead/on",
+                    &[("agent", provider), ("return", "/chat")],
+                    "Lead provider saved.",
+                )
+                .await;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            let msg = v["message"]
+                .as_str()
+                .or_else(|| v["words"].as_str())
+                .or_else(|| v["said"].as_str())
+                .or_else(|| v["error"].as_str())
+                .unwrap_or("")
+                .to_string();
+            if (200..300).contains(&status) && v["ok"] != serde_json::json!(false) {
+                return Ok(ActOutcome::Done(if msg.is_empty() {
+                    "Lead coordinator switched.".into()
+                } else {
+                    msg
+                }));
+            }
+            return Ok(ActOutcome::Refused(non_empty(msg, status)));
+        }
+        if (200..300).contains(&status) {
+            Ok(ActOutcome::Done("Lead coordinator switched.".into()))
+        } else {
+            Ok(ActOutcome::Refused(non_empty(String::new(), status)))
+        }
+    }
+
+    /// Fetch the agent handoff preview packet for a task (`GET /engine/tasks/:id/handoff-preview`).
+    pub async fn handoff_preview(
+        &self,
+        task_id: &str,
+    ) -> Result<crate::AgentHandoffPreview, ApiError> {
+        let path = format!("/engine/tasks/{}/handoff-preview", encode(task_id));
+        self.get::<crate::AgentHandoffPreview>(&path, "the handoff preview")
+            .await
+    }
+
+    /// Hand off a task worktree to another agent (`POST /engine/tasks/:id/handoff`).
+    pub async fn handoff_task(
+        &self,
+        task_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let path = format!("/engine/tasks/{}/handoff", encode(task_id));
+        self.post_agent_handoff(&path, task_id, to_agent, to_model, note)
+            .await
+    }
+
+    /// Hand off a Direct Chat session to another agent (`POST /engine/direct-chats/:id/handoff`).
+    pub async fn handoff_direct_chat(
+        &self,
+        thread_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let path = format!("/engine/direct-chats/{}/handoff", encode(thread_id));
+        self.post_agent_handoff(&path, thread_id, to_agent, to_model, note)
+            .await
+    }
+
+    async fn post_agent_handoff(
+        &self,
+        path: &str,
+        fallback_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("toAgent".into(), serde_json::json!(to_agent));
+        if let Some(m) = to_model.filter(|m| !m.trim().is_empty()) {
+            payload.insert("toModel".into(), serde_json::json!(m));
+        }
+        if let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) {
+            payload.insert("note".into(), serde_json::json!(n));
+        }
+        let (status, text) = self
+            .post_json_raw(path, serde_json::Value::Object(payload).to_string(), 30)
+            .await?;
+        if status >= 400 {
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v["message"]
+                        .as_str()
+                        .or_else(|| v["error"].as_str())
+                        .or_else(|| v["said"].as_str())
+                        .or_else(|| v["words"].as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| format!("Agent handoff refused (status {status})."));
+            return Err(ApiError::Refused(msg));
+        }
+        let mut outcome = serde_json::from_str::<crate::AgentHandoffOutcome>(&text).map_err(|_| {
+            ApiError::Contract("The agent handoff answer isn't what this version expects.".into())
+        })?;
+        if outcome.task_id.is_empty() {
+            outcome.task_id = fallback_id.to_string();
+        }
+        if outcome.to_agent.is_empty() {
+            outcome.to_agent = to_agent.to_string();
+        }
+        Ok(outcome)
+    }
+
+    /// List Direct Chat sessions and available multi-agent models (`GET /engine/direct-chats`).
+    pub async fn direct_chats(&self) -> Result<DirectChatsList, ApiError> {
+        versioned(
+            self.get::<DirectChatsList>("/engine/direct-chats", "direct chats")
+                .await?,
+            |r| r.version,
+        )
+    }
+
+    /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
+    pub async fn start_direct_chat(
+        &self,
+        project: &str,
+        prompt: &str,
+        provider: &str,
+        model: Option<&str>,
+        request: &str,
+    ) -> Result<DirectChatStarted, ApiError> {
+        let mut fields: Vec<(&str, &str)> = vec![
+            ("project", project),
+            ("prompt", prompt),
+            ("provider", provider),
+            ("request", request),
+        ];
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            fields.push(("model", m));
+        }
+        let text = match self.post_form_json("/engine/direct-chats", &fields).await {
+            Ok(t) => t,
+            Err(ApiError::Refused(words)) => {
+                return Ok(DirectChatStarted::Refused {
+                    ok: FalseOnly,
+                    error: words,
+                    code: None,
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        serde_json::from_str::<DirectChatStarted>(&text).map_err(|_| {
+            ApiError::Contract("The direct chat start answer isn't what this version expects.".into())
+        })
+    }
+
     pub async fn work_rows(&self) -> Result<WorkRows, ApiError> {
         versioned(
             self.get::<WorkRows>("/work/rows", "your tasks").await?,

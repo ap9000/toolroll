@@ -52,6 +52,24 @@ pub(super) async fn act(
             return act_refusal(status, &words);
         }
     }
+    // Legacy Lead provider switch form (POST /settings/lead/on).
+    if path == "/settings/lead/on" {
+        let agent = st
+            .acts
+            .last()
+            .and_then(|a| a.field("agent"))
+            .unwrap_or("")
+            .to_string();
+        if agent.is_empty() {
+            return (
+                StatusCode::SEE_OTHER,
+                [("location", "/settings/lead?problem=Choose+an+agent.")],
+            )
+                .into_response();
+        }
+        st.lead_provider = Some((agent, None));
+        return (StatusCode::SEE_OTHER, [("location", "/chat")]).into_response();
+    }
     // Filing answers with the new task's page, as the console does (a small task's Build too).
     if path == "/tasks/add" || path == "/tasks/fast" {
         return (StatusCode::SEE_OTHER, [("location", "/t/t-new")]).into_response();
@@ -451,7 +469,7 @@ fn record_intent(st: &State) -> Option<&str> {
     st.acts.last().and_then(|a| a.field("intent"))
 }
 
-fn url_decode_form(body: &str) -> Vec<(String, String)> {
+pub(super) fn url_decode_form(body: &str) -> Vec<(String, String)> {
     body.split('&')
         .filter(|p| !p.is_empty())
         .map(|p| {
