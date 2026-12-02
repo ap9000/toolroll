@@ -307,7 +307,7 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
   let csrf: string;
   let spawnedPrompts: string[] = [];
 
-  async function bootServer(repo: string, opts: { withApiToken?: boolean } = {}) {
+  async function bootServer(repo: string, opts: { withApiToken?: boolean; alsoRepos?: string[] } = {}) {
     store = openStore(":memory:");
     const now = new Date();
     const op = addApprover(store, "operator", now);
@@ -328,7 +328,7 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
     server = createDecisionServer({
       store,
       evidenceRoot: join(stateRoot, "evidence"),
-      repo,
+      ...(opts.alsoRepos === undefined ? { repo } : { repos: [repo, ...opts.alsoRepos] }),
       // A placeholder OpenRouter key, so a paid lead is a choice here (nothing is ever called).
       chatEnv: { OPENROUTER_API_KEY: "test-openrouter-placeholder" },
       directChatSeams: {
@@ -357,6 +357,33 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
   afterEach(async () => {
     if (server?.listening) await new Promise<void>(resolve => server.close(() => resolve()));
     store?.close();
+  });
+
+  test("a token limited to another project can't see, preview or hand off a task here (refused before the handler)", async () => {
+    const repoDir = makeTempDir("toolroll-http-limit-");
+    const elsewhere = makeTempDir("toolroll-http-elsewhere-");
+    await bootServer(repoDir, { alsoRepos: [elsewhere] });
+    const now = new Date();
+    store.createTask({ id: "t-limit", title: "Limited" }, now);
+    store.placeTask(store.refFor("built-in", "t-limit").id, repoDir, {}, now);
+    store.createTask({ id: "t-elsewhere", title: "Elsewhere" }, now);
+    store.placeTask(store.refFor("built-in", "t-elsewhere").id, elsewhere, {}, now);
+    configureBuilders(store, now);
+    const minted = mintApiToken();
+    store.createApiToken({ id: minted.id, account: "operator", name: "other-project", secretHash: minted.hash, access: "act", expiresAt: new Date(now.getTime() + 86_400_000).toISOString(), by: "operator", projects: [elsewhere] }, now);
+    for (const url of ["/api/tasks/t-limit/handoff-preview", "/engine/tasks/t-limit/handoff-preview", "/api/tasks/t-limit/overview", "/engine/tasks/t-limit/overview"]) {
+      // A project-limited token signs in only where its limit travels with it (the remote CLI and MCP): here it is nobody.
+      const refused = await sendHttp(port, url, "GET", { token: minted.token });
+      expect(refused.status, url).not.toBe(200);
+      expect(refused.body, url).not.toContain("t-limit");
+      // The account's own unlimited token still sees it.
+      expect((await sendHttp(port, url, "GET", { token: actToken })).status, url).toBe(200);
+    }
+    for (const url of ["/api/tasks/t-limit/handoff", "/engine/tasks/t-limit/handoff"]) {
+      const res = await sendHttp(port, url, "POST", { token: minted.token, body: { toAgent: "codex" } });
+      expect(res.status, url).not.toBe(200);
+    }
+    expect(store.listSteerNotes(store.refFor("built-in", "t-limit").id)).toHaveLength(0);
   });
 
   test("exposes /api & /engine task handoff preview/execute, /engine/lead/provider, and direct-chat handoff", async () => {

@@ -5,7 +5,6 @@
  */
 import { executeTaskHandoff, previewTaskHandoff } from "../agent-handoff.js";
 import type { LiveBus } from "../live-bus.js";
-import { rowVisible } from "../project.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { respond } from "./http.js";
@@ -29,15 +28,16 @@ function decodeSegment(raw: string | undefined): string | null {
 }
 
 export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: LiveBus } = {}) {
-  const { store, clock, liveCeiling, evidenceRoot } = runtime;
+  const { store, clock, evidenceRoot } = runtime;
 
 
-  function canAccessTask(whoName: string, taskId: string): boolean {
+  /** Whether this caller may see the task: its account's projects, the live ceiling, and an API token's own project limit
+   * (runtime.visible reads the request's token projects). */
+  function canAccessTask(_whoName: string, taskId: string): boolean {
     const ref = store.lookupRef(taskId);
-    if (ref === null) return false;
-    if (ref.repo === null) return store.accountCanAccess(whoName, null);
-    return rowVisible(liveCeiling(), ref.repo) && store.accountCanAccess(whoName, ref.repo);
+    return ref !== null && runtime.visible(ref.repo);
   }
+
 
   async function preview(ctx: HandlerContext): Promise<void> {
     const taskId = decodeSegment(PREVIEW_PATH.exec(ctx.url.pathname)?.[1]);
