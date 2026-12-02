@@ -418,13 +418,14 @@ public enum LocalDaemonBootstrapper {
         let errPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
+        // Read while it runs: a CLI that says more than a pipe holds would otherwise wait forever for this reader.
+        let outDrain = PipeDrain(outPipe)
+        let errDrain = PipeDrain(errPipe)
 
         return try await withCheckedThrowingContinuation { continuation in
             proc.terminationHandler = { finished in
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                let outText = String(data: outData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let errText = String(data: errData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let outText = outDrain.finishText()
+                let errText = errDrain.finishText()
                 if finished.terminationStatus == 0 {
                     let folderName = (folderPath as NSString).lastPathComponent
                     let message = outText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Added project \(folderName)."
@@ -437,6 +438,7 @@ public enum LocalDaemonBootstrapper {
             do {
                 try proc.run()
             } catch {
+                _ = outDrain.finish(); _ = errDrain.finish()
                 continuation.resume(throwing: ToolrollClientError.refused("Could not run Toolroll CLI: \(error.localizedDescription)"))
             }
         }
