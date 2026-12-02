@@ -167,8 +167,9 @@ test("every declared CLI command is marked for the local owner, and no mark name
   expect([...LOCAL_POLICY.keys()].sort()).toEqual([...GUIDE_INVOCATIONS].sort());
   expect(LOCAL_ALLOWED_INVOCATIONS.filter(one => !GUIDE_INVOCATIONS.includes(one))).toEqual([]);
   for (const [invocation, mark] of LOCAL_POLICY) if (mark.local === "allow") expect(LOCAL_OWNER_ACTS, invocation).toContain(mark.act);
-  // Never a credential, people, policy or machine command.
-  for (const invocation of ["tokens create", "people invite", "approver add", "mode set", "config set", "lead token", "up", "serve", "release", "update", "keys set", "project check-access"]) {
+  // Never a credential, people, policy or machine command. (`config set` is the local owner's since 2026-12-02 for the
+  // phase agents only, as Settings → Models; its spend settings refuse it: operate.ts configCommand.)
+  for (const invocation of ["tokens create", "people invite", "approver add", "mode set", "lead token", "up", "serve", "release", "update", "keys set", "project check-access"]) {
     if (LOCAL_POLICY.has(invocation)) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
   }
 });

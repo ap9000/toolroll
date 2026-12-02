@@ -100,7 +100,8 @@ describe("the terminal UI on a laptop database", () => {
     };
     const refused = [
       ["background", "on"], ["background", "off"], ["background", "show"], ["stop"], ["open"], ["password", "set"],
-      ["config", "set", "build", "--provider", "codex"], ["mode", "set", "--repo", repo], ["tokens", "create"], ["approver", "add", "eve"],
+      // Spend stays credentialed (the phase agents are Settings → Models' and the local owner's since 2026-12-02).
+      ["config", "set", "budgets", "--build-usd", "5"], ["config", "set", "chat", "--provider", "openrouter-api"], ["mode", "set", "--repo", repo], ["tokens", "create"], ["approver", "add", "eve"],
       ["project", "network", "--repo", repo, "--open"], ["up"], ["keys", "set", "anthropic"], ["people", "invite", "eve"],
     ];
     const wrong: string[] = [];

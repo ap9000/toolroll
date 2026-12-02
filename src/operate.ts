@@ -5552,7 +5552,7 @@ async function configCommand(
   // Spend (budgets, the lead's paid provider and weekly cap) stays credentialed: the local owner's no-password door
   // (the workbench, or a person's own shell) changes which agents run, never what may be spent.
   if ((phase === "budgets" || phase === "chat") && currentLocalOwner() !== null) {
-    return fail(write, json, `config ${action}`, "local-owner", "Spend settings need your password: change them in Settings → Spend (or Settings → Lead), or pass `--as <you> --token <t>`.", EXIT.refused);
+    return fail(write, json, `config ${action}`, "refused", "Spend settings need your password: change them in Settings → Spend (or Settings → Lead), or pass `--as <you> --token <t>`.", EXIT.refused);
   }
   if (phase === "budgets") {
     const acting = await askCredentials(flags, context);

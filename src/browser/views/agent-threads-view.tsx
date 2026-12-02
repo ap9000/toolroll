@@ -812,7 +812,7 @@ function QueuedFollowUpNote({ queued }: { queued: { prompt: string; held?: strin
   return (
     <div className="mb-3 flex flex-col gap-1" data-direct-chat-queued-followup="" data-held={held ? "" : undefined}>
       <p className="k-note">{held ? queued.held : "Sends when the agent finishes:"}</p>
-      <p className="whitespace-pre-wrap break-words border-l-2 border-[var(--so-line)] pl-3 text-[var(--so-muted)]">{queued.prompt}</p>
+      <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground">{queued.prompt}</p>
     </div>
   );
 }
