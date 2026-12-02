@@ -230,8 +230,8 @@ describe("Pi RPC framing, JSONL parsing, secret scrubbing, and live client", () 
       modelId: "openai/gpt-5",
       thinking: "high",
       noSession: true,
-      env: { PATH: "/usr/bin", HOME: "/home/dev", PI_CODING_AGENT_DIR: "/home/dev/.pi/agent", GH_TOKEN: "ghp_secret", ANTHROPIC_API_KEY: "sk-ant-drop" },
-      homeDir: "/home/dev",
+      env: { PATH: "/usr/bin", HOME: "/home/someone", PI_CODING_AGENT_DIR: "/home/someone/.pi/agent", GH_TOKEN: "ghp_secret", ANTHROPIC_API_KEY: "sk-ant-drop" },
+      homeDir: "/home/someone",
       spawnFn: (_bin, args, opts) => {
         capturedArgs = [...args];
         capturedEnv = opts.env ?? {};
@@ -245,7 +245,7 @@ describe("Pi RPC framing, JSONL parsing, secret scrubbing, and live client", () 
     const state = await client.getState();
     expect(state).toMatchObject({ sessionId: "pi-rpc-sess-1", isStreaming: false });
     expect(capturedArgs).toEqual(["--mode", "rpc", "--no-session", "--model", "openai/gpt-5", "--thinking", "high"]);
-    expect(capturedEnv["PI_CODING_AGENT_DIR"]).toBe("/home/dev/.pi/agent");
+    expect(capturedEnv["PI_CODING_AGENT_DIR"]).toBe("/home/someone/.pi/agent");
     expect(capturedEnv["GH_TOKEN"]).toBeUndefined();
     expect(capturedEnv["ANTHROPIC_API_KEY"]).toBeUndefined();
 

@@ -16557,32 +16557,30 @@ async function logTaskCommand(
 }
 
 /**
- * Who runs `task send` / `task handoff`: the terminal UI's local owner (its own door); else `--as/--token`, the ordinary
- * approver check; else, on a laptop install (local mode on), the person at this computer's terminal (an interactive
- * terminal, not an agent: laptopSeamsOf) as the local owner, with no password. Anything else says who to be.
+ * Who runs `task send` / `task handoff`: the terminal UI's local owner (its own door), else `--as/--token`, the ordinary
+ * approver check. Anything else says who to be, and on a laptop install, which workbench key does it with no password.
  */
 async function resolveLocalOrAuthedActor(
   command: string,
   flags: Map<string, string | true>,
   context: Context,
-): Promise<{ ok: true; name: string; principal: LocalPrincipal | null } | { ok: false; code: number }> {
+): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
   const { store, write, json } = context;
   const local = currentLocalOwner();
-  if (local !== null) return { ok: true, name: local.account, principal: null };
+  if (local !== null) return { ok: true, name: local.account };
   const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
   if (hasExplicitCreds) {
     const acting = await askCredentials(flags, context);
     if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
     const authed = authenticateApprover(store, acting.name, acting.token);
     if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
-    return { ok: true, name: acting.name, principal: null };
+    return { ok: true, name: acting.name };
   }
-  if (localModeOn(store) && laptopSeamsOf(context).terminal) {
-    const [verb, sub] = command.split(" ");
-    const admitted = localOwnerCommand(store, verb!, sub === undefined ? [] : [sub], flags);
-    if (admitted.ok) return { ok: true, name: admitted.principal.account, principal: admitted.principal };
-  }
-  return { ok: false, code: fail(write, json, command, "usage", "say who you are: `--as <you> --token <t>`", EXIT.usage) };
+  // On a laptop install the workbench is the password-free door for these (its H and s keys).
+  const words = !localModeOn(store) ? "say who you are: `--as <you> --token <t>`"
+    : command === "task handoff" ? "hand it off in the workbench: run `toolroll`, open the task and press H — or pass `--as <you> --token <t>`"
+    : "send it from the workbench: run `toolroll`, open the task and press s — or pass `--as <you> --token <t>`";
+  return { ok: false, code: fail(write, json, command, "usage", words, EXIT.usage) };
 }
 
 /** `toolroll task send <id> "<note>" [--json]` */
@@ -16599,8 +16597,7 @@ async function sendTaskCommand(
   }
   const actor = await resolveLocalOrAuthedActor("task send", flags, context);
   if (!actor.ok) return actor.code;
-  const file = () => store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
-  const filed = actor.principal === null ? file() : asLocalOwner(actor.principal, file);
+  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
   if (!filed.ok) {
     const detail =
       filed.reason === "unknown-task"
@@ -16634,7 +16631,7 @@ async function handoffTaskCommand(
   }
   const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
   if (!actor.ok) return actor.code;
-  const handOff = () => executeTaskHandoff(store, {
+  const res = executeTaskHandoff(store, {
     taskId: id,
     toAgent,
     ...(toModel !== undefined ? { toModel } : {}),
@@ -16643,7 +16640,6 @@ async function handoffTaskCommand(
     evidenceRoot,
     now,
   });
-  const res = actor.principal === null ? handOff() : asLocalOwner(actor.principal, handOff);
   if (!res.ok) {
     return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
   }

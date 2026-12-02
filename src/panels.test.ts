@@ -35,7 +35,7 @@ kind = "json-file"
 source = "~/metrics/ci.json"
 refreshSeconds = 2
 columns = ["branch", "status", "duration"]
-project = "/Users/dev/app"
+project = "/Users/someone/app"
 
 [[panel]]
 id = "local-health"
@@ -60,7 +60,7 @@ source = "~/metrics/snapshot.json"
         source: "~/metrics/ci.json",
         refreshSeconds: 5,
         columns: ["branch", "status", "duration"],
-        project: "/Users/dev/app",
+        project: "/Users/someone/app",
       },
       {
         id: "local-health",
@@ -192,8 +192,8 @@ describe("declarative panels file security, secret scrubbing, and tone normaliza
     const awsFile = join(fakeHome, ".aws", "credentials.json");
     writeFileSync(awsFile, '{"profile":"default"}', "utf8");
     expect(readBoundedJsonFile(awsFile, { home: fakeHome }).ok).toBe(false);
-    expect(isSecretPath("/Users/alice/.aws/credentials")).toBe(true);
-    expect(isSecretPath("/Users/alice/app/.env.production")).toBe(true);
+    expect(isSecretPath("/Users/rosa/.aws/credentials")).toBe(true);
+    expect(isSecretPath("/Users/rosa/app/.env.production")).toBe(true);
 
     // 3. Symlink escaping home/repo
     const outsideSecret = join(outside, "escaped.json");
