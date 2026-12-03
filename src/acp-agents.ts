@@ -16,8 +16,11 @@ import type { ProviderId } from "./contracts/provider.js";
 export const ACP_PROVIDER_IDS = ["opencode", "cursor", "cline", "qwen", "goose", "antigravity", "grok", "copilot", "kiro", "amp", "droid"] as const satisfies readonly ProviderId[];
 export type AcpProviderId = (typeof ACP_PROVIDER_IDS)[number];
 
-/** The providers with their own adapter and key: everything that is not an ACP agent. */
-export type KeyedProviderId = Exclude<ProviderId, AcpProviderId>;
+/** The providers with their own adapter (not an ACP agent): the keyed ones and Pi. */
+export type NativeProviderId = Exclude<ProviderId, AcpProviderId>;
+/** The providers with their own adapter and a key Toolroll can hold: everything but an ACP agent and Pi (which signs in
+ * its own way, in its own folder). */
+export type KeyedProviderId = Exclude<NativeProviderId, "pi">;
 
 export type AcpAgent = {
   /** How people know it. */
@@ -156,6 +159,21 @@ export const ACP_AGENTS: Readonly<Record<AcpProviderId, AcpAgent>> = {
 
 const ACP = new Set<string>(ACP_PROVIDER_IDS);
 
+/** Pi (docs/every-agent-plan.md step 6): its own adapter (pi-build.ts), not ACP, and like an ACP agent it signs in its
+ * own way, in its own folder (`~/.pi/agent`), so Toolroll keeps no key for it. */
+export const PI_AGENT = { name: "Pi", binary: "pi", signIn: "pi, then /login", home: [".pi"] } as const;
+
+/** Whether an agent builds and repairs only (an ACP agent, Pi): it runs with full access inside the fence and asks
+ * nothing, so it can't be held to read-only work (planning, research) or a reviewer's isolation. */
+export function buildsOnly(provider: string): provider is AcpProviderId | "pi" {
+  return ACP.has(provider) || provider === "pi";
+}
+
+/** An agent that signs in its own way (an ACP agent, Pi): its name and what the operator runs to sign in. */
+export function ownSignInOf(provider: Exclude<ProviderId, KeyedProviderId>): { name: string; signIn: string } {
+  return provider === "pi" ? PI_AGENT : ACP_AGENTS[provider];
+}
+
 export function isAcpProvider(provider: string): provider is AcpProviderId {
   return ACP.has(provider);
 }
@@ -165,12 +183,18 @@ export function isAcpProfile<P extends { provider: string }>(profile: P): profil
   return ACP.has(profile.provider);
 }
 
+/** Whether a profile can only run with full access inside the OS fence (an ACP agent's, Pi's, which ask nothing before
+ * they act): nothing narrower exists for it. */
+export function fullAccessProfile<P extends { provider: string }>(profile: P): profile is Extract<P, { provider: AcpProviderId | "pi" }> {
+  return ACP.has(profile.provider) || profile.provider === "pi";
+}
+
 export function isKeyedProvider(provider: ProviderId): provider is KeyedProviderId {
-  return !ACP.has(provider);
+  return !ACP.has(provider) && provider !== "pi";
 }
 
 /** Build a per-provider record whose ACP entries all come from one function of the agent's row. */
-export function withAcp<K extends KeyedProviderId, V>(keyed: Record<K, V>, acp: (agent: AcpAgent, provider: AcpProviderId) => V): Record<K | AcpProviderId, V> {
+export function withAcp<K extends NativeProviderId, V>(keyed: Record<K, V>, acp: (agent: AcpAgent, provider: AcpProviderId) => V): Record<K | AcpProviderId, V> {
   const out = { ...keyed } as Record<K | AcpProviderId, V>;
   for (const provider of ACP_PROVIDER_IDS) out[provider] = acp(ACP_AGENTS[provider], provider);
   return out;

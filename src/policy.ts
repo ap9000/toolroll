@@ -17,7 +17,7 @@
  * Every road that admits work asks here: scope approval, the tick before a
  * run starts (and build() as the last look), the lead and project chats, subagents and flow steps.
  */
-import { ACP_PROVIDER_IDS, isAcpProfile, withAcp, type KeyedProviderId } from "./acp-agents.js";
+import { ACP_PROVIDER_IDS, fullAccessProfile, withAcp, type KeyedProviderId } from "./acp-agents.js";
 import type { Database } from "./store.js";
 import type { ExecutionProfile } from "./scope.js";
 
@@ -147,7 +147,7 @@ export function levelOfProfile(profile: ExecutionProfile): PermissionLevel {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "escalated" : profile.permissionArgv === "auto" ? "standard" : "safe";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "escalated" : "safe";
   // An ACP agent runs any tool it chooses inside the OS fence: full access, and nothing lower exists.
-  if (isAcpProfile(profile)) return "escalated";
+  if (fullAccessProfile(profile)) return "escalated";
   return profile.sandboxMode === "danger-full-access" ? "escalated" : "standard";
 }
 
@@ -155,7 +155,7 @@ export function levelOfProfile(profile: ExecutionProfile): PermissionLevel {
 function profileAt(profile: ExecutionProfile, level: PermissionLevel): ExecutionProfile | null {
   if (profile.provider === "claude") return { ...profile, permissionArgv: level === "escalated" ? "bypassPermissions" : level === "standard" ? "auto" : "acceptEdits" };
   if (profile.provider === "gemini") return { ...profile, approvalArgv: level === "escalated" ? "yolo" : "auto_edit" };
-  if (isAcpProfile(profile)) return level === "escalated" ? profile : null;
+  if (fullAccessProfile(profile)) return level === "escalated" ? profile : null;
   return level === "safe" ? null : { ...profile, sandboxMode: level === "escalated" ? "danger-full-access" : "workspace-write" };
 }
 
@@ -163,7 +163,7 @@ function profileAt(profile: ExecutionProfile, level: PermissionLevel): Execution
 function levelWords(profile: ExecutionProfile): string {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "full access" : profile.permissionArgv === "auto" ? "auto" : "accept edits";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "full access" : "auto edit";
-  if (isAcpProfile(profile)) return "full access inside the OS fence";
+  if (fullAccessProfile(profile)) return "full access inside the OS fence";
   return profile.sandboxMode === "danger-full-access" ? "full access" : "the workspace sandbox";
 }
 

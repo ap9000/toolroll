@@ -10,11 +10,11 @@
 
 import { z } from "zod";
 
-export const PROVIDER_ID_VALUES = ["claude", "codex", "openrouter", "gemini", "opencode", "cursor", "cline", "qwen", "goose", "antigravity", "grok", "copilot", "kiro", "amp", "droid"] as const;
+/** Every agent id Toolroll knows, Pi among them: each builds tasks and is a Direct Chat agent. A client carries any of
+ * them as a plain string. The database's provider and direct_chat_thread CHECKs hold exactly this list
+ * (every-agent-schema.ts; a test keeps them equal). */
+export const PROVIDER_ID_VALUES = ["claude", "codex", "openrouter", "gemini", "opencode", "cursor", "cline", "qwen", "goose", "antigravity", "grok", "copilot", "kiro", "amp", "droid", "pi"] as const;
 export const providerIdSchema = z.enum(PROVIDER_ID_VALUES);
-/** Every agent id Toolroll knows: the builders' ids and Pi (which chats but doesn't build yet). A client carries any of them
- * as a plain string. The database's direct_chat_thread CHECK holds exactly this list (every-agent-schema.ts; a test keeps them equal). */
-export const DIRECT_CHAT_AGENT_IDS = [...PROVIDER_ID_VALUES, "pi"] as const;
 
 export const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 export const modelIdSchema = z.string().regex(MODEL_ID);

@@ -12,7 +12,7 @@ import { openStore, readSchemaVersion, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, u
 import { BASELINE_SCHEMA, BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
 import { directChatSpendShapeProblem, everyAgentShapeProblem, LAZY_CHAT_CONFIG, piSidecarPath, V196_CHAT_PROVIDERS, V196_DIRECT_CHAT_AGENTS, V196_PROVIDERS, V196_STEPS, V196_WIDENED } from "./every-agent-schema.js";
 import { V195_ACP_PROVIDERS } from "./acp-providers-schema.js";
-import { DIRECT_CHAT_AGENT_IDS, PROVIDER_ID_VALUES } from "./contracts/provider.js";
+import { PROVIDER_ID_VALUES } from "./contracts/provider.js";
 import { subscriptionCredentialKey } from "./converse.js";
 import { V195_SHAPE_SHA256, v195Schema } from "../test/schema-history.js";
 
@@ -106,9 +106,9 @@ describe("v196: every agent in the provider CHECKs", () => {
     expect(UPDATE_SAFE_MIGRATIONS).toContain(196);
     expect(updateSafeSchema(195)).toBe(true);
     // The next agent added to the code fails here until a migration widens the CHECKs (and BASELINE_SCHEMA with it).
-    expect([...V196_PROVIDERS]).toEqual([...PROVIDER_ID_VALUES, "pi"]);
-    expect([...V196_DIRECT_CHAT_AGENTS]).toEqual([...DIRECT_CHAT_AGENT_IDS]);
-    expect([...DIRECT_CHAT_AGENT_IDS].sort()).toEqual(["amp", "antigravity", "claude", "cline", "codex", "copilot", "cursor", "droid", "gemini", "goose", "grok", "kiro", "opencode", "openrouter", "pi", "qwen"]);
+    expect([...V196_PROVIDERS]).toEqual([...PROVIDER_ID_VALUES]);
+    expect([...V196_DIRECT_CHAT_AGENTS]).toEqual([...PROVIDER_ID_VALUES]);
+    expect([...PROVIDER_ID_VALUES].sort()).toEqual(["amp", "antigravity", "claude", "cline", "codex", "copilot", "cursor", "droid", "gemini", "goose", "grok", "kiro", "opencode", "openrouter", "pi", "qwen"]);
     expectTypeOf<(typeof V196_CHAT_PROVIDERS)[number]>().toEqualTypeOf<ChatProviderId>();
     // Every provider CHECK naming an ACP agent: the seven v195 tables (four now with Pi) and the Direct Chat thread.
     const declared = new Map<string, string[]>();
@@ -201,8 +201,8 @@ describe("v196: every agent in the provider CHECKs", () => {
     const db = new DatabaseSync(file);
     try {
       db.exec(`INSERT INTO runner (name, host, credential_hash, capacity, registered_at, heartbeat_at) VALUES ('r1', 'h', 'x', 1, '${T0}', '${T0}')`);
-      DIRECT_CHAT_AGENT_IDS.forEach((agent, n) => thread(db, n.toString(16).padStart(32, "0"), agent));
-      expect(db.prepare("SELECT provider FROM direct_chat_thread ORDER BY id").all().map(row => row["provider"])).toEqual([...DIRECT_CHAT_AGENT_IDS]);
+      PROVIDER_ID_VALUES.forEach((agent, n) => thread(db, n.toString(16).padStart(32, "0"), agent));
+      expect(db.prepare("SELECT provider FROM direct_chat_thread ORDER BY id").all().map(row => row["provider"])).toEqual([...PROVIDER_ID_VALUES]);
       expect(() => thread(db, "f".repeat(32), "nobody")).toThrow(/CHECK constraint failed/);
       db.prepare("INSERT INTO phase_config (scope, phase, provider, model, updated_at, updated_by) VALUES ('/r', 'build', 'pi', NULL, ?, 'alex')").run(T0);
       db.prepare("INSERT INTO phase_tier_config (scope, phase, tier, provider, model, updated_at, updated_by) VALUES ('/r', 'build', 'strong', 'pi', NULL, ?, 'alex')").run(T0);

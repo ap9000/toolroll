@@ -4,7 +4,7 @@
  * - chat_config and chat_turn admit every lead provider (ChatProviderId): a lead on a Gemini or Grok subscription
  *   failed its first turn on chat_turn's CHECK. chat_config was widened lazily by an older build (a CHECK failure
  *   rebuilt it under a new name); that shape is recognised exactly and rebuilt to the baseline's text.
- * - direct_chat_thread admits every Direct Chat agent (DIRECT_CHAT_AGENT_IDS), kept as a CHECK.
+ * - direct_chat_thread admits every Direct Chat agent (PROVIDER_ID_VALUES), kept as a CHECK.
  * - The four build-provider CHECKs v195 widened (phase and tier agents, alternates, a runner's readiness) admit Pi.
  * - Pi Direct Chat threads were saved as 'gemini' with a side file, direct-chat/providers.json, naming the Pi ones.
  *   The migration restores 'pi' from it in the same transaction as its own step; the file is removed only after the
@@ -30,7 +30,7 @@ const clause = (ids: readonly string[]): string => `provider IN (${ids.map(id =>
 
 /** Every build provider v196's CHECKs admit: v195's and Pi. */
 export const V196_PROVIDERS = Object.freeze([...V195_PROVIDERS, "pi"] as const);
-/** Every agent a Direct Chat thread may hold in v196 (DIRECT_CHAT_AGENT_IDS): today the same ids, a separate fact. */
+/** Every agent a Direct Chat thread may hold in v196 (PROVIDER_ID_VALUES): today the same ids, a separate fact. */
 export const V196_DIRECT_CHAT_AGENTS = Object.freeze([...V196_PROVIDERS] as const);
 /** Every lead provider v196's chat CHECKs admit (ChatProviderId). */
 export const V196_CHAT_PROVIDERS = Object.freeze(["anthropic-api", "openrouter-api", "claude-subscription", "codex-subscription", "gemini-subscription", "grok-subscription"] as const);

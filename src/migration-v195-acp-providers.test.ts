@@ -81,7 +81,8 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
   test("the CHECK lists are the code's lists, and BASELINE_SCHEMA declares exactly them, once per widened table", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(195);
     // The next agent added to the code fails here until a migration widens the CHECKs (and BASELINE_SCHEMA with it).
-    expect([...V195_PROVIDERS]).toEqual([...PROVIDER_ID_VALUES]);
+    // v196 widened them for Pi, the one agent added since (migration-v196-every-agent.test.ts holds v196's lists).
+    expect([...V195_PROVIDERS, "pi"]).toEqual([...PROVIDER_ID_VALUES]);
     expect([...V195_ACP_PROVIDERS]).toEqual([...ACP_PROVIDER_IDS]);
     // Every provider CHECK that names an ACP agent is one of the seven, with the whole list. (Other provider columns —
     // chat services, the direct and flexible chat harnesses, subagent and thread turns — name their own fixed sets.)

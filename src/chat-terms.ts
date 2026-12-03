@@ -5,7 +5,7 @@
  * the live scope and refuses a tap that names anything else. A leaf: the store and the chat road both read it.
  */
 import { createHash } from "node:crypto";
-import { isAcpProfile } from "./acp-agents.js";
+import { fullAccessProfile } from "./acp-agents.js";
 import { checkAccessWords } from "./check-access.js";
 import { sandboxTermsWords } from "./project-sandbox.js";
 import { chainTermsLines, type Scope } from "./scope.js";
@@ -20,7 +20,7 @@ export function permissionPlainWords(profile: Scope["profile"] | null | undefine
       : "file edits only; commands are refused";
   }
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? full : "file edits only; other tools are refused";
-  if (isAcpProfile(profile)) return "full access inside the OS fence, nothing asks first";
+  if (fullAccessProfile(profile)) return "full access inside the OS fence, nothing asks first";
   return profile.sandboxMode === "danger-full-access" ? full : "file edits and commands inside the project only";
 }
 
@@ -71,7 +71,7 @@ export function cardShowsScope(scope: ShownScope, terms: string): boolean {
 export function scopeFullAccess(profile: Scope["profile"] | null | undefined): boolean {
   if (profile === null || profile === undefined) return false;
   return profile.provider === "claude" ? profile.permissionArgv === "bypassPermissions"
-    : profile.provider === "gemini" ? profile.approvalArgv === "yolo" : isAcpProfile(profile) ? true : profile.sandboxMode === "danger-full-access";
+    : profile.provider === "gemini" ? profile.approvalArgv === "yolo" : fullAccessProfile(profile) ? true : profile.sandboxMode === "danger-full-access";
 }
 
 /** Why a person's own limits refuse this scope, or null. */

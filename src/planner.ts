@@ -1,4 +1,4 @@
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { skillsContext } from "./project-skills.js";
 import type { LaunchSkills } from "./skills-manifest.js";
@@ -690,8 +690,8 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
   // a frozen view of the repository's config and info (teardown-git.ts checkoutGit); an injected runner is used as given.
   const git = givenGit === run ? checkoutGit(run, "build", { repo: store.getWorktree(worktree)?.repo ?? null }) : givenGit;
   // An ACP agent works with full access inside the fence: it builds and repairs, and is never handed a plan (routing refuses it first).
-  if (request.provider !== undefined && isAcpProvider(request.provider)) {
-    return { ok: false, kind: "failure", reason: "provider-unsupported", message: `${ACP_AGENTS[request.provider].name} builds and repairs only — configure the planner to claude, codex or gemini` };
+  if (request.provider !== undefined && buildsOnly(request.provider)) {
+    return { ok: false, kind: "failure", reason: "provider-unsupported", message: `${ownSignInOf(request.provider).name} builds and repairs only — configure the planner to claude, codex or gemini` };
   }
 
   // The same custody checks as a build: the claim is ours under exactly

@@ -39,6 +39,7 @@ import { confined, ContainmentRefusal } from "./exec.js";
 import { poolRootOf } from "./worktree.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { isAcpProvider } from "./acp-agents.js";
+import { PI_TOOLS_ENV } from "./pi-tools-extension.js";
 import type { AcpMcpOffer } from "./acp-client.js";
 import { SecretStoreError, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, removeValue, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
 import { ACCESS, GRANTED, REFRESH, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn } from "./oauth-run-token.js";
@@ -1090,11 +1091,12 @@ export const savedProjectMcp = new Map<string, Record<string, unknown> | null>()
  * servers, the same read-only limits for a research step — each through its own mechanism. A provider missing here
  * fails the type check, so a new harness can't silently start with fewer tools than Claude.
  */
-export const TOOL_DELIVERY: Readonly<Record<"claude" | "codex" | "openrouter" | "gemini" | "acp", string>> = {
+export const TOOL_DELIVERY: Readonly<Record<"claude" | "codex" | "openrouter" | "gemini" | "pi" | "acp", string>> = {
   claude: "--mcp-config naming each tool, with --strict-mcp-config",
   codex: "-c mcp_servers.<tool> through the tool launcher",
   openrouter: "-c mcp_servers.<tool> through the tool launcher",
   gemini: "a settings file of its own (GEMINI_CLI_SYSTEM_SETTINGS_PATH) naming each tool, and --allowed-mcp-server-names naming only them",
+  pi: "Toolroll's own Pi extension, named for the launch with --extension, reading a tools file of its own (TOOLROLL_PI_TOOLS) naming each tool",
   acp: "session/new's mcpServers: http when the agent reads http, else stdio through the tool launcher",
 };
 
@@ -1103,6 +1105,7 @@ export function deliverTools(provider: ProviderId, launch: ToolLaunch, options: 
   if (provider === "claude") return claudeToolArgs(launch, options);
   if (provider === "codex" || provider === "openrouter") return codexToolArgs(launch, options);
   if (provider === "gemini") return geminiToolArgs(launch, options);
+  if (provider === "pi") return piToolArgs(launch, options);
   if (isAcpProvider(provider)) return acpToolArgs(launch, options);
   const unknown: never = provider;
   throw new Error(`No way to hand ${String(unknown)} its tools.`);
@@ -1194,10 +1197,46 @@ export async function acpToolArgs(launch: ToolLaunch, options: ToolLaunchOptions
   return { argv: [], env: {}, omitEnv: [], cleanup, privateDir: dir, serverPids: broker.pids, brokerPort: broker.port, acpMcpOffer: { http, stdio } };
 }
 
+/** Where Toolroll's Pi extension lives beside this module, built (pi-tools-extension.ts). */
+export function piToolsExtensionPath(): string {
+  return fileURLToPath(new URL("./pi-tools-extension.js", import.meta.url));
+}
+
+/** The name of a Pi launch's tools file in its private folder. */
+export const PI_TOOLS_FILE = "pi-tools.json";
+
+/**
+ * Pi: the launch's tools through Toolroll's own Pi extension, named on the command line for this launch only (never in
+ * the operator's Pi settings), which reads a 0600 tools file of the launch's own naming each server as the broker serves
+ * it: its address and this launch's token, what Claude's mcp.json names, and nothing a tool signs in with. Pi and its
+ * shell share the OS fence, which admits the launch folder and the broker's port and nothing else of either; a
+ * research step's servers name only their read-only actions (the broker refuses the rest).
+ */
+export async function piToolArgs(launch: ToolLaunch, options: ToolLaunchOptions & { extension?: string } = {}): Promise<ToolLaunchArgs> {
+  if (launch.tools.length === 0) return { argv: [], env: {}, omitEnv: [], cleanup: () => undefined };
+  const broker = await brokerFor(launch, options);
+  const { dir, cleanup } = launchFolder(broker);
+  const servers = launch.tools.map(tool => {
+    const enabled = options.enabledTools?.[tool.spec.name];
+    return { name: tool.spec.name, url: broker.url(tool.spec.name), token: broker.token, ...(enabled === undefined ? {} : { tools: [...enabled] }) };
+  });
+  const file = join(dir, PI_TOOLS_FILE);
+  writeFileSync(file, JSON.stringify({ version: 1, servers }), { mode: 0o600 });
+  return {
+    argv: ["--extension", options.extension ?? piToolsExtensionPath()],
+    env: { [PI_TOOLS_ENV]: file },
+    omitEnv: [],
+    cleanup,
+    privateDir: dir,
+    serverPids: broker.pids,
+    brokerPort: broker.port,
+  };
+}
+
 /** A launch's tool addresses moved to where the build reaches the broker (Linux's relayed port): its files and its ACP offer. */
 export function relayToolAddresses(tools: ToolLaunchArgs, from: string, to: string): void {
   if (tools.privateDir !== undefined) {
-    for (const name of ["mcp.json", "gemini-settings.json"]) {
+    for (const name of ["mcp.json", "gemini-settings.json", PI_TOOLS_FILE]) {
       const list = join(tools.privateDir, name);
       if (existsSync(list)) writeFileSync(list, readFileSync(list, "utf8").replaceAll(from, to), { mode: 0o600 });
     }

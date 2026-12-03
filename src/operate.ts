@@ -13,7 +13,7 @@ import { runCardCommand } from "./card-cli.js";
 import { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand } from "./panels.js";
 import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
-import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
 import { runAcpChecks } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
@@ -3036,7 +3036,7 @@ async function tickCommand(
     const sealedModel = store.getScope(id)?.approvedProfile?.model ?? null;
     // A paid fallback entry is a dollar spend whatever its provider's current setting says.
     const budgeted = budgetHold(ref.id, fallback?.paid === true ? [{ provider: spec.provider, billing: "api-key" as const }] : [...new Set([spec.provider, ...skipProviders])].map(provider =>
-      isAcpProvider(provider) ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
+      isAcpProvider(provider) || provider === "pi" ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
     if (budgeted.over !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "budget", detail: budgetWords(budgeted) });
       continue;
@@ -5196,7 +5196,7 @@ async function keysCommand(
     return EXIT.ok;
   }
   if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${PROVIDER_IDS.filter(isKeyedProvider).join(", ")}`, EXIT.usage);
-  if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ACP_AGENTS[provider].name} signs in its own way (\`${ACP_AGENTS[provider].signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
+  if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
     const cleared = clearProviderKey(provider);
     const mode = readAuthMode(provider);

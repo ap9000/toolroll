@@ -113,7 +113,7 @@ export function proposeNetworkChanges(store: Store, repo: string, now: Date): nu
   for (const row of rows) {
     const sealed = store.getScope(String(row["task"]))?.approvedProfile;
     if (sealed == null) continue;
-    if (networkChangeWords(sealed.network, resolveNetwork(sealed.provider, project, ecosystems)).length === 0) continue;
+    if (networkChangeWords(sealed.network, resolveNetwork(sealed.provider, project, ecosystems, sealed.model)).length === 0) continue;
     if (proposeNewRoute(store, Number(row["ref"]), String(row["task"]), now) !== null) proposed++;
   }
   return proposed;

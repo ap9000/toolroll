@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { type ExecResult, type run } from "./exec.js";
 import { statusProbe, type StatusProbeOptions } from "./status-probe.js";
 import { ALL_CREDENTIAL_ENV, inspectionOf, type ProviderId } from "./provider.js";
-import { isAcpProvider, type KeyedProviderId } from "./acp-agents.js";
+import { isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
 import { keyStatus, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, verifyProviderKey, type AuthMode, type KeyVerdict } from "./keys.js";
 
 export type ProviderConnection = {
@@ -72,7 +72,8 @@ export function createConnectionChecker(options: { probe?: typeof run; home?: st
   return async (provider, fresh = false) => {
     // An ACP agent is never run to ask how it is signed in (nothing executes it outside the gateway): what is known
     // of it is its conformance check, read elsewhere. Here it is simply unverified.
-    if (isAcpProvider(provider)) return { state: "unverified", mode: "agent-login", checkedAt: clock().toISOString() };
+    // Pi likewise: it signs in its own way, and its sign-in folder is read where a run is admitted (pi-build.ts).
+    if (!isKeyedProvider(provider)) return { state: "unverified", mode: "agent-login", checkedAt: clock().toISOString() };
     const mode = readAuthMode(provider, home);
     const keyFacts = keyStatus(provider, home);
     const ambient = !!(options.env ?? process.env)[PROVIDER_KEY_ENV[provider]];

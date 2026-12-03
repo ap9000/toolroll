@@ -1,7 +1,7 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
-import { ACP_AGENTS, isKeyedProvider } from "../acp-agents.js";
+import { isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { clearFallbackChain, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
@@ -2439,7 +2439,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // write-only from here — status pages say set/not-set, never bytes.
     const provider = body.get("provider") ?? "";
     if (!isProviderId(provider)) return refuse(response, who, 400, "unknown provider", "/settings");
-    if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ACP_AGENTS[provider].name} signs in its own way — Toolroll keeps no key for it`, "/settings");
+    if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ownSignInOf(provider).name} signs in its own way — Toolroll keeps no key for it`, "/settings");
     if (op === "clear") {
       const cleared = clearProviderKey(provider, providerHome);
       const clearedMode = readAuthMode(provider, providerHome);

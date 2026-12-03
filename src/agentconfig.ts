@@ -26,8 +26,8 @@ import { checkAccessHere, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT } from "./project-sandbox.js";
 import { isProviderId, validateSpec, type AgentSpec, type Phase, type ProviderId } from "./provider.js";
 import type { Store, TaskRef } from "./store.js";
-import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
+import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
 import { exactModelId, legOf, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
 import type { AcceptanceCriterion } from "./scope.js";
 
@@ -49,8 +49,8 @@ export type Resolution =
  */
 function reviewEligible(phase: Phase, spec: AgentSpec): string | null {
   // An ACP agent works with full access inside the fence: it builds and repairs, and never reviews or plans.
-  if ((phase === "review" || phase === "plan") && isAcpProvider(spec.provider)) {
-    return `${ACP_AGENTS[spec.provider].name} builds and repairs only — pin ${phase === "review" ? "review" : "planning"} to claude or codex`;
+  if ((phase === "review" || phase === "plan") && buildsOnly(spec.provider)) {
+    return `${ownSignInOf(spec.provider).name} builds and repairs only — pin ${phase === "review" ? "review" : "planning"} to claude or codex`;
   }
   return phase === "review" && spec.provider === "gemini"
     ? "gemini has no isolation posture for the review phase yet (its own config can load hooks and MCP servers) — pin review to claude or codex"
@@ -215,6 +215,19 @@ export function resolveScopeProfile(
             repairTimeoutSeconds: GEMINI_LIMITS.repairTimeoutSeconds,
             repairModel,
           }
+        : provider === "pi"
+          ? {
+              provider,
+              model,
+              // Pi asks nothing before it acts: full access inside the OS fence is its only posture (scope.ts PiProfile).
+              permission: "full",
+              maxTurns: "unsupported",
+              repairMaxTurns: "unsupported",
+              timeoutSeconds: PI_LIMITS.timeoutSeconds,
+              timeoutKind: "idle",
+              repairTimeoutSeconds: PI_LIMITS.repairTimeoutSeconds,
+              repairModel,
+            }
         : isAcpProvider(provider)
           ? {
               provider,
@@ -242,7 +255,7 @@ export function resolveScopeProfile(
           };
   // What the build may reach (egress.ts): resolved now, from the project's setting, the provider's own hosts and the
   // registries the repository's own HEAD names, and sealed with the rest of the profile.
-  const network = resolveNetwork(provider, repo === null ? PROJECT_NETWORK_DEFAULT : store.projectNetwork(repo), repo === null || options.walk === false ? [] : repositoryEcosystems(repo));
+  const network = resolveNetwork(provider, repo === null ? PROJECT_NETWORK_DEFAULT : store.projectNetwork(repo), repo === null || options.walk === false ? [] : repositoryEcosystems(repo), model);
   // Where the build may write (writes-mode.ts): the project's setting, sealed likewise.
   const writes = repo === null ? WRITES_DEFAULT : store.projectWrites(repo);
   // How far its checks reach (check-access.ts): the project's setting as checks can get it (sign-ins, off for now,

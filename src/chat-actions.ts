@@ -8,7 +8,7 @@ import { CHAT_ACTION_LOCAL_ACTS, currentLocalOwner, type Authority } from "./loc
 import { fileTaskProposal } from "./proposal.js";
 import { heuristicSizing } from "./task-sizing.js";
 import { cancelSweepRest, sweepOpen, sweepTable, VERDICT_RULE, type SweepOpenItem } from "./lead-sweep.js";
-import { isAcpProfile } from "./acp-agents.js";
+import { fullAccessProfile, isAcpProfile } from "./acp-agents.js";
 import { withActor } from "./actor.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { publicChatText } from "./chat-display.js";
@@ -302,7 +302,7 @@ function runtimeTerms(profile: ExecutionProfile): string {
         ? profile.approvalArgv === "yolo"
           ? "Full access: every tool is approved automatically (--approval-mode yolo)."
           : "Edits are approved automatically; other tools are refused."
-        : isAcpProfile(profile)
+        : fullAccessProfile(profile)
           ? "Full access inside the OS fence: the agent runs any tool it chooses, and nothing outside the fence is reachable."
         : profile.sandboxMode === "danger-full-access"
           ? "Full access: approvals and sandbox are bypassed (--dangerously-bypass-approvals-and-sandbox)."
@@ -2397,7 +2397,7 @@ function taskHandoffAction(): ActionSpec {
   prepare: ({ store, repo, input, root, now }) => {
     const taskId = text(input, "task", 64);
     const toAgent = text(input, "toAgent", 40).toLowerCase();
-    if (!isProviderId(toAgent)) throw Error(toAgent === "pi" ? "Pi works in Direct Chat. Tasks can't be built by Pi yet." : `"${toAgent}" isn't an agent Toolroll can hand a task to.`);
+    if (!isProviderId(toAgent)) throw Error(`"${toAgent}" isn't an agent Toolroll can hand a task to.`);
     const toModel = typeof input["toModel"] === "string" && input["toModel"].trim() !== "" ? input["toModel"].trim() : null;
     if (toModel !== null && !validModelId(toModel)) throw Error("Invalid target model id.");
     const note = typeof input["note"] === "string" ? input["note"].trim().slice(0, 1000) : "";

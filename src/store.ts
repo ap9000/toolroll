@@ -9,7 +9,8 @@ import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./proje
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
-import { isAcpProfile, isAcpProvider } from "./acp-agents.js";
+import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
+import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
@@ -3169,7 +3170,7 @@ export class Store {
         profile =
           profile.provider === "claude"
             ? { ...profile, permissionArgv: "bypassPermissions" }
-            : profile.provider === "gemini" ? { ...profile, approvalArgv: "yolo" } : isAcpProfile(profile) ? profile : { ...profile, sandboxMode: "danger-full-access" };
+            : profile.provider === "gemini" ? { ...profile, approvalArgv: "yolo" } : fullAccessProfile(profile) ? profile : { ...profile, sandboxMode: "danger-full-access" };
       }
       // Anything still above the ceiling files at the highest level beneath it its provider has; a provider with none
       // keeps its terms, and approval refuses them in words.
@@ -9469,6 +9470,8 @@ export class Store {
   /** How one agent would bill new work now: an ACP agent by its declaration for that exact model on that runner
    * (plan reads as a plan, anything else as metered), every other provider as agentsFor says. */
   agentFor(provider: string, model: string | null, runner: string | null): BudgetAgent {
+    // Pi bills as its sign-in for that model says (pi-build.ts): its plan only when an OAuth sign-in proves one.
+    if (provider === "pi") return { provider, billing: piBillingOf(model) };
     if (isAcpProvider(provider)) {
       const declared = model === null || runner === null ? null : this.acpBillingFor(provider, runner, model);
       return { provider, billing: declared?.kind === "plan" ? "subscription" : "api-key" };
@@ -14607,7 +14610,7 @@ export function permissionModeOfProfile(profile: ExecutionProfile | null): Unatt
   if (profile === null) return null;
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "bypassPermissions" : "auto";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "bypassPermissions" : "auto";
-  if (isAcpProfile(profile)) return "bypassPermissions";
+  if (fullAccessProfile(profile)) return "bypassPermissions";
   return profile.sandboxMode === "danger-full-access" ? "bypassPermissions" : "auto";
 }
 

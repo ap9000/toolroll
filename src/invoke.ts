@@ -21,6 +21,7 @@ import { takeEvalDispatch } from "./eval-gate.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
+import { isolatedPiHome, piBillingOf, piLoginOf, piModelProblem, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
@@ -355,6 +356,24 @@ export async function invokeAgent(
     if (held.over !== null) return refuse(`a monthly budget holds metered work, and ${name} on ${spec.model ?? "this model"} is metered here (budget)`);
   }
 
+  // PI'S ADMISSION (docs/every-agent-plan.md step 6, pi-build.ts): it builds and repairs only, on an exact
+  // provider/model, signed in for that provider in its own folder. Its usage is never priced, so as an ACP agent it
+  // can't hold a dollar cap, and metered work under a hard budget never starts. How it bills is read here, once, from
+  // the sign-in it is about to use, and the run is fixed to exactly that below.
+  const piBilling = spec.provider === "pi" ? piBillingOf(spec.model, options.keyHome ?? homedir()) : null;
+  if (spec.provider === "pi") {
+    const refuse = (diagnostic: string, reason: "provider-unattested" | "auth-mode" = "provider-unattested"): InvokeResult => ({ kind: "refused", reason, providerVersion: null, diagnostic });
+    if (invocation.phase !== "build" && invocation.phase !== "repair") return refuse("Pi builds and repairs only");
+    const modelProblem = piModelProblem(spec.model);
+    if (modelProblem !== null) return refuse(modelProblem);
+    const login = piLoginOf(spec.model, options.keyHome ?? homedir());
+    if (login.kind === "none") return refuse(`Pi isn't signed in to ${login.provider ?? "this model's provider"} here — run \`pi\`, then /login`, "auth-mode");
+    if (login.kind === "unreadable") return refuse("Pi's sign-in settings (~/.pi/agent) couldn't be read, so Toolroll can't tell how this build would be paid for", "auth-mode");
+    if (invocation.maxBudgetUsd !== undefined) return refuse("Pi can't hold a dollar cap, so it doesn't run capped work (budget-unenforceable)");
+    const held = store.budgetGate(clock())({ ...store.budgetSubject(run.taskRef), agents: [{ provider: "pi", billing: piBilling! }] });
+    if (held.over !== null) return refuse(`a monthly budget holds metered work, and Pi on ${spec.model} is metered here (budget)`);
+  }
+
   // Auth mode decides how the credential reaches the process (the operator
   // keeps BOTH and prefers the subscription): in "api-key" mode the
   // managed file wins, the ambient env is a real fallback (explicit
@@ -510,6 +529,18 @@ export async function invokeAgent(
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's private Codex home could not be created; check access to its sign-in and sessions folders, then retry." };
     }
   }
+  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses, nothing else of
+  // the operator's Pi folder, which no build writes.
+  let piHome: PiHome | null = null;
+  if (spec.provider === "pi" && invocation.phase !== "review") {
+    try { piHome = isolatedPiHome(spec.model, keyHome ?? homedir()); }
+    catch {
+      tools?.cleanup();
+      codexHome?.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: "The build's private Pi folder could not be made; check that Pi is signed in (run `pi`, then /login), then retry." };
+    }
+  }
   // The agent fence: Toolroll's own secrets, database and other runs'
   // evidence stay out of reach, whatever the permission mode. A review is
   // already confined to its sealed files.
@@ -526,13 +557,14 @@ export async function invokeAgent(
   if (fenceOf.problem !== undefined) {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "storageRefused" in fenceOf && fenceOf.storageRefused === true ? "protected-storage" : "containment", providerVersion: attested?.version ?? null, diagnostic: fenceOf.problem };
   }
   const fence = [...fenceOf.fence, ...(fenceOf.fence.length > 0 && codexProfile ? [ownTools, codexHome === null ? null : realpathSync(codexHome.dir)].filter((path): path is string => path !== null) : [])];
   const grants: FenceGrants = { ...fenceOf.grants };
   // The run's network (egress.ts): sealed by its approval, or the provider's hosts alone, or the caller's own proxy.
-  const network: LaunchNetwork = launchNetwork ?? { policy: providerOnlyNetwork(spec.provider) };
+  const network: LaunchNetwork = launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) };
   // Codex's command sandbox has no proxy (its argv is fixed just below): its commands are online only for a sealed
   // open network, and offline otherwise.
   if (fence.length > 0 && codexProfile) {
@@ -545,6 +577,10 @@ export async function invokeAgent(
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [realpathSync(codexHome.dir)] };
     if (process.platform === "darwin") grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
+  // Pi inside the OS fence: its own agent folder read and written as this launch's.
+  if (fence.length > 0 && piHome !== null) {
+    grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...(grants.runFolders?.alsoOwn ?? []), realpathSync(piHome.dir)] };
+  }
   if (fence.length > 0 && spec.provider === "antigravity" && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
@@ -552,18 +588,21 @@ export async function invokeAgent(
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
   const fenced = fenceLaunch(spec.provider, fence);
   const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method });
-  // An ACP agent runs only inside the OS fence: nothing else holds it (it may run commands without asking).
-  if (isAcpProvider(spec.provider) && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
+  // An ACP agent, and Pi, run only inside the OS fence: nothing else holds them (they run commands without asking).
+  if ((isAcpProvider(spec.provider) || spec.provider === "pi") && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
-    return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: `${ACP_AGENTS[spec.provider].name} runs only inside the OS fence (the macOS sandbox or bubblewrap), and this launch has neither (fence-unavailable)` };
+    const name = isAcpProvider(spec.provider) ? ACP_AGENTS[spec.provider].name : "Pi";
+    return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: `${name} runs only inside the OS fence (the macOS sandbox or bubblewrap), and this launch has neither (fence-unavailable)` };
   }
   // The tools were chosen for the fence decided above: a launch that got any other starts nothing.
   // Only a prepared project-tool broker depends on the earlier decision. Empty Claude configs also have a privateDir.
   if (tools?.serverPids !== undefined && fenced.method !== containment.fence) {
     tools.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's fence changed while its tools were prepared. Nothing was started; retry the task." };
   }
@@ -587,6 +626,7 @@ export async function invokeAgent(
   if (unconfined && runner === undefined && !store.unfencedAgentsAllowed()) {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
       diagnostic: noConfinementWords("an agent", "nothing was started") };
@@ -623,6 +663,7 @@ export async function invokeAgent(
       await egress?.close();
       tools?.cleanup();
       codexHome?.cleanup();
+      piHome?.cleanup();
       removeAgentDatabase(isolatedDb.dir);
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
         diagnostic: `The build's network could not be set up, so nothing was started: ${error instanceof Error ? error.message : String(error)}` };
@@ -634,6 +675,7 @@ export async function invokeAgent(
       await egress?.close();
       tools?.cleanup();
       codexHome?.cleanup();
+      piHome?.cleanup();
       removeAgentDatabase(isolatedDb.dir);
       return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? attested?.version ?? null, diagnostic: localRefusal };
     }
@@ -655,6 +697,7 @@ export async function invokeAgent(
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+    ...(piHome === null ? {} : { PI_CODING_AGENT_DIR: piHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's
     // environment points the build around it. A program that ignores them is refused by the OS fence instead.
@@ -679,6 +722,8 @@ export async function invokeAgent(
   const launchOptions: RunOptions = {
     ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: grants, confinement: "required" as const }),
     ...runOptions,
+    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed.
+    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: adapter.inheritEnv }),
     ...(workspace === null ? {} : { cwd: workspace }),
     // v105: how the CLI really billed this turn (its key source, its plan's windows), read off its own stream.
     onStreamEvent: event => {
@@ -874,6 +919,9 @@ export async function invokeAgent(
     // it can then rewrite the home while Toolroll copies its sessions out.
     if (codexHome !== null) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
     codexHome?.cleanup();
+    // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
+    if (piHome !== null) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+    piHome?.cleanup();
     // What the run's proxy saw (shown on its result): connections it made and refused. A connection the OS refused
     // outright never reached it, and isn't counted.
     if (invocation.phase !== "review" && grants.network !== undefined) {
@@ -897,7 +945,8 @@ export async function invokeAgent(
     store.recordProviderBilling("claude", evidence, new Date());
   }
   // An ACP run bills as its admission stamp says (store.acpBillingOfRun): its agent's own plan, or metered.
-  const acpBilling = isAcpProvider(spec.provider) ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const) : null;
+  // A Pi run bills as the sign-in read at its admission above said: its plan, or metered.
+  const acpBilling = isAcpProvider(spec.provider) ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const) : piBilling;
   store.fixRunBilling(runId, acpBilling ?? (authMode === "api-key" ? "api-key" : evidence ?? billingOf(spec.provider, store.handle)), new Date());
   // v141: whether that billing is this run's own evidence or this computer's default (a guess: unknown money).
   recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");

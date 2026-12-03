@@ -40,7 +40,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
-import { DIRECT_CHAT_AGENT_IDS } from "./provider.js";
+import { PROVIDER_ID_VALUES } from "./provider.js";
 
 /** Bumped on a change a client must know about; the client sends nothing, it checks this. */
 export const ENGINE_API_VERSION = 1 as const;
@@ -706,9 +706,9 @@ export const projectsSchema = z.object({
   found: z.array(namedPathSchema).max(40),
 });
 
-/** A Direct Chat's agent: any agent id Toolroll knows (contracts/provider.ts DIRECT_CHAT_AGENT_IDS), so a new agent is a
+/** A Direct Chat's agent: any agent id Toolroll knows (contracts/provider.ts PROVIDER_ID_VALUES), so a new agent is a
  * server change; clients keep an id they don't know as its string. */
-export const directChatProviderSchema = z.enum(DIRECT_CHAT_AGENT_IDS);
+export const directChatProviderSchema = z.enum(PROVIDER_ID_VALUES);
 export const directChatPostureSchema = z.object({
   summary: z.string(),
   detail: z.string(),

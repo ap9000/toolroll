@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
 import { agentsReadSchema, checkEngineResponse, directChatsListSchema, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, type EngineResponseName } from "./engine-api.js";
-import { DIRECT_CHAT_AGENT_IDS, PROVIDER_ID_VALUES } from "./provider.js";
+import { PROVIDER_ID_VALUES } from "./provider.js";
 
 const DIR = new URL("../../test/fixtures/engine-api/", import.meta.url);
 /** Each fixture file and the response it is. */
@@ -97,10 +97,10 @@ describe("agent ids cross the contract exactly: every agent Toolroll knows, as i
   const listed = fixture("direct-chats-list.json") as { threads: Record<string, unknown>[]; models: Record<string, unknown>[] };
   const withProvider = (provider: string) => ({ ...listed, threads: listed.threads.map(t => ({ ...t, provider })), models: listed.models.map(m => ({ ...m, provider })) });
 
-  test("the id set is the builders' ids and Pi", () => {
-    expect(DIRECT_CHAT_AGENT_IDS).toEqual([...PROVIDER_ID_VALUES, "pi"]);
+  test("the id set is the builders' ids, Pi among them", () => {
+    expect(PROVIDER_ID_VALUES).toContain("pi");
   });
-  test.each(DIRECT_CHAT_AGENT_IDS.map(id => [id]))("%s round-trips unchanged", id => {
+  test.each(PROVIDER_ID_VALUES.map(id => [id]))("%s round-trips unchanged", id => {
     const parsed = directChatsListSchema.parse(withProvider(id));
     expect(JSON.parse(JSON.stringify(parsed))).toEqual(withProvider(id));
   });

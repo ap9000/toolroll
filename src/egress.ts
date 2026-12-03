@@ -116,6 +116,30 @@ export const PROVIDER_HOSTS: Readonly<Record<string, readonly string[]>> = {
   antigravity: ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"],
 };
 
+/**
+ * Pi talks to the model service of the model it runs (`anthropic/…` to Anthropic): each Pi provider's model API and the
+ * sign-in refresh its login needs. A Pi provider not named here gets no host of its own: a project using it adds that
+ * service's host, as with Goose.
+ */
+const PI_PROVIDER_HOSTS: Readonly<Record<string, readonly string[]>> = {
+  "anthropic": ["api.anthropic.com", "console.anthropic.com", "platform.claude.com"],
+  "openai": ["api.openai.com"],
+  "openai-codex": ["chatgpt.com", "auth.openai.com"],
+  "github-copilot": ["api.github.com", "github.com", "*.githubcopilot.com"],
+  "google": ["generativelanguage.googleapis.com"],
+  "google-gemini-cli": ["cloudcode-pa.googleapis.com", "oauth2.googleapis.com"],
+  "google-antigravity": ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "oauth2.googleapis.com"],
+  "openrouter": ["openrouter.ai"],
+  "xai": ["api.x.ai"],
+};
+
+/** A provider's own hosts for a launch on `model`: Pi's are its model's service's (PI_PROVIDER_HOSTS). */
+function providerHostsOf(provider: string, model: string | null = null): readonly string[] {
+  if (provider !== "pi") return PROVIDER_HOSTS[provider] ?? [];
+  const service = model === null ? -1 : model.indexOf("/");
+  return service <= 0 ? [] : PI_PROVIDER_HOSTS[model!.slice(0, service)] ?? [];
+}
+
 /** A package ecosystem a project's files name, and the registry hosts its installs read from. */
 export type Ecosystem = "npm" | "python" | "rust" | "go" | "ruby" | "jvm";
 export const REGISTRY_HOSTS: Readonly<Record<Ecosystem, readonly string[]>> = {
@@ -181,10 +205,10 @@ export function repositoryEcosystems(repo: string): Ecosystem[] {
  * The project's local-services choice is never overridden for a provider: an agent that can't work without them is
  * refused at launch instead (localServicesRefusal).
  */
-export function resolveNetwork(provider: string, project: ProjectNetwork, ecosystems: readonly Ecosystem[]): NetworkProfile {
+export function resolveNetwork(provider: string, project: ProjectNetwork, ecosystems: readonly Ecosystem[], model: string | null = null): NetworkProfile {
   if (project.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "open", hosts: [], loopback: project.loopback };
   const hosts = new Set<string>([
-    ...(PROVIDER_HOSTS[provider] ?? []),
+    ...providerHostsOf(provider, model),
     ...ecosystems.flatMap(one => REGISTRY_HOSTS[one]),
     ...project.hosts,
   ]);
@@ -192,8 +216,8 @@ export function resolveNetwork(provider: string, project: ProjectNetwork, ecosys
 }
 
 /** The network of a launch nothing sealed one for (a planner, a check): its provider's own hosts and nothing else. */
-export function providerOnlyNetwork(provider: string): NetworkProfile {
-  return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...new Set(PROVIDER_HOSTS[provider] ?? [])].sort(), loopback: "proxy-only" };
+export function providerOnlyNetwork(provider: string, model: string | null = null): NetworkProfile {
+  return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...new Set(providerHostsOf(provider, model))].sort(), loopback: "proxy-only" };
 }
 
 /**
