@@ -216,6 +216,8 @@ export async function main(
   write: Write = line => console.log(line),
   mainOptions: MainOptions = {},
 ): Promise<number> {
+  // A Direct Chat turn with an ACP agent, started detached by the console (agent-thread/acp-turn.ts); not for people.
+  if (argv[0] === "internal" && argv[1] === "acp-turn") return (await import("./agent-thread/acp-turn.js")).runAcpTurnCommand(argv.slice(2));
   const quick = quickAnswer(argv);
   if (quick !== null) {
     write(quick);

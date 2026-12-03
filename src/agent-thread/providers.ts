@@ -8,6 +8,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
@@ -178,14 +179,14 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // ---------------------------------------------------------------------------
 // 2. Direct Chat Subscription Catalog
 // ---------------------------------------------------------------------------
-export type DirectChatCatalogProvider = "claude" | "codex" | "gemini" | "pi";
 const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const, PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-export type DirectChatModelOption = { provider: DirectChatCatalogProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
+export type DirectChatModelOption = { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 
-export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatCatalogProvider): DirectChatEffort | null {
-  if (typeof raw !== "string") return null;
+export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatProvider): DirectChatEffort | null {
+  // An ACP agent is asked for a model only: it offers no effort setting Toolroll can confirm.
+  if (typeof raw !== "string" || (provider !== undefined && isAcpProvider(provider))) return null;
   const lower = raw.trim().toLowerCase();
   if (!(DIRECT_CHAT_EFFORTS as readonly string[]).includes(lower)) return null;
   if (provider === "pi" && (lower === "ultra" || lower === "max")) return "xhigh";
@@ -336,6 +337,12 @@ export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessE
   return out;
 }
 
+/** The models each ACP agent offered when it passed its check on this computer (acp-chat.ts acpChatModels), as picker
+ * options: no efforts, no known context window. */
+export function acpChatModelOptions(models: (provider: AcpProviderId) => readonly string[] | null): DirectChatModelOption[] {
+  return ACP_PROVIDER_IDS.flatMap(provider => (models(provider) ?? []).map(id => ({ provider, id, label: id, efforts: [], defaultEffort: null, contextWindow: null })));
+}
+
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
   warmAgyCatalog(homeDir);
   const claudeModels: DirectChatModelOption[] = [
@@ -368,7 +375,7 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
   const piModels = readPiConfiguredModels(homeDir);
   return [...claudeModels, ...codexModels, ...geminiModels, ...piModels];
 }
-export function defaultContextWindowFor(provider: DirectChatCatalogProvider, modelId: string, homeDir = homedir()): number | null {
+export function defaultContextWindowFor(provider: DirectChatProvider, modelId: string, homeDir = homedir()): number | null {
   const lower = modelId.trim().toLowerCase();
   if (provider === "claude") return lower.includes("haiku") ? 200_000 : 1_000_000;
   if (provider === "codex") { const f = readCodexSubscriptionModels(homeDir).find(m => m.slug.toLowerCase() === lower); return f?.contextWindow ?? ((lower.includes("6.2-sol") || lower.includes("6.1-sol") || lower.includes("6.1-terra")) ? 500_000 : 272_000); }
@@ -379,18 +386,33 @@ export function defaultContextWindowFor(provider: DirectChatCatalogProvider, mod
 // ---------------------------------------------------------------------------
 // 3. Direct Chat Provider Types, Parsers, Commands & Allowlist Env
 // ---------------------------------------------------------------------------
-export type DirectChatProvider = "claude" | "codex" | "gemini" | "pi";
+/** The agents Direct Chat runs: its own four (a per-turn CLI) and every ACP agent (a per-turn `toolroll internal acp-turn`). */
+export type DirectChatProvider = "claude" | "codex" | "gemini" | "pi" | AcpProviderId;
+/** Direct Chat's own agents, each a per-turn CLI (buildProviderCommand). */
 export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini", "pi"]);
+/** Every agent a Direct Chat may hold: its own, then every ACP agent (admitted by its check, acp-chat.ts). */
+const DIRECT_CHAT_AGENTS: readonly string[] = Object.freeze([...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS]);
 export type DirectChatTurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export type DirectChatToolStatus = "running" | "done" | "error";
-export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => v === "claude" || v === "codex" || v === "gemini" || v === "pi";
+export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => typeof v === "string" && DIRECT_CHAT_AGENTS.includes(v);
+/** A Direct Chat agent spoken to over ACP (acp-turn.ts), not one of Direct Chat's own CLIs. */
+export const isAcpChatProvider = (p: DirectChatProvider): p is AcpProviderId => isAcpProvider(p);
+/**
+ * How a Direct Chat agent gets its earlier turns, chosen per agent: `resume` hands the agent's own session id back
+ * (Claude, Codex, Gemini, Pi); `replay` starts a fresh session every turn and passes the last turns in the prompt (every
+ * ACP agent, until `session/load` is advertised and tested for one). A replay agent's session id is never saved.
+ */
+export const directChatHistoryOf = (p: DirectChatProvider): "resume" | "replay" => isAcpProvider(p) ? "replay" : "resume";
 export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
-export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => p === "claude"
+export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => isAcpProvider(p)
+  ? { summary: "Runs commands without asking", detail: `Runs ${ACP_AGENTS[p].name} inside Toolroll's sandbox in this chat's isolated clone; each permission it asks for is allowed once.`, sandboxed: true }
+  : p === "claude"
   ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
   : p === "codex" ? { summary: "Runs commands without asking", detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.", sandboxed: true }
   : p === "pi" ? { summary: "Runs commands without asking", detail: "Uses Pi coding agent in JSON/RPC mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
   : { summary: "Runs commands without asking", detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.", sandboxed: true };
-export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
+/** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel). */
+export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) ? "" : p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
 
 export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
 type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
@@ -453,6 +475,7 @@ export function parseDirectChatLine(line: string, provider: DirectChatProvider):
   if (provider === "pi") return parsePiJson(trimmed);
   let json: Record<string, unknown>;
   try { const p = JSON.parse(trimmed); if (p === null || typeof p !== "object" || Array.isArray(p)) return []; json = p as Record<string, unknown>; } catch { return []; }
+  if (isAcpProvider(provider)) return parseAcpTurnJson(json);
   return provider === "claude" ? parseClaudeJson(json) : provider === "codex" ? parseCodexJson(json) : parseGeminiJson(json);
 }
 
@@ -554,6 +577,35 @@ function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   return events;
 }
 
+/**
+ * One line of an ACP turn's log (acp-turn.ts writes them, one normalized object per line, `acpTurn: 1`): text, a step,
+ * a step's status, usage (the agent's own report: never priced), a note, the session, and how it ended. A stop writes
+ * no ending of its own: the host settles a stopped turn when its process is gone.
+ */
+function parseAcpTurnJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
+  if (json["acpTurn"] !== 1) return [];
+  const kind = json["kind"], status = (v: unknown): DirectChatToolStatus => (v === "done" || v === "error" ? v : "running");
+  const id = nonEmptyStr(json["id"]);
+  switch (kind) {
+    case "session": return id === null ? [] : [{ kind: "session_id", sessionId: id.slice(0, 256) }];
+    case "message_start": return [{ kind: "message_start" }];
+    case "text": return nonEmptyStr(json["delta"]) === null ? [] : [{ kind: "text_delta", delta: json["delta"] as string }];
+    case "tool": return id === null ? [] : [{ kind: "tool", id: id.slice(0, 256), name: typeof json["name"] === "string" ? json["name"].slice(0, 80) : "Tool", detail: typeof json["detail"] === "string" ? sanitizeLine(json["detail"].slice(0, 200)) : "", status: status(json["status"]) }];
+    case "tool_status": return id === null ? [] : [{ kind: "tool_status", id: id.slice(0, 256), status: status(json["status"]) }];
+    case "notice": return nonEmptyStr(json["text"]) === null ? [] : [{ kind: "tool", id: nonEmptyStr(json["noticeId"]) ?? "notice", name: "Note", detail: sanitizeLine((json["text"] as string).slice(0, 300)), status: "done" }];
+    case "usage": {
+      const u = objOrNull(json["usage"]); if (u === null) return [];
+      const usage: Partial<DirectChatUsage> = {};
+      for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "thinkingTokens", "contextTokens"] as const) if (typeof u[key] === "number") usage[key] = finiteNonNeg(u[key]);
+      const contextWindow = numOpt(u["contextWindow"]); if (contextWindow !== null) usage.contextWindow = contextWindow;
+      return Object.keys(usage).length === 0 ? [] : [{ kind: "usage", usage, cumulative: true }];
+    }
+    case "done": return [{ kind: "completed" }];
+    case "failed": return [{ kind: "failed", message: nonEmptyStr(json["message"]) ?? "The agent's turn failed." }];
+    default: return [];
+  }
+}
+
 function parsePiJson(line: string): DirectChatStreamEvent[] {
   const events: DirectChatStreamEvent[] = [];
   for (const ev of parsePiJsonlLine(line)) {
@@ -609,6 +661,8 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
 
 export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider);
+  // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
+  if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
   if (provider === "claude") {
     return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), "--", prompt];
   }
@@ -621,11 +675,11 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
-export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(({ claude: "claude", codex: "codex", gemini: "agy", pi: "pi" } as const)[p]);
-const SIGN_IN_LOCATION_ENV: Readonly<Record<DirectChatProvider, readonly string[]>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
+export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(isAcpProvider(p) ? ACP_AGENTS[p].binary : ({ claude: "claude", codex: "codex", gemini: "agy", pi: "pi" } as const)[p]);
+const SIGN_IN_LOCATION_ENV: Readonly<Partial<Record<DirectChatProvider, readonly string[]>>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
 export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...plainAgentEnv(baseEnv), HOME: baseEnv["HOME"] ?? homeDir };
-  for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider]]) { const v = baseEnv[name]; if (v) out[name] = v; }
+  for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider] ?? []]) { const v = baseEnv[name]; if (v) out[name] = v; }
   const extra = `${homeDir}/.local/bin:${homeDir}/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
   out["PATH"] = out["PATH"] ? `${extra}:${out["PATH"]}` : extra;
   out["GIT_TERMINAL_PROMPT"] = "0";
