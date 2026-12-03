@@ -27,7 +27,8 @@ export type ChatToolRoute = { via: ProviderId } | { notYet: string };
  * sign-in details is left out (project-tools.ts secretToolRefusal) and web tools go through the broker.
  */
 export function chatToolRoute(provider: DirectChatProvider): ChatToolRoute {
-  if (provider === "claude" || provider === "codex" || provider === "pi") return { via: provider };
+  // OpenRouter chat is Codex on OpenRouter, handed its tools exactly as an OpenRouter build is (project-tools.ts).
+  if (provider === "claude" || provider === "codex" || provider === "pi" || provider === "openrouter") return { via: provider };
   if (isAcpChatProvider(provider)) return { via: provider };
   if (provider === "gemini") return { notYet: "Gemini chat runs on agy, which Toolroll can't hand project tools to yet; chat with Gemini (ACP) to use them" };
   const unknown: never = provider;

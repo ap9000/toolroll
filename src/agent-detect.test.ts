@@ -619,7 +619,10 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy acp --login")], {}, [true, false, "sign in", "agy acp --login"], [true, true, null, null]],
     ["gemini: agy missing", row("gemini", "signed-in"), [row("antigravity", "not-installed")], {}, [true, false, "not installed", null], [true, true, null, null]],
     ["antigravity keeps its own id: it chats over ACP once checked", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [true, true, null, null], [true, true, null, null]],
-    ["openrouter without its key", row("openrouter", "not-installed"), [], {}, [false, false, "not yet", null], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
+    // OpenRouter chats are Codex on the shared key: Codex missing says so with its install; the key missing, with the fix.
+    ["openrouter without Codex", row("openrouter", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @openai/codex"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
+    ["openrouter without its key", row("openrouter", "not-installed"), [row("codex", "signed-in")], {}, [true, false, "add a key", "toolroll keys set openrouter < key.txt"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
+    ["openrouter with Codex and its key", row("openrouter", "signed-in"), [row("codex", "signed-out")], {}, [true, true, null, null], [true, true, null, null]],
   ] as const)("%s", (_name, agent, others, acp, chat, build) => {
     const got = uses(agent, [...others], acp);
     expect(short(got.chat)).toEqual(chat);

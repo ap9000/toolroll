@@ -2463,6 +2463,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (directChatRunning(ctx.store, chatId)) return { ok: false, message: "Stop the running Direct Chat before switching its model." };
         const currentProvider = String(row["provider"]), nextProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
         if (!isDirectChatProvider(nextProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
+        // OpenRouter chats spend money on the person's key: they choose it in the chat themselves, never the lead.
+        if (nextProvider === "openrouter" && currentProvider !== "openrouter") return { ok: false, message: "OpenRouter chats spend money on your OpenRouter key, so switch to it yourself in the chat's model picker." };
         const providerChanged = nextProvider !== currentProvider;
         const nextModel = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : (providerChanged ? defaultModelForProvider(nextProvider) : String(row["model_id"]));
         if (nextModel.length > 120 || hasForbiddenControls(nextModel)) return { ok: false, message: "Invalid model identifier." };

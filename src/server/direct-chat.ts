@@ -6,6 +6,8 @@ import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { acpChatModelOptions, listDirectChatSubscriptionModels } from "../agent-thread/providers.js";
+import { openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
+import { readOpenRouterKey } from "../openrouter-key.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
 import { html } from "../html.js";
@@ -66,11 +68,14 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   const { store, liveCeiling, managedRepos } = runtime;
   // An ACP agent chats on a check standing on this computer (agent-thread/acp-chat.ts), read at each request.
   const chatFacts: AgentUseFacts = { acpChatModels: acpChatModels(store) };
-  const chatModels = () => [...listDirectChatSubscriptionModels(store), ...acpChatModelOptions(acpChatModels(store))];
+  const chatModels = () => [...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acpChatModels(store))];
   const dbFile = store.databaseFile();
   const stateRoot = deps.seams?.stateRoot ?? (dbFile && dbFile !== ":memory:" ? dirname(dbFile) : join(tmpdir(), "toolroll-direct-chat"));
   const host = new DirectChatHost(store, {
-    stateRoot, evidenceRoot: runtime.evidenceRoot ?? null, ...deps.seams,
+    stateRoot, evidenceRoot: runtime.evidenceRoot ?? null,
+    // The one OpenRouter key (openrouter-key.ts), under this console's configured home.
+    openRouterKey: () => readOpenRouterKey({ home: runtime.providerHome })?.key ?? null,
+    ...deps.seams,
     onNotify: note => { deps.seams?.onNotify?.(note); deps.bus.publish({ revision: `dc:${note.threadId}:${Date.now()}` }); },
   });
   const rehearsing = inRehearsal();

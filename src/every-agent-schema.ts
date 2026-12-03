@@ -86,6 +86,10 @@ export const V196_STEPS = Object.freeze(["direct-chat-spend", "every-agent", "pi
  * ('unknown': it counts at what it reserved and holds that key until a person accepts it), or released when the agent
  * never started. An untrusted turn (an agent signed in its own way, whose usage report Toolroll never prices) keeps a
  * row with no prices, reservation or tokens. Pinned columns never change; the state only moves forward.
+ * An agent that reports a resumed session's usage as a running total (Codex, and OpenRouter on Codex) is charged only the
+ * part since that session's previous turn: `resumed_session` (pinned) is the session the turn resumed; at settlement
+ * `session_id` is the session it ran in and `session_in`/`session_out` the running total it reported, which the next turn
+ * of that session subtracts. Unsure of the previous total, a turn is charged its whole total: never fewer tokens.
  * Kept apart from direct_chat_turn (no foreign key) so deleting a chat never deletes what it cost.
  */
 export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (
@@ -113,6 +117,12 @@ export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (
   settled_microusd  INTEGER CHECK (settled_microusd IS NULL OR settled_microusd >= 0),
   acknowledged_at   TEXT,
   acknowledged_by   TEXT CHECK (acknowledged_by IS NULL OR length(acknowledged_by) BETWEEN 1 AND 200),
+  resumed_session   TEXT CHECK (resumed_session IS NULL OR length(resumed_session) BETWEEN 1 AND 256),
+  session_id        TEXT CHECK (session_id IS NULL OR length(session_id) BETWEEN 1 AND 256),
+  session_in        INTEGER CHECK (session_in IS NULL OR session_in >= 0),
+  session_out       INTEGER CHECK (session_out IS NULL OR session_out >= 0),
+  CHECK ((session_in IS NULL) = (session_out IS NULL)),
+  CHECK (session_in IS NULL OR state = 'settled'),
   CHECK ((source = 'agent-login') = (trust = 'untrusted')),
   CHECK (trust = 'priced' OR (price_basis = 'none' AND price_in_usd IS NULL AND price_out_usd IS NULL AND cap_microusd IS NULL AND reserved_microusd = 0 AND tokens_in IS NULL AND tokens_out IS NULL)),
   CHECK ((price_in_usd IS NULL) = (price_out_usd IS NULL) AND (price_in_usd IS NULL) = (price_basis IN ('reported', 'none'))),
@@ -131,9 +141,11 @@ WHEN NEW.turn_id IS NOT OLD.turn_id OR NEW.thread_id IS NOT OLD.thread_id OR NEW
   OR NEW.agent IS NOT OLD.agent OR NEW.source IS NOT OLD.source OR NEW.trust IS NOT OLD.trust OR NEW.ledger_provider IS NOT OLD.ledger_provider
   OR NEW.model IS NOT OLD.model OR NEW.price_basis IS NOT OLD.price_basis OR NEW.price_in_usd IS NOT OLD.price_in_usd OR NEW.price_out_usd IS NOT OLD.price_out_usd
   OR NEW.cap_microusd IS NOT OLD.cap_microusd OR NEW.reserved_microusd IS NOT OLD.reserved_microusd OR NEW.admitted_at IS NOT OLD.admitted_at
+  OR NEW.resumed_session IS NOT OLD.resumed_session
   OR OLD.state IN ('settled', 'released')
   OR (OLD.state = 'unknown' AND (NEW.state IS NOT 'unknown' OR NEW.ended_at IS NOT OLD.ended_at OR NEW.end_detail IS NOT OLD.end_detail
-    OR NEW.tokens_in IS NOT OLD.tokens_in OR NEW.tokens_out IS NOT OLD.tokens_out OR OLD.acknowledged_at IS NOT NULL))
+    OR NEW.tokens_in IS NOT OLD.tokens_in OR NEW.tokens_out IS NOT OLD.tokens_out OR NEW.session_id IS NOT OLD.session_id
+    OR NEW.session_in IS NOT OLD.session_in OR NEW.session_out IS NOT OLD.session_out OR OLD.acknowledged_at IS NOT NULL))
 BEGIN
   SELECT RAISE(ABORT, 'a Direct Chat charge is pinned when it is admitted and settles once');
 END`;

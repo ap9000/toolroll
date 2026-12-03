@@ -281,7 +281,7 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
   afterEach(() => cleanTempDirs(dirs));
 
   test("wires pi into DirectChatProvider, buildProviderCommand, parseDirectChatLine, sanitized env, and catalog", () => {
-    expect(DIRECT_CHAT_PROVIDERS).toEqual(["claude", "codex", "gemini", "pi"]);
+    expect(DIRECT_CHAT_PROVIDERS).toEqual(["claude", "codex", "openrouter", "gemini", "pi"]);
     expect(isDirectChatProvider("pi")).toBe(true);
     expect(defaultModelForProvider("pi")).toBe("default");
     expect(directChatPostureOf("pi")).toMatchObject({ summary: "Runs commands without asking", sandboxed: false });

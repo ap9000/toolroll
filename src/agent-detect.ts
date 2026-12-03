@@ -480,10 +480,11 @@ export type AgentUseFacts = {
 
 /**
  * Direct Chat's own agents (agent-thread/providers.ts), each with the detected install its turns run on: Gemini chat
- * runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the Gemini CLI. Every ACP agent
- * chats too, through its checked launch (agent-thread/acp-chat.ts); any other agent reads "not yet" for chat.
+ * runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the Gemini CLI. OpenRouter chats on
+ * Codex with its key (chatUseOf). Every ACP agent chats too, through its checked launch (agent-thread/acp-chat.ts); any
+ * other agent reads "not yet" for chat.
  */
-export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", gemini: "antigravity", pi: "pi" });
+export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", openrouter: "codex", gemini: "antigravity", pi: "pi" });
 
 /** The task roles each agent may fill: an ACP agent and Pi build and repair only (they ask nothing before they act, so
  * neither can be held to a planner's read-only work or a reviewer's isolation: invoke.ts, model-choices.ts rowProblem),
@@ -518,6 +519,13 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
     const check = AGENT_SETUP[agent.id].check;
     if (models === null) return blocked("check it first", `Check ${name} once on this computer before you chat with it.`, check);
     if (models.length === 0) return blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check);
+    return READY;
+  }
+  // OpenRouter chats are Codex on the one OpenRouter key (agent-thread/openrouter-chat.ts): ready with both.
+  if (agent.id === "openrouter") {
+    const codex = all.find(one => one.id === "codex");
+    if (codex === undefined || codex.state === "not-installed") return blocked("not installed", "OpenRouter chats run through Codex, which isn't installed on this computer.", AGENT_SETUP.codex.install);
+    if (agent.state !== "signed-in") return blocked("add a key", "Add an OpenRouter key to chat with OpenRouter's models.", "toolroll keys set openrouter < key.txt");
     return READY;
   }
   const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];

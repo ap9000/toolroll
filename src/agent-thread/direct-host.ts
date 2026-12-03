@@ -22,6 +22,9 @@ import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectCha
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
+import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
+import { readOpenRouterKey } from "../openrouter-key.js";
+import { OPENROUTER_ENV_KEY } from "../provider.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
 import { directChatAcpFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
@@ -57,7 +60,7 @@ export type DirectChatSwitchModelResult =
 
 /** How a chat's agent is named. Gemini over ACP (`agy acp`) is told apart from Direct Chat's own Gemini (`agy -p`). */
 export const directChatProviderLabel = (p: DirectChatProvider): string =>
-  isAcpChatProvider(p) ? (p === "antigravity" ? "Gemini (ACP)" : ACP_AGENTS[p].name) : p === "claude" ? "Claude" : p === "codex" ? "Codex" : p === "pi" ? "Pi" : "Gemini";
+  isAcpChatProvider(p) ? (p === "antigravity" ? "Gemini (ACP)" : ACP_AGENTS[p].name) : p === "claude" ? "Claude" : p === "codex" ? "Codex" : p === "openrouter" ? "OpenRouter" : p === "pi" ? "Pi" : "Gemini";
 
 const HEX32 = /^[0-9a-f]{32}$/, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_DIFF_BYTES = 40_000, DEFAULT_STOP_GRACE_MS = 5_000;
 const EMPTY_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false });
@@ -112,6 +115,8 @@ export type DirectChatHostSeams = {
   onNotify?: (note: DirectChatNotification) => void;
   /** Where a thread's turns bill (chat-spend.ts): by default what its launch really uses (directChatLaunchSource). */
   billingSource?: (thread: DirectChatThreadRow) => DirectChatSource;
+  /** The OpenRouter key an OpenRouter chat's turn runs on (openrouter-key.ts readOpenRouterKey), read at each turn. */
+  openRouterKey?: () => string | null;
 };
 
 async function defaultPrepareCloneAsync(input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) {
@@ -206,6 +211,7 @@ export class DirectChatHost {
   private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
   private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
   private readonly billingSourceFn: (thread: DirectChatThreadRow) => DirectChatSource; private chargesSwept = false;
+  private readonly openRouterKeyFn: () => string | null;
   private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
   private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
@@ -223,9 +229,10 @@ export class DirectChatHost {
     this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
     this.onNotify = seams.onNotify ?? (() => {});
     this.billingSourceFn = seams.billingSource ?? (thread => directChatLaunchSource(thread.provider));
+    this.openRouterKeyFn = seams.openRouterKey ?? (() => readOpenRouterKey()?.key ?? null);
   }
   /** A chat's model when none was chosen: Direct Chat's default, or the first an ACP agent's check recorded here. */
-  private defaultModelOf = (p: DirectChatProvider): string => isAcpChatProvider(p) ? acpChatDefaultModel(this.store, p) : defaultModelForProvider(p);
+  private defaultModelOf = (p: DirectChatProvider): string => isAcpChatProvider(p) ? acpChatDefaultModel(this.store, p) : p === "openrouter" ? openRouterChatDefaultModel(this.store) : defaultModelForProvider(p);
   private qGet = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
   private qAll = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).all(...a) as Record<string, unknown>[];
   private qRun = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).run(...a);
@@ -396,7 +403,9 @@ export class DirectChatHost {
     if (existing) { const t = this.mapThread(existing), turns = this.loadTurns(t.id); if (turns[0]) return { ok: true, thread: t, turn: turns[0], created: false }; }
     // An ACP agent is admitted by its check here (acp-chat.ts), before anything is cloned; the others by their CLI.
     if (isAcpChatProvider(input.provider)) { const admitted = admitAcpChat(this.store, input.provider, input.modelId?.trim() || this.defaultModelOf(input.provider)); if (!admitted.ok) return { ok: false, status: 409, error: admitted.error }; }
-    else if (this.locateBinary(input.provider) === null) return { ok: false, status: 409, error: `${input.provider} CLI is not installed on this computer.` };
+    else if (this.locateBinary(input.provider) === null) return { ok: false, status: 409, error: input.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${input.provider} CLI is not installed on this computer.` };
+    // An OpenRouter chat needs the shared key and a model OpenRouter lists with tool use (openrouter-chat.ts).
+    if (input.provider === "openrouter") { const admitted = admitOpenRouterChat(this.store, input.modelId?.trim() || this.defaultModelOf(input.provider), this.openRouterKeyFn()); if (!admitted.ok) return { ok: false, status: 409, error: admitted.error }; }
     const threadId = randomBytes(16).toString("hex"), shortId = threadId.slice(0, 8), safeRepo = basename(input.repo).replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
     const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
     let prep: { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
@@ -532,7 +541,10 @@ export class DirectChatHost {
     if (acp !== null && acpPlan === null) return { ok: false, status: 409, error: "This chat's agent can't start without its sandbox, so nothing was started." };
     const admitted = acp === null ? null : admitAcpChat(this.store, acp, thread.modelId);
     if (admitted !== null && !admitted.ok) return { ok: false, status: 409, error: admitted.error };
-    const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: `${thread.provider} CLI is not installed on this computer.` };
+    const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: thread.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${thread.provider} CLI is not installed on this computer.` };
+    // OpenRouter: the shared key (openrouter-key.ts: stored, then the environment) and a model with tool use, read now.
+    const openRouterKey = thread.provider === "openrouter" ? this.openRouterKeyFn() : null;
+    if (thread.provider === "openrouter") { const admittedModel = admitOpenRouterChat(this.store, thread.modelId, openRouterKey); if (!admittedModel.ok) return { ok: false, status: 409, error: admittedModel.error }; }
     const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = preset?.turnId ?? randomBytes(16).toString("hex"), tools = preset?.tools ?? null;
     const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`), stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
     const turnSkills = prebuiltSkills ?? this.prepareTurnSkills(thread.repo, `dc-${turnId.slice(0, 12)}`);
@@ -555,7 +567,8 @@ export class DirectChatHost {
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
     const billing = directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source: this.billingSourceFn(thread) });
-    const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now }, () =>
+    const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
+    const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession }, () =>
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp));
     if (!charged.ok) { dropTurnSkills(); return { ok: false, status: 409, error: charged.message }; }
     const args = directChatCapArgs(thread.provider, uncapped, charged.charge?.capMicrousd ?? null);
@@ -565,6 +578,9 @@ export class DirectChatHost {
       const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
       if (turnSkills.dir !== null) childEnv["TOOLROLL_SKILLS_DIR"] = turnSkills.dir;
       if (tools !== null) Object.assign(childEnv, tools.env);
+      // Codex reads OpenRouter's key from its environment (provider.ts openRouterCodexArgs env_key), as an OpenRouter build
+      // does: never on the command line. Only this agent's turn gets it.
+      if (thread.provider === "openrouter" && openRouterKey !== null) childEnv[OPENROUTER_ENV_KEY] = openRouterKey;
       if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
         this.writeAcpTurnSpec(specPath, ownedPath, { thread, turnId, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
         launched = this.spawnTurnFn({ binary: turnCommand.file, args, cwd: managed.realClone, env: acpTurnRunnerEnv(), logPath, stderrPath });
@@ -941,7 +957,7 @@ export class DirectChatHost {
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
         // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
         // offset past it, so a replay of the log or a restart can't settle it twice.
-        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now());
+        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now(), nextSessionId ?? thread.providerSessionId);
       };
       if (terminalNow && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
     }

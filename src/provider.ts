@@ -255,6 +255,25 @@ export const OPENROUTER_ENV_KEY = "OPENROUTER_API_KEY";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
 
 /**
+ * Codex pointed at OpenRouter: the `-c` settings an OpenRouter launch adds to Codex's own, shared by builders (the
+ * openrouter adapter below) and Direct Chat's OpenRouter agent (agent-thread/providers.ts), so both run one config. The
+ * key itself is never here: Codex reads it from OPENROUTER_API_KEY in its environment (env_key), where the launch puts
+ * it. Disclosed limit: Codex can expose that key to its own shells — it asks Codex to keep the key out of them
+ * (shell_environment_policy), which codex-cli 0.156 ignores, so the key IS readable from the agent's shell in practice;
+ * kept for Codex builds that honour it. What holds for builds is the agent fence: nothing else of Toolroll's (other
+ * keys, logins, tokens, the database) is reachable.
+ */
+export function openRouterCodexArgs(): string[] {
+  return [
+    "-c", `model_provider=${toml(OPENROUTER_PROVIDER_KEY)}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.name=${toml("OpenRouter")}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.base_url=${toml(OPENROUTER_BASE_URL)}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.env_key=${toml(OPENROUTER_ENV_KEY)}`,
+    "-c", `shell_environment_policy.exclude=[${toml(OPENROUTER_ENV_KEY)}]`,
+  ];
+}
+
+/**
  * Reviewer isolation (fail-closed for the phase that must never mutate):
  * the SAME flag family `subscription-chat.ts` already uses for its own
  * sealed-scratch turn — no tool but reading the sealed files, no prompt
@@ -1112,23 +1131,7 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   openrouter: {
     binary: "codex",
     stdin: invocation => invocation.phase === "review" ? invocation.brief : undefined,
-    argv: codexArgv([
-      "-c",
-      `model_provider=${toml(OPENROUTER_PROVIDER_KEY)}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.name=${toml("OpenRouter")}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.base_url=${toml(OPENROUTER_BASE_URL)}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.env_key=${toml(OPENROUTER_ENV_KEY)}`,
-      // Asks Codex to keep the key out of the agent's shells. codex-cli
-      // 0.156 ignores shell_environment_policy, so the key IS readable from
-      // the agent's shell in practice; kept for Codex builds that honour it.
-      // What does hold is the agent fence: nothing else of Toolroll's
-      // (other keys, logins, tokens, the database) is reachable.
-      "-c",
-      `shell_environment_policy.exclude=[${toml(OPENROUTER_ENV_KEY)}]`,
-    ]),
+    argv: codexArgv(openRouterCodexArgs()),
     parse: codexParse,
     defaultRunner: runStreamJsonl,
     extraOmitEnv: foreignCredentialEnv("openrouter"),
