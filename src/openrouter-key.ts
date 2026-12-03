@@ -1,0 +1,153 @@
+/**
+ * The OpenRouter key: one key for the lead, builders and Direct Chat (docs/every-agent-plan.md step 5).
+ *
+ * Where it lives: the 0600 file keys/openrouter under the configured home (keys.ts keysDir), written from Settings →
+ * Agents, the lead's form or `toolroll keys set openrouter`, never into the database or an argv.
+ *
+ * Precedence, the one rule everything reads it by: **the stored key, then the environment** (OPENROUTER_API_KEY). A
+ * stored key is deliberate, so it wins; the environment is the fallback it always was. Builders read it so (invoke.ts),
+ * the lead reads it so (serve.ts chatKeyFor, lead-cli.ts, memory-pass.ts), and Direct Chat hands it to its OpenRouter
+ * turns so (agent-thread/providers.ts).
+ *
+ * The lead kept its own file beside the database (chat-key-openrouter-api), read environment first. adoptLeadOpenRouterKey
+ * folds it in, never overwriting a key:
+ * - only the lead's file: it becomes the stored key, and the lead's file is removed;
+ * - both, the same key: the lead's file is removed;
+ * - both, different keys: nothing is overwritten or removed. The stored key is used, and Settings says so in one line
+ *   until a person with authority picks which to keep (keepOpenRouterKey).
+ * The lead's unknown-spend holds are on its key's identity (converse.ts credentialKeyOf). When the fold changes which key
+ * the lead uses, its holds move to the identity it uses now (store.ts carryLeadChatHolds), so a held charge still holds.
+ *
+ * Caches that depend on the key (the lead's catalogue, Settings → Models' list) are keyed by its identity, so a key
+ * written by another process (the CLI) is noticed on the next read.
+ */
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { credentialKeyOf } from "./converse.js";
+import { clearProviderKey, keyFileFor, keysDir, keyStatus, plausibleKey, readProviderKey, saveProviderKey } from "./keys.js";
+import { carryLeadChatHolds, type Store } from "./store.js";
+
+const OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY";
+/** The lead's old key file, beside the database. */
+const LEAD_KEY_FILE = "chat-key-openrouter-api";
+
+type Env = Record<string, string | undefined>;
+export type OpenRouterKey = { key: string; source: "stored" | "environment" };
+
+/** The OpenRouter key by the one rule: the stored key, then the environment. Null when neither is set. */
+export function readOpenRouterKey(input: { home?: string; env?: Env } = {}): OpenRouterKey | null {
+  const stored = readProviderKey("openrouter", input.home ?? homedir());
+  if (stored !== null) return { key: stored, source: "stored" };
+  const fromEnv = (input.env ?? process.env)[OPENROUTER_KEY_ENV];
+  return fromEnv !== undefined && fromEnv.trim() !== "" ? { key: fromEnv.trim(), source: "environment" } : null;
+}
+
+/** Saves the key (0600, under the configured home). Refuses what doesn't look like a key; nothing is written then. */
+export function saveOpenRouterKey(value: string, home: string = homedir()): { ok: true } | { ok: false; reason: "implausible" } {
+  return saveProviderKey("openrouter", value, home);
+}
+
+/** Forgets the stored key (an environment variable, if set, still applies). True when there was one. */
+export function forgetOpenRouterKey(home: string = homedir()): boolean {
+  return clearProviderKey("openrouter", home);
+}
+
+/** The key's accounting identity: what the lead's spend, sessions and unknown-spend holds are keyed on. Never secret. */
+export function openRouterCredentialKey(key: string): string {
+  return credentialKeyOf("openrouter-api", key);
+}
+
+const leadKeyFile = (configDir: string): string => join(configDir, LEAD_KEY_FILE);
+
+function readLeadFile(configDir: string | undefined): string | null {
+  if (configDir === undefined) return null;
+  try {
+    const read = readFileSync(leadKeyFile(configDir), "utf8").trim();
+    return read === "" ? null : read;
+  } catch { return null; }
+}
+
+/** What the stored file holds: absent, a key, or a file that is there but isn't a readable key (never overwritten). */
+function storedState(home: string): { kind: "absent" } | { kind: "key"; key: string } | { kind: "unreadable" } {
+  if (!keyStatus("openrouter", home).set) return { kind: "absent" };
+  const key = readProviderKey("openrouter", home);
+  return key === null ? { kind: "unreadable" } : { kind: "key", key };
+}
+
+/** Two different OpenRouter keys are saved (the lead's old file and the stored key): Settings asks a person to pick.
+ * A read only: it changes nothing. */
+export function openRouterKeyConflict(input: { configDir?: string; home?: string }): boolean {
+  const lead = readLeadFile(input.configDir);
+  if (lead === null) return false;
+  const stored = storedState(input.home ?? homedir());
+  return stored.kind === "unreadable" || (stored.kind === "key" && stored.key !== lead);
+}
+
+/** Writes the stored key only if there is none (O_EXCL, 0600): a key another process saved a moment ago is never
+ * overwritten by the fold. False when one appeared first. */
+function createOnly(key: string, home: string): boolean {
+  try {
+    mkdirSync(keysDir(home), { recursive: true, mode: 0o700 });
+    writeFileSync(keyFileFor("openrouter", home), key, { mode: 0o600, flag: "wx" });
+    return true;
+  } catch { return false; }
+}
+
+function removeLeadFile(configDir: string): void {
+  try { rmSync(leadKeyFile(configDir), { force: true }); } catch { /* tried again on the next fold */ }
+}
+
+/** Moves the lead's holds from each identity it may have used to the one it uses now. */
+function carryHolds(store: Store | null, from: readonly (string | null)[], to: string | null): void {
+  if (store === null || to === null) return;
+  const target = openRouterCredentialKey(to);
+  for (const key of new Set(from.filter((one): one is string => one !== null && one !== to))) carryLeadChatHolds(store, openRouterCredentialKey(key), target);
+}
+
+/**
+ * Folds the lead's old key file into the shared key (the cases are in this file's header). Idempotent and safe to run
+ * at every start: a fold that already happened finds nothing to do. Never overwrites a stored key. Returns whether two
+ * different keys are saved (Settings shows it until a person picks one).
+ */
+export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?: string; home?: string; env?: Env }): { conflict: boolean } {
+  const home = input.home ?? homedir();
+  const envKey = (input.env ?? process.env)[OPENROUTER_KEY_ENV]?.trim() || null;
+  const lead = readLeadFile(input.configDir);
+  // The key the lead used before: the environment first, then its own file (its old order).
+  const leadUsed = envKey ?? lead;
+  let stored = storedState(home);
+  if (lead !== null && input.configDir !== undefined) {
+    if (stored.kind === "absent" && plausibleKey(lead)) {
+      if (createOnly(lead, home)) { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
+    } else if (stored.kind === "key" && stored.key === lead) {
+      removeLeadFile(input.configDir);
+    }
+  }
+  const now = readOpenRouterKey({ home, env: input.env ?? process.env });
+  carryHolds(store, [leadUsed, lead], now?.key ?? null);
+  return { conflict: openRouterKeyConflict({ ...(input.configDir === undefined ? {} : { configDir: input.configDir }), home }) };
+}
+
+/**
+ * A person with authority picks which of two saved keys to keep (the caller proves who they are). Re-reads both files
+ * now: when they no longer differ there is nothing to pick. "stored" keeps the stored key and removes the lead's old
+ * file; "lead" makes the lead's old key the stored one (its holds follow it) and removes the old file.
+ */
+export function keepOpenRouterKey(store: Store, which: "stored" | "lead", input: { configDir?: string; home?: string }): { ok: true } | { ok: false; problem: string } {
+  const home = input.home ?? homedir();
+  if (input.configDir === undefined || !openRouterKeyConflict({ configDir: input.configDir, home })) return { ok: false, problem: "Only one OpenRouter key is saved now, so there is nothing to choose. Nothing changed." };
+  const lead = readLeadFile(input.configDir)!;
+  const stored = storedState(home);
+  if (which === "lead") {
+    if (!saveOpenRouterKey(lead, home).ok) return { ok: false, problem: "The lead's key doesn't look like an API key, so it can't be kept. Nothing changed." };
+    carryHolds(store, [stored.kind === "key" ? stored.key : null], lead);
+  }
+  removeLeadFile(input.configDir);
+  return { ok: true };
+}
+
+/** After the lead's form removes or replaces the key: its old file goes too, so it can't come back on the next fold. */
+export function dropLeadOpenRouterKeyFile(configDir: string | undefined): void {
+  if (configDir !== undefined && existsSync(leadKeyFile(configDir))) removeLeadFile(configDir);
+}

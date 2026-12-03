@@ -200,7 +200,7 @@ export interface ServerRuntime {
   minutesWords: (ms: number) => string;
   joinGlobal: { tokens: number; refilledAt: number; };
   joinBySource: Map<string, { tokens: number; refilledAt: number; }>;
-  catalogCache: { at: number; models: import("../converse.js").CatalogModel[]; } | null;
+  catalogCache: { at: number; models: import("../converse.js").CatalogModel[]; credential?: string } | null;
   CHAT_CANDIDATE_TTL_MS: number;
   CHAT_CANDIDATES_PER_APPROVER: 9;
   peekSay: (message: string, final?: boolean) => import("../html.js").Html;

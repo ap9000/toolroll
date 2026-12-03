@@ -1,4 +1,5 @@
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
+import { dropLeadOpenRouterKeyFile, forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
 import { handlersOf } from './handler-registry.js';
@@ -709,7 +710,9 @@ export function createChatHandlers(
     const forget = body.get("forget-key") ?? "";
     if (forget === "anthropic-api" || forget === "openrouter-api") {
       forgetChatKey(forget);
-      return redirect(response, chatReturnWithSaid(back, "the stored key file is gone (an environment variable, if set, still applies)"));
+      return redirect(response, chatReturnWithSaid(back, forget === "openrouter-api"
+        ? "the stored OpenRouter key is removed — builders and Direct Chat used it too (an environment variable, if set, still applies)"
+        : "the stored key file is gone (an environment variable, if set, still applies)"));
     }
     const provider = body.get("provider") ?? "";
     const requestedModel = (body.get("model") ?? "").trim();
@@ -1603,6 +1606,15 @@ export function createChatHandlers(
   }
 
   function storeChatKey(provider: DirectChatProviderId, key: string): { ok: true } | { ok: false; message: string } {
+    // OpenRouter is the one shared key (openrouter-key.ts): the lead's form writes it where builders and Direct Chat read
+    // it, and the lead's old file goes, so a person's new key is the only one left.
+    if (provider === "openrouter-api") {
+      if (!plausibleChatKey(provider, key)) return { ok: false, message: "that does not look like an API key (expected sk-…) — nothing was stored" };
+      if (!saveOpenRouterKey(key, runtime.providerHome).ok) return { ok: false, message: "that does not look like an API key — nothing was stored" };
+      dropLeadOpenRouterKeyFile(options.configDir);
+      runtime.catalogCache = null;
+      return { ok: true };
+    }
     if (options.configDir === undefined) {
       return { ok: false, message: "this server has no config directory — export the key in the serve environment instead" };
     }
@@ -1618,6 +1630,12 @@ export function createChatHandlers(
   }
 
   function forgetChatKey(provider: DirectChatProviderId): void {
+    if (provider === "openrouter-api") {
+      forgetOpenRouterKey(runtime.providerHome);
+      dropLeadOpenRouterKeyFile(options.configDir);
+      runtime.catalogCache = null;
+      return;
+    }
     if (options.configDir === undefined) return;
     try {
       rmFileSync(join(options.configDir, `chat-key-${provider}`));

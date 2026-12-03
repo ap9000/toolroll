@@ -17016,3 +17016,12 @@ export function directChatTools(store: Pick<Store, "handle">, turnId: string): {
     return null;
   }
 }
+
+/** Moves the lead's unknown-spend holds (chat turns whose cost wasn't seen, not yet accepted) from one key identity to
+ * another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared one), so a held charge keeps holding the
+ * key the lead uses now. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
+export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCredentialKey: string): number {
+  if (fromCredentialKey === toCredentialKey) return 0;
+  return Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
+    .run(toCredentialKey, fromCredentialKey).changes);
+}
