@@ -4,7 +4,7 @@
 import * as fs from "node:fs";
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
-  return { ...actual, rmSync: vi.fn(actual.rmSync) };
+  return { ...actual, rmSync: vi.fn(actual.rmSync), existsSync: vi.fn(actual.existsSync) };
 });
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -177,6 +177,26 @@ describe("forgetting and saving reach both copies, so a restart brings nothing b
       expect(readOpenRouterKey({ home, env: {} })).toBeNull();
       expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: false, warning: null });
     }
+  });
+
+  test("a forget that finishes while a start is folding the old file in: the old key doesn't come back", () => {
+    const { home, configDir, leadFile } = world();
+    writeLead(leadFile, LEAD);
+    // The start checks the forget marker first; a forget elsewhere runs right after that check and can't remove the
+    // old file (as when its deletion fails). The start then reads the old key and finds nothing stored.
+    const real = vi.mocked(fs.existsSync).getMockImplementation()!;
+    let raced = false;
+    vi.mocked(fs.existsSync).mockImplementation(path => {
+      const seen = real(path);
+      if (!raced && String(path).endsWith("openrouter.legacy-forgotten")) { raced = true; forgetOpenRouterKey({ home }); }
+      return seen;
+    });
+    try { adoptLeadOpenRouterKey(null, { configDir, home, env: {} }); }
+    finally { vi.mocked(fs.existsSync).mockImplementation(real); }
+    expect(raced).toBe(true);
+    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+    expect(adoptLeadOpenRouterKey(null, { configDir, home, env: {} })).toEqual({ conflict: false });
+    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
   });
 
   test("only the lead's old file: forgetting removes it too", () => {

@@ -82,7 +82,7 @@ describe("the launch", () => {
 
   test("through the host: the key rides only the turn's environment, as a build's does, and no other credential", async () => {
     const { root, repo, store } = world();
-    const { host, spawned, custody } = hostOf(store, root);
+    const { host, spawned } = hostOf(store, root);
     try {
       const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "Fix the header" });
       expect(made.ok).toBe(true); if (!made.ok) return;
@@ -119,7 +119,7 @@ describe("its models", () => {
   test("a chat on a model without tools, or with no key, is refused before anything starts and leaves nothing behind", async () => {
     for (const [model, key] of [["some/text-only", KEY], ["deepseek/deepseek-v4", null]] as const) {
       const { root, repo, store } = world();
-      const { host, spawned, custody } = hostOf(store, root, () => key);
+      const { host, spawned } = hostOf(store, root, () => key);
       try {
         const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("2"), repo, provider: "openrouter", modelId: model, prompt: "Fix it" });
         expect(made).toMatchObject({ ok: false, status: 409 });

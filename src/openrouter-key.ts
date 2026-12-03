@@ -147,7 +147,16 @@ export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?:
   let stored = storedState(home);
   if (lead !== null && input.configDir !== undefined) {
     if (stored.kind === "absent" && plausibleKey(lead)) {
-      if (createOnly(lead, home)) { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
+      if (createOnly(lead, home)) {
+        // A forget that ran meanwhile wrote its marker before clearing the stored key. Checked after this write, the
+        // marker catches every order: a forget that started before this check clears what was written, and one that
+        // finished first is seen here and the old key is taken back out.
+        if (existsSync(legacyForgottenFile(home))) {
+          const now = storedState(home);
+          if (now.kind === "key" && now.key === lead) clearProviderKey("openrouter", home);
+          stored = storedState(home);
+        } else { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
+      }
     } else if (stored.kind === "key" && stored.key === lead) {
       removeLeadFile(input.configDir);
     }

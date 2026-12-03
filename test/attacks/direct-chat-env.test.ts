@@ -50,10 +50,13 @@ describe("attack: the server's secrets reaching a Direct Chat agent", () => {
       for (const value of Object.values(SECRETS)) expect(Object.values(env).join("\n"), provider).not.toContain(value);
       expect(env["GIT_CONFIG_PARAMETERS"] ?? "", "only the fence's own git setting").not.toContain("hookspath");
       expect([env["GIT_AUTHOR_EMAIL"], env["GIT_COMMITTER_EMAIL"]]).toEqual(["direct-chat@toolroll.local", "direct-chat@toolroll.local"]);
-      // The fence adds its proxy settings (sandbox-runtime: git's proxy sign-in method, Node's, gRPC's and Java's proxy
-      // use, its own marker), and macOS its text encoding. Planted values are checked above, whatever the name.
-      const extra = new Set([...TURN_ADDS, "GIT_CONFIG_PARAMETERS", "NODE_USE_ENV_PROXY", "GRPC_PROXY", "grpc_proxy", "JAVA_TOOL_OPTIONS", "SANDBOX_RUNTIME", "__CF_USER_TEXT_ENCODING", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "PWD", "SHLVL", "_"]);
-      for (const name of Object.keys(env)) expect(ALLOWED.has(name) || extra.has(name), name).toBe(true);
+      // The fence adds its proxy settings (sandbox-runtime: every tool's *_PROXY, git's proxy sign-in method and SSH
+      // route, Java's proxy agent, its own marker), and macOS its text encoding. No planted name has PROXY in it, and
+      // planted values are checked above, whatever the name.
+      const fenceAdded = (name: string) => /proxy/i.test(name) || ["GIT_CONFIG_PARAMETERS", "GIT_SSH_COMMAND", "JAVA_TOOL_OPTIONS", "SANDBOX_RUNTIME", "__CF_USER_TEXT_ENCODING"].includes(name);
+      expect(Object.keys(SECRETS).filter(fenceAdded)).toEqual(["GIT_CONFIG_PARAMETERS"]);
+      const extra = new Set([...TURN_ADDS, "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "PWD", "SHLVL", "_"]);
+      for (const name of Object.keys(env)) expect(ALLOWED.has(name) || extra.has(name) || fenceAdded(name), name).toBe(true);
     } finally { vi.unstubAllEnvs(); await w.stop(); }
   });
 });

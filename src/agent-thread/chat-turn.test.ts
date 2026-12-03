@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
-import { openStore, type Store } from "../store.js";
+import { openStore } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { startEgressProxy, type EgressProxy } from "../egress.js";
 import { runChatTurn, chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
@@ -254,7 +254,7 @@ test("the production turn reports a sandbox cleanup failure and leaves its owner
     const one = w.spawned[0]!, specPath = one.args.at(-1)!;
     // An empty required fence fails before any agent starts, then takes the real turn's cleanup path.
     writeFileSync(specPath, JSON.stringify({ ...one.spec, fence: { ...one.spec.fence, fence: [] } }));
-    vi.mocked(startEgressProxy).mockResolvedValueOnce({ port: 40123, secret: "synthetic", close: async () => { throw new Error("the proxy kept listening"); } } as EgressProxy);
+    vi.mocked(startEgressProxy).mockResolvedValueOnce({ port: 40123, secret: "synthetic", close: async () => { throw new Error("the proxy kept listening"); } } as unknown as EgressProxy);
     const lines: Record<string, unknown>[] = [];
     expect(await runChatTurn(specPath, line => lines.push(line))).toBe(1);
     expect(lines.at(-1)).toMatchObject({ kind: "failed", message: "Toolroll couldn't finish closing this turn's sandbox: the proxy kept listening" });
@@ -310,4 +310,33 @@ test("a turn reserved but never launched (Toolroll stopped in between) can be st
       expect(w.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(made.turn.id)).toBeUndefined();
     } finally { next.close(); }
   } finally { w.store.close(); }
+});
+
+test("an agent recorded while recovery reads the process table is judged against a table read after it, never one from before", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const wrapper = made.turn.pid!, agent = fakePid(990);
+    // The table is read; meanwhile the wrapper records its agent, starts it and dies. That first read has neither.
+    const realTable = w.custody.table.bind(w.custody);
+    let raced = false;
+    w.custody.table = () => {
+      const rows = realTable().filter(r => r.pid !== wrapper);
+      if (!raced) {
+        raced = true;
+        w.custody.add(agent, agent, "s1764028900");
+        w.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ?").run(agent, agent, "s1764028900", made.turn.id);
+        w.custody.kill(wrapper);
+      }
+      return rows;
+    };
+    w.host.reconcileRunningTurns();
+    expect(raced).toBe(true);
+    expect(w.host.getThread("alex", made.thread.id)?.running).toBe(true);
+    // The live agent is still held: its wrapper is gone, so it is stopped, and only then is the chat free.
+    expect(w.custody.signaled.at(-1)).toEqual({ targets: [{ pid: agent, start: "s1764028900" }], signal: "SIGKILL" });
+    w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)?.running).toBe(false);
+  } finally { w.host.close(); w.store.close(); }
 });

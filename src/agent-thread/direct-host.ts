@@ -19,7 +19,7 @@ import { listStandingDirections } from "../standing-directions.js";
 import type { Store } from "../store.js";
 import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
-import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
+import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO } from "./custody.js";
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
@@ -947,13 +947,13 @@ export class DirectChatHost {
     if (!running) return { ok: true, stopped: false, stopping: false };
     const turn = this.mapTurn(running), stamp = this.now().toISOString();
     if (turn.stopRequestedAt === null) this.qRun("UPDATE direct_chat_turn SET stop_requested_at = ? WHERE id = ?", stamp, turn.id);
-    const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp }, before = this.assessTurnCustody(updated, this.custody.table());
+    const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp }, before = this.assessTurnCustody(updated.id);
     // An ACP turn's own process takes the stop (acp-turn.ts cancels the prompt, then settles the agent's processes); the
     // grace below still ends everything left of it.
     const ownProcess = isAcpChatProvider(found.thread.provider) || existsSync(join(this.stateRoot, "direct-chat", "turns", found.thread.id, `${updated.id}.owned.json`));
     const leader = ownProcess ? before.members.filter(m => m.pid === updated.pid) : [];
     if (before.state === "alive" && before.members.length > 0) this.custody.signal(leader.length > 0 ? leader : before.members, "SIGTERM");
-    this.reconcileSingleTurn(found.thread, updated, this.custody.table());
+    this.reconcileSingleTurn(found.thread, updated);
     const finished = !this.isTurnRunning(threadId);
     return { ok: true, stopped: finished, stopping: !finished };
   }
@@ -1061,20 +1061,33 @@ export class DirectChatHost {
   }
   reconcileRunningTurns(): void {
     if (!this.chargesSwept) { this.chargesSwept = true; sweepDirectChatCharges(this.store, this.now()); }
-    const pairs = this.runningTurnPairs(); if (pairs.length === 0) return;
-    const tableSnapshot = this.custody.table();
-    for (const { thread, turn } of pairs) this.reconcileSingleTurn(thread, turn, tableSnapshot);
+    for (const { thread, turn } of this.runningTurnPairs()) this.reconcileSingleTurn(thread, turn);
   }
-  private assessWrapper(turn: DirectChatTurnRow, tableSnapshot: ProcRow[] | null) {
-    return assessProcessCustody({ pid: turn.pid, bootId: turn.bootId, startIdentity: turn.startIdentity, currentBootId: this.bootId(), tableSnapshot, custody: this.custody });
+  /** A turn's recorded process identities: its wrapper's and its agent's (chat-turn.ts writes the agent's). */
+  private custodyRecordOf(turnId: string) {
+    return this.qGet("SELECT t.pid AS pid, t.start_identity AS start, t.boot_id AS boot, c.turn_id AS held, c.agent_pid AS agent_pid, c.agent_start AS agent_start FROM direct_chat_turn t LEFT JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ?", turnId);
   }
-  private assessTurnCustody(turn: DirectChatTurnRow, tableSnapshot: ProcRow[] | null) {
-    const wrapper = this.assessWrapper(turn, tableSnapshot);
-    const agent = this.qGet("SELECT agent_pid, agent_start FROM direct_chat_custody WHERE turn_id = ?", turn.id);
-    if (agent?.["agent_pid"] == null) return turn.pid === null && agent !== undefined ? { state: "unknown" as const, members: [] } : wrapper;
-    const child = assessProcessCustody({ pid: Number(agent["agent_pid"]), bootId: turn.bootId, startIdentity: String(agent["agent_start"]), currentBootId: this.bootId(), tableSnapshot, custody: this.custody });
-    return { state: wrapper.state === "unknown" || child.state === "unknown" ? "unknown" as const : wrapper.state === "alive" || child.state === "alive" ? "alive" as const : "dead" as const,
-      members: [...new Map([...wrapper.members, ...child.members].map(m => [m.pid, m])).values()] };
+  /**
+   * Whether a turn's wrapper and agent are alive, against one process table read between two identical reads of what
+   * the turn recorded. A record written while the table was being read (the wrapper recording its agent, then dying)
+   * shows as a changed record and the read is retried; it is never judged against a table from before it existed.
+   */
+  private assessTurnCustody(turnId: string): { state: "alive" | "dead" | "unknown"; members: { pid: number; start: string }[]; wrapper: "alive" | "dead" | "unknown" } {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = this.custodyRecordOf(turnId), tableSnapshot = this.custody.table(), record = this.custodyRecordOf(turnId);
+      if (JSON.stringify(before) !== JSON.stringify(record)) continue;
+      if (record === undefined) return { state: "dead", members: [], wrapper: "dead" };
+      const bootId = record["boot"] == null ? null : String(record["boot"]);
+      const wrapper = assessProcessCustody({ pid: record["pid"] == null ? null : Number(record["pid"]), bootId, startIdentity: record["start"] == null ? null : String(record["start"]), currentBootId: this.bootId(), tableSnapshot, custody: this.custody });
+      if (record["agent_pid"] == null) {
+        // A held turn whose wrapper hasn't been recorded may still be about to start: never proven gone.
+        return record["pid"] == null && record["held"] != null ? { state: "unknown", members: [], wrapper: "unknown" } : { ...wrapper, wrapper: wrapper.state };
+      }
+      const child = assessProcessCustody({ pid: Number(record["agent_pid"]), bootId, startIdentity: String(record["agent_start"]), currentBootId: this.bootId(), tableSnapshot, custody: this.custody });
+      return { state: wrapper.state === "unknown" || child.state === "unknown" ? "unknown" : wrapper.state === "alive" || child.state === "alive" ? "alive" : "dead",
+        members: [...new Map([...wrapper.members, ...child.members].map(m => [m.pid, m])).values()], wrapper: wrapper.state };
+    }
+    return { state: "unknown", members: [], wrapper: "unknown" };
   }
   /** Closes a turn's process record only while no process has claimed it; true when it did. */
   private closeUnclaimedTurn(turnId: string): boolean {
@@ -1091,8 +1104,8 @@ export class DirectChatHost {
     this.qRun("UPDATE direct_chat_thread SET updated_at = ? WHERE id = ?", stamp, threadId);
     return settled;
   }
-  private reconcileSingleTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, tableSnapshot: ProcRow[] | null): void {
-    const advanced = this.drainTurnLog(thread, turn, false), custodyState = this.assessTurnCustody(turn, tableSnapshot);
+  private reconcileSingleTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow): void {
+    const advanced = this.drainTurnLog(thread, turn, false), custodyState = this.assessTurnCustody(turn.id);
     const stopElapsed = turn.stopRequestedAt === null ? null : this.now().getTime() - Date.parse(turn.stopRequestedAt);
     const stopExpired = stopElapsed !== null && Number.isFinite(stopElapsed) && stopElapsed >= this.stopGraceMs;
     // A turn whose process was never recorded (Toolroll stopped between reserving it and launching it), stopped and
@@ -1102,7 +1115,7 @@ export class DirectChatHost {
     if ((custodyState.state === "alive" || custodyState.state === "unknown") && !neverStarted) {
       if (stopExpired && custodyState.state === "alive" && custodyState.members.length > 0) this.custody.signal(custodyState.members, "SIGKILL");
       // A result or a stop deadline never proves that a process has exited. Keep the home and resources occupied.
-      if (this.assessWrapper(turn, tableSnapshot).state === "dead" && custodyState.members.length > 0) this.custody.signal(custodyState.members, "SIGKILL");
+      if (custodyState.wrapper === "dead" && custodyState.members.length > 0) this.custody.signal(custodyState.members, "SIGKILL");
       if (advanced) this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" });
       return;
     }
