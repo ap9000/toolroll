@@ -470,7 +470,7 @@ public final class WorkbenchStore {
         guard let client else { return }
         busyLabel = "Rechecking agents…"
         defer { busyLabel = nil }
-        if let updated = try? await client.checkAgents() {
+        if let updated = try? await client.checkAgents(project: pickerProject) {
             agentsRead = updated
         } else if let updated = try? await client.fetchAgents(project: pickerProject) {
             agentsRead = updated
@@ -1211,6 +1211,8 @@ public final class WorkbenchStore {
         liveRunDiff = nil
         isChatDiffDrawerOpen = false
         composerFocusTick &+= 1
+        // Home's pickers show the chosen project's agents again, not the chat that was open.
+        pickerProjectChanged()
         restartSSE()
     }
 
@@ -1289,6 +1291,20 @@ public final class WorkbenchStore {
         guard pickerProject == project else { return }
         directChatModels = models.models
         agentsRead = agents
+        reconcileDefaultChatModel()
+    }
+
+    /// Home's chosen model must be one this project offers: Gemini's models depend on the project's network settings
+    /// (its route), so after a project change a model only the old project offered is replaced by this one's first.
+    private func reconcileDefaultChatModel() {
+        guard selectedChatThreadId == nil, !useLeadForNextChat else { return }
+        let offered = directChatModels.filter { $0.provider == defaultChatProvider }
+        guard !offered.isEmpty, !offered.contains(where: { $0.modelId == defaultChatModelId }), let first = offered.first else { return }
+        defaultChatModelId = first.modelId
+        let allowed = directChatAvailableEfforts(provider: defaultChatProvider, modelId: first.modelId)
+        if !allowed.contains(defaultChatEffort) {
+            defaultChatEffort = (first.defaultEffort.flatMap { allowed.contains($0) ? $0 : nil }) ?? allowed.first ?? "high"
+        }
     }
 
     public func directChatModels(for provider: AgentChatProvider) -> [DirectChatModelOption] {

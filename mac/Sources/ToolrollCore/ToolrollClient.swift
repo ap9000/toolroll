@@ -817,13 +817,16 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: url.string ?? "/engine/agents"), as: AgentsReadResponse.self)
     }
 
-    public func checkAgents() async throws -> AgentsReadResponse {
+    public func checkAgents(project: String? = nil) async throws -> AgentsReadResponse {
         guard case .localSession(let s) = transport else {
-            return try await fetchAgents()
+            return try await fetchAgents(project: project)
         }
         let body = "csrf=\(s.csrf.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s.csrf)"
+        var url = URLComponents()
+        url.path = "/engine/agents/check"
+        if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
         let req = try makeRequest(
-            path: "/engine/agents/check",
+            path: url.string ?? "/engine/agents/check",
             method: "POST",
             body: Data(body.utf8),
             contentType: "application/x-www-form-urlencoded",
