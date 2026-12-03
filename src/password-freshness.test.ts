@@ -1129,6 +1129,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@120>saved:store.transact(_)@2": 1,
   },
   credentialApprover: {
+    "src/operate.ts#pluginCommand@314>authorize@2": 1,
     "src/operate.ts#runnerCommand@22": 2,
     "src/operate.ts#coordinatorCommand@23": 1,
     "src/operate.ts#peopleCommand@45": 1,

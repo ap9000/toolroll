@@ -1,3 +1,4 @@
+import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
@@ -130,6 +131,36 @@ describe("the lead's turn", () => {
       clock,
       ...overrides,
     });
+
+  test("a GitHub plug-in action is fetched without model credentials and saved only as a pinned proposal", async () => {
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(pluginGithub({ "skills/notes/SKILL.md": pluginSkill() }));
+    const script = scripted([
+      answer([call("search_project_memory", { repo: "r1", query: "release notes plug-in" })]),
+      answer([call("propose_action", { operation: "plugin_install", repo: "r1", url: "https://github.com/acme/notes" })]),
+      text("Review the plug-in to install its skills."),
+    ]);
+    try {
+      expect(await turn("Install the notes plug-in", script.fetcher)).toMatchObject({ ok: true, proposals: 1 });
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM skill_bundle").get()?.["n"]).toBe(0);
+      const row = store.handle.prepare("SELECT payload_json FROM lead_proposal WHERE kind='action'").get();
+      const payload = JSON.parse(String(row?.["payload_json"]));
+      expect(payload).toMatchObject({ operation: "plugin_install", state: { bundle: { commit: "a".repeat(40), sourceKind: "github" } } });
+      for (const [, init] of requests.mock.calls) expect(new Headers(init?.headers).has("authorization")).toBe(false);
+    } finally { requests.mockRestore(); }
+  });
+
+  test("plugin preparation refuses a raw repo path before contacting GitHub", async () => {
+    const requests = vi.spyOn(globalThis, "fetch").mockImplementation(pluginGithub({ "SKILL.md": pluginSkill() }));
+    const script = scripted([
+      answer([call("search_project_memory", { repo: "r1", query: "release notes plug-in" })]),
+      answer([call("propose_action", { operation: "plugin_install", repo: INSIDE, url: "https://github.com/acme/notes" })]),
+      text("Choose a project from list_repos."),
+    ]);
+    try {
+      expect(await turn("Install the notes plug-in", script.fetcher)).toMatchObject({ ok: true, proposals: 0 });
+      expect(requests).not.toHaveBeenCalled();
+    } finally { requests.mockRestore(); }
+  });
 
   test("the organisation policy stops a chat on a provider or model it doesn't allow, before anything is admitted or sent", async () => {
     const neverSent = (async () => { throw new Error("a refused turn sends nothing"); }) as unknown as typeof fetch;

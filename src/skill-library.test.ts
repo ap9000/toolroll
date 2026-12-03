@@ -1,3 +1,4 @@
+import { serverRequest } from "../test/server-request.js";
 /**
  * Installation-wide Skill Library (schema v186):
  * - Global library active for all projects with per-project opt-out (whole library `*` or per-skill)
@@ -551,31 +552,32 @@ describe("Skill Library (schema v186)", () => {
     expect(inited.ok).toBe(true);
 
     const server = createDecisionServer({
+      allowedHosts: ["127.0.0.1:4180"],
       store,
       repo,
       repos: [repo],
       clock: () => now,
       evidenceRoot: join(dir, "evidence"),
     });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (!address || typeof address === "string") throw Error("server address");
-    const url = `http://127.0.0.1:${address.port}`;
-    cleanups.push(async () => {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-      store.close();
-    });
+    const url = "http://127.0.0.1:4180";
+    const send = async (input: string, init: RequestInit = {}) => {
+      const at = new URL(input);
+      const answer = await serverRequest(server, `${at.pathname}${at.search}`, Object.fromEntries(new Headers(init.headers)), {
+        ...(init.method ? { method: init.method } : {}), ...(typeof init.body === "string" ? { body: init.body } : {}),
+      });
+      return { ...answer, text: async () => answer.body };
+    };
+    cleanups.push(() => { server.close(); store.close(); });
 
     // Establish solo local-owner cookie session via one-time local link (NO password!).
     const link = server.mintLocalLink();
     expect(link).not.toBeNull();
-    const redeem = await fetch(`${url}${link}`, { redirect: "manual" });
+    const redeem = await send(`${url}${link}`, { redirect: "manual" });
     const setCookies = redeem.headers.getSetCookie?.() ?? [];
     const cookie = setCookies.map((c) => c.split(";")[0]).join("; ");
-    const pageResp = await fetch(`${url}/settings/skills?repo=${encodeURIComponent(repo)}`, { headers: { cookie } });
+    const pageResp = await send(`${url}/settings/skills?repo=${encodeURIComponent(repo)}`, { headers: { cookie } });
     expect(pageResp.status).toBe(200);
     const htmlBody = await pageResp.text();
-    expect(htmlBody).toContain("Skill library");
     expect(htmlBody).toContain("Local tool sync");
     const csrfMatch = /name="csrf"\s+value="([^"]+)"/.exec(htmlBody);
     expect(csrfMatch).not.toBeNull();
@@ -589,7 +591,7 @@ describe("Skill Library (schema v186)", () => {
       method: "paste",
       content: skillMd("solo-skill", "Added by solo owner without password"),
     });
-    const post = await fetch(`${url}/settings/skills/library`, {
+    const post = await send(`${url}/settings/skills/library`, {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded", origin: url },
       body: form.toString(),
@@ -600,7 +602,7 @@ describe("Skill Library (schema v186)", () => {
     expect(skillLibraryView(store, { repo }).skills.map((s) => s.name)).toContain("solo-skill");
 
     // Opt project out of the global library without a password.
-    const optOutPost = await fetch(`${url}/settings/skills/library`, {
+    const optOutPost = await send(`${url}/settings/skills/library`, {
       method: "POST",
       headers: { cookie, "content-type": "application/x-www-form-urlencoded", origin: url },
       body: new URLSearchParams({ csrf, action: "project-opt-out", repo, skill: "*", optedOut: "1" }).toString(),
@@ -617,7 +619,7 @@ describe("Skill Library (schema v186)", () => {
     });
     try {
       const typed = "https://github.com/acme/pstack";
-      const failed = await fetch(`${url}/settings/skills/library`, {
+      const failed = await send(`${url}/settings/skills/library`, {
         method: "POST",
         headers: { cookie, "content-type": "application/x-www-form-urlencoded", origin: url },
         body: new URLSearchParams({ csrf, action: "import-bundle", repo, url: typed }).toString(),

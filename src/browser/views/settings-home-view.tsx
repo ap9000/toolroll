@@ -307,7 +307,7 @@ function AgentsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
         <SettingsNavLink href="/settings/lead" title="Chat" status="The assistant you chat with" />
         {advancedOn(facts) ? <SettingsNavLink href="/settings/lead/subagents" title="Subagents" status="Helpers the lead looks after" /> : null}
         <SettingsNavLink href="/settings/tools" title="Tools" status="What builds can use, per project" />
-        <SettingsNavLink href="/settings/skills" title="Skills" status="Reusable instructions for agents" />
+        <SettingsNavLink href="/settings/skills" title="Plug-ins" status="Reusable instructions for agents" />
         <SettingsNavLink href="/settings/knowledge" title="Knowledge" status="What agents know about each project" />
         {advancedOn(facts) ? <SettingsNavLink href="/settings/learning" title="Learning" status="Lessons kept from finished work" /> : null}
       </SettingsNavList>

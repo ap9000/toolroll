@@ -22,7 +22,7 @@ const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolr
 const T0 = "2026-12-02T00:00:00.000Z";
 const NOW = new Date(T0);
 const TABLES = V196_WIDENED.map(([table]) => table);
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", ...V196_STEPS, "plugin-bundles"];
 const PI = "a".repeat(32), GEMINI = "b".repeat(32), CLAUDE = "c".repeat(32);
 
 /** The exact statements the older build ran when a chat_config CHECK failed (removed from setChatConfig in v196). */
@@ -102,7 +102,7 @@ const tableSql = (db: DatabaseSync, table: string) => String(db.prepare("SELECT 
 
 describe("v196: every agent in the provider CHECKs", () => {
   test("the CHECK lists are the code's lists, and BASELINE_SCHEMA declares exactly them", () => {
-    expect(SCHEMA_VERSION).toBe(196);
+    expect(SCHEMA_VERSION).toBe(197);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(196);
     expect(updateSafeSchema(195)).toBe(true);
     // The next agent added to the code fails here until a migration widens the CHECKs (and BASELINE_SCHEMA with it).
@@ -138,7 +138,7 @@ describe("v196: every agent in the provider CHECKs", () => {
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps).toEqual(ALL_STEPS);
-      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 196 });
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 197 });
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       expect(store.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
       expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
@@ -226,7 +226,7 @@ describe("v196: every agent in the provider CHECKs", () => {
     const steps: string[] = [];
     expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(new RegExp(`refusing to open — the ${table} table has an unknown shape`));
     // The build tables are v195's too: its own step refuses them first.
-    expect(steps).toEqual(ALL_STEPS.slice(0, table.startsWith("p") ? -4 : -2));
+    expect(steps).toEqual(ALL_STEPS.slice(0, table.startsWith("p") ? -5 : -3));
     const after = new DatabaseSync(file, { readOnly: true });
     try {
       expect(readSchemaVersion(after)).toEqual({ ok: true, version: -195 });
@@ -268,7 +268,7 @@ describe("v196: Direct Chat spend is recorded in its own table", () => {
     const before = held(file);
     const steps: string[] = [];
     expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/refusing to open — the direct_chat_spend table has an unknown shape/);
-    expect(steps).toEqual(ALL_STEPS.slice(0, -3));
+    expect(steps).toEqual(ALL_STEPS.slice(0, -4));
     const after = new DatabaseSync(file, { readOnly: true });
     try {
       expect(readSchemaVersion(after)).toEqual({ ok: true, version: -195 });

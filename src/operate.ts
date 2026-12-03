@@ -1,3 +1,5 @@
+import { fetchLocalSkillBundle } from "./plugin-bundle-source.js";
+import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillBundle, sweepSkillBundleUpdates } from "./skill-library.js";
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
@@ -147,7 +149,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -1219,6 +1221,8 @@ async function runOperateLocal(
     const helpText =
       command === "task" && positional.length === 0
         ? TASK_HELP
+        : command === "plugin"
+          ? "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>\nAdd --json for a machine-readable envelope."
         : command === "flows"
           ? FLOWS_HELP
           : command === "lead"
@@ -1272,6 +1276,11 @@ async function runOperateLocal(
   // Restore replaces the database file itself, so it opens (and closes) the database on its own.
   if (command === "restore") {
     return restoreCommand(file, positional, flags, write, json, now);
+  }
+
+  if (command === "plugin" && positional[0] === "validate") {
+    if (positional.length !== 2) return fail(write, json, "plugin validate", "usage", "toolroll plugin validate <folder>", EXIT.usage);
+    return validatePluginCommand(file, positional[1]!, write, json);
   }
 
   let store: Store;
@@ -1486,14 +1495,14 @@ function remoteFile(remote: RemoteRun, path: string): string {
 }
 
 /** The short commands a lead token works for, and where whoever signs in is recorded as the actor. */
-const LEAD_COMMANDS: ReadonlySet<string> = new Set(["task", "assignment", "status", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
+const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignment", "status", "ready", "brief", "peek", "check-progress", "notifications", "lead"]);
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "leadSeams", "waitSleep", "releaseIo", "installBin",
-  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook",
+  "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
 ] as const;
 type Seam = typeof SEAMS[number];
 
@@ -16331,6 +16340,7 @@ const PROJECT_COMMANDS: Record<string, Handler> = {
 };
 
 export const COMMANDS: Record<DispatchedCommand, Handler> = {
+  plugin: pluginCommand,
   status: statusCommand,
   // `toolroll release approve` (cli.ts routes only this verb here; every other `release` form is release-cli.ts).
   release: releaseApproveCommand,
@@ -16764,7 +16774,7 @@ async function attachTaskCommand(
  * keeps its own road, unchanged.
  */
 function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
-  if (machineActing() || currentActor() !== null) return false;
+  if (machineActing() || currentActor() !== null || shellRunsUnderAgent(options)) return false;
   if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
   // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
   if (["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "")) return false;
@@ -16775,4 +16785,66 @@ function shellActsAsLocalOwner(store: Store, command: string, positional: readon
   if (!person) return false;
   if (!localModeOn(store)) return false;
   return localOwnerRowAct(command, positional, flags) !== null;
+}
+
+/** Skills-only plug-ins share Settings' library operations and authority. Kept last for freshness ordinals. */
+async function pluginCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  const { store, write, json, now } = context;
+  const [verb, target] = positional, command = `plugin ${verb ?? ""}`.trim();
+  if (!verb || !["list", "install", "update", "rollback", "remove", "validate"].includes(verb)
+      || positional.length > (["list"].includes(verb) ? 1 : 2) || ["install", "rollback", "remove", "validate"].includes(verb) && !target)
+    return fail(write, json, command, "usage", "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>", EXIT.usage);
+  if (verb === "list") {
+    const plugins = listSkillBundles(store);
+    return succeed(write, json, command, { plugins }, () => plugins.map(plugin => `${plugin.id} · ${plugin.metadata?.name ?? plugin.repoName}${plugin.metadata?.version ? ` ${plugin.metadata.version}` : ""} · ${plugin.skillNames.length} skills · ${plugin.repoUrl} · ${plugin.pinnedCommit.slice(0, 12)}`));
+  }
+  if (verb === "validate") return validatePluginCommand(context.databaseFile, target!, write, json);
+  if (context.principal !== undefined || currentActor()?.lead === true || machineActing() || shellRunsUnderAgent(context)) return fail(write, json, command, "person-only", "Propose the install in chat or open Settings → Plug-ins.", EXIT.refused);
+  const credentials = await askCredentials(flags, context);
+  if (credentials === null) return fail(write, json, command, "unauthenticated", "Sign in as an approver to manage plug-ins.", EXIT.refused);
+  const remembered = rememberedLogin.getStore()?.login;
+  if (currentLocalOwner() === null && remembered?.name === credentials.name && remembered.token === credentials.token)
+    return fail(write, json, command, "person-only", "Use your password for this command or manage plug-ins in Settings. A remembered sign-in cannot change plug-ins.", EXIT.refused);
+  const authorize = () => {
+    const local = currentLocalOwner();
+    const allowed = local !== null ? localActNow(store, "skill-library")?.account === credentials.name
+      : credentialApprover(store, credentials.name, credentials.token).ok;
+    if (!allowed || store.accountOf(credentials.name)?.projects !== null) throw Error("Your sign-in can no longer manage the installation's plug-ins.");
+  };
+  try {
+    authorize();
+    let result: Record<string, unknown>;
+    if (verb === "install") result = await installSkillBundle(store, { url: target!, actor: credentials.name, authorize }, now);
+    else if (verb === "update") {
+      if (target && !listSkillBundles(store).some(plugin => plugin.id === target)) return fail(write, json, command, "unknown-plugin", "That plug-in was not found.", EXIT.refused);
+      const results = await sweepSkillBundleUpdates(store, { actor: credentials.name, force: true, ...(target ? { onlyBundleId: target } : {}), now, authorize });
+      if (results.some(result => result.status === "error")) return fail(write, json, command, "update-failed", results.filter(result => result.error).map(result => result.error).join("; "), EXIT.failed);
+      if (results.some(result => result.status === "held")) return fail(write, json, command, "held", "Update held for review in Settings → Plug-ins.", EXIT.refused);
+      result = { results };
+    } else {
+      if (!listSkillBundles(store).some(plugin => plugin.id === target)) return fail(write, json, command, "unknown-plugin", "That plug-in was not found.", EXIT.refused);
+      result = verb === "rollback" ? rollbackSkillBundle(store, { id: target!, actor: credentials.name, authorize }, now) : removeSkillBundle(store, { id: target!, actor: credentials.name, authorize }, now);
+    }
+    const bundle = result["bundle"] as { heldCommit?: string | null } | undefined;
+    if (bundle?.heldCommit) return fail(write, json, command, "held", "Update held for review in Settings → Plug-ins.", EXIT.refused);
+    return succeed(write, json, command, result, () => ["Plug-ins saved."]);
+  } catch (error) { return fail(write, json, command, "refused", describe(error), EXIT.refused); }
+}
+
+/** Validation uses the saved location records read-only, or an ephemeral empty store on a new installation. */
+function validatePluginCommand(file: string, folder: string, write: Write, json: boolean): number {
+  let store: Store | null = null;
+  try {
+    store = existsSync(file) ? openStoreReadOnly(file) : openStore(":memory:");
+    if (store === null || !store.schemaCurrent()) throw Error("Validate with the current Toolroll database version.");
+    const plugin = fetchLocalSkillBundle(store, folder);
+    return succeed(write, json, "plugin validate", { valid: true, id: plugin.id, pin: plugin.commit, metadata: plugin.metadata, skillCount: plugin.skills.length }, () => [`Valid · ${plugin.skills.length} skills · ${plugin.commit.slice(0, 12)}`]);
+  } catch (error) { return fail(write, json, "plugin validate", "invalid-plugin", describe(error), EXIT.refused); }
+  finally { store?.close(); }
+}
+
+/** The same coding-agent detection used by the shell's person-only local-owner door. */
+function shellRunsUnderAgent(options: Pick<OperateOptions, "underAgent">): boolean {
+  return (options.underAgent ?? underAgent(process.env)) || envValue(process.env, "LEAD_TOKEN") !== undefined
+    || ["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "");
 }

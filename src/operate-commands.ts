@@ -9,7 +9,7 @@ const OPERATE_COMMAND_NAMES = [
   "lead",
   // Only `release approve` reaches here: every other `release` form is release-cli.ts, routed before this set.
   "release",
-  "onboard", "status", "ready", "task",
+  "plugin", "onboard", "status", "ready", "task",
   // A person's own interactive agent threads (threads for everyday use, S8): list, show, end, remove, ship.
   "thread",
   "project", "ledger", "audit", "storage", "monitoring", "integrations", "check-progress", "spend", "budget", "retention", "notifications",

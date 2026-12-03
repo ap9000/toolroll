@@ -96,6 +96,12 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   operator("repos add-from-github", "preview, clone from GitHub, and connect - the console onboarding ceremony as a CLI verb"),
   { invocation: "contract", synopsis: "the machine contract: envelope version + capability tokens; --commands dumps this guide", audience: "agent", agentMayInvoke: true, mutation: "none",
     flags: [jsonFlag, { name: "commands", takesValue: false, meaning: "dump the declared command guide" }] },
+  ...(["list", "install", "update", "rollback", "remove", "validate"] as const).map(verb => ({
+    invocation: `plugin ${verb}`, synopsis: ({ list: "list installed plug-ins", install: "install skills from a GitHub URL or folder", update: "update GitHub plug-ins or reload local folders", rollback: "restore a plug-in's previous version", remove: "remove a plug-in from the active library", validate: "validate a local folder without installing it" })[verb],
+    audience: verb === "list" || verb === "validate" ? "agent" as const : "operator" as const,
+    agentMayInvoke: verb === "list" || verb === "validate", mutation: verb === "list" || verb === "validate" ? "none" as const : "unkeyed" as const,
+    flags: [jsonFlag, dbFlag], ...(verb === "list" ? {} : { positionals: [{ name: verb === "install" ? "github-url|folder" : verb === "validate" ? "folder" : "id", required: verb !== "update", meaning: "plug-in source or installed id" }] }),
+  })),
   { invocation: "skills list", synopsis: "name the guides this exact binary serves", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag] },
   { invocation: "skills get", synopsis: "print one guide's markdown (raw on stdout; --json wraps it)", audience: "agent", agentMayInvoke: true, mutation: "none",
     positionals: [{ name: "name", required: true, meaning: "a guide name from `skills list`" }],
@@ -551,6 +557,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
  * project access. A row missing here fails the contract test, and runs nowhere remotely meanwhile.
  */
 const REMOTE_NO: readonly string[] = [
+  "plugin list", "plugin install", "plugin update", "plugin rollback", "plugin remove", "plugin validate",
   // A fast start is a person at this computer (fast-start.ts).
   "task new", "task keep",
   // Answered by the local CLI, or a client of a central server itself.
@@ -640,6 +647,8 @@ export const REMOTE_POLICY_COUNT: number = REMOTE_NO.length + REMOTE_FOLLOW_THRO
  * command code runs. Credential, people, policy and infrastructure commands are never here.
  */
 const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
+  "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
+  "plugin rollback": "skill-library", "plugin remove": "skill-library",
   // Reads.
   pulls: "read", graph: "read", repos: "read", map: "read", "map area": "read", "map file": "read", "map search": "read", status: "read", ready: "read", gaps: "read", contract: "read", "skills list": "read", "skills get": "read",
   "flaky list": "read", "flaky show": "read", card: "read", "memory review": "read", "memory status": "read", "memory decisions": "read", "memory show": "read",

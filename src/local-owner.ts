@@ -306,6 +306,7 @@ export const PROPOSAL_LOCAL_ACTS: Readonly<Record<LeadProposalKind, LocalOwnerAc
 /** Every chat action (chat-actions.ts CHAT_ACTIONS), decided for the local owner: its act, or null (refused). A new
  * action fails to compile here until someone decides it. */
 export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct | null>> = Object.freeze({
+  plugin_install: "skill-library",
   skill_import: null, skill_enable: null, skill_disable: null, skill_restore: null, skill_test: null,
   knowledge_instructions: null, knowledge_save: null, knowledge_remove: null, knowledge_restore: null,
   tool_add: null, tool_remove: null,

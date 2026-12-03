@@ -471,7 +471,7 @@ export function createChatHandlers(
         const task = typeof saved.outcome?.['taskId']==='string' ? saved.outcome['taskId'] : typeof savedAction.request['task']==='string' ? savedAction.request['task'] : null;
         // A flow action leads back to its flow (a page path of our own making, never the proposal's words).
         const flowId = savedAction.operation.startsWith('flow_') && Number.isSafeInteger(savedAction.request['flow']) ? Number(savedAction.request['flow']) : null;
-        const destination = task ? taskHref(task) : flowId !== null ? `/flows/${flowId}` : `/settings/${savedAction.operation.startsWith('skill_')?'skills':'knowledge'}?repo=${encodeURIComponent(savedAction.repo)}`;
+        const destination = task ? taskHref(task) : flowId !== null ? `/flows/${flowId}` : `/settings/${(savedAction.operation==='plugin_install'||savedAction.operation.startsWith('skill_'))?'skills':'knowledge'}?repo=${encodeURIComponent(savedAction.repo)}`;
         const said = typeof saved.outcome?.['said']==='string' ? saved.outcome['said'] : saved.state==='dismissed'?'Action dismissed.':saved.state==='expired'?'This proposal expired. Ask for a fresh proposal.':'This action has no completed outcome yet.';
         return sendScreen(response, 200, {
           title: 'Action outcome',

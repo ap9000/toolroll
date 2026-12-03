@@ -242,7 +242,7 @@ function runProposalBody(
 ): DoorOutcome {
   const execute = <T,>(body: () => T): T => localAct === null ? body() : withLocalAct(localAct, body);
   return proposal.kind === "action"
-    ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, sharedOpts)), kind: proposal.kind }
+    ? { ...execute(() => executeSharedAction(store, who, proposal.id, sharedActionPayload(proposal.payload)!, now, { ...sharedOpts, deferSignal: legacyOpts.deferSignal })), kind: proposal.kind }
     : execute(() => executeProposal(store, who, proposal.kind, proposal.payload, now, legacyOpts));
 }
 

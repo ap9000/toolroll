@@ -234,7 +234,7 @@ export const TEXT_LIMITS = {
   skillRequirementsBytes: 500,
   skillSourceBytes: 500,
   skillPath: 240,
-  skillBodyBytes: 24 * 1024,
+  skillBodyBytes: 64 * 1024,
   skillFileBytes: 256 * 1024,
   skillPackageBytes: 1024 * 1024,
   skillSelectionBytes: 2 * 1024 * 1024,

@@ -15,6 +15,7 @@ const sha = (value: unknown) => createHash("sha256").update(JSON.stringify(value
 
 /** One request each action takes, as the lead (or a saved proposal) gives it. */
 const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
+  plugin_install: { repo: "/work/app", url: "https://github.com/acme/skills" },
   skill_import: { repo: "/work/app", content: "---\nname: notes\n---\nWrite notes." },
   skill_enable: { repo: "/work/app", version: "a".repeat(20) },
   skill_disable: { repo: "/work/app", version: "a".repeat(20) },
