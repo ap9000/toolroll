@@ -12,7 +12,7 @@ import { topLevelEvent } from "./stream-scope.js";
 
 export type LimitWindow = { window: string; usedPercent: number; windowMinutes: number | null; resetsAt: string | null; reached: boolean };
 /** A provider's reading: its windows (all of them, or `partial` when it named only one), and how it was seen billing. */
-export type LimitReading = { provider: "claude" | "codex"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
+export type LimitReading = { provider: "claude" | "codex" | "gemini"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
 
 const WINDOW_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const CLAUDE_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080, seven_day_opus: 10_080, seven_day_sonnet: 10_080 };
@@ -75,6 +75,34 @@ export function codexLimitsOf(result: unknown): LimitReading | null {
   return windows.length === 0 ? null : { provider: "codex", plan, windows };
 }
 
+/** Antigravity's non-spending `usage --json` response. Only known bucket families can name windows. */
+export function geminiLimitsOf(result: unknown): LimitReading | null {
+  const body = record(result);
+  const command = record(body?.["command"]);
+  const groups = record(command?.["data"])?.["groups"];
+  if (body?.["status"] !== "SUCCESS" || body["num_turns"] !== 0 || command?.["name"] !== "usage" || !Array.isArray(groups)) return null;
+  const windows = new Map<string, LimitWindow>();
+  for (const raw of groups.slice(0, 8)) {
+    const group = record(raw);
+    const buckets = group?.["buckets"];
+    if (!Array.isArray(buckets)) continue;
+    for (const rawBucket of buckets.slice(0, 8)) {
+      const bucket = record(rawBucket);
+      // The bucket id names the family ("gemini-5h", "3p-weekly"); group titles are display text and may change.
+      const id = typeof bucket?.["id"] === "string" ? /^(gemini|3p)-(5h|weekly)$/.exec(bucket["id"]) : null;
+      const remaining = finite(bucket?.["remaining_fraction"]);
+      if (id === null || bucket?.["window"] !== id[2] || remaining === null) continue;
+      const prefix = id[1]!, span = id[2]!;
+      const name = `${span === "5h" ? "five_hour" : "seven_day"}${prefix === "3p" ? "_partner" : ""}`;
+      if (!WINDOW_NAME.test(name)) continue;
+      const reset = bucket?.["reset_time"];
+      const stamp = typeof reset === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(reset) ? Date.parse(reset) : NaN;
+      windows.set(name, { window: name, usedPercent: percent((1 - remaining) * 100), windowMinutes: span === "5h" ? 300 : 10_080, resetsAt: epoch(stamp / 1000), reached: remaining <= 0 });
+    }
+  }
+  return windows.size === 0 ? null : { provider: "gemini", plan: null, windows: [...windows.values()] };
+}
+
 /** Where readings go: the store, in any process that runs Claude. The latest one set wins; one that's done removes
  * only itself, so a command that ends inside a longer one leaves the longer one's in place. Unset, readings drop. */
 const sinks: ((reading: LimitReading) => void)[] = [];
@@ -97,6 +125,8 @@ export function noteLimits(reading: LimitReading | null): void {
 export function windowLabel(window: string, minutes: number | null): string {
   if (window === "five_hour") return "5-hour";
   if (window === "seven_day") return "Weekly";
+  if (window === "five_hour_partner") return "5-hour (Claude & GPT via Antigravity)";
+  if (window === "seven_day_partner") return "Weekly (Claude & GPT via Antigravity)";
   const model = /^seven_day_([a-z]+)$/.exec(window);
   if (model !== null) return `Weekly (${model[1]!.charAt(0).toUpperCase()}${model[1]!.slice(1)})`;
   if (minutes !== null) return minutes % 1440 === 0 ? `${minutes / 1440}-day` : minutes % 60 === 0 ? `${minutes / 60}-hour` : `${minutes}-minute`;

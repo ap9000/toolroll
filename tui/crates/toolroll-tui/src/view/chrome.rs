@@ -986,6 +986,10 @@ fn quota_headroom_pill(app: &App) -> Option<(String, crate::theme::Role)> {
     // Keep the tightest (lowest remaining headroom) window per canonical provider name.
     let mut per_provider: Vec<(u8, String, i64, bool)> = Vec::new();
     for limit in &app.limits {
+        // The compact Gemini summary is its own quota; partner models have separate Antigravity windows.
+        if limit.provider == "gemini" && limit.window.ends_with("_partner") {
+            continue;
+        }
         let name = toolroll_api::relay_chip_name(&limit.provider);
         if name.trim().is_empty() {
             continue;

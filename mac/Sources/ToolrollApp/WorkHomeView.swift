@@ -1086,7 +1086,7 @@ struct WorkHomeView: View {
                     compactLimitItem(limit)
                 }
 
-                if let gemini {
+                if let gemini, !perProvider.contains(where: { $0.provider == "gemini" }) {
                     HStack(spacing: 5) {
                         ProviderBrandGlyph(provider: "gemini", size: 11, tinted: true, inTile: false)
                         Text("Gemini")
@@ -1168,7 +1168,7 @@ struct WorkHomeView: View {
                 .frame(width: 28, height: 3.5)
             }
         }
-        .help("\(limit.providerLabel): \(stale ? "Checking…" : "\(percent)% used")")
+        .help("\(limit.providerLabel) \(limit.windowLabel): \(stale ? "Checking…" : "\(percent)% used")")
     }
 
     private var refreshTooltip: String {

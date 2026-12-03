@@ -202,6 +202,17 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
       expect(resetDecision.model).toBe("claude-sonnet-4-6");
     });
 
+    test("Gemini routes use its own windows without borrowing Antigravity partner quotas", () => {
+      const window = (name: string, usedPercent: number) => ({ window: name, usedPercent, windowMinutes: 300, resetsAt: null, reached: usedPercent >= 100 });
+      store.recordProviderLimits({ provider: "gemini", plan: null, windows: [window("five_hour_partner", 100), window("seven_day_partner", 100)] }, T0);
+      expect(readProviderHeadroom(store, "gemini", T0).remainingPercent).toBeNull();
+      expect(readProviderHeadroom(store, "claude", T0).remainingPercent).toBeNull();
+      expect(readProviderHeadroom(store, "codex", T0).remainingPercent).toBeNull();
+      store.recordProviderLimits({ provider: "gemini", plan: null, windows: [window("five_hour", 100), window("seven_day", 20), window("seven_day_partner", 100)] }, T0);
+      expect(readProviderHeadroom(store, "gemini", T0).remainingPercent).toBe(0);
+      expect(routeWorkerModel(store, { taskKind: "simple-fix", provider: "gemini", now: T0 }).steppedDown).toBe(true);
+    });
+
     test("produces plain-English routingReason for PlanSheet folded Details unless user overrode the build leg", () => {
       store.recordProviderLimits(
         {
