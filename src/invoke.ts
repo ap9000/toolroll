@@ -26,7 +26,7 @@ import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
-import { codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
+import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
 import { run as runCommand, runOwnerTag, streamsInput } from "./exec.js";
@@ -39,7 +39,7 @@ import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
@@ -67,43 +67,18 @@ export type { ProviderRunner } from "./provider.js";
  * be read for the sign-in signal. */
 const AUTH_EARLY_EXIT_MS = 30_000;
 
-// Fixed names only: neither setting values nor arbitrary JSON keys belong in
-// diagnostics. The CLI's existing login stays where it is; no config is copied.
-const CLAUDE_AUTH_ENV = [
-  "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "ANTHROPIC_BEDROCK_BASE_URL",
-  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-  "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
-  "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_VERTEX_BASE_URL",
-  "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
-] as const;
-
-/** A value-only preflight: a settings-dependent login cannot survive empty setting sources. */
+/** A value-only preflight: a settings-dependent login cannot survive empty setting sources. A sandbox around the plane
+ * (a project check's fence, say) may hide the file while the CLI still signs in from its keychain: isolated builds never
+ * load it, and a login that needed it fails within seconds and is reported as one. */
 function claudeSettingsAuthProblem(configDir: string): string | null {
-  let text: string;
-  try { text = readFileSync(join(configDir, "settings.json"), "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    // A sandbox around the plane (a project check's fence, say) may hide the file while the CLI still signs in from its
-    // keychain. Isolated builds never load it, and a login that needed it fails within seconds and is reported as one.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EPERM" || code === "EACCES") return null;
-    return "Can't read your Claude settings.json to check sign-in. Restore access to that file and try again. Isolated builds do not load it.";
-  }
-  let settings: unknown;
-  try { settings = JSON.parse(text); }
-  catch { return "Your Claude settings.json is not valid JSON. Fix that file and try again. Isolated builds do not load it, so Toolroll must check whether sign-in depends on it first."; }
-  if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
+  const read = claudeSettingsSignIn(join(configDir, "settings.json"));
+  if ("problem" in read) {
+    if (read.problem === "unreadable") return "Can't read your Claude settings.json to check sign-in. Restore access to that file and try again. Isolated builds do not load it.";
+    if (read.problem === "invalid") return "Your Claude settings.json is not valid JSON. Fix that file and try again. Isolated builds do not load it, so Toolroll must check whether sign-in depends on it first.";
     return "Your Claude settings.json must contain an object. Fix that file and try again. Isolated builds do not load it.";
   }
-  const value = settings as Record<string, unknown>;
-  const keys = ["apiKeyHelper", "forceLoginMethod"].filter(key => Object.hasOwn(value, key));
-  const env = value["env"];
-  if (env !== null && typeof env === "object" && !Array.isArray(env)) {
-    keys.push(...CLAUDE_AUTH_ENV.filter(key => Object.hasOwn(env, key)).map(key => `env.${key}`));
-  }
-  return keys.length === 0 ? null
-    : `Your Claude settings.json defines sign-in settings: ${keys.join(", ")}. Isolated builds do not load that file. Use a Claude login that works without these settings, or select another build provider in Settings. Toolroll has not changed your login or copied these values.`;
+  return read.keys.length === 0 ? null
+    : `Your Claude settings.json defines sign-in settings: ${read.keys.join(", ")}. Isolated builds do not load that file. Use a Claude login that works without these settings, or select another build provider in Settings. Toolroll has not changed your login or copied these values.`;
 }
 
 /**

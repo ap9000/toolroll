@@ -137,10 +137,10 @@ export function directChatAuthModeOf(agent: string, home?: string): { ok: true; 
 }
 
 /**
- * What a Direct Chat launch bills today, which is what the host admits it as. Claude, Codex and Gemini start with
- * every provider key stripped (buildSanitizedChildEnv), so they run on their own plan login; Pi and the ACP agents sign
- * in their own way. A launch that hands an API key (directChatAuthModeOf says "api-key") needs the agent's fence and
- * the builder's key handling first, and returns "api-key" here when it does.
+ * What a Direct Chat launch of an agent with no credential Toolroll establishes bills as: Gemini (agy) on its own
+ * Google login, OpenRouter on its key, Pi and the ACP agents on their own sign-ins. A Claude or Codex turn bills as the
+ * credential established for it instead (chat-credential.ts: its plan, proved live, or its managed API key); this
+ * function's answer for them ("subscription") is never used to admit one.
  */
 export function directChatLaunchSource(agent: string): DirectChatSource {
   if (agent === "openrouter") return "openrouter";

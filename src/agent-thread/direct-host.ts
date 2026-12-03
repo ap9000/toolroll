@@ -24,6 +24,8 @@ import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChat
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { openRouterCredentialKey, readOpenRouterKey } from "../openrouter-key.js";
+import { livePlanLogin } from "../plan-login.js";
+import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCredential, type PlanLoginProof } from "./chat-credential.js";
 import { OPENROUTER_ENV_KEY } from "../provider.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
@@ -114,8 +116,12 @@ export type DirectChatHostSeams = {
   prepareClone?: (input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) => Promise<{ baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] }> | { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
   readDiff?: (input: { binding: TrustedCloneBinding; baseSha: string }) => DirectChatDiffSummary;
   onNotify?: (note: DirectChatNotification) => void;
-  /** Where a thread's turns bill (chat-spend.ts): by default what its launch really uses (directChatLaunchSource). */
+  /** Test seam: where a thread's turns bill (chat-spend.ts). By default what its launch really uses: a Claude or Codex
+   * turn's established credential (chat-credential.ts), every other agent's directChatLaunchSource. */
   billingSource?: (thread: DirectChatThreadRow) => DirectChatSource;
+  /** The live plan proof a Claude or Codex turn on its plan needs (plan-login.ts livePlanLogin, the default); null skips
+   * only that proof, for stand-in agents that can't answer it (a test's spawnTurn seam also skips it by default). */
+  planLogin?: PlanLoginProof;
   /** The OpenRouter key an OpenRouter chat's turn runs on (openrouter-key.ts readOpenRouterKey), read at each turn. */
   openRouterKey?: () => string | null;
 };
@@ -211,7 +217,7 @@ export class DirectChatHost {
   private readonly turnFences = new Map<string, () => Promise<void>>(); private readonly turnSkillDirs = new Map<string, string>();
   private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
   private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
-  private readonly billingSourceFn: (thread: DirectChatThreadRow) => DirectChatSource; private chargesSwept = false;
+  private readonly billingSourceFn: ((thread: DirectChatThreadRow) => DirectChatSource) | null; private readonly planLoginFn: PlanLoginProof; private chargesSwept = false;
   private readonly openRouterKeyFn: () => string | null;
   private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
   private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
@@ -229,7 +235,8 @@ export class DirectChatHost {
     this.prepareCloneFn = seams.prepareClone ?? defaultPrepareCloneAsync;
     this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
     this.onNotify = seams.onNotify ?? (() => {});
-    this.billingSourceFn = seams.billingSource ?? (thread => directChatLaunchSource(thread.provider));
+    this.billingSourceFn = seams.billingSource ?? null;
+    this.planLoginFn = seams.planLogin !== undefined ? seams.planLogin : seams.spawnTurn === undefined ? livePlanLogin : null;
     this.openRouterKeyFn = seams.openRouterKey ?? (() => readOpenRouterKey()?.key ?? null);
   }
   /** A chat's model when none was chosen: Direct Chat's default, or the first an ACP agent's check recorded here. */
@@ -473,11 +480,14 @@ export class DirectChatHost {
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
     const fenced = thread.provider === "claude" && this.fenceTurnFn !== null;
     if (fenced && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
+    // How a Claude or Codex turn signs in, established (on its plan, proved live) before anything is made for it.
+    const credential = await this.credentialOf(thread);
+    if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
     // The project's tools for this turn (chat-tools.ts), held by the host as Claude's network proxy is, and closed with it.
     const turnId = randomBytes(16).toString("hex");
     const tools = await this.turnToolsOf(thread, turnId, fenced);
     if (tools !== null && "refused" in tools) return { ok: false, status: 409, error: tools.refused };
-    const preset = { turnId, tools };
+    const preset = { turnId, tools, credential: credential?.credential ?? null };
     if (!fenced || this.fenceTurnFn === null || thread.gitDir === null) {
       try {
         const started = this.sendMessageNow(input, null, null, null, preset);
@@ -495,6 +505,14 @@ export class DirectChatHost {
       if (!started.ok || !started.created) { tools?.cleanup(); if (fence !== null) await fence.close(); dropSkills(); }
       return started;
     } catch (e) { tools?.cleanup(); if (fence !== null) await fence.close(); dropSkills(); throw e; }
+  }
+  /** A Claude or Codex turn's credential (chat-credential.ts), with the environment and clone it launches with; null for
+   * every other agent. */
+  private async credentialOf(thread: DirectChatThreadRow): Promise<Awaited<ReturnType<typeof directChatCredentialOf>> | null> {
+    if (thread.provider !== "claude" && thread.provider !== "codex") return null;
+    const binary = this.locateBinary(thread.provider);
+    if (binary === null) return { ok: false, problem: `${thread.provider} CLI is not installed on this computer.` };
+    return directChatCredentialOf(thread.provider, { binary, env: buildSanitizedChildEnv(thread.provider), cwd: thread.clonePath, planLogin: this.planLoginFn });
   }
   /**
    * One Claude, Codex or Pi turn's project tools, prepared and recorded through the builders' path (chat-tools.ts), for
@@ -532,7 +550,7 @@ export class DirectChatHost {
   }
   private sendMessageNow(input: { owner: string; threadId: string; requestId: string; prompt: string; carry?: DirectChatQueuedFollowUp }, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, acpPlan: DirectChatAcpFencePlan | null = null,
     /** The turn's id and its project tools, when they were prepared for it first (turnToolsOf). */
-    preset: { turnId: string; tools: ToolLaunchArgs | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
+    preset: { turnId: string; tools: ToolLaunchArgs | null; credential?: DirectChatCredential | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
     if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
     const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
@@ -549,6 +567,9 @@ export class DirectChatHost {
     const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: thread.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${thread.provider} CLI is not installed on this computer.` };
     // OpenRouter: the shared key (openrouter-key.ts: stored, then the environment) and a model with tool use, read now.
     const openRouterKey = thread.provider === "openrouter" ? this.openRouterKeyFn() : null;
+    // A Claude or Codex turn launches only on the credential established for it (sendMessage, chat-credential.ts).
+    const credential = preset?.credential ?? null, keyed = thread.provider === "claude" || thread.provider === "codex" ? thread.provider : null;
+    if (keyed !== null && credential === null) return { ok: false, status: 409, error: "Toolroll couldn't check how this chat's agent signs in, so nothing was started. Send the message again." };
     if (thread.provider === "openrouter") { const admittedModel = admitOpenRouterChat(this.store, thread.modelId, openRouterKey); if (!admittedModel.ok) return { ok: false, status: 409, error: admittedModel.error }; }
     const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = preset?.turnId ?? randomBytes(16).toString("hex"), tools = preset?.tools ?? null;
     const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`), stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
@@ -576,7 +597,9 @@ export class DirectChatHost {
     // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both. An ACP agent
     // bills as the operator declared for its admitted check's exact agent, runner and model (as an ACP build does,
     // store.ts acpBillingFor), read inside the admission's own transaction, so the declaration admitted is the one used.
-    const source = this.billingSourceFn(thread), credentialKey = openRouterKey === null ? null : openRouterCredentialKey(openRouterKey);
+    // A Claude or Codex turn bills as its established credential: its plan, or its API key on that key's identity.
+    const source = this.billingSourceFn?.(thread) ?? credential?.source ?? directChatLaunchSource(thread.provider);
+    const credentialKey = openRouterKey !== null ? openRouterCredentialKey(openRouterKey) : credential?.source === "api-key" ? credential.credentialKey : null;
     const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, credentialKey, ...(piPin === null ? {} : { pi: piPin }),
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
@@ -595,6 +618,13 @@ export class DirectChatHost {
       // Codex reads OpenRouter's key from its environment (provider.ts openRouterCodexArgs env_key), as an OpenRouter build
       // does: never on the command line. Only this agent's turn gets it.
       if (thread.provider === "openrouter" && openRouterKey !== null) childEnv[OPENROUTER_ENV_KEY] = openRouterKey;
+      // The credential established for this turn, still as it was read (the live proof isn't repeated): an API key goes
+      // to exactly this turn under its provider's one variable; on its plan, every key stays stripped.
+      if (keyed !== null && credential !== null) {
+        const changed = directChatCredentialHolds(keyed, credential, { env: buildSanitizedChildEnv(keyed), cwd: thread.clonePath });
+        if (changed !== null) throw new Error(changed);
+        if (credential.source === "api-key") childEnv[credential.envName] = credential.key;
+      }
       if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
         this.writeAcpTurnSpec(specPath, ownedPath, { thread, turnId, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
         launched = this.spawnTurnFn({ binary: turnCommand.file, args, cwd: managed.realClone, env: acpTurnRunnerEnv(), logPath, stderrPath });
