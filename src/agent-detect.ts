@@ -473,6 +473,8 @@ export type AgentBuildUse = AgentUse & { roles: string[] };
 export type AgentUseFacts = {
   /** Whether this project's network permits Gemini's local helper. */
   geminiLocalServices?: boolean;
+  /** The models Pi's own settings name (its default and its models list), read at the request. */
+  piChatModels?: () => readonly { id: string }[];
   /** OpenRouter's tool-capable models in the saved catalog, read at the request. */
   openRouterChatModels?: () => readonly { id: string }[];
   /** The models an agent offered when it passed its one-time check on a live runner. */
@@ -539,6 +541,10 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
   }
   if (agent.id === "pi" && agent.state === "signed-in" && (agent.how === "API key" || agent.how === "custom folder")) {
     return blocked("sign in", "Pi chats use sign-ins saved in Pi's default folder. Sign in to Pi there once.", AGENT_SETUP.pi.signIn);
+  }
+  // Signed in but with no model chosen in Pi: there is nothing to chat on yet.
+  if (agent.id === "pi" && agent.state === "signed-in" && facts.piChatModels !== undefined && facts.piChatModels().length === 0) {
+    return blocked("pick a model", "Pi has no model chosen yet. Open Pi, pick one with /model, then come back.", "pi");
   }
   const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
   if (runsOn === undefined) return notYet(`${name} can't chat in Toolroll yet.`);

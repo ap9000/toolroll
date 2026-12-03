@@ -5,7 +5,7 @@ import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-detect.js";
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
-import { acpChatModelOptions, listDirectChatSubscriptionModels } from "../agent-thread/providers.js";
+import { acpChatModelOptions, listDirectChatSubscriptionModels, readPiConfiguredModels } from "../agent-thread/providers.js";
 import { openRouterChatModels, openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
 import { directChatPickerProvider, geminiChatAllowed, oneGeminiModels } from "../agent-thread/gemini-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
@@ -68,7 +68,7 @@ export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHos
 export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectChatServerDeps) {
   const { store, liveCeiling, managedRepos } = runtime;
   // An ACP agent chats on a check standing on this computer (agent-thread/acp-chat.ts), read at each request.
-  const chatFacts = (repo: string | null = null): AgentUseFacts => ({ ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpChatModels: acpChatModels(store), openRouterChatModels: () => openRouterChatModels(store) });
+  const chatFacts = (repo: string | null = null): AgentUseFacts => ({ ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
   // One Gemini: its models are the way a new Gemini chat runs (agent-thread/gemini-chat.ts).
   const chatModels = (repo: string | null = null) => { const acp = acpChatModels(store); return oneGeminiModels([...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acp)], acp, geminiChatAllowed(store, repo)); };
   const dbFile = store.databaseFile();

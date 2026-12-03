@@ -1,4 +1,5 @@
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
+import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
 import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
@@ -5118,7 +5119,7 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
     const detection = await detectAgents({ routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
     const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
-    const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { openRouterChatModels: () => openRouterChatModels(store) });
+    const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
     if (json) { write(envelopeJson({ ok: true, command: "agents", detected: { ...detected, tookMs: detection.tookMs }, agents: rows })); return EXIT.ok; }
     for (const line of detectionReport(detection)) write(line);
     write("");

@@ -648,6 +648,12 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     expect(agentUsesOf(row("gemini", "signed-in"), [row("antigravity", "signed-in")], { geminiLocalServices: false }).chat).toMatchObject({ ready: true, mark: "tools need local services", reason: expect.stringContaining("local services") });
   });
 
+  test("Pi signed in with no model chosen in Pi isn't ready to chat, and says how to pick one", () => {
+    const pi = { ...row("pi", "signed-in"), how: "login file" };
+    expect(agentUsesOf(pi, [pi], { piChatModels: () => [] }).chat).toMatchObject({ ready: false, mark: "pick a model", reason: expect.stringContaining("/model"), fix: "pi" });
+    expect(agentUsesOf(pi, [pi], { piChatModels: () => [{ id: "anthropic/claude-sonnet-4" }] }).chat).toMatchObject({ ready: true });
+  });
+
   test("the roles each may fill: an ACP agent and Pi build and repair only, Gemini doesn't review", () => {
     const roles = (id: DetectedAgentId) => uses(row(id, "signed-in")).build.roles;
     expect(roles("claude")).toEqual(["plan", "build", "repair", "review"]);

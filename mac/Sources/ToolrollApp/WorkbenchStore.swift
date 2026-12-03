@@ -126,8 +126,19 @@ public final class WorkbenchStore {
             }
         }
     }
-    public var selectedProject: String? = nil
-    public var activeProject: String? = nil
+    public var selectedProject: String? = nil {
+        didSet { if selectedProject != oldValue { pickerProjectChanged() } }
+    }
+    public var activeProject: String? = nil {
+        didSet { if activeProject != oldValue { pickerProjectChanged() } }
+    }
+    /** The project whose agents and models the chat pickers show: an open chat's own, else the chosen project. */
+    var pickerProject: String? { selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first }
+    /** Gemini's route and models depend on the project (its network settings): a new project reads its own. */
+    private func pickerProjectChanged() {
+        guard let project = pickerProject, client != nil, isLocalSession else { return }
+        Task { try? await refreshDirectChatPicker(project: project) }
+    }
     public var sidebarGrouping: SidebarGrouping = SidebarGrouping(
         rawValue: UserDefaults.standard.string(forKey: "toolroll.sidebarGrouping") ?? ""
     ) ?? .status {
@@ -461,7 +472,7 @@ public final class WorkbenchStore {
         defer { busyLabel = nil }
         if let updated = try? await client.checkAgents() {
             agentsRead = updated
-        } else if let updated = try? await client.fetchAgents() {
+        } else if let updated = try? await client.fetchAgents(project: pickerProject) {
             agentsRead = updated
         }
         if let mods = try? await client.fetchModels() {
@@ -1032,7 +1043,7 @@ public final class WorkbenchStore {
             return
         }
         guard let client else { return }
-        async let aReq = client.fetchAgents()
+        async let aReq = client.fetchAgents(project: pickerProject)
         async let mReq = client.fetchModels()
         async let pReq = client.fetchProjects()
         if let a = try? await aReq { agentsRead = a }
@@ -1275,7 +1286,7 @@ public final class WorkbenchStore {
         async let list = client.fetchDirectChats(project: project)
         async let inventory = client.fetchAgents(project: project)
         let (models, agents) = try await (list, inventory)
-        guard (selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first) == project else { return }
+        guard pickerProject == project else { return }
         directChatModels = models.models
         agentsRead = agents
     }
@@ -1419,7 +1430,8 @@ public final class WorkbenchStore {
                 directChatModels = list.models
             }
             if selectedChatThreadId == nil, let project = activeProject ?? selectedProject ?? allProjects.first {
-                try await refreshDirectChatPicker(project: project)
+                // The picker is extra: a failed read of it never holds back the threads themselves.
+                try? await refreshDirectChatPicker(project: project)
             }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
             let pendingThreads = chatThreads.filter { $0.id.hasPrefix("pending-") && !deletingChatThreadIds.contains($0.id) }
@@ -1457,7 +1469,8 @@ public final class WorkbenchStore {
             guard !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
-                try await refreshDirectChatPicker(project: updated.projectName)
+                // The picker is extra: a failed read of it never holds back the chat's own update.
+                try? await refreshDirectChatPicker(project: updated.projectName)
             }
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx] = updated
@@ -3096,7 +3109,7 @@ public final class WorkbenchStore {
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
             async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
-            async let agentsReq = client.fetchAgents()
+            async let agentsReq = client.fetchAgents(project: pickerProject)
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
             async let fleetReq = client.fetchAgentsLive()

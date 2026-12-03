@@ -641,7 +641,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
               </div>
               {error !== null && <KNotice>{error}</KNotice>}
               <KActs>
-                <KButton variant="primary" type="submit" label={pickerFailed ? "Retry agents" : busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || (!pickerFailed && chosenUnready)} />
+                <KButton variant="primary" type="submit" formNoValidate={pickerFailed} label={pickerFailed ? "Retry agents" : busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || (!pickerFailed && chosenUnready)} />
               </KActs>
             </form>
           )}
