@@ -85,8 +85,14 @@ export type AcpTurnSpec = {
   network: { open: boolean; hosts: string[]; loopback: LoopbackMode };
   socketRoots: string[];
   env: Record<string, string>;
-  /** What the turn owns and removes when it ends (the host removes what a killed turn left). */
-  owned: { temp: string; skills: string | null };
+  /** Whose and which project's tools this turn is prepared with (chat-tools.ts), from the chat's own records: the turn
+   * prepares, records and holds them itself. Null: none. Never a secret: the turn reads those from Toolroll's store. */
+  tools: { turnId: string; threadId: string; person: string; repo: string } | null;
+  /** What the chat's agent writes (its clone and Git folder): a tool server never runs from or reads there. */
+  untrusted: string[];
+  /** What the turn owns and removes when it ends (the host removes what a killed turn left). `tools`: its tool launch
+   * folder, noted by the turn once it made one. */
+  owned: { temp: string; skills: string | null; tools?: string | null };
   /** One line the chat shows before the agent's answer (replay trimmed), or null. */
   notice: string | null;
 };
@@ -107,15 +113,19 @@ export function acpTurnSpecFrom(raw: unknown): AcpTurnSpec | null {
   const net = s["network"];
   if (!isRecord(net) || typeof net["open"] !== "boolean" || !isTexts(net["hosts"]) || !isText(net["loopback"]) || !isTexts(s["socketRoots"])) return null;
   if (!isRecord(s["env"]) || !Object.values(s["env"]).every(isText)) return null;
-  if (!isRecord(s["owned"]) || !isText(s["owned"]["temp"]) || !(s["owned"]["skills"] === null || isText(s["owned"]["skills"])) || !(s["notice"] === null || isText(s["notice"]))) return null;
+  const tools = s["tools"];
+  if (!(tools === null || (isRecord(tools) && isText(tools["turnId"]) && isText(tools["threadId"]) && isText(tools["person"]) && isText(tools["repo"]))) || !isTexts(s["untrusted"])) return null;
+  if (!isRecord(s["owned"]) || !isText(s["owned"]["temp"]) || !(s["owned"]["skills"] === null || isText(s["owned"]["skills"])) || !(s["owned"]["tools"] === undefined || s["owned"]["tools"] === null || isText(s["owned"]["tools"])) || !(s["notice"] === null || isText(s["notice"]))) return null;
   return s as unknown as AcpTurnSpec;
 }
 
 /** Remove what this turn owns, only where the host said and only the shapes it makes (a temp folder of its own, the
- * turn's skills folder): never anything a spec could point elsewhere. */
+ * turn's skills folder, its tool launch folder): never anything a spec could point elsewhere. */
 export function removeAcpTurnOwned(owned: AcpTurnSpec["owned"], stateRoot: string | null): void {
   const temp = owned.temp === "" ? null : resolve(owned.temp);
   if (temp !== null && dirname(temp) === tmpdirReal() && basename(temp).startsWith("so-net-")) { try { rmSync(temp, { recursive: true, force: true }); } catch {} }
+  const tools = owned.tools === undefined || owned.tools === null || owned.tools === "" ? null : resolve(owned.tools);
+  if (tools !== null && dirname(tools) === tmpdirReal() && basename(tools).startsWith("so-tools-")) { try { rmSync(tools, { recursive: true, force: true }); } catch {} }
   const skills = owned.skills === null || owned.skills === "" ? null : resolve(owned.skills);
   if (skills !== null && stateRoot !== null && skills.startsWith(resolve(stateRoot, "direct-chat", "skills") + sep)) { try { rmSync(skills, { recursive: true, force: true }); } catch {} }
 }

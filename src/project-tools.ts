@@ -6,7 +6,8 @@
  * repository's own `.mcp.json` are all shut out, and each build gets
  * exactly the servers its project lists — sealed at approval, so a tool
  * added later reaches only work approved after it, while a tool removed
- * leaves every build at once. Reviewers and the lead chat never get tools.
+ * leaves every build at once. A Direct Chat turn gets the same servers through the same path, held to the project's
+ * list as it is at that turn (prepareChatTools). Reviewers and the lead chat never get tools.
  *
  * Secret values (API keys, tokens, any env value) never enter the
  * database, a chat, a card or a log: they live in the operating system's
@@ -31,7 +32,7 @@ import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanForSecrets } from "./evidence.js";
-import type { Store, ToolActionInfo } from "./store.js";
+import { recordDirectChatTools, type Store, type ToolActionInfo } from "./store.js";
 import { namedPath } from "./names.js";
 import { startToolBroker, type BrokerOptions, type ToolBroker } from "./tool-broker.js";
 import { buildCacheFolder, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type FenceMethod, type LaunchFence } from "./agent-fence.js";
@@ -781,20 +782,26 @@ export function toolLaunchFor(store: Pick<Store, "projectTools" | "getRun" | "re
   if (ref === null || ref.repo === null) return { tools: [], skipped: [] };
   const approved = store.getScope(ref.externalId)?.approvedDigest ?? null;
   const seal = approved === null ? null : store.toolSealFor(ref.externalId, approved);
-  const launch: ToolLaunch = { tools: [], skipped: [], repo: ref.repo };
+  return projectLaunch(store, ref.repo, seal, "added or changed after this task was approved; approve it again to use it", home);
+}
+
+/** One project's tools resolved for a launch (toolLaunchFor, prepareChatTools): organisation policy, the `seal` of the
+ * digests the launch may use (null: today's list), each required secret set, sign-ins as their access token alone. */
+function projectLaunch(store: Pick<Store, "projectTools" | "orgPolicy">, repo: string, seal: readonly { name: string; digest: string }[] | null, unsealed: string, home?: string): ToolLaunch {
+  const launch: ToolLaunch = { tools: [], skipped: [], repo };
   const claimed = new Map<string, string>();
   const policy = store.orgPolicy();
-  for (const tool of projectToolsOf(store, ref.repo)) {
+  for (const tool of projectToolsOf(store, repo)) {
     // Sprint 8: a tool the organisation policy doesn't allow is left out, and the run says why.
     const disallowed = toolRefusal(policy, tool.name);
     if (disallowed !== null) { launch.skipped.push({ name: tool.name, reason: disallowed }); continue; }
     if (seal !== null && !seal.some(one => one.name === tool.name && one.digest === tool.digest)) {
-      launch.skipped.push({ name: tool.name, reason: "added or changed after this task was approved; approve it again to use it" });
+      launch.skipped.push({ name: tool.name, reason: unsealed });
       continue;
     }
     // A tool that declares no secret never reads the store: a store that isn't ready (a process that didn't start
     // Toolroll's folder) or a keychain that refuses can't take a keyless tool out of the run.
-    const values = tool.spec.secrets.length === 0 ? {} : readToolSecrets(ref.repo, tool.name, home);
+    const values = tool.spec.secrets.length === 0 ? {} : readToolSecrets(repo, tool.name, home);
     const missing = missingSecrets(tool.spec, values);
     if (missing.length > 0) { launch.skipped.push({ name: tool.name, reason: `needs ${missing.join(", ")} set on the Tools page` }); continue; }
     // A tool connected by signing in launches with its access token alone: its refresh token, client and the rest
@@ -841,6 +848,15 @@ export async function prepareRunTools(
   options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch },
 ): Promise<ToolLaunchArgs> {
   const launch = limitedTo(toolLaunchFor(store, runId, options.home), options.readOnly, options.withheld);
+  return prepareLaunch(launch, provider, options, json => store.recordRunTools(runId, json, options.now));
+}
+
+/**
+ * One launch's tools made ready and recorded, the same for a build (prepareRunTools) and a Direct Chat turn
+ * (prepareChatTools): local servers with secrets only where the agent can't read their environment, the launch's own
+ * sign-ins, the provider's delivery, and the record of what it got and what was left out and why.
+ */
+async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch }, record: (json: string) => void): Promise<ToolLaunchArgs> {
   // A local server with secrets starts only where the build can't read its environment; the rest are left out,
   // saying why, before the broker exists. Every harness gets the same tools, each in its own way (deliverTools); one
   // that can't take them now starts none, saying why.
@@ -872,11 +888,11 @@ export async function prepareRunTools(
     ? [...launch.skipped, ...launch.tools.map(one => ({ name: one.spec.name, reason: unreachable }))]
     : launch.skipped;
   try {
-    store.recordRunTools(runId, JSON.stringify({
+    record(JSON.stringify({
       provider,
       tools: toolless ? [] : launch.tools.map(one => ({ name: one.spec.name, digest: one.digest })),
       skipped,
-    }), options.now);
+    }));
   } catch (error) {
     launched.cleanup();
     await revoke();
@@ -887,6 +903,45 @@ export async function prepareRunTools(
 
 /** A run whose sign-ins couldn't all be made and kept: it doesn't start, and every token made for it is revoked. */
 export class RunSignInError extends Error {}
+
+/** What a Direct Chat turn's tools are prepared from: the chat's own records (its thread's project and person), never
+ * anything its clone says. `agent` is the chat's agent, as recorded; `provider` is how its tools are delivered. */
+export type ChatToolTurn = { turnId: string; threadId: string; person: string; repo: string; agent: string };
+export type ChatToolStore = Pick<Store, "projectTools" | "orgPolicy" | "accountOf" | "accountCanAccess" | "handle">;
+
+/** Why `person` can't hand this chat's agent the project's tools now (re-read at the moment of use), or null when they can:
+ * a signed-in approver, not revoked, with access to the project. */
+export function chatToolAuthority(store: Pick<Store, "accountOf" | "accountCanAccess">, person: string, repo: string): string | null {
+  const account = store.accountOf(person);
+  if (account === null || account.revokedAt !== null || account.role !== "approver") return "this chat's person can't use this project's tools any more";
+  return store.accountCanAccess(person, repo) ? null : "this chat's person has no access to this project any more";
+}
+
+/**
+ * The project's tools for one Direct Chat turn, through the builders' own path (docs/every-agent-plan.md step 4): the
+ * same organisation policy, secret containment, sign-ins, delivery and recording as a build (prepareLaunch). What a build
+ * holds to its task's approval, a chat holds to the project's own list, each tool's definition still the one its digest
+ * names; and it is re-read for every turn, so a tool removed or disallowed mid-chat isn't handed to the next one. The
+ * chat's person must still be an approver with access to the project. The caller spawns with what comes back and calls
+ * `cleanup` when the turn is done.
+ */
+export async function prepareChatTools(store: ChatToolStore, turn: ChatToolTurn, provider: ProviderId,
+  options: { home?: string; now: Date; containment: ToolContainment; broker?: BrokerOptions; fetcher?: typeof fetch }): Promise<ToolLaunchArgs> {
+  const record = (json: string) => recordDirectChatTools(store, turn, json, options.now);
+  const refused = chatToolAuthority(store, turn.person, turn.repo);
+  if (refused !== null) {
+    record(JSON.stringify({ provider, tools: [], skipped: projectToolsOf(store, turn.repo).map(one => ({ name: one.name, reason: refused })) }));
+    return noToolsArgs(provider);
+  }
+  const intact = projectToolsOf(store, turn.repo).map(one => ({ name: one.name, digest: toolDigest(one.spec) }));
+  const launch = projectLaunch(store, turn.repo, intact, "its saved definition doesn't match what was added; add it again on the Tools page", options.home);
+  return prepareLaunch(launch, provider, options, record);
+}
+
+/** A Direct Chat turn whose agent can't be handed the project's tools yet: none, and the record says why for each. */
+export function recordChatToolsWithheld(store: ChatToolStore, turn: ChatToolTurn, reason: string, now: Date): void {
+  recordDirectChatTools(store, turn, JSON.stringify({ provider: null, tools: [], skipped: projectToolsOf(store, turn.repo).map(one => ({ name: one.name, reason })) }), now);
+}
 
 /**
  * Each signed-in tool's own access token for this run (oauth-run-token.ts), read and renewed here, outside the fence,
@@ -1060,7 +1115,7 @@ export type ToolServer = { fence: LaunchFence | null } | { problem: string };
  * byte a build wrote can load into a process that holds the tool's secrets. Required: where this machine can't confine
  * it, it doesn't start unless an instance operator allowed unconfined agents.
  */
-export async function toolServerFor(store: ToolServerStore, repo: string, options: { home?: string; available?: () => boolean } = {}): Promise<ToolServer> {
+export async function toolServerFor(store: ToolServerStore, repo: string, options: { home?: string; available?: () => boolean; untrusted?: readonly string[] } = {}): Promise<ToolServer> {
   const databaseFile = store.databaseFile();
   if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:") return { fence: null };
   const available = options.available ?? (() => macosFenceAvailable() || linuxFenceAvailable());
@@ -1069,7 +1124,8 @@ export async function toolServerFor(store: ToolServerStore, repo: string, option
   const home = options.home ?? homedir();
   const poolRoots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];
   const cache = buildCacheFolder(repo, home);
-  const untrusted = existsSync(cache) ? [realpathSync(cache)] : [];
+  // And whatever else the caller's agent writes (a Direct Chat's clone): never read by a process holding the tool's secrets.
+  const untrusted = [cache, ...options.untrusted ?? []].filter(path => existsSync(path)).map(path => realpathSync(path));
   // The storage check, awaited off this thread (protected-storage.ts): the console's Test button never waits on it.
   let storage: ProtectedStorage;
   try { storage = await prepareProtectedStorage(home); } catch (error) {

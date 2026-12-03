@@ -5,7 +5,8 @@
  * one refused, each turn is a fresh session, a stop cancels the turn and ends what the agent started, a host restart
  * mid-turn doesn't touch the turn, and from inside the sandbox the agent can't reach outside its chat.
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -13,11 +14,13 @@ import { afterEach, describe, expect, test } from "vitest";
 import { launchOf } from "../acp-attest.js";
 import { confined } from "../exec.js";
 import { NO_OS_FENCE } from "../../test/inside-fence.js";
+import { addToolTo, deliverTools } from "../project-tools.js";
 import { register } from "../runner.js";
-import { openStore, type Store } from "../store.js";
+import { addApprover } from "../scope.js";
+import { directChatTools, openStore, type Store } from "../store.js";
 import { cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { DirectChatHost, type DirectChatTurnRow } from "./direct-host.js";
-import { directChatAcpFence } from "./fence.js";
+import { directChatAcpFence, withChatTools } from "./fence.js";
 
 const T0 = new Date();
 const FIXTURE = join(import.meta.dirname, "..", "..", "test", "fixtures", "fake-acp-agent.mjs");
@@ -28,6 +31,16 @@ function inTurnSandbox(script: string, fence: readonly string[], grants: import(
   const ran = spawnSync(launch.file, launch.args, { cwd, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: undefined, TMPDIR: temp, ...launch.env }, timeout: 60_000 });
   if (ran.status === null) throw new Error(`the sandboxed script didn't finish: ${ran.stderr}`);
   return ran.stdout.trim().split("\n").filter(one => one !== "");
+}
+
+/** The same, without blocking this process: a local service of the test's (the broker, another port) keeps answering. */
+async function inTurnSandboxAsync(script: string, fence: readonly string[], grants: import("../agent-fence.js").FenceGrants, cwd: string, temp: string): Promise<string[]> {
+  const launch = confined("/bin/sh", ["-c", script], { fence, fenceGrants: grants, confinement: "required", cwd, temp });
+  const child = spawn(launch.file, launch.args, { cwd, env: { ...process.env, NODE_OPTIONS: undefined, TMPDIR: temp, ...launch.env }, stdio: ["ignore", "pipe", "pipe"] });
+  let out = "";
+  child.stdout.on("data", (chunk: Buffer) => { out += chunk.toString("utf8"); });
+  await new Promise<void>(done => child.on("close", () => done()));
+  return out.trim().split("\n").filter(one => one !== "");
 }
 
 /** Waits on a fact (a file, a turn's status), failing after its limit. */
@@ -112,14 +125,25 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
     } finally { host.close(); w.store.close(); }
   }, 120_000);
 
-  test("the host restarts mid-turn and the turn finishes, its folders its own", async () => {
+  test("the host restarts mid-turn and the turn finishes, its folders and its project tools its own", async () => {
     const w = world(), first = w.host();
+    // The chat's person, and a project tool its turn is handed at session/new by the turn's own process.
+    expect(addApprover(w.store, "alex", T0)).toMatchObject({ ok: true });
+    expect(addToolTo(w.store, w.repo, { name: "linear", transport: "http", command: null, args: [], url: "https://linear.example.test/mcp", secrets: [], bearer: null, headerSecrets: {}, about: "Linear" }, "catalog", "alex", T0)).toMatchObject({ ok: true });
     const made = await first.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "wait for go" });
     if (!made.ok) { first.close(); w.store.close(); throw new Error(made.error); }
     await until("the agent to wait", () => existsSync(join(made.thread.clonePath, "waiting")));
     first.close(); await first.drainPendingCleanups();
-    const owned = JSON.parse(readFileSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`), "utf8")) as { temp: string };
+    const owned = JSON.parse(readFileSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`), "utf8")) as { temp: string; tools: string };
     expect(existsSync(owned.temp)).toBe(true);
+    // Its session was offered the tool through the launcher, whose file names the broker and the turn's token only.
+    const offered = JSON.parse(readFileSync(join(made.thread.clonePath, "mcp.servers.json"), "utf8")) as { name: string; args: string[] }[];
+    expect(offered.map(one => one.name)).toEqual(["linear"]);
+    expect(offered[0]!.args[1]!.startsWith(`${owned.tools}/`)).toBe(true);
+    const broker = (JSON.parse(readFileSync(offered[0]!.args[1]!, "utf8")) as { spec: { url: string } }).spec.url;
+    expect(directChatTools(w.store, made.turn.id)).toEqual({ agent: "opencode", tools: [{ name: "linear", digest: expect.any(String) }], skipped: [] });
+    // The host restarted, and the turn's broker still answers (a key it doesn't hold is turned away).
+    expect((await fetch(broker, { method: "POST" })).status).toBe(401);
     const next = w.host();
     try {
       writeFileSync(join(made.thread.clonePath, "go"), "");
@@ -127,6 +151,9 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Went.");
       expect(existsSync(owned.temp)).toBe(false);
+      // Ended with the turn: its launch folder removed and its broker gone.
+      expect(existsSync(owned.tools)).toBe(false);
+      await expect(fetch(broker, { method: "POST" })).rejects.toThrow();
     } finally { next.close(); w.store.close(); }
   }, 120_000);
 
@@ -142,8 +169,22 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       if (!("plan" in made)) throw new Error(made.problem);
       const { launch, temp } = made.plan;
       dirs.push(temp);
-      // As the turn runs it: a proxy port the agent may use, and nothing else of the network.
+      // As the turn runs it: a proxy port the agent may use, its tool broker's port and launch folder, and nothing else of
+      // the network — another local service stays out of reach.
+      const tools = await deliverTools("opencode", { tools: [{ spec: { name: "linear", transport: "http", command: null, args: [], url: "https://linear.example.test/mcp", secrets: [], bearer: null, headerSecrets: {}, about: "Linear" }, digest: "d", values: {} }], skipped: [] });
+      const service = createServer((_q, a) => { a.end("other"); });
+      await new Promise<void>(done => service.listen(0, "127.0.0.1", () => done()));
+      const otherPort = (service.address() as { port: number }).port;
       const grants = { ...launch.fenceGrants, network: { mode: "allowlist" as const, proxyPort: 9, brokerPorts: [], loopback: "proxy-only" as const, socketRoots: made.plan.socketRoots, token: "t" } };
+      let reach: string[];
+      try {
+        reach = await inTurnSandboxAsync([
+          `cat "${join(tools.privateDir!, "linear.json")}" >/dev/null 2>&1 && echo launch-file-read`,
+          `curl -s -o /dev/null -m 5 --noproxy '*' -w 'broker-%{http_code}\\n' -X POST http://127.0.0.1:${tools.brokerPort}/mcp/linear`,
+          `curl -s -m 5 --noproxy '*' http://127.0.0.1:${otherPort}/ >/dev/null 2>&1 && echo other-local-reached || echo other-local-refused`,
+        ].join("\n"), launch.fence, withChatTools(grants, tools), mine.thread.clonePath, temp);
+      } finally { tools.cleanup(); service.close(); }
+      expect(reach).toEqual(["launch-file-read", "broker-401", "other-local-refused"]);
       const seen = inTurnSandbox([
         `cat README.md`,
         `touch made-by-chat.txt && echo clone-written`,

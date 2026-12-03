@@ -22,6 +22,8 @@ import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectCha
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
+import { chatContainment, chatTurnTools } from "./chat-tools.js";
+import type { ToolLaunchArgs } from "../project-tools.js";
 import { directChatAcpFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
@@ -453,19 +455,45 @@ export class DirectChatHost {
       return this.sendMessage({ ...input, prompt: alreadyHeld ? held.prompt : `${held.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false, carry: held });
     }
     if (thread !== null && !thread.isLegacy && isAcpChatProvider(thread.provider)) return this.sendAcpMessage(input, thread, thread.provider);
-    if (thread === null || thread.provider !== "claude" || thread.isLegacy || this.fenceTurnFn === null) return this.sendMessageNow(input, null, null);
-    if (thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
-    if (this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
+    if (thread === null || thread.isLegacy || this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
+    const fenced = thread.provider === "claude" && this.fenceTurnFn !== null;
+    if (fenced && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
+    // The project's tools for this turn (chat-tools.ts), held by the host as Claude's network proxy is, and closed with it.
+    const turnId = randomBytes(16).toString("hex");
+    const tools = await this.turnToolsOf(thread, turnId, fenced);
+    if (tools !== null && "refused" in tools) return { ok: false, status: 409, error: tools.refused };
+    const preset = { turnId, tools };
+    if (!fenced || this.fenceTurnFn === null || thread.gitDir === null) {
+      try {
+        const started = this.sendMessageNow(input, null, null, null, preset);
+        if (!started.ok || !started.created) tools?.cleanup();
+        return started;
+      } catch (e) { tools?.cleanup(); throw e; }
+    }
     const skills = this.prepareTurnSkills(thread.repo, `dc-${randomBytes(6).toString("hex")}`);
-    const made = await this.fenceTurnFn({ stateRoot: this.stateRoot, repo: thread.repo, clone: thread.clonePath, gitDir: thread.gitDir, skills: skills.manifest });
+    const made = await this.fenceTurnFn({ stateRoot: this.stateRoot, repo: thread.repo, clone: thread.clonePath, gitDir: thread.gitDir, skills: skills.manifest, tools });
     const dropSkills = () => { if (skills.dir !== null) { try { rmSync(skills.dir, { recursive: true, force: true }); } catch {} } };
-    if ("problem" in made) { dropSkills(); return { ok: false, status: 409, error: made.problem }; }
+    if ("problem" in made) { tools?.cleanup(); dropSkills(); return { ok: false, status: 409, error: made.problem }; }
     const fence = "unfenced" in made ? null : made;
     try {
-      const started = this.sendMessageNow(input, fence, skills);
-      if (!started.ok || !started.created) { if (fence !== null) await fence.close(); dropSkills(); }
+      const started = this.sendMessageNow(input, fence, skills, null, preset);
+      if (!started.ok || !started.created) { tools?.cleanup(); if (fence !== null) await fence.close(); dropSkills(); }
       return started;
-    } catch (e) { if (fence !== null) await fence.close(); dropSkills(); throw e; }
+    } catch (e) { tools?.cleanup(); if (fence !== null) await fence.close(); dropSkills(); throw e; }
+  }
+  /**
+   * One Claude or Codex turn's project tools, prepared and recorded through the builders' path (chat-tools.ts), for the
+   * thread's own project and person; Gemini's and Pi's turns get none yet, recorded with why. A launch with no broker
+   * (no tools to hand) is handed nothing, so the agent keeps its own configuration as before.
+   */
+  private async turnToolsOf(thread: DirectChatThreadRow, turnId: string, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
+    const untrusted = [thread.clonePath, ...(thread.gitDir === null ? [] : [thread.gitDir])];
+    const prepared = await chatTurnTools(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, agent: thread.provider },
+      { untrusted, containment: chatContainment(fenced), now: this.now() });
+    if (prepared === null || "refused" in prepared) return prepared;
+    if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
+    return prepared;
   }
   /**
    * A turn with an ACP agent: admitted, its skills and fence made for it, then started as its own process
@@ -488,7 +516,9 @@ export class DirectChatHost {
       return started;
     } catch (e) { drop(made.plan.temp); throw e; }
   }
-  private sendMessageNow(input: { owner: string; threadId: string; requestId: string; prompt: string; carry?: DirectChatQueuedFollowUp }, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, acpPlan: DirectChatAcpFencePlan | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
+  private sendMessageNow(input: { owner: string; threadId: string; requestId: string; prompt: string; carry?: DirectChatQueuedFollowUp }, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, acpPlan: DirectChatAcpFencePlan | null = null,
+    /** The turn's id and its project tools, when they were prepared for it first (turnToolsOf). */
+    preset: { turnId: string; tools: ToolLaunchArgs | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
     if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
     const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
@@ -503,7 +533,7 @@ export class DirectChatHost {
     const admitted = acp === null ? null : admitAcpChat(this.store, acp, thread.modelId);
     if (admitted !== null && !admitted.ok) return { ok: false, status: 409, error: admitted.error };
     const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: `${thread.provider} CLI is not installed on this computer.` };
-    const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = randomBytes(16).toString("hex");
+    const priorTurns = this.loadTurns(thread.id), nextSeq = (priorTurns.at(-1)?.seq ?? 0) + 1, turnId = preset?.turnId ?? randomBytes(16).toString("hex"), tools = preset?.tools ?? null;
     const logPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.jsonl`), stderrPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.stderr`);
     const turnSkills = prebuiltSkills ?? this.prepareTurnSkills(thread.repo, `dc-${turnId.slice(0, 12)}`);
     const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
@@ -516,7 +546,7 @@ export class DirectChatHost {
     const turnCommand = acp === null ? null : this.acpTurnCommand(specPath);
     // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first.
     const launchModel = directChatLaunchModel(thread.provider, thread.modelId);
-    const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
+    const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
     const dropTurnSkills = () => {
       if (acp !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
       if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }
@@ -534,8 +564,9 @@ export class DirectChatHost {
       if (args === null) throw new Error("this agent can't hold the spending cap this chat needs");
       const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
       if (turnSkills.dir !== null) childEnv["TOOLROLL_SKILLS_DIR"] = turnSkills.dir;
+      if (tools !== null) Object.assign(childEnv, tools.env);
       if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
-        this.writeAcpTurnSpec(specPath, ownedPath, { thread, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
+        this.writeAcpTurnSpec(specPath, ownedPath, { thread, turnId, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
         launched = this.spawnTurnFn({ binary: turnCommand.file, args, cwd: managed.realClone, env: acpTurnRunnerEnv(), logPath, stderrPath });
       } else launched = this.spawnTurnFn({ binary, args, cwd: managed.realClone, env: childEnv, logPath, stderrPath, ...(fence === null ? {} : { fence }) });
     } catch (e) {
@@ -553,7 +584,8 @@ export class DirectChatHost {
     if (input.carry !== undefined) this.consumeQueued(thread.id, input.carry, turnId);
     this.pendingSwitchFrom.delete(thread.id); this.pendingHandoffPrompt.delete(thread.id); this.preTurnImages.set(turnId, beforeImages);
     if (beforeTree !== null) this.preTurnTreeSha.set(turnId, beforeTree);
-    if (fence !== null) this.turnFences.set(turnId, fence.close);
+    // The turn's tools close with it (and with its fence, which reaches them): the broker first, then the sandbox.
+    if (fence !== null || tools !== null) this.turnFences.set(turnId, async () => { tools?.cleanup(); await fence?.close(); });
     // An ACP turn owns its skills folder (acp-turn.ts): the host never removes it from under a live turn.
     if (turnSkills.dir !== null && acp === null) this.turnSkillDirs.set(turnId, turnSkills.dir);
     this.qRun("UPDATE direct_chat_turn SET pid = ?, start_identity = ?, pgid = ? WHERE id = ?", launched.pid, launched.startIdentity, launched.pgid, turnId);
@@ -562,7 +594,7 @@ export class DirectChatHost {
   }
   /** The spec one ACP turn reads (0600, beside its log, removed by the turn), and the note of what it owns (removed last by the
    * turn; what a killed turn left is removed by sweepAcpTurn once its process is gone). */
-  private writeAcpTurnSpec(specPath: string, ownedPath: string, input: { thread: DirectChatThreadRow; provider: AcpProviderId; prompt: string; cwd: string; plan: DirectChatAcpFencePlan; attestation: import("../store.js").AcpAttestation; env: NodeJS.ProcessEnv; skills: string | null; notice: string | null }): void {
+  private writeAcpTurnSpec(specPath: string, ownedPath: string, input: { thread: DirectChatThreadRow; turnId: string; provider: AcpProviderId; prompt: string; cwd: string; plan: DirectChatAcpFencePlan; attestation: import("../store.js").AcpAttestation; env: NodeJS.ProcessEnv; skills: string | null; notice: string | null }): void {
     const databaseFile = this.store.databaseFile();
     if (databaseFile === null || databaseFile === ":memory:") throw new Error("Direct Chat has no database file for the turn to re-check its agent");
     const env: Record<string, string> = {};
@@ -575,7 +607,11 @@ export class DirectChatHost {
       attestationId: input.attestation.id, runner: input.attestation.runner, databaseFile, stateRoot: this.stateRoot,
       fence: { fence: input.plan.launch.fence, fenceGrants: input.plan.launch.fenceGrants },
       network: { open: input.plan.policy.mode === "open", hosts: [...input.plan.policy.hosts], loopback: input.plan.policy.loopback }, socketRoots: input.plan.socketRoots,
-      env, owned, notice: input.notice,
+      env,
+      // The turn prepares its own tools (acp-turn.ts) for this chat's project and person, from Toolroll's records.
+      tools: { turnId: input.turnId, threadId: input.thread.id, person: input.thread.owner, repo: input.thread.repo },
+      untrusted: [input.cwd, ...(input.thread.gitDir === null ? [] : [input.thread.gitDir])],
+      owned, notice: input.notice,
     };
     mkdirSync(dirname(specPath), { recursive: true, mode: 0o700 });
     writeFileSync(ownedPath, JSON.stringify(owned), { mode: 0o600, flag: "wx" });
@@ -585,8 +621,8 @@ export class DirectChatHost {
   private sweepAcpTurn(threadId: string, turnId: string): void {
     const base = join(this.stateRoot, "direct-chat", "turns", threadId, turnId);
     try {
-      const owned = JSON.parse(readFileSync(`${base}.owned.json`, "utf8")) as { temp?: unknown; skills?: unknown };
-      removeAcpTurnOwned({ temp: typeof owned.temp === "string" ? owned.temp : "", skills: typeof owned.skills === "string" ? owned.skills : null }, this.stateRoot);
+      const owned = JSON.parse(readFileSync(`${base}.owned.json`, "utf8")) as { temp?: unknown; skills?: unknown; tools?: unknown };
+      removeAcpTurnOwned({ temp: typeof owned.temp === "string" ? owned.temp : "", skills: typeof owned.skills === "string" ? owned.skills : null, tools: typeof owned.tools === "string" ? owned.tools : null }, this.stateRoot);
     } catch { /* nothing left, or nothing readable to remove */ }
     for (const path of [`${base}.owned.json`, `${base}.acp.json`]) { try { rmSync(path, { force: true }); } catch {} }
   }

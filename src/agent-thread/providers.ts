@@ -659,18 +659,20 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
   return events;
 }
 
-export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null }): string[] {
-  const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider);
+/** `toolArgv`: the project's tools for this turn, as its agent takes them on its command line (chat-tools.ts): Claude's
+ * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's once its delivery exists (chat-tools.ts chatToolRoute). */
+export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[] }): string[] {
+  const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
   if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
   if (provider === "claude") {
-    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), "--", prompt];
+    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), ...tools, "--", prompt];
   }
   if (provider === "codex") {
-    return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), "--", prompt];
+    return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...tools, "--", prompt];
   }
   if (provider === "pi") {
-    return ["--mode", "json", "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
+    return ["--mode", "json", ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
   }
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];

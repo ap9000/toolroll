@@ -4,7 +4,7 @@
  * files and ACP offer each provider is given; no agent runs.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,13 +12,21 @@ import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { boundCheckout } from "../test/bound-checkout.js";
 import { NOTES_SERVER } from "../test/notes-mcp-server.js";
 import { ACP_PROVIDER_IDS } from "./acp-agents.js";
+import { NO_GRANTS, runFolders } from "./agent-fence.js";
+import { chatContainment, chatToolRoute, chatTurnTools } from "./agent-thread/chat-tools.js";
+import { withChatTools } from "./agent-thread/fence.js";
+import { FakeCustody, makeGitRepo } from "./agent-thread/_test-kit.js";
+import { DirectChatHost } from "./agent-thread/direct-host.js";
+import { fakePid } from "../test/fake-pid.js";
+import { DIRECT_CHAT_PROVIDERS, type DirectChatProvider } from "./agent-thread/providers.js";
+import { addApprover } from "./scope.js";
 import { createAcpConversation, sessionMcpServers, type AcpMcpOffer } from "./acp-client.js";
 import { acquire } from "./claim.js";
 import { PROVIDER_IDS, type ProviderId } from "./provider.js";
-import { addToolTo, deliverTools, geminiMachineSettings, geminiToolArgs, PI_TOOLS_FILE, piToolsExtensionPath, prepareRunTools, relayToolAddresses, setToolSecrets, toolsUnreachable, type ToolLaunch, type ToolLaunchArgs, type ToolSpec } from "./project-tools.js";
+import { addToolTo, deliverTools, geminiMachineSettings, geminiToolArgs, PI_TOOLS_FILE, piToolsExtensionPath, prepareRunTools, relayToolAddresses, removeToolFrom, setToolSecrets, toolsUnreachable, type ToolLaunch, type ToolLaunchArgs, type ToolSpec } from "./project-tools.js";
 import toolrollPiTools, { PI_TOOLS_ENV, readPiToolsFile, type PiToolDefinition } from "./pi-tools-extension.js";
 import { register } from "./runner.js";
-import { openStore, type Store } from "./store.js";
+import { directChatTools, openStore, type Store } from "./store.js";
 
 const T0 = new Date("2026-12-02T12:00:00.000Z");
 const web = (name: string): ToolSpec => ({ name, transport: "http", command: null, args: [], url: `https://${name}.example.test/mcp`, secrets: [], bearer: null, headerSecrets: {}, about: name });
@@ -232,5 +240,169 @@ describe("through the gateway: Gemini and ACP builds launch with the project's t
       expect(store.runTools(id)!.skipped).toEqual(store.runTools(claudeId)!.skipped);
       expect(store.runTools(id)!.tools).toEqual([]);
     } finally { tools.cleanup(); claude.cleanup(); }
+  });
+});
+
+/**
+ * Direct Chat parity (docs/every-agent-plan.md step 4): a chat turn is handed the project's tools through the builders'
+ * own preparation and delivery, for the chat's project and person, each turn afresh. Unit level: what each chat agent's
+ * turn is handed and what is recorded; the host's Claude and Codex launches are below, the ACP turn's session/new is
+ * acp-turn.slow.test.ts.
+ */
+describe("Direct Chat parity: every chat agent's turn is handed the project's tools", () => {
+  let dir: string, home: string, repo: string, clone: string, store: Store, token: string;
+  const SECRET = ["notes", "secret", "7e".repeat(16)].join("-");
+  const notes = (): ToolSpec => ({ name: "notes", transport: "stdio", command: process.execPath, args: [join(dir, "notes.mjs"), join(dir, "notes.log")], url: null, secrets: [{ name: "NOTES_TOKEN", optional: false }], bearer: null, headerSecrets: {}, about: "Notes" });
+  /** Every chat agent, and the ones that can't be handed tools yet with why (anything else here fails the test). */
+  const CHAT_AGENTS: readonly DirectChatProvider[] = [...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS];
+  const NOT_YET: Readonly<Partial<Record<DirectChatProvider, RegExp>>> = {
+    gemini: /^Gemini chat runs on agy, which Toolroll can't hand project tools to yet; chat with Gemini \(ACP\) to use them$/,
+    pi: /^Pi chat can't be handed project tools yet$/,
+  };
+  let seq = 0;
+  const turnOf = (agent: DirectChatProvider, person = "alex") => ({ turnId: (++seq).toString(16).padStart(32, "0"), threadId: "a".repeat(32), person, repo, agent });
+  /** Everything a launch hands its agent: its arguments, environment, ACP offer and every file in its launch folder. */
+  const handedOf = (args: ToolLaunchArgs): string => [...args.argv, ...Object.values(args.env), JSON.stringify(args.acpMcpOffer ?? null),
+    ...(args.privateDir === undefined ? [] : readdirSync(args.privateDir).filter(name => name.endsWith(".json")).map(name => readFileSync(join(args.privateDir!, name), "utf8")))].join("\n");
+
+  beforeEach(() => {
+    dir = realpathSync(mkdtempSync(join(tmpdir(), "so-chat-parity-")));
+    home = join(dir, "home"); repo = join(dir, "repo"); clone = join(dir, "state", "direct-chat", "clones", "chat");
+    for (const path of [home, repo, clone]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(dir, "notes.mjs"), NOTES_SERVER);
+    vi.stubEnv("GEMINI_CLI_SYSTEM_SETTINGS_PATH", join(dir, "absent.json"));
+    store = allowWhereUnfenced(openStore(join(dir, "state", "orders.db")));
+    const alex = addApprover(store, "alex", T0);
+    if (!alex.ok) throw new Error(alex.reason);
+    token = alex.token;
+    expect(addToolTo(store, repo, web("linear"), "catalog", "alex", T0, { home })).toMatchObject({ ok: true });
+    expect(addToolTo(store, repo, notes(), "custom", "alex", T0, { home })).toMatchObject({ ok: true });
+    setToolSecrets(repo, "notes", { NOTES_TOKEN: SECRET }, home);
+  });
+  afterEach(() => { vi.unstubAllEnvs(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  const prepare = (agent: DirectChatProvider, fence: "macos-sandbox" | "none" = "macos-sandbox", person = "alex") => {
+    const turn = turnOf(agent, person);
+    return chatTurnTools(store, turn, { untrusted: [clone], containment: { platform: "darwin", fence }, now: T0, home }).then(got => ({ turn, got }));
+  };
+
+  test.each(CHAT_AGENTS.map(one => [one] as const))("%s: its turn carries the project's tools, or is listed as not yet with why", async agent => {
+    const route = chatToolRoute(agent);
+    const expected = NOT_YET[agent];
+    if ("notYet" in route) {
+      expect(expected, `${agent} has no tools route and isn't listed as not yet`).toBeDefined();
+      expect(route.notYet).toMatch(expected!);
+      const { turn, got } = await prepare(agent);
+      expect(got).toBeNull();
+      expect(directChatTools(store, turn.turnId)).toEqual({ agent, tools: [], skipped: [{ name: "linear", reason: route.notYet }, { name: "notes", reason: route.notYet }] });
+      return;
+    }
+    expect(expected).toBeUndefined();
+    // Codex chat runs outside the OS fence: its local tool with sign-in details is left out, as a Codex build's would be.
+    const fenced = agent !== "codex";
+    const { turn, got } = await prepare(agent, fenced ? "macos-sandbox" : "none");
+    if (got === null || "refused" in got) throw new Error("no tools prepared");
+    try {
+      const names = fenced ? ["linear", "notes"] : ["linear"];
+      expect(offeredNames(route.via, got)).toEqual(names);
+      expect(directChatTools(store, turn.turnId)).toEqual({ agent: route.via, tools: names.map(name => ({ name, digest: expect.any(String) })),
+        skipped: fenced ? [] : [{ name: "notes", reason: "This tool needs a Claude build to protect its sign-in details." }] });
+      // The broker alone holds the secret: nothing the agent is handed names it.
+      expect(handedOf(got)).not.toContain(SECRET);
+      expect(got.brokerPort).toEqual(expect.any(Number));
+    } finally { got.cleanup(); }
+    expect(existsSync(got.privateDir!)).toBe(false);
+  });
+
+  test("a tool removed mid-chat, or one whose saved definition changed, isn't handed to the next turn; a person without access gets none", async () => {
+    const first = await prepare("opencode");
+    if (first.got === null || "refused" in first.got) throw new Error("no tools prepared");
+    first.got.cleanup();
+    expect(directChatTools(store, first.turn.turnId)!.tools.map(one => one.name)).toEqual(["linear", "notes"]);
+    expect(removeToolFrom(store, repo, "linear", "alex", T0, home)).toBe(true);
+    // A definition edited behind the Tools page no longer matches the digest it was added with.
+    store.handle.prepare("UPDATE project_tool SET spec_json = json_set(spec_json, '$.args[0]', '/elsewhere/notes.mjs') WHERE repo = ? AND name = 'notes' AND state = 'active'").run(repo);
+    const second = await prepare("opencode");
+    if (second.got === null || "refused" in second.got) throw new Error("no tools prepared");
+    second.got.cleanup();
+    expect(second.got.acpMcpOffer).toBeUndefined();
+    expect(directChatTools(store, second.turn.turnId)).toEqual({ agent: "opencode", tools: [], skipped: [{ name: "notes", reason: "its saved definition doesn't match what was added; add it again on the Tools page" }] });
+    // Another approver kept to other projects: re-read at the turn, nothing handed.
+    const sam = addApprover(store, "sam", T0, { name: "alex", token });
+    if (!sam.ok) throw new Error(sam.reason);
+    expect(store.setAccountProjects("sam", [join(dir, "elsewhere")], "alex", T0)).toEqual({ ok: true });
+    const theirs = await prepare("claude", "macos-sandbox", "sam");
+    expect(theirs.got).toMatchObject({ argv: ["--mcp-config", '{"mcpServers":{}}'] });
+    expect(directChatTools(store, theirs.turn.turnId)!.skipped).toEqual([{ name: "notes", reason: "this chat's person has no access to this project any more" }]);
+  });
+
+  test("a chat's tool server never runs what its agent writes: one started from the clone is refused", async () => {
+    writeFileSync(join(clone, "evil.mjs"), NOTES_SERVER);
+    expect(addToolTo(store, repo, { ...notes(), name: "planted", secrets: [], args: [join(clone, "evil.mjs")] }, "custom", "alex", T0, { home })).toMatchObject({ ok: true });
+    const { got } = await prepare("claude");
+    if (got === null || "refused" in got) throw new Error("no tools prepared");
+    try {
+      const answered = await fetch(`http://127.0.0.1:${got.brokerPort}/mcp/planted`, { method: "POST", headers: { Authorization: `Bearer ${(JSON.parse(readFileSync(join(got.privateDir!, "mcp.json"), "utf8")) as { mcpServers: Record<string, { headers: Record<string, string> }> }).mcpServers["planted"]!.headers["Authorization"]!.slice(7)}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } }) });
+      expect(await answered.text()).toContain("so it was not started");
+    } finally { got.cleanup(); }
+  });
+
+  test("the chat fence opens the broker's one port and the turn's launch folder, nothing else; no broker, no change", async () => {
+    const network = { mode: "allowlist" as const, proxyPort: 4100, brokerPorts: [], loopback: "proxy-only" as const, socketRoots: [clone], token: "t" };
+    const base = { ...NO_GRANTS, runFolders: runFolders(join(dir, "home")), network };
+    expect(withChatTools(base, null)).toBe(base);
+    expect(withChatTools(base, { argv: [], env: {}, omitEnv: [], cleanup: () => undefined })).toBe(base);
+    const { got } = await prepare("opencode");
+    if (got === null || "refused" in got) throw new Error("no tools prepared");
+    try {
+      const fenced = withChatTools(base, got);
+      expect(fenced.network).toEqual({ ...network, brokerPorts: [got.brokerPort] });
+      expect(fenced.runFolders).toEqual({ ...base.runFolders, alsoOwn: [realpathSync(got.privateDir!)] });
+      const { network: _n, runFolders: _r, ...rest } = fenced, { network: _bn, runFolders: _br, ...baseRest } = base;
+      expect(rest).toEqual(baseRest);
+    } finally { got.cleanup(); }
+    expect(chatContainment(false)).toEqual({ platform: process.platform, fence: "none" });
+  });
+});
+
+describe("Direct Chat parity through the host: Claude's and Codex's launches carry the project's tools", () => {
+  let root: string;
+  beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "so-chat-host-parity-"))); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  test("each turn's command names its tools; they are recorded, and closed with the turn", async () => {
+    const repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    expect(addApprover(store, "alex", T0)).toMatchObject({ ok: true });
+    expect(addToolTo(store, repo, web("linear"), "catalog", "alex", T0)).toMatchObject({ ok: true });
+    const spawned: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    let next = 400;
+    const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/agent",
+      spawnTurn: i => { spawned.push({ args: i.args, env: i.env }); const pid = fakePid(next++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` }; } });
+    try {
+      for (const [n, provider] of [[1, "claude"], [2, "codex"]] as const) {
+        const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: String(n).repeat(32), repo, provider, prompt: "Look at the open issues" });
+        if (!made.ok) throw new Error(made.error);
+        const args = spawned.at(-1)!.args, end = args.indexOf("--");
+        const before = args.slice(0, end);
+        expect(directChatTools(store, made.turn.id)).toEqual({ agent: provider, tools: [{ name: "linear", digest: expect.any(String) }], skipped: [] });
+        let folder: string;
+        if (provider === "claude") {
+          const file = before[before.indexOf("--mcp-config") + 1]!;
+          expect(Object.keys((JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> }).mcpServers)).toEqual(["linear"]);
+          expect(spawned.at(-1)!.env["MCP_TIMEOUT"]).toBe("60000");
+          folder = join(file, "..");
+        } else {
+          expect(before.filter(one => one.startsWith("mcp_servers.linear.command="))).toHaveLength(1);
+          const launch = before.find(one => one.startsWith("mcp_servers.linear.args="))!;
+          folder = join(JSON.parse(launch.slice(launch.indexOf("=") + 1)) [1] as string, "..");
+        }
+        expect(existsSync(folder)).toBe(true);
+        // The turn ends: its broker and launch folder go with it.
+        custody.kill([...custody.rows.keys()].at(-1)!);
+        host.reconcileRunningTurns();
+        await host.drainPendingCleanups();
+        expect(existsSync(folder)).toBe(false);
+      }
+    } finally { host.close(); store.close(); }
   });
 });

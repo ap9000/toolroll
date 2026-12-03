@@ -8,7 +8,8 @@
 // With no FAKE_ACP it reads the prompt instead (Direct Chat hands an agent no environment of the test's): "sleep 120",
 // "ask permission", "bad permission" and "wait for go" choose those modes. A permission answer is written to
 // permission.answer in its working directory.
-// It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts.
+// It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts. The MCP servers a session is
+// offered at session/new, when there are any, are written to mcp.servers.json in its working directory.
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -36,6 +37,7 @@ process.stdin.on("data", chunk => {
       send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: { sessionCapabilities: { close: {} } }, authMethods: [] } });
     } else if (message.method === "session/new") {
       cwd = message.params.cwd;
+      if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;

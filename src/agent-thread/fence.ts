@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, type AcpProviderId } from "../acp-agents.js";
-import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
+import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
 import { localServicesRefusal, NETWORK_POLICY_VERSION, proxyEnv, REGISTRY_HOSTS, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "../egress.js";
 import { confined, ContainmentRefusal } from "../exec.js";
 import { identityEnv, projectGitIdentity, THREAD_IDENTITY, type GitIdentity } from "../git-identity.js";
@@ -17,6 +17,7 @@ import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from
 import { SANDBOX_LAUNCH_SPEC, SEATBELT_NO_KEYCHAIN, type SandboxLaunchSpec } from "../sandbox-runtime.js";
 import { skillsGrant, type SkillsManifest } from "../skills-manifest.js";
 import type { Store } from "../store.js";
+import { relayToolAddresses, type ToolLaunchArgs } from "../project-tools.js";
 import { recordedCommonDir } from "../teardown-git.js";
 import { poolRootOf } from "../worktree.js";
 import { defaultCustodyIO, holdLaunch, recordGateShut, recordLive, recordNeverStarted, recordSpawning, reserveLaunchOpen, settleLaunch, startIdentityOf, unsettledLaunch, type CustodyIO, type FlexibleLaunchMeta, type SettleResult } from "./custody.js";
@@ -39,7 +40,8 @@ function makeRetryableCloser(proxy: EgressProxy, onClosed?: () => void): () => P
 
 // Direct Chat Fence
 export type DirectChatTurnFence = { launch: LaunchFence; temp: string; env: Record<string, string>; close: () => Promise<void> };
-export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null };
+/** `tools`: the turn's project tools (chat-tools.ts), when it has a broker: its port and launch folder join the fence. */
+export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null; tools?: ToolLaunchArgs | null };
 export type DirectChatFenceFn = (input: DirectChatFenceInput) => Promise<DirectChatTurnFence | { problem: string } | { unfenced: true }>;
 /** An ACP chat turn's fence, made by the host, less its network: the turn (acp-turn.ts) starts the proxy it owns. */
 export type DirectChatAcpFencePlan = { launch: LaunchFence; temp: string; policy: NetworkProfile; socketRoots: string[] };
@@ -84,6 +86,21 @@ async function planDirectChatFence(store: Store, evidenceRoot: string | null, in
   }
 }
 
+/**
+ * A chat turn's fence with its project tools (docs/every-agent-plan.md step 4), as a build's is (invoke.ts): the broker's
+ * one port beside the proxy and nothing else of this computer's local services, and the turn's tool launch folder read
+ * as its own (Claude's server list, the launcher's files: each names the broker and the turn's token, never a tool's
+ * secret). On Linux the broker rides the sandbox's second relay, and the turn's tool addresses are moved there. A turn
+ * with no broker gets its fence unchanged.
+ */
+export function withChatTools(grants: FenceGrants, tools: ToolLaunchArgs | null): FenceGrants {
+  if (tools === null || tools.brokerPort === undefined || tools.privateDir === undefined) return grants;
+  const port = tools.brokerPort, own = realpathSync(tools.privateDir), folders = grants.runFolders ?? runFolders(null);
+  if (!macosFenceAvailable() && linuxFenceAvailable()) relayToolAddresses(tools, `http://127.0.0.1:${port}/`, "http://127.0.0.1:1080/");
+  const network = grants.network?.mode === "allowlist" ? { ...grants.network, brokerPorts: [port] } : grants.network;
+  return { ...grants, runFolders: { ...folders, alsoOwn: [...new Set([...folders.alsoOwn ?? [], own])] }, ...(network === undefined ? {} : { network }) };
+}
+
 /** Claude's Direct Chat turn fence, with its network proxy held by the host (closed when the turn settles). */
 export function directChatFence(store: Store, evidenceRoot: string | null = null): DirectChatFenceFn {
   return async input => {
@@ -101,7 +118,7 @@ export function directChatFence(store: Store, evidenceRoot: string | null = null
       if (failures.length > 0) throw new Error(failures.join("; "));
     })();
     const network = { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: policy.loopback, socketRoots, token: proxy.secret };
-    return { launch: { ...launch, fenceGrants: { ...launch.fenceGrants, network } }, temp, env: { ...proxyEnv(proxy, policy.loopback), TMPDIR: temp, TMP: temp, TEMP: temp, CLAUDE_CODE_TMPDIR: temp }, close };
+    return { launch: { ...launch, fenceGrants: withChatTools({ ...launch.fenceGrants, network }, input.tools ?? null) }, temp, env: { ...proxyEnv(proxy, policy.loopback), TMPDIR: temp, TMP: temp, TEMP: temp, CLAUDE_CODE_TMPDIR: temp }, close };
   };
 }
 

@@ -12,6 +12,7 @@ import { launchOf } from "../acp-attest.js";
 import { agentUsesOf, type DetectedAgent } from "../agent-detect.js";
 import { NO_GRANTS } from "../agent-fence.js";
 import { NETWORK_POLICY_VERSION } from "../egress.js";
+import { addToolTo, setToolSecrets } from "../project-tools.js";
 import { register } from "../runner.js";
 import { openStore, type Store } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
@@ -116,6 +117,26 @@ describe("Direct Chat with an ACP agent: the host", () => {
       check(w);
       const again = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "6".repeat(32), prompt: "Again" });
       expect(again.ok).toBe(true);
+    } finally { host.close(); w.store.close(); }
+  });
+
+  test("the turn spec asks for the chat's tools by its project and person, and carries no tool's secret", async () => {
+    const w = world(), host = w.host(), secret = ["notes", "secret", "3c".repeat(16)].join("-"), secrets = join(w.root, "secrets");
+    try {
+      check(w);
+      mkdirSync(secrets);
+      expect(addToolTo(w.store, w.repo, { name: "notes", transport: "http", command: null, args: [], url: "https://notes.example.test/mcp", secrets: [{ name: "NOTES_TOKEN", optional: false }], bearer: "NOTES_TOKEN", headerSecrets: {}, about: "Notes" }, "custom", "alex", T0, { home: secrets })).toMatchObject({ ok: true });
+      setToolSecrets(w.repo, "notes", { NOTES_TOKEN: secret }, secrets);
+      const made = await ask(host, w.repo, "1", "Hello");
+      if (!made.ok) throw new Error(made.error);
+      const spec = w.specs[0]!;
+      // The turn prepares its own tools from Toolroll's records (acp-turn.ts); the host hands it only whose and which.
+      expect(spec.tools).toEqual({ turnId: made.turn.id, threadId: made.thread.id, person: "alex", repo: w.repo });
+      expect(spec.untrusted).toEqual([realpathSync(made.thread.clonePath), made.thread.gitDir]);
+      expect(spec.owned.tools).toBeUndefined();
+      const written = JSON.stringify(spec);
+      expect(written).not.toContain(secret);
+      expect(written).not.toContain("NOTES_TOKEN\":\"");
     } finally { host.close(); w.store.close(); }
   });
 

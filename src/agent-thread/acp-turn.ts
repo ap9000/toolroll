@@ -1,8 +1,9 @@
 /**
  * `toolroll internal acp-turn --spec <file>`: one Direct Chat turn with an ACP agent, as its own detached process
  * (docs/every-agent-plan.md step 3). The host (direct-host.ts) admits the agent, makes the turn's fence and writes the
- * spec; this process owns everything the turn holds from then on — its network proxy, its temp and skills folders — so
- * the host can restart under it, and it removes them when it ends.
+ * spec; this process owns everything the turn holds from then on — its network proxy, its temp and skills folders, and
+ * its project tools (their broker, launch folder and sign-ins, prepared here: chat-tools.ts) — so the host can restart
+ * under it, and it removes them when it ends.
  *
  * The conversation is the builders' runner, unchanged (exec.ts runAcpSession over acp-client.ts): the same contained
  * spawn inside the OS fence, `allow_once` for a well-formed permission request and nothing after a cancel, malformed
@@ -10,14 +11,17 @@
  * host tails, one normalized line per event (`acpTurn: 1`, providers.ts parseAcpTurnJson); a stop (SIGTERM from the
  * host) cancels the prompt, gives the agent a moment to answer, then kills it, and writes no ending of its own.
  */
-import { readFileSync, rmSync, writeSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { ACP_AGENTS } from "../acp-agents.js";
 import { verifyLaunch } from "../acp-attest.js";
 import { acpParse } from "../acp-client.js";
 import { proxyEnv, startEgressProxy, type EgressProxy } from "../egress.js";
 import { runAcpSession, type AcpControl, type ExecResult } from "../exec.js";
-import { openStoreReadOnly } from "../store.js";
+import { startToolSecrets, type ToolLaunchArgs } from "../project-tools.js";
+import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
+import { chatContainment, chatTurnTools } from "./chat-tools.js";
+import { withChatTools } from "./fence.js";
 
 /** How long a stopped agent has to answer its cancel and leave before it is killed (the host's own grace is longer). */
 const STOP_GRACE_MS = 2_500;
@@ -94,6 +98,31 @@ export function acpTurnFailure(spec: Pick<AcpTurnSpec, "provider" | "model">, re
   return `${agent.name} ended before it answered${tail === "" ? "" : `: ${tail}`}.`;
 }
 
+/**
+ * The turn's project tools (docs/every-agent-plan.md step 4), prepared here, by the process that holds them for as long
+ * as the turn lives: the builders' path (chat-tools.ts) for the chat's project and person, as Toolroll's store says now,
+ * recorded there. Null: none (a turn with nothing to hand, or a store this process can't open); `refused`: its sign-ins
+ * couldn't be kept, and it doesn't start.
+ */
+async function acpTurnTools(turn: AcpTurnSpec): Promise<ToolLaunchArgs | { refused: string } | null> {
+  if (turn.tools === null) return null;
+  const opened = openStoreNoMigrate(turn.databaseFile);
+  if (!opened.ok) return null;
+  const store = opened.store;
+  try {
+    // Whose and which project, pinned to the chat's own record at the moment of use: a spec that names another person or
+    // project than its thread does gets nothing.
+    const thread = store.handle.prepare("SELECT owner, repo FROM direct_chat_thread WHERE id = ? AND archived_at IS NULL").get(turn.tools.threadId) as { owner?: unknown; repo?: unknown } | undefined;
+    if (thread === undefined || thread.owner !== turn.tools.person || thread.repo !== turn.tools.repo) return null;
+    // Toolroll's folder for tool secrets, as the database recorded it: read only if a tool needs one.
+    try { startToolSecrets(store, turn.databaseFile, () => new Date(), { eager: false }); } catch { /* a tool with secrets is left out, saying why */ }
+    const prepared = await chatTurnTools(store, { ...turn.tools, agent: turn.provider }, { untrusted: turn.untrusted, containment: chatContainment(true), now: new Date() });
+    if (prepared === null || "refused" in prepared) return prepared;
+    if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
+    return prepared;
+  } finally { store.close(); }
+}
+
 /** The turn itself: from the spec to the log's last line. Returns the process's exit code. */
 export async function runAcpTurn(specPath: string, out: (line: Line) => void = line => { writeSync(1, `${JSON.stringify({ acpTurn: 1, ...line })}\n`); }): Promise<number> {
   let spec: AcpTurnSpec | null = null;
@@ -103,12 +132,15 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   if (spec === null) { out({ kind: "failed", message: "Toolroll couldn't read this turn's setup, so the agent didn't start." }); return 1; }
   const turn = spec, agent = ACP_AGENTS[turn.provider];
   const stateRoot = turn.stateRoot;
-  let proxy: EgressProxy | null = null, stopping = false, control: AcpControl | null = null;
+  let proxy: EgressProxy | null = null, stopping = false, control: AcpControl | null = null, tools: ToolLaunchArgs | null = null;
+  const ownedPath = `${specPath.replace(/\.acp\.json$/, "")}.owned.json`;
   const end = async (line: Line | null, code: number): Promise<number> => {
+    // Its tools first: the broker closes and the turn's own sign-ins are revoked before anything else goes.
+    try { tools?.cleanup(); } catch {}
     try { await proxy?.close(); } catch {}
     removeAcpTurnOwned(turn.owned, stateRoot);
     // The ownership note goes last: once it is gone, nothing of this turn is left for the host to remove.
-    try { rmSync(`${specPath.replace(/\.acp\.json$/, "")}.owned.json`, { force: true }); } catch {}
+    try { rmSync(ownedPath, { force: true }); } catch {}
     if (line !== null) out(line);
     return code;
   };
@@ -122,7 +154,15 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   if (turn.notice !== null) out({ kind: "notice", text: turn.notice });
   try { proxy = await startEgressProxy(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }); }
   catch { return end({ kind: "failed", message: "The chat's network proxy couldn't be started, so nothing was started." }, 1); }
-  const fenceGrants = { ...turn.fence.fenceGrants, network: { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: turn.network.loopback, socketRoots: turn.socketRoots, token: proxy.secret } };
+  if (stopping) return end(null, 0);
+  const prepared = await acpTurnTools(turn);
+  if (prepared !== null && "refused" in prepared) return end({ kind: "failed", message: prepared.refused }, 1);
+  tools = prepared;
+  // Noted beside what the host already knows it owns, so a turn killed from here on leaves nothing behind it.
+  if (tools?.privateDir !== undefined) {
+    try { writeFileSync(ownedPath, JSON.stringify({ ...turn.owned, tools: tools.privateDir }), { mode: 0o600 }); } catch {}
+  }
+  const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network: { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: turn.network.loopback, socketRoots: turn.socketRoots, token: proxy.secret } }, tools);
   const steps = new Map<string, { name: string; detail: string }>();
   if (stopping) return end(null, 0);
   // The check, once more, after the last await and right before the agent starts (the spawn below is synchronous): still
@@ -148,6 +188,7 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
     },
     acp: {
       prompt: turn.prompt, model: turn.model, expect: turn.expect, authMethod: turn.authMethod,
+      ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }),
       onControl: given => { control = given; if (stopping) given.stop(STOP_GRACE_MS); },
     },
   });
