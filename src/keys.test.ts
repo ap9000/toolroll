@@ -128,6 +128,18 @@ describe("the keys CLI: auth switching works and preserves the key (round 4, fin
     rmSync(home, { recursive: true, force: true });
   });
 
+  test("keys clear reports a legacy OpenRouter file it could not remove", async () => {
+    const { saveOpenRouterKey, adoptLeadOpenRouterKey, readOpenRouterKey } = await import("./openrouter-key.js");
+    saveOpenRouterKey("sk-or-v1-synthetic-0000000000000000000000", home);
+    const legacy = join(home, "chat-key-openrouter-api"); mkdirSync(legacy);
+    const code = await runOperate("keys", ["clear", "openrouter"], line => lines.push(line), { databaseFile: join(home, "db.sqlite"), now: T0 });
+    expect(code).toBe(0);
+    expect(lines.join("\n")).toContain(`Toolroll couldn't remove the old OpenRouter key file at ${legacy}. Delete it by hand.`);
+    rmSync(legacy, { recursive: true }); writeFileSync(legacy, "sk-or-v1-legacy-1111111111111111111111111");
+    adoptLeadOpenRouterKey(null, { home, configDir: home, env: {} });
+    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+  });
+
   test("keys auth <provider> <mode> actually changes the mode (the destructuring bug)", async () => {
     saveProviderKey("claude", "sk-ant-KeptAcrossSwitches9", home);
     // The bug: `keys auth claude api-key` used to always return usage.

@@ -460,6 +460,15 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/t/\(enc)/result\(q)"), as: TaskResultResponse.self)
     }
 
+    public func fetchTaskOverview(taskId: String) async throws -> TaskOverviewResponse? {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        do {
+            return try await send(try makeRequest(path: "/engine/tasks/\(enc)/overview"), as: TaskOverviewResponse.self)
+        } catch ToolrollClientError.httpStatus(404, _) {
+            return nil
+        }
+    }
+
     public func fetchAuthenticatedBytes(path: String) async throws -> Data {
         let req = try makeRequest(path: path, accept: "*/*")
         let (data, response) = try await session.data(for: req)
@@ -566,13 +575,10 @@ public actor ToolrollClient {
 
     public func fetchDirectChats(project: String? = nil) async throws -> DirectChatsListResponse {
         try await renewingStaleSession {
-            let path: String
-            if let project, !project.isEmpty,
-               let enc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                path = "/engine/direct-chats?project=\(enc)"
-            } else {
-                path = "/engine/direct-chats"
-            }
+            var url = URLComponents()
+            url.path = "/engine/direct-chats"
+            if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
+            let path = url.string ?? "/engine/direct-chats"
             let req = try makeRequest(path: path)
             let (data, response): (Data, URLResponse)
             do {
@@ -804,17 +810,23 @@ public actor ToolrollClient {
         }
     }
 
-    public func fetchAgents() async throws -> AgentsReadResponse {
-        try await send(try makeRequest(path: "/engine/agents"), as: AgentsReadResponse.self)
+    public func fetchAgents(project: String? = nil) async throws -> AgentsReadResponse {
+        var url = URLComponents()
+        url.path = "/engine/agents"
+        if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
+        return try await send(try makeRequest(path: url.string ?? "/engine/agents"), as: AgentsReadResponse.self)
     }
 
-    public func checkAgents() async throws -> AgentsReadResponse {
+    public func checkAgents(project: String? = nil) async throws -> AgentsReadResponse {
         guard case .localSession(let s) = transport else {
-            return try await fetchAgents()
+            return try await fetchAgents(project: project)
         }
         let body = "csrf=\(s.csrf.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? s.csrf)"
+        var url = URLComponents()
+        url.path = "/engine/agents/check"
+        if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
         let req = try makeRequest(
-            path: "/engine/agents/check",
+            path: url.string ?? "/engine/agents/check",
             method: "POST",
             body: Data(body.utf8),
             contentType: "application/x-www-form-urlencoded",
@@ -1662,10 +1674,14 @@ public actor ToolrollClient {
         )
     }
 
-    public func stopLeadTurn(turnId: Int) async throws -> String {
+    public func stopLeadTurn(turnId: Int?) async throws -> String {
+        var fields: [(String, String)] = [("return", "/chat")]
+        if let turnId {
+            fields.append(("turn", String(turnId)))
+        }
         return try await sendFormAct(
             path: "/chat/mate/stop",
-            fields: [("return", "/chat"), ("turn", String(turnId))],
+            fields: fields,
             defaultDone: "Stopped."
         )
     }
@@ -2060,10 +2076,22 @@ public actor ToolrollClient {
             }
 
             let resolvedRepo: String? = {
-                guard let projects = state?.projects else { return nil }
-                if let p = project, !p.isEmpty,
-                   let match = projects.first(where: { $0.name.lowercased() == p.lowercased() || $0.path.hasSuffix("/\(p)") }) {
-                    return match.path
+                guard let projects = state?.projects else {
+                    if let p = project, p.hasPrefix("/") { return p }
+                    return nil
+                }
+                if let p = project, !p.isEmpty {
+                    let pLower = p.lowercased()
+                    let pBase = URL(fileURLWithPath: p).lastPathComponent.lowercased()
+                    if let match = projects.first(where: {
+                        $0.path == p
+                            || $0.name.lowercased() == pLower
+                            || $0.name.lowercased() == pBase
+                            || $0.path.hasSuffix("/\(p)")
+                    }) {
+                        return match.path
+                    }
+                    if p.hasPrefix("/") { return p }
                 }
                 return projects.first?.path
             }()
@@ -2082,8 +2110,11 @@ public actor ToolrollClient {
             }
 
             // 3. No committed build available to take over yet: reuse or start a repo-level scratch shell
+            let projectBase = project.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
             if let existingForProject = state?.sessions.first(where: {
-                $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil && $0.project == project
+                $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil
+                    && ($0.project.lowercased() == project!.lowercased()
+                        || $0.project.lowercased() == projectBase)
             }) {
                 return StartRemoteTerminalResponse(
                     ok: true,
@@ -2233,22 +2264,49 @@ public actor ToolrollClient {
                     }
                     var eventName = ""
                     var dataLines: [String] = []
-                    for try await line in bytes.lines {
-                        if Task.isCancelled { break }
+                    var lineBytes: [UInt8] = []
+                    lineBytes.reserveCapacity(512)
+                    func flushLine() {
+                        if lineBytes.last == 0x0D {
+                            lineBytes.removeLast()
+                        }
+                        let line = String(decoding: lineBytes, as: UTF8.self)
+                        lineBytes.removeAll(keepingCapacity: true)
                         if line.isEmpty {
-                            if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
-                                continuation.yield(sig)
+                            if !eventName.isEmpty || !dataLines.isEmpty {
+                                if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
+                                    continuation.yield(sig)
+                                }
                             }
                             eventName = ""
                             dataLines.removeAll(keepingCapacity: true)
                         } else if line.hasPrefix("event:") {
                             eventName = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
                         } else if line.hasPrefix("data:") {
-                            dataLines.append(line.dropFirst(5).trimmingCharacters(in: .whitespaces))
+                            var value = String(line.dropFirst(5))
+                            if value.hasPrefix(" ") {
+                                value.removeFirst()
+                            }
+                            dataLines.append(value)
+                        }
+                    }
+                    for try await byte in bytes {
+                        if Task.isCancelled { break }
+                        if byte == 0x0A {
+                            flushLine()
+                        } else {
+                            lineBytes.append(byte)
+                        }
+                    }
+                    if !lineBytes.isEmpty {
+                        flushLine()
+                    }
+                    if !eventName.isEmpty || !dataLines.isEmpty {
+                        if let sig = SSEParser.parseFrame(event: eventName, data: dataLines.joined(separator: "\n")) {
+                            continuation.yield(sig)
                         }
                     }
                 } catch {
-                    // Network drop ends this stream; WorkbenchStore reconnects cleanly.
                 }
                 continuation.yield(.ended)
                 continuation.finish()

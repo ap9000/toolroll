@@ -162,6 +162,33 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(threadRow["archived_at"]).toBeNull();
   });
 
+  test("the lead never changes a paid chat's agent or model: not into OpenRouter, not out of it, not between its models", () => {
+    const insert = store.handle.prepare(
+      `INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, effort, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?)`,
+    );
+    insert.run("dc-sub", "alex", who.generation, "On a plan", REPO, "/tmp/clone-s", "toolroll/chat-s", "abc123", "codex", "gpt-6-astra", T0.toISOString(), T0.toISOString());
+    insert.run("dc-or", "alex", who.generation, "On OpenRouter", REPO, "/tmp/clone-o", "toolroll/chat-o", "abc123", "openrouter", "deepseek/deepseek-v4", T0.toISOString(), T0.toISOString());
+    const ctx: LeadToolContext = { store, who, now: T0, step: 1, readDecisions: new Map(), draft: () => null, view: fakeView };
+    const row = (id: string) => store.handle.prepare("SELECT provider, model_id FROM direct_chat_thread WHERE id = ?").get(id);
+    const setModel = (chat: string, args: Record<string, string>) => executeLeadTool(ctx, "manage_direct_chat", { chat, operation: "set_model", ...args });
+    for (const [chat, args] of [
+      ["dc-sub", { provider: "openrouter", model: "anthropic/claude-sonnet-5" }],
+      ["dc-or", { provider: "claude", model: "opus" }],
+      ["dc-or", { model: "anthropic/claude-opus-5" }],
+      ["dc-or", { provider: "openrouter", model: "anthropic/claude-opus-5" }],
+    ] as const) {
+      const refused = setModel(chat, args);
+      expect(refused.ok, JSON.stringify(args)).toBe(false);
+      // Naming OpenRouter is already outside the tool's provider list; everything else reaches the paid-chat refusal.
+      if (!refused.ok) expect(refused.message).toMatch("provider" in args && args.provider === "openrouter" ? /only you can change it|provider: must be one of/ : /only you can change it/);
+    }
+    expect(row("dc-sub")).toEqual({ provider: "codex", model_id: "gpt-6-astra" });
+    expect(row("dc-or")).toEqual({ provider: "openrouter", model_id: "deepseek/deepseek-v4" });
+    // A plan chat's model still changes as before.
+    expect(setModel("dc-sub", { model: "gpt-6-sol" }).ok).toBe(true);
+  });
+
   test("get_usage_limits is discoverable and returns live subscription windows and budgets", () => {
     expect(findLeadTools("how much claude quota remaining").map(one => one.name)).toContain("get_usage_limits");
     const baseCtx: LeadToolContext = { store, who, now: T0, step: 1, readDecisions: new Map(), draft: () => null };

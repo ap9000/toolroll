@@ -1,7 +1,9 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
+import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
+import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
-import { ACP_AGENTS, isKeyedProvider } from "../acp-agents.js";
+import { isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { clearFallbackChain, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
@@ -34,7 +36,10 @@ import { REMOTE_MESSAGES } from "../operate-remote.js";
 import {
 projectName
 } from "../project.js";
-import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,type ProviderId } from "../provider.js";
+import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,validModelId,type ProviderId } from "../provider.js";
+import { CHAT_KEY_ENV, isSubscriptionChatProvider, priceOf } from "../converse.js";
+import { coordinatorAgentOf } from "../agent-handoff.js";
+import type { ChatProviderId, DirectChatProviderId } from "../store.js";
 import { updateChecksOff } from "../releases.js";
 import {
 authenticateAccount
@@ -279,6 +284,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       ...view,
       repo: null,
       subagentNames: [...subagentNames.entries()],
+      // Direct Chat charges whose cost wasn't seen: each holds its key until a person accepts it (chat-spend.ts).
+      chatCharges: heldDirectChatCharges(store).map(one => ({ turn: one.turnId, person: one.person, amount: spendUsd(one.reservedMicrousd),
+        source: one.source === "openrouter" ? "OpenRouter key" : `${one.ledgerProvider.charAt(0).toUpperCase()}${one.ledgerProvider.slice(1)} API key`, endedAt: one.endedAt })),
     };
     return sendScreen(response, 200, settingsViewScreen("Spend", {
       kind: "settings-spend",
@@ -353,7 +361,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         repoName: projectName(project),
         projects: consoleProjects().map(r => ({ repo: r, name: projectName(r) })),
         provider: asked,
-        providers: PROVIDER_IDS.map(id => [id, ASSISTANTS[id]?.name ?? id] as const),
+        providers: PROVIDER_IDS.map(id => [id, id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id] as const),
         connectionState: connection?.state ?? "unchecked",
         connectionDetail: connection ? connectionWords(connection) : "Not checked yet",
         model: inputs.model,
@@ -940,7 +948,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         signedIn,
         command: agentSignInCommand(),
         words: leadWords(),
-        subscription: config !== null && (config.provider === "claude-subscription" || config.provider === "codex-subscription"),
+        subscription: config !== null && isSubscriptionChatProvider(config.provider),
         models: modelsList,
         modelLabels: (facts.liveModels ?? []).map(m => [m.value, m.label] as const),
         keyWords,
@@ -952,6 +960,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         saved: url.searchParams.get("saved"),
         about: aboutYouOf(store, who.name),
         quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
+        // Two different OpenRouter keys saved (openrouter-key.ts): one line and a choice, for an instance operator.
+        openrouterConflict: openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome }),
       },
       said: url.searchParams.get("said"),
       problem: url.searchParams.get("problem"),
@@ -1008,6 +1018,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
               ? { tone: connection === undefined ? "neutral" as const : "warn" as const, words: connection === undefined ? "Uses its own sign-in" : connectionWords(connection) }
               : connection?.state === "key-works" ? { tone: "ok" as const, words: "API key works" } : connection?.state === "key-refused" ? { tone: "warn" as const, words: "API key refused" }
               : key.set ? { tone: "ok" as const, words: "API key saved" } : ambient ? { tone: "ok" as const, words: "Key from this computer’s environment" } : { tone: "off" as const, words: "Not set up" };
+          // Two different OpenRouter keys saved (openrouter-key.ts): said once here, chosen in Settings → Lead.
+          const conflict = provider === "openrouter" && openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
+          if (conflict) Object.assign(status, { tone: "warn", words: "Two different keys are saved. This one is used; choose one in Settings → Lead" });
           return {
             provider, name, tone: status.tone, words: status.words,
             connection: connection === undefined ? null : { words: connectionWords(connection), facts: [connection.email, connection.plan, connection.method].filter(Boolean).join(" · ") },
@@ -2436,16 +2449,19 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // write-only from here — status pages say set/not-set, never bytes.
     const provider = body.get("provider") ?? "";
     if (!isProviderId(provider)) return refuse(response, who, 400, "unknown provider", "/settings");
-    if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ACP_AGENTS[provider].name} signs in its own way — Toolroll keeps no key for it`, "/settings");
+    if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ownSignInOf(provider).name} signs in its own way — Toolroll keeps no key for it`, "/settings");
     if (op === "clear") {
-      const cleared = clearProviderKey(provider, providerHome);
+      // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
+      const forgotten = provider === "openrouter" ? forgetOpenRouterKey({ home: providerHome, configDir: options.configDir }) : null;
+      const cleared = forgotten?.removed ?? clearProviderKey(provider, providerHome);
+      if (provider === "openrouter") runtime.catalogCache = null;
       const clearedMode = readAuthMode(provider, providerHome);
       return redirect(response, `/settings/agents?said=${encodeURIComponent(
-        !cleared
+        forgotten?.warning ?? (!cleared
           ? "no stored key to remove"
           : clearedMode === "subscription"
             ? `the ${provider} key is removed — ${provider} uses its own login, so builds are unaffected`
-            : `the ${provider} key is removed — an environment variable, if one exists, takes over`,
+            : `the ${provider} key is removed — an environment variable, if one exists, takes over`),
       )}#providers`);
     }
     // Validate EVERYTHING before mutating anything (Codex round 5,
@@ -2477,7 +2493,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (value === "") {
       return redirect(response, `/settings/agents?said=${encodeURIComponent(modeChanged ? `${provider} now uses ${wantedMode === "api-key" ? "the API key" : "its own subscription / login"}` : `no change — ${provider} already uses ${currentMode === "api-key" ? "the API key" : "its own subscription / login"}`)}#providers`);
     }
-    saveProviderKey(provider, value, providerHome); // known plausible
+    // known plausible; OpenRouter's is the one shared key (openrouter-key.ts), saved where the lead reads it too.
+    if (provider === "openrouter") { saveOpenRouterKey(value, { home: providerHome, configDir: options.configDir }); runtime.catalogCache = null; }
+    else saveProviderKey(provider, value, providerHome);
     // Verify right now, so a paste gets an immediate yes/no instead of a
     // failed build later. A stored-but-unreachable key still says so.
     // In API-key mode the account check tests the stored key, and remembers the answer until the key changes.
@@ -2667,36 +2685,52 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // The promise leaving the list says it was cancelled; only a refusal needs words.
     return redirect(response, done ? "/settings/lead" : chatReturnWithSaid("/settings/lead", "That promise was already closed."));
   }
-  // Turn the lead on with the agent signed in on this computer: its membership spends no dollars, so like starting a
-  // conversation it needs no second password; the full form (Advanced) still asks for one.
-  // The welcome's "Use this one" names the agent (`agent`, claude or codex: only one signed in with its account here)
-  // and comes back to the welcome (`return`, that one address only).
+  // Turn the lead on with any ready coding agent provider (Claude Code, Codex, Gemini, Grok, OpenRouter, or Anthropic).
   async function leadOn(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadOn);
     const asked = body.get("agent");
-    if (body.sent.getAll("agent").length > 1 || (asked !== null && asked !== "claude" && asked !== "codex")) return refuse(response, who, 400, "Choose Claude Code or Codex.", "/settings/lead");
+    const requested = asked === null ? null : normalizeLeadProvider(asked);
+    if (body.sent.getAll("agent").length > 1 || (asked !== null && requested === null)) {
+      return refuse(response, who, 400, "Choose Claude Code, Codex, Gemini, Grok, OpenRouter, or Anthropic.", "/settings/lead");
+    }
     const back = body.get("return") === "/welcome" ? "/welcome" : null;
     await checkLocalAgents(true);
-    const states = runtime.localSignIn?.states;
-    const provider = asked !== null ? (states?.[asked] === "connected" ? (`${asked}-subscription` as const) : null)
-      : states?.claude === "connected" ? "claude-subscription" : states?.codex === "connected" ? "codex-subscription" : null;
+    const available = availableLeadProviders();
+    let provider: ChatProviderId | null = null;
+    if (requested !== null) {
+      const entry = available.find(one => one.provider === requested);
+      if (entry?.ready) provider = requested;
+    } else {
+      provider = available.find(one => one.ready)?.provider ?? null;
+    }
     if (provider === null) {
-      const words = asked === null ? `No agent is signed in on this computer yet. Run ${agentSignInCommand()}, then try again.` : `${asked === "claude" ? "Claude Code" : "Codex"} isn't signed in on this computer yet.`;
+      const words = requested === null
+        ? `No agent is signed in on this computer yet. Run ${agentSignInCommand()}, then try again.`
+        : `${leadProviderLabel(requested)} isn't ready on this computer yet.`;
       return redirect(response, back ?? chatReturnWithSaid("/settings/lead", words));
     }
-    // Choosing the one already in use changes nothing (its daily turns and the rest stay as set). The local owner's
-    // choice also starts the installation's models on that agent's default preset, in the same write, while nothing
-    // is chosen yet (model-choices.ts fillDefaultRouting): its first task can then be planned and approved without a
-    // password. A full session's choice is as before: its models are Settings → Models'.
     const fromLeadChat = body.get("return") === "/chat";
+    let switched: string | null = null;
     store.transact(() => {
       const current = store.getChatConfig();
-      if (current?.provider !== provider) store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+      if (current?.provider !== provider) {
+        if (isSubscriptionChatProvider(provider)) {
+          store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+        } else {
+          const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
+          const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
+          // A cap already set is kept (switching providers never raises it); a first paid lead starts at $25 a week.
+          const ceiling = current !== null && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000;
+          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+          switched = leadSwitchWords(provider, defaultModel, ceiling, price);
+        }
+      }
       const agent = defaultAgentOf(provider);
       if (!fromLeadChat && who.via === "cookie" && who.authority === "local-owner" && agent !== null) fillDefaultRouting(store, agent, who.name, { kind: "local-owner" }, now);
     });
-    return redirect(response, back ?? "/chat");
+    // A paid lead says what it costs and its weekly cap, in the words the page shows.
+    return redirect(response, switched === null ? back ?? "/chat" : chatReturnWithSaid(back ?? "/chat", switched));
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -2705,12 +2739,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
     const openrouter = (readProviderKey("openrouter", providerHome) ?? process.env["OPENROUTER_API_KEY"] ?? "") !== "";
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = [
-      { label: "Claude", provider: "claude", on: installed.has("claude") || runtimes.length === 0 },
-      { label: "Codex", provider: "codex", on: installed.has("codex") },
-      { label: "Gemini", provider: "gemini", on: installed.has("gemini") },
+    // Every agent can be chosen, installed or not: one this computer doesn't have says so in the picker (the console's
+    // own detection, else the CLI check), and a task routed to it says how to install it (dispatch.ts agent-not-installed).
+    const detected = runtime.localAgents?.agents ?? null;
+    const missing = (id: ProviderId): boolean => detected !== null ? detected.some(one => one.id === id && one.state === "not-installed") : runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = ([
+      { label: "Claude", provider: "claude", on: true },
+      { label: "Codex", provider: "codex", on: true },
+      { label: "Gemini", provider: "gemini", on: true },
       { label: "OpenRouter", provider: "openrouter", on: openrouter },
-    ];
+    ] as const).map(one => ({ ...one, label: one.provider !== "openrouter" && missing(one.provider) ? `${one.label} (not installed)` : one.label }));
     const projects = consoleProjects();
     const asked = query.get("scope") ?? INSTALLATION_SCOPE;
     const scope = asked !== INSTALLATION_SCOPE && projects.includes(asked) ? asked : INSTALLATION_SCOPE;
@@ -2759,7 +2797,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET), { preset: DEFAULT_PRESET })
       : null;
     const chat = store.getChatConfig();
-    const chatName = chat === null ? "" : chat.provider === "claude-subscription" ? "Claude membership" : chat.provider === "codex-subscription" ? "Codex membership" : chat.provider === "anthropic-api" ? "Anthropic API" : "OpenRouter";
+    const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
     const capital = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const alsoSet = store.listPhaseTierAlternates(INSTALLATION_SCOPE).length + (repo === null ? 0 : store.listPhaseTierAlternates(repo).length) > 0;
     return {
@@ -2913,6 +2951,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.skills-change": skillsAct("change"),
     "settings.skills-library": skillsLibraryAct,
     "spend.budget": spendBudget,
+    "spend.chat-charge": spendChatCharge,
+    "settings.openrouter-key-keep": openRouterKeyKeep,
     "settings.project-concurrency": projectConcurrency,
     "settings.project-live-view": projectLiveView,
     "settings.project-network": projectNetwork,
@@ -3018,6 +3058,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.flexible-sign-in-clear": flexibleSignInClearAct,
     "settings.lead-promise-cancel": leadPromiseCancel,
     "settings.lead-on": leadOn,
+    "engine.lead.provider": leadProvider,
     "settings.code-map": codeMapAct("switch"),
     "settings.code-map-holdout": codeMapAct("holdout"),
     "settings.advanced": advancedAct,
@@ -3144,7 +3185,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || soloNow(store));
     const view = modelsView(canChange, who.session.csrf, now, null, null);
-    const keys = ["plan", "build", "review"] as const;
+    // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
+    const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {
       const role = view.roles.find(one => one.key === key)!;
       return { key, label: role.label, current: role.current, words: role.words,
@@ -3840,6 +3882,161 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (["npx", "source", "desktop"].includes(method.kind)) return null;
     try { return consoleDriftWords({ version: current, dist: options.updates?.dist ?? currentRuntime(current).dist }, (options.updates?.command ?? commandRuntime)()); } catch { return null; }
   }
+  // ---- Lead coordinator providers (TUI / CLI / Engine). Kept last: src/password-freshness.test.ts pins this
+  // closure's functions by position.
+
+  function normalizeLeadProvider(raw: string | null | undefined): ChatProviderId | null {
+    if (typeof raw !== "string") return null;
+    const key = raw.trim().toLowerCase();
+    if (key === "claude" || key === "claude-subscription") return "claude-subscription";
+    if (key === "codex" || key === "codex-subscription") return "codex-subscription";
+    if (key === "gemini" || key === "neon" || key === "gemini-neon" || key === "gemini-subscription") return "gemini-subscription";
+    if (key === "grok" || key === "grok-subscription") return "grok-subscription";
+    if (key === "openrouter" || key === "openrouter-api") return "openrouter-api";
+    if (key === "anthropic" || key === "anthropic-api") return "anthropic-api";
+    return null;
+  }
+
+  /** "The lead now uses OpenRouter (anthropic/claude-sonnet-5): $3 in / $15 out per million tokens, up to $25 a week." */
+  function leadSwitchWords(provider: ChatProviderId, model: string, ceilingMicrousd: number, price: { inMicrousd: number; outMicrousd: number }): string {
+    const dollars = (micro: number) => `$${(micro / 1_000_000).toFixed(micro % 1_000_000 === 0 ? 0 : 2)}`;
+    return `The lead now uses ${leadProviderLabel(provider)} (${model}): $${price.inMicrousd} in / $${price.outMicrousd} out per million tokens, up to ${dollars(ceilingMicrousd)} a week. Change the cap in Settings → Lead.`;
+  }
+
+  function leadProviderLabel(provider: ChatProviderId): string {
+    switch (provider) {
+      case "claude-subscription": return "Claude Code";
+      case "codex-subscription": return "Codex";
+      case "gemini-subscription": return "Gemini";
+      case "grok-subscription": return "Grok";
+      case "openrouter-api": return "OpenRouter";
+      case "anthropic-api": return "Anthropic API";
+    }
+  }
+
+  function availableLeadProviders(): Array<{ provider: ChatProviderId; agent: string; label: string; billing: "subscription" | "metered"; ready: boolean }> {
+    const states = runtime.localSignIn?.states;
+    const detected = runtime.localAgents?.agents ?? [];
+    const detectedReady = (id: string) => detected.some(a => a.id === id && a.state === "signed-in");
+    return [
+      { provider: "claude-subscription", agent: "claude", label: "Claude Code", billing: "subscription", ready: states?.claude === "connected" || detectedReady("claude") },
+      { provider: "codex-subscription", agent: "codex", label: "Codex", billing: "subscription", ready: states?.codex === "connected" || detectedReady("codex") },
+      { provider: "gemini-subscription", agent: "gemini", label: "Gemini", billing: "subscription", ready: detectedReady("gemini") || detectedReady("antigravity") },
+      { provider: "grok-subscription", agent: "grok", label: "Grok", billing: "subscription", ready: detectedReady("grok") },
+      { provider: "openrouter-api", agent: "openrouter", label: "OpenRouter", billing: "metered", ready: chatKeyFor("openrouter-api") !== null },
+      { provider: "anthropic-api", agent: "anthropic", label: "Anthropic API", billing: "metered", ready: chatKeyFor("anthropic-api") !== null },
+    ];
+  }
+
+  /** POST /engine/lead/provider: switch Lead's coordinator provider/model cleanly via JSON (TUI / CLI / Web). */
+  async function leadProvider(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    if (store.isDemo()) {
+      return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "Lead provider cannot be changed in demo mode." }));
+    }
+    const rawProvider = posted.get("provider") ?? posted.get("agent") ?? "";
+    const provider = normalizeLeadProvider(rawProvider);
+    if (provider === null) {
+      return respond(response, 400, "application/json", JSON.stringify({
+        ok: false,
+        error: `Unsupported coordinator provider "${rawProvider}". Choose claude, codex, gemini, grok, openrouter, or anthropic.`,
+        available: availableLeadProviders(),
+      }));
+    }
+    const requestedModel = (posted.get("model") ?? "").trim();
+    const subscription = isSubscriptionChatProvider(provider);
+    const model = requestedModel !== ""
+      ? requestedModel
+      : subscription
+        ? "default"
+        : provider === "openrouter-api"
+          ? "anthropic/claude-sonnet-5"
+          : "claude-sonnet-5";
+    if (!validModelId(model)) {
+      return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: "Invalid model id." }));
+    }
+    if (!subscription) {
+      const apiProvider = provider as DirectChatProviderId;
+      if (chatKeyFor(apiProvider) === null) {
+        return respond(response, 409, "application/json", JSON.stringify({
+          ok: false,
+          error: `No API key configured for ${leadProviderLabel(provider)} (set ${CHAT_KEY_ENV[apiProvider]} or save a key in Settings → Lead).`,
+          available: availableLeadProviders(),
+        }));
+      }
+      const price = priceOf(model);
+      if (price === null) {
+        return respond(response, 400, "application/json", JSON.stringify({ ok: false, error: `Model "${model}" has no pinned price for ${leadProviderLabel(provider)}.` }));
+      }
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
+          priceInMicrousd: price.inMicrousd,
+          priceOutMicrousd: price.outMicrousd,
+        }, who.name, now);
+      });
+    } else {
+      store.transact(() => {
+        const current = store.getChatConfig();
+        store.setChatConfig({
+          provider,
+          model,
+          dailyTurns: current?.dailyTurns ?? 50,
+          weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0,
+          priceOutMicrousd: 0,
+        }, who.name, now);
+      });
+    }
+    const saved = store.getChatConfig();
+    const savedProvider = saved?.provider ?? provider;
+    const message = subscription
+      ? `The lead now uses ${leadProviderLabel(savedProvider)}, on your subscription.`
+      : leadSwitchWords(savedProvider, saved?.model ?? model, saved?.weeklyCeilingMicrousd ?? 0, { inMicrousd: saved?.priceInMicrousd ?? 0, outMicrousd: saved?.priceOutMicrousd ?? 0 });
+    return respond(response, 200, "application/json", JSON.stringify({
+      ok: true,
+      message,
+      provider: saved?.provider ?? provider,
+      agent: coordinatorAgentOf(saved?.provider ?? provider) ?? rawProvider,
+      model: saved?.model ?? model,
+      label: leadProviderLabel(saved?.provider ?? provider),
+      billing: subscription ? "subscription" : "metered",
+      available: availableLeadProviders(),
+    }));
+  }
+  // Spend → Charges to accept (agent-thread/chat-spend.ts): a Direct Chat turn on a paid key that ended before its cost
+  // was seen holds that key until a person accepts the charge. It counts at what it reserved, never as free. A person's
+  // step-up (the route takes a browser sign-in only: never the lead's token, an agent or the shell's local door); the
+  // password is checked and the charge accepted in the same tick, and the write itself only moves a charge still held.
+  async function spendChatCharge(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.spendChatCharge);
+    const back = (key: "said" | "problem", words: string) => redirect(response, `/spend?${key}=${encodeURIComponent(words)}`);
+    const turn = body.get("turn") ?? "";
+    const held = heldDirectChatCharges(store).find(one => one.turnId === turn);
+    if (held === undefined) return back("problem", "That charge isn't waiting to be accepted any more. Nothing changed.");
+    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    if (!acknowledgeDirectChatCharge(store, turn, who.name, now)) return back("problem", "That charge was already accepted. Nothing changed.");
+    return back("said", `Accepted ${spendUsd(held.reservedMicrousd)}. Chats on ${held.source === "openrouter" ? "your OpenRouter key" : "that key"} can run again.`);
+  }
+  // Two different OpenRouter keys saved (openrouter-key.ts): a person with authority picks which one Toolroll keeps.
+  async function openRouterKeyKeep(ctx: HandlerContext): Promise<void> {
+    const { who, response, posted } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.openRouterKeyKeep);
+    const back = (key: "said" | "problem", words: string) => redirect(response, `/settings/lead?${key}=${encodeURIComponent(words)}`);
+    const keep = body.get("keep");
+    if (keep !== "stored" && keep !== "lead") return back("problem", "Choose which key to keep. Nothing changed.");
+    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    const kept = keepOpenRouterKey(store, keep, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
+    if (!kept.ok) return back("problem", kept.problem);
+    runtime.catalogCache = null;
+    return back("said", keep === "stored" ? "Kept the OpenRouter key from Settings → Agents. The lead uses it too." : "Kept the lead's OpenRouter key. Builders and Direct Chat use it too.");
+  }
+
   return { registrations, modelsView };
 }
 

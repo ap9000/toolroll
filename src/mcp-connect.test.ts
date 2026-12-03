@@ -570,7 +570,7 @@ test("a build's MCP servers are exactly its project's named, sealed tools: none 
 });
 
 test("a local tool with secrets starts only for a build behind the macOS sandbox (Claude, Codex, OpenRouter); every other launch leaves it out, saying why", () => {
-  const unsandboxed = "This build has no macOS sandbox, so it could read this tool's sign-in details. Toolroll didn't start it.";
+  const unsandboxed = "This agent runs without the macOS sandbox here, so it could read this tool's sign-in details. Toolroll didn't start it.";
   const linux = "Toolroll doesn't start tools with sign-in details on Linux: a build there could read them from the running tool.";
   const codex = "This tool needs a Claude build to protect its sign-in details.";
   expect(secretToolRefusal("claude", FENCED)).toBeNull();

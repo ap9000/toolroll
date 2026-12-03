@@ -21,11 +21,12 @@ import { takeEvalDispatch } from "./eval-gate.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
+import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
-import { codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
+import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
 import { run as runCommand, runOwnerTag, streamsInput } from "./exec.js";
@@ -36,9 +37,9 @@ import type { RunOptions } from "./exec.js";
 import { witnessedRunner } from "./process-custody.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
-import { RunSignInError, noToolsArgs, prepareRunTools, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
+import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
@@ -66,43 +67,18 @@ export type { ProviderRunner } from "./provider.js";
  * be read for the sign-in signal. */
 const AUTH_EARLY_EXIT_MS = 30_000;
 
-// Fixed names only: neither setting values nor arbitrary JSON keys belong in
-// diagnostics. The CLI's existing login stays where it is; no config is copied.
-const CLAUDE_AUTH_ENV = [
-  "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN",
-  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_SKIP_BEDROCK_AUTH", "ANTHROPIC_BEDROCK_BASE_URL",
-  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
-  "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_BEARER_TOKEN_BEDROCK", "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
-  "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_SKIP_VERTEX_AUTH", "ANTHROPIC_VERTEX_BASE_URL",
-  "ANTHROPIC_VERTEX_PROJECT_ID", "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT",
-] as const;
-
-/** A value-only preflight: a settings-dependent login cannot survive empty setting sources. */
+/** A value-only preflight: a settings-dependent login cannot survive empty setting sources. A sandbox around the plane
+ * (a project check's fence, say) may hide the file while the CLI still signs in from its keychain: isolated builds never
+ * load it, and a login that needed it fails within seconds and is reported as one. */
 function claudeSettingsAuthProblem(configDir: string): string | null {
-  let text: string;
-  try { text = readFileSync(join(configDir, "settings.json"), "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    // A sandbox around the plane (a project check's fence, say) may hide the file while the CLI still signs in from its
-    // keychain. Isolated builds never load it, and a login that needed it fails within seconds and is reported as one.
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "EPERM" || code === "EACCES") return null;
-    return "Can't read your Claude settings.json to check sign-in. Restore access to that file and try again. Isolated builds do not load it.";
-  }
-  let settings: unknown;
-  try { settings = JSON.parse(text); }
-  catch { return "Your Claude settings.json is not valid JSON. Fix that file and try again. Isolated builds do not load it, so Toolroll must check whether sign-in depends on it first."; }
-  if (settings === null || typeof settings !== "object" || Array.isArray(settings)) {
+  const read = claudeSettingsSignIn(join(configDir, "settings.json"));
+  if ("problem" in read) {
+    if (read.problem === "unreadable") return "Can't read your Claude settings.json to check sign-in. Restore access to that file and try again. Isolated builds do not load it.";
+    if (read.problem === "invalid") return "Your Claude settings.json is not valid JSON. Fix that file and try again. Isolated builds do not load it, so Toolroll must check whether sign-in depends on it first.";
     return "Your Claude settings.json must contain an object. Fix that file and try again. Isolated builds do not load it.";
   }
-  const value = settings as Record<string, unknown>;
-  const keys = ["apiKeyHelper", "forceLoginMethod"].filter(key => Object.hasOwn(value, key));
-  const env = value["env"];
-  if (env !== null && typeof env === "object" && !Array.isArray(env)) {
-    keys.push(...CLAUDE_AUTH_ENV.filter(key => Object.hasOwn(env, key)).map(key => `env.${key}`));
-  }
-  return keys.length === 0 ? null
-    : `Your Claude settings.json defines sign-in settings: ${keys.join(", ")}. Isolated builds do not load that file. Use a Claude login that works without these settings, or select another build provider in Settings. Toolroll has not changed your login or copied these values.`;
+  return read.keys.length === 0 ? null
+    : `Your Claude settings.json defines sign-in settings: ${read.keys.join(", ")}. Isolated builds do not load that file. Use a Claude login that works without these settings, or select another build provider in Settings. Toolroll has not changed your login or copied these values.`;
 }
 
 /**
@@ -355,6 +331,27 @@ export async function invokeAgent(
     if (held.over !== null) return refuse(`a monthly budget holds metered work, and ${name} on ${spec.model ?? "this model"} is metered here (budget)`);
   }
 
+  // PI'S ADMISSION (docs/every-agent-plan.md step 6, pi-build.ts): it builds and repairs only, on an exact
+  // provider/model, signed in for that provider in its own folder. Its usage is never priced, so as an ACP agent it
+  // can't hold a dollar cap, and metered work under a hard budget never starts. How it bills is read here, once, from
+  // the sign-in it is about to use, and the run is fixed to exactly that below.
+  // One read of its sign-in (pi-build.ts piCredentialSnapshot): the same snapshot is billed here and written into its
+  // own folder below, after the awaited tool preparation, so a sign-in changed meanwhile never stands in for this one.
+  const piSnapshot = spec.provider === "pi" ? piCredentialSnapshot(spec.model, options.keyHome ?? homedir()) : null;
+  const piBilling = piSnapshot === null ? null : piSnapshotBilling(piSnapshot);
+  if (spec.provider === "pi") {
+    const refuse = (diagnostic: string, reason: "provider-unattested" | "auth-mode" = "provider-unattested"): InvokeResult => ({ kind: "refused", reason, providerVersion: null, diagnostic });
+    if (invocation.phase !== "build" && invocation.phase !== "repair") return refuse("Pi builds and repairs only");
+    const modelProblem = piModelProblem(spec.model);
+    if (modelProblem !== null) return refuse(modelProblem);
+    const login = piSnapshot!.login;
+    if (login.kind === "none") return refuse(`Pi isn't signed in to ${login.provider ?? "this model's provider"} here — run \`pi\`, then /login`, "auth-mode");
+    if (login.kind === "unreadable") return refuse("Pi's sign-in settings (~/.pi/agent) couldn't be read, so Toolroll can't tell how this build would be paid for", "auth-mode");
+    if (invocation.maxBudgetUsd !== undefined) return refuse("Pi can't hold a dollar cap, so it doesn't run capped work (budget-unenforceable)");
+    const held = store.budgetGate(clock())({ ...store.budgetSubject(run.taskRef), agents: [{ provider: "pi", billing: piBilling! }] });
+    if (held.over !== null) return refuse(`a monthly budget holds metered work, and Pi on ${spec.model} is metered here (budget)`);
+  }
+
   // Auth mode decides how the credential reaches the process (the operator
   // keeps BOTH and prefers the subscription): in "api-key" mode the
   // managed file wins, the ambient env is a real fallback (explicit
@@ -510,6 +507,18 @@ export async function invokeAgent(
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's private Codex home could not be created; check access to its sign-in and sessions folders, then retry." };
     }
   }
+  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses, nothing else of
+  // the operator's Pi folder, which no build writes.
+  let piHome: PiHome | null = null;
+  if (spec.provider === "pi" && invocation.phase !== "review") {
+    try { piHome = isolatedPiHome(piSnapshot!, keyHome ?? homedir()); }
+    catch {
+      tools?.cleanup();
+      codexHome?.cleanup();
+      removeAgentDatabase(isolatedDb.dir);
+      return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: "The build's private Pi folder could not be made; check that Pi is signed in (run `pi`, then /login), then retry." };
+    }
+  }
   // The agent fence: Toolroll's own secrets, database and other runs'
   // evidence stay out of reach, whatever the permission mode. A review is
   // already confined to its sealed files.
@@ -526,13 +535,14 @@ export async function invokeAgent(
   if (fenceOf.problem !== undefined) {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "storageRefused" in fenceOf && fenceOf.storageRefused === true ? "protected-storage" : "containment", providerVersion: attested?.version ?? null, diagnostic: fenceOf.problem };
   }
   const fence = [...fenceOf.fence, ...(fenceOf.fence.length > 0 && codexProfile ? [ownTools, codexHome === null ? null : realpathSync(codexHome.dir)].filter((path): path is string => path !== null) : [])];
   const grants: FenceGrants = { ...fenceOf.grants };
   // The run's network (egress.ts): sealed by its approval, or the provider's hosts alone, or the caller's own proxy.
-  const network: LaunchNetwork = launchNetwork ?? { policy: providerOnlyNetwork(spec.provider) };
+  const network: LaunchNetwork = launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) };
   // Codex's command sandbox has no proxy (its argv is fixed just below): its commands are online only for a sealed
   // open network, and offline otherwise.
   if (fence.length > 0 && codexProfile) {
@@ -545,6 +555,10 @@ export async function invokeAgent(
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [realpathSync(codexHome.dir)] };
     if (process.platform === "darwin") grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
+  // Pi inside the OS fence: its own agent folder read and written as this launch's.
+  if (fence.length > 0 && piHome !== null) {
+    grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...(grants.runFolders?.alsoOwn ?? []), realpathSync(piHome.dir)] };
+  }
   if (fence.length > 0 && spec.provider === "antigravity" && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
@@ -552,18 +566,21 @@ export async function invokeAgent(
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
   const fenced = fenceLaunch(spec.provider, fence);
   const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method });
-  // An ACP agent runs only inside the OS fence: nothing else holds it (it may run commands without asking).
-  if (isAcpProvider(spec.provider) && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
+  // An ACP agent, and Pi, run only inside the OS fence: nothing else holds them (they run commands without asking).
+  if ((isAcpProvider(spec.provider) || spec.provider === "pi") && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
-    return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: `${ACP_AGENTS[spec.provider].name} runs only inside the OS fence (the macOS sandbox or bubblewrap), and this launch has neither (fence-unavailable)` };
+    const name = isAcpProvider(spec.provider) ? ACP_AGENTS[spec.provider].name : "Pi";
+    return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? null, diagnostic: `${name} runs only inside the OS fence (the macOS sandbox or bubblewrap), and this launch has neither (fence-unavailable)` };
   }
   // The tools were chosen for the fence decided above: a launch that got any other starts nothing.
   // Only a prepared project-tool broker depends on the earlier decision. Empty Claude configs also have a privateDir.
   if (tools?.serverPids !== undefined && fenced.method !== containment.fence) {
     tools.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's fence changed while its tools were prepared. Nothing was started; retry the task." };
   }
@@ -587,6 +604,7 @@ export async function invokeAgent(
   if (unconfined && runner === undefined && !store.unfencedAgentsAllowed()) {
     tools?.cleanup();
     codexHome?.cleanup();
+    piHome?.cleanup();
     removeAgentDatabase(isolatedDb.dir);
     return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
       diagnostic: noConfinementWords("an agent", "nothing was started") };
@@ -617,13 +635,13 @@ export async function invokeAgent(
       // proxy's (3128) and a second (1080), which carries this run's tool broker. Claude's tool list names it there.
       // (An injected runner, in tests, runs outside every sandbox and keeps the broker's own address.)
       if (fenced.method === "linux-bubblewrap" && grants.network.mode === "allowlist" && runner === undefined && tools?.brokerPort !== undefined && tools.privateDir !== undefined) {
-        const list = join(tools.privateDir, "mcp.json");
-        if (existsSync(list)) writeFileSync(list, readFileSync(list, "utf8").replaceAll(`http://127.0.0.1:${tools.brokerPort}/`, "http://127.0.0.1:1080/"), { mode: 0o600 });
+        relayToolAddresses(tools, `http://127.0.0.1:${tools.brokerPort}/`, "http://127.0.0.1:1080/");
       }
     } catch (error) {
       await egress?.close();
       tools?.cleanup();
       codexHome?.cleanup();
+      piHome?.cleanup();
       removeAgentDatabase(isolatedDb.dir);
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
         diagnostic: `The build's network could not be set up, so nothing was started: ${error instanceof Error ? error.message : String(error)}` };
@@ -635,6 +653,7 @@ export async function invokeAgent(
       await egress?.close();
       tools?.cleanup();
       codexHome?.cleanup();
+      piHome?.cleanup();
       removeAgentDatabase(isolatedDb.dir);
       return { kind: "refused", reason: "containment", providerVersion: acpAttestation?.agent.version ?? attested?.version ?? null, diagnostic: localRefusal };
     }
@@ -656,12 +675,18 @@ export async function invokeAgent(
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+    ...(piHome === null ? {} : { PI_CODING_AGENT_DIR: piHome.dir }),
     ...(managedKey === null || keyEnvName === null ? {} : { [keyEnvName]: managedKey }),
     // The run's own proxy, in every spelling a program reads (egress.ts): after every other setting, so no caller's
     // environment points the build around it. A program that ignores them is refused by the OS fence instead.
     ...(egress === null || !("policy" in network) ? {} : proxyEnv(egress, network.policy.loopback)),
     // Its own temp folder, where its tools' sockets may live (the only one its fence admits besides its checkout).
-    ...(runTemp === null ? {} : { TMPDIR: runTemp, TMP: runTemp, TEMP: runTemp }),
+    ...(runTemp === null ? {} : {
+      TMPDIR: runTemp,
+      TMP: runTemp,
+      TEMP: runTemp,
+      ...(fenceOf.cache === undefined ? { npm_config_cache: join(runTemp, "npm-cache"), XDG_CACHE_HOME: join(runTemp, "cache") } : {}),
+    }),
     // Claude's own working folder goes there too (it is otherwise the shared /tmp/claude-<uid>).
     ...(runTemp === null || spec.provider !== "claude" ? {} : { CLAUDE_CODE_TMPDIR: runTemp }),
     // A workspace build's package managers keep their caches in its project's own folder (arc 2).
@@ -675,6 +700,8 @@ export async function invokeAgent(
   const launchOptions: RunOptions = {
     ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: grants, confinement: "required" as const }),
     ...runOptions,
+    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed.
+    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: adapter.inheritEnv }),
     ...(workspace === null ? {} : { cwd: workspace }),
     // v105: how the CLI really billed this turn (its key source, its plan's windows), read off its own stream.
     onStreamEvent: event => {
@@ -690,7 +717,7 @@ export async function invokeAgent(
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
     // One ACP conversation: the brief, the sealed model, its auth method (when needed), and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }) } }),
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -870,6 +897,9 @@ export async function invokeAgent(
     // it can then rewrite the home while Toolroll copies its sessions out.
     if (codexHome !== null) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
     codexHome?.cleanup();
+    // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
+    if (piHome !== null) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+    piHome?.cleanup();
     // What the run's proxy saw (shown on its result): connections it made and refused. A connection the OS refused
     // outright never reached it, and isn't counted.
     if (invocation.phase !== "review" && grants.network !== undefined) {
@@ -893,7 +923,8 @@ export async function invokeAgent(
     store.recordProviderBilling("claude", evidence, new Date());
   }
   // An ACP run bills as its admission stamp says (store.acpBillingOfRun): its agent's own plan, or metered.
-  const acpBilling = isAcpProvider(spec.provider) ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const) : null;
+  // A Pi run bills as the sign-in read at its admission above said: its plan, or metered.
+  const acpBilling = isAcpProvider(spec.provider) ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const) : piBilling;
   store.fixRunBilling(runId, acpBilling ?? (authMode === "api-key" ? "api-key" : evidence ?? billingOf(spec.provider, store.handle)), new Date());
   // v141: whether that billing is this run's own evidence or this computer's default (a guess: unknown money).
   recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");

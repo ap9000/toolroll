@@ -2,7 +2,7 @@ import { describe, test, expect, vi } from "vitest";
 import { fakePid } from "../test/fake-pid.js";
 import { createHash } from "node:crypto";
 import {
-  cumulativeLiveResult,
+  cumulativeLiveResult, runAcpSession,
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
   JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
@@ -13,6 +13,8 @@ import { adapterFor } from "./provider.js";
 
 /** node itself is the one binary guaranteed to exist wherever these tests run. */
 const NODE = process.execPath;
+const gatedAcp = (file: string, args: readonly string[], options: import("./exec.js").RunOptions) =>
+  runAcpSession(file, args, { ...options, acp: { prompt: "Hello", model: "test", expect: null, startGate: true } });
 
 describe("run", () => {
   test("buffered group delivers large Unicode stdin completely and closes input", async () => {
@@ -37,14 +39,15 @@ describe("run", () => {
     expect(result.timedOut).toBe(false);
     expect(result.stdout).toBe("");
   });
-  test.each([run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl])("a failed custody callback reaps the spawned child before returning (%#)", async transport => {
+  test.each([run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, gatedAcp])("a failed custody callback reaps the spawned child before returning (%#)", async transport => {
     let pid: number | null = null;
-    const result = await transport(NODE, ["-e", "setInterval(()=>{},1000)"], {
+    const result = await transport(NODE, ["-e", "console.log('agent started');setInterval(()=>{},1000)"], {
       processGroup: true, timeoutMs: 10_000,
       onSpawn: value => { pid = value; throw new Error("cannot record provider custody"); },
     });
     expect(result).toMatchObject({ code: 1, timedOut: false, notFound: false });
     expect(result.stderr).toContain("cannot record provider custody");
+    if (transport === gatedAcp) expect(result.stdout).toBe("");
     expect(pid).not.toBeNull();
     expect(() => process.kill(pid!, 0)).toThrow();
   });

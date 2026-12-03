@@ -230,6 +230,43 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(workIndexTask(store, "t-stalled", at(63_000), { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).not.toMatch(/restarting/);
   });
 
+  test("a task whose agent isn't installed says so, with the install command, everywhere it is read", () => {
+    // Gemini chosen as the builder; the builder's own check sees `gemini` missing from its PATH.
+    store.setPhaseConfig("installation", "build", "gemini", "gemini-4-neon", "test", T0);
+    file(store, "t-gemini");
+    enroll(store);
+    expect(diagnoseTaskDispatch(store, "t-gemini", T0)).toMatchObject({ code: "ready" });
+    const seen = (state: "ready" | "unavailable", probe: string) => store.recordProviderReadiness("worker", [{ provider: "gemini", state, reason: "`gemini` is not installed on this runner's PATH", probe }], T0);
+    seen("unavailable", "path");
+    const sentence = "Gemini isn't installed on this computer: run `npm install -g @google/gemini-cli`, and the task starts by itself.";
+    expect(diagnoseTaskDispatch(store, "t-gemini", T0)).toMatchObject({ code: "agent-not-installed", condition: "waiting", summary: "Gemini isn't installed", detail: sentence });
+    expect(diagnosisIsDispatchable(diagnoseTaskDispatch(store, "t-gemini", T0))).toBe(false);
+    // The Tasks list and the workbench read the same sentence, as a person's need.
+    const row = workIndexTask(store, "t-gemini", T0, { principal: "operator", repos: null, includeUnplaced: true });
+    expect(row?.status.detail).toBe(sentence);
+    expect(row?.status.views).toContain("needs-you");
+    // Another failure (a version check) is no proof it's missing: it keeps its old answer.
+    seen("unavailable", "version");
+    expect(diagnoseTaskDispatch(store, "t-gemini", T0)).toMatchObject({ code: "ready" });
+    expect(workIndexTask(store, "t-gemini", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).not.toContain("isn't installed");
+    // Installed: it starts.
+    seen("ready", "version");
+    expect(diagnoseTaskDispatch(store, "t-gemini", T0)).toMatchObject({ code: "ready" });
+  });
+
+  test("a plan waiting for a planner that isn't installed names it and its install", () => {
+    store.setPhaseConfig("installation", "plan", "codex", "gpt-6-astra", "test", T0);
+    enroll(store);
+    store.createTask({ id: "t-plan", title: "plan" }, T0);
+    const ref = store.refFor("built-in", "t-plan").id;
+    store.placeTask(ref, REPO);
+    store.requestPlan(ref, T0);
+    store.recordProviderReadiness("worker", [{ provider: "codex", state: "unavailable", reason: "`codex` is not installed on this runner's PATH", probe: "path" }], T0);
+    const sentence = "Codex isn't installed on this computer: run `npm install -g @openai/codex`, and the task starts by itself.";
+    expect(diagnoseTaskDispatch(store, "t-plan", T0)).toMatchObject({ code: "agent-not-installed", summary: "Codex isn't installed", detail: sentence, role: "planner" });
+    expect(workIndexTask(store, "t-plan", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).toBe(sentence);
+  });
+
   describe("a running release check holds other builds on this Mac (plane-enforced quiet)", () => {
     const at = (ms: number) => new Date(T0.getTime() + ms);
     const TWO = "two-builder-token";

@@ -9,6 +9,16 @@ impl App {
             return vec![];
         }
         let next = (self.diff_index as i64 + by).rem_euclid(diff.files.len() as i64) as usize;
+        self.select_diff_file(next)
+    }
+
+    pub(super) fn select_diff_file(&mut self, next: usize) -> Vec<Effect> {
+        let Some(diff) = &self.diff else {
+            return vec![];
+        };
+        if next >= diff.files.len() {
+            return vec![];
+        }
         let ask = match (self.selected_id(), diff.run) {
             (Some(id), Some(run)) => Some((id, run, diff.files[next].file)),
             _ => None,
@@ -446,13 +456,8 @@ impl App {
             }
             None => {
                 let words = if self.drafts.get(&(task, run)).is_none_or(Vec::is_empty) {
-                    // `n` here is the next note, not New task: say how to get to that too.
-                    let keymap = &self.prefs.settings.keymap;
-                    let (note, new) = (
-                        keymap.key_words(Action::Note),
-                        keymap.key_words(Action::NewTask),
-                    );
-                    format!("No notes yet: {note} leaves one on a line. Esc leaves the diff; then {new} is a new task.")
+                    let note = self.prefs.settings.keymap.key_words(Action::Note);
+                    format!("No notes yet: {note} leaves one on a line.")
                 } else if forward {
                     "No more notes after this one.".to_string()
                 } else {

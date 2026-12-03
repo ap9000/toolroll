@@ -316,15 +316,15 @@ fn the_new_thread_composer_says_where_and_with_whom() {
     app.key(key('T'));
     assert!(matches!(app.mode, Mode::NewThread(_)));
     let shown = screen(&mut app, 120, 30);
-    assert!(shown.contains("In proj · with Claude Code"), "{shown}");
+    assert!(shown.contains("In proj ·"), "{shown}");
+    assert!(shown.contains("1 Claude"), "{shown}");
+    assert!(shown.contains("2 OpenCode"), "{shown}");
     assert!(shown.contains("New thread: "), "{shown}");
     insta::assert_snapshot!("new_thread_composer", shown);
-    // Threads run Claude Code only for now: said whole where it fits, and Enter's words never cut for it.
+    // Multi-agent threads replace the old Claude-only restriction and show all ready agents clearly.
     let wide = screen(&mut app, 200, 30);
-    assert!(
-        wide.contains("with Claude Code · Codex threads come later · ⏎ shows its terms first"),
-        "{wide}"
-    );
+    assert!(wide.contains("Tab switch · ⏎ start"), "{wide}");
+    assert!(!wide.contains("Codex threads come later"), "{wide}");
 }
 
 #[cfg(unix)]

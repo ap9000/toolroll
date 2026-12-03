@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { resolveScopeProfile } from "./agentconfig.js";
-import { isAcpProvider } from "./acp-agents.js";
+import { buildsOnly } from "./acp-agents.js";
 import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
@@ -88,7 +88,7 @@ function entriesProblem(entries: readonly FallbackEntry[]): string | null {
   if (entries.length === 0 || entries.length > MAX_FALLBACK_ENTRIES) return `A chain lists 1 to ${MAX_FALLBACK_ENTRIES} fallback agents.`;
   const seen = new Set<string>();
   for (const entry of entries) {
-    if (!isProviderId(entry.provider) || isAcpProvider(entry.provider)) return `${entry.provider} can't be a fallback agent.`;
+    if (!isProviderId(entry.provider) || buildsOnly(entry.provider)) return `${entry.provider} can't be a fallback agent.`;
     const valid = validateSpec({ provider: entry.provider, model: entry.model });
     if (!valid.ok) return valid.problem;
     if (entry.authMode === "subscription" && !PLAN_LOGIN_PROVABLE.has(entry.provider)) return `Toolroll can't check that ${providerName(entry.provider)} is signed in to a plan, so it can't be a plan fallback. Pin it to an API key with paid fallback allowed instead.`;

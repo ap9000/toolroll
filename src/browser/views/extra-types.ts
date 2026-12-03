@@ -945,10 +945,27 @@ export type BrowserCodeNoticeView = {
   backHref: string;
 };
 
+/** One agent a Direct Chat picker offers, from the agent inventory (server/direct-chat.ts directChatAgentsOf). */
+export type BrowserDirectChatAgent = { id: string; label: string; ready: boolean; mark: string | null; reason: string | null; fix: string | null };
+
+export type BrowserDirectChatModelItem = {
+  /** An agent id, kept as the server sent it. */
+  provider: string;
+  id: string;
+  label: string;
+  efforts: string[];
+  defaultEffort: string | null;
+};
+
 export type BrowserDirectChatsListView = {
   kind: "direct-chats-list";
   problem: string | null;
-  threads: { id: string; title: string; project: string; provider: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
+  projects?: { path: string; name: string }[];
+  models?: BrowserDirectChatModelItem[];
+  agents?: BrowserDirectChatAgent[];
+  requestId?: string;
+  /** `providerLabel`: the server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs). */
+  threads: { id: string; title: string; project: string; provider: string; providerLabel?: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
 };
 
 export type BrowserDirectChatDetailView = {
@@ -956,11 +973,28 @@ export type BrowserDirectChatDetailView = {
   id: string;
   title: string;
   project: string;
+  provider?: string;
+  /** The picker entry the chat sits under (server: agent-thread/gemini-chat.ts directChatPickerProvider). */
+  pickerProvider?: string;
   providerLabel: string;
   modelId: string;
+  effort?: string | null;
+  models?: BrowserDirectChatModelItem[];
+  agents?: BrowserDirectChatAgent[];
+  queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null } | null;
+  queuedFollowUp?: { prompt: string; queuedAt: string; held?: string | null } | null;
   running: boolean;
   isLegacy: boolean;
-  turns: { id: string; statusLabel: string; userPrompt: string; assistantText: string; errorText: string | null }[];
+  turns: {
+    id: string;
+    statusLabel: string;
+    userPrompt: string;
+    assistantText: string;
+    errorText: string | null;
+    providerLabel?: string;
+    switchedFromProvider?: string | null;
+    switchedFromLabel?: string | null;
+  }[];
   diff: { unread: boolean; changedFiles: string[]; diffText: string; truncated: boolean };
   ships: {
     mode: "ship" | "keep-branch";

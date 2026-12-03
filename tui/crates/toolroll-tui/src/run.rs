@@ -295,6 +295,25 @@ impl Loop {
                     }
                 }));
             }
+            // A remote connection's token isn't admitted to the overview route (terminal-connection.ts
+            // REMOTE_TUI_READ_ROUTES): asking would come back 401 and end a session that is fine. The task
+            // screen shows its steps without the overview card there.
+            Effect::FetchOverview(task) if remote.is_some() => {
+                let _ = tx.send(Msg::Overview(task, None));
+            }
+            Effect::FetchOverview(task) => drop(tokio::spawn(async move {
+                match client.fetch_task_overview(&task).await {
+                    Ok(overview) => {
+                        let _ = tx.send(Msg::Overview(task, overview));
+                    }
+                    Err(ApiError::SessionEnded) => {
+                        let _ = tx.send(Msg::Work(Err(ApiError::SessionEnded)));
+                    }
+                    Err(_) => {
+                        let _ = tx.send(Msg::Overview(task, None));
+                    }
+                }
+            })),
             Effect::FetchApproval(task) => {
                 if remote.is_some() {
                     let _ = tx.send(Msg::Approval(
@@ -583,13 +602,105 @@ impl Loop {
                 if remote.is_none() {
                     drop(tokio::spawn(async move {
                         let result = client
-                            .act(
-                                "/settings/lead/on",
-                                &[("agent", plan.id()), ("return", "/chat")],
-                                "Lead membership saved.",
-                            )
+                            .switch_lead_provider(plan.id(), plan.model.as_deref())
                             .await;
                         let _ = tx.send(Msg::LeadSwitched(plan, result));
+                    }));
+                }
+            }
+            Effect::FetchHandoffPreview(task_id) => drop(tokio::spawn(async move {
+                let result = client.handoff_preview(&task_id).await;
+                let _ = tx.send(Msg::HandoffPreview(task_id, result));
+            })),
+            Effect::HandoffTask {
+                task_id,
+                to_agent,
+                to_model,
+                note,
+            } => drop(tokio::spawn(async move {
+                let result = client
+                    .handoff_task(&task_id, &to_agent, to_model.as_deref(), note.as_deref())
+                    .await;
+                let _ = tx.send(Msg::AgentHandedOff(result));
+            })),
+            Effect::HandoffDirectChat {
+                thread_id,
+                to_agent,
+                to_model,
+                note,
+            } => drop(tokio::spawn(async move {
+                let result = client
+                    .handoff_direct_chat(
+                        &thread_id,
+                        &to_agent,
+                        to_model.as_deref(),
+                        note.as_deref(),
+                    )
+                    .await;
+                let _ = tx.send(Msg::AgentHandedOff(result));
+            })),
+            Effect::FetchDirectChats => {
+                if remote.is_none() {
+                    let project = app
+                        .selected_item()
+                        .and_then(|item| item.project.clone())
+                        .or_else(|| {
+                            (!app.project_name.is_empty()).then(|| app.project_name.clone())
+                        });
+                    drop(tokio::spawn(async move {
+                        let _ = tx.send(Msg::DirectChats(
+                            client.direct_chats(project.as_deref()).await,
+                        ));
+                    }));
+                }
+            }
+            Effect::StartDirectChat {
+                project,
+                prompt,
+                provider,
+                model,
+                effort,
+                request,
+            } => {
+                if remote.is_none() {
+                    drop(tokio::spawn(async move {
+                        let result = client
+                            .start_direct_chat_with_effort(
+                                &project,
+                                &prompt,
+                                &provider,
+                                model.as_deref(),
+                                effort.as_deref(),
+                                &request,
+                            )
+                            .await;
+                        let _ = tx.send(Msg::DirectChatStarted { provider, result });
+                    }));
+                }
+            }
+            Effect::SwitchDirectChatModel {
+                thread_id,
+                provider,
+                model,
+                effort,
+            } => {
+                if remote.is_none() {
+                    drop(tokio::spawn(async move {
+                        let result = client
+                            .switch_direct_chat_model(
+                                &thread_id,
+                                &provider,
+                                &model,
+                                effort.as_deref(),
+                            )
+                            .await;
+                        let _ = tx.send(Msg::DirectChatModelSwitched {
+                            thread_id,
+                            provider,
+                            model,
+                            effort,
+                            result,
+                        });
                     }));
                 }
             }
@@ -635,6 +746,24 @@ impl Loop {
             })),
             Effect::QueuedRemove(id) => drop(tokio::spawn(async move {
                 let _ = tx.send(Msg::Acted(client.queued_remove(id).await));
+            })),
+            Effect::ChatTakeBack {
+                project,
+                message_id,
+            } => drop(tokio::spawn(async move {
+                let res = client.chat_take_back(project.as_deref(), message_id).await;
+                let _ = tx.send(Msg::ChatTakenBack(res));
+            })),
+            Effect::FetchDirections => drop(tokio::spawn(async move {
+                let _ = tx.send(Msg::Directions(client.list_directions().await));
+            })),
+            Effect::AddDirection { text, scope } => drop(tokio::spawn(async move {
+                let result = client.add_direction(&text, scope.as_deref()).await;
+                let _ = tx.send(Msg::DirectionAdded {
+                    text,
+                    scope,
+                    result,
+                });
             })),
             Effect::CheckAgents => {
                 if remote.is_none() {
@@ -847,6 +976,12 @@ async fn event_loop(
     if let Some((v, _)) = views.projects.get(&view_key).cloned() {
         app.apply_view(v);
     }
+    let layout_path = crate::layout_state::resolve_path();
+    let mut layout_saved = layout_path
+        .as_deref()
+        .and_then(crate::layout_state::load)
+        .inspect(|snap| app.apply_layout_snapshot(snap.clone()));
+    let mut layout_last = Instant::now();
     let mut view_saved = views.projects.get(&view_key).map(|(v, _)| v.clone());
     let mut view_last = Instant::now();
     let mut titled: Option<i64> = None;
@@ -940,6 +1075,24 @@ async fn event_loop(
             saved = Some(now);
         }
     };
+    let mut keep_layout = |app: &App, force: bool| {
+        let Some(path) = layout_path.as_deref() else {
+            return;
+        };
+        if !app.loaded || matches!(app.mode, crate::app::Mode::Fatal(..)) {
+            return;
+        }
+        let now = app.layout_snapshot();
+        if layout_saved.as_ref() == Some(&now)
+            || (!force && layout_last.elapsed() < Duration::from_secs(2))
+        {
+            return;
+        }
+        layout_last = Instant::now();
+        if crate::layout_state::save(path, &now).is_ok() {
+            layout_saved = Some(now);
+        }
+    };
     loop {
         for fx in pending.drain(..) {
             if let Some(code) = lp.effect(fx, term, opts, &mut app) {
@@ -978,6 +1131,7 @@ async fn event_loop(
         }
         keep_place(&app, false);
         keep_view(&app, false);
+        keep_layout(&app, false);
         if exit.is_some() {
             break;
         }
@@ -1099,6 +1253,7 @@ async fn event_loop(
     }
     keep_place(&app, true);
     keep_view(&app, true);
+    keep_layout(&app, true);
     workspace.abort();
     if let Some(h) = lp.watch.take() {
         h.abort();

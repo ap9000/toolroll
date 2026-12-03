@@ -9,7 +9,7 @@ import { scanForSecrets } from './evidence.js';
 import { compilerOptionsOf, extractFile, resolveAll } from './code-extract.js';
 
 const VERSION = 1;
-const MAX_FILES = 1200, MAX_FILE_BYTES = 256_000, MAX_SOURCE_BYTES = 12_000_000;
+const MAX_FILES = 1200, MAX_FILE_BYTES = 256_000, MAX_SOURCE_BYTES = 12_000_000, MAX_WORKING_TREE_READ_MS = 2_500;
 const CODE = /\.(?:[cm]?[jt]sx?)$/i;
 const TEXT = /\.(?:[cm]?[jt]sx?|md|txt|css|html|json)$/i;
 const MAX_NODES = 16_000, MAX_EDGES = 12_000;
@@ -54,15 +54,19 @@ type Read = { sources: Source[]; omitted: number; omittedBytes: number };
 function workingTreeSources(repo: string, binding: GitBinding): Read {
   const files = git(repo, ['ls-files', '-z', '--cached'], binding).split('\0').filter(Boolean).sort();
   const sources: Source[] = [];
+  const deadline = Date.now() + MAX_WORKING_TREE_READ_MS;
   let omitted = 0, omittedBytes = 0, bytes = 0;
   for (const file of [...new Set(files)]) {
     if (skippedPath(file)) continue;
+    if (Date.now() > deadline) { omitted++; continue; }
     const path = resolve(repo, file);
     if (!inside(repo, path) || unsafePath(file)) { omitted++; continue; }
     try {
       const stat = lstatSync(path);
       // Never follow even an internal symlink: the index is scoped to tracked ordinary files.
       if (!stat.isFile() || stat.isSymbolicLink() || realpathSync(path) !== path) { omitted++; continue; }
+      // Never synchronously hydrate cloud-evicted (iCloud dataless) stubs on macOS APFS: reading them stalls the event loop.
+      if (process.platform === 'darwin' && stat.size > 0 && stat.blocks === 0) { omitted++; omittedBytes += stat.size; continue; }
       if (sources.length >= MAX_FILES || stat.size > MAX_FILE_BYTES || bytes + stat.size > MAX_SOURCE_BYTES) { omitted++; omittedBytes += stat.size; continue; }
       const data = readFileSync(path);
       const text = data.toString('utf8');

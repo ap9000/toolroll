@@ -190,6 +190,17 @@ public enum LocalDaemonBootstrapper {
         resolvePlan(home: home, bundleResourcePath: bundleResourcePath).supportsSilentAutoStart
     }
 
+    public static func canAutoStartLocally(
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        if canAutoStart(home: home, bundleResourcePath: bundleResourcePath) {
+            return true
+        }
+        return locateToolrollBinary(home: home, env: env) != nil
+    }
+
     public static func defaultDatabasePath(
         home: String = FileManager.default.homeDirectoryForCurrentUser.path,
         env: [String: String] = ProcessInfo.processInfo.environment,
@@ -242,6 +253,7 @@ public enum LocalDaemonBootstrapper {
 
     public static func startAndConnect(
         allowNpxFallback: Bool = false,
+        allowLocalCLIFallback: Bool = true,
         timeoutSeconds: Double = 10.0,
         session: URLSession = .shared
     ) async -> LocalDaemonBootstrapResult {
@@ -256,7 +268,16 @@ public enum LocalDaemonBootstrapper {
 
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let env = ProcessInfo.processInfo.environment
-        let plan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
+        let resolvedPlan = resolvePlan(home: home, bundleResourcePath: Bundle.main.resourcePath, env: env)
+        let plan: LocalDaemonLaunchPlan
+        if !resolvedPlan.supportsSilentAutoStart,
+           allowLocalCLIFallback,
+           let localBin = locateToolrollBinary(home: home, env: env)
+        {
+            plan = .cliBinary(path: localBin)
+        } else {
+            plan = resolvedPlan
+        }
 
         if case .missingRuntime(let installCmd) = plan {
             return LocalDaemonBootstrapResult(
@@ -348,6 +369,79 @@ public enum LocalDaemonBootstrapper {
             message: "Local engine is still starting… click Rescan in a moment.",
             logPath: logURL.path
         )
+    }
+
+    public static func cliCommandSpec(
+        subcommand: [String],
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> (executable: String, arguments: [String])? {
+        let plan = resolvePlan(home: home, bundleResourcePath: bundleResourcePath, env: env)
+        switch plan {
+        case .bundledScript(let nodePath, let cliPath):
+            return (nodePath, [cliPath] + subcommand)
+        case .cliBinary(let path):
+            return (path, subcommand)
+        case .npxFallback, .missingRuntime:
+            if let bin = locateToolrollBinary(home: home, env: env) {
+                return (bin, subcommand)
+            }
+            return nil
+        }
+    }
+
+    public static func addLocalRepositoryViaCLI(
+        path folderPath: String,
+        home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+        bundleResourcePath: String? = Bundle.main.resourcePath,
+        env: [String: String] = ProcessInfo.processInfo.environment
+    ) async throws -> String {
+        guard let spec = cliCommandSpec(
+            subcommand: ["repos", "add", folderPath],
+            home: home,
+            bundleResourcePath: bundleResourcePath,
+            env: env
+        ) else {
+            throw ToolrollClientError.refused("Could not locate the local Toolroll CLI to add this repository.")
+        }
+
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: spec.executable)
+        proc.arguments = spec.arguments
+        var procEnv = env
+        procEnv["PATH"] = enrichedPATH(base: env["PATH"], home: home)
+        proc.environment = procEnv
+        proc.standardInput = FileHandle.nullDevice
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        // Read while it runs: a CLI that says more than a pipe holds would otherwise wait forever for this reader.
+        let outDrain = PipeDrain(outPipe)
+        let errDrain = PipeDrain(errPipe)
+
+        return try await withCheckedThrowingContinuation { continuation in
+            proc.terminationHandler = { finished in
+                let outText = outDrain.finishText()
+                let errText = errDrain.finishText()
+                if finished.terminationStatus == 0 {
+                    let folderName = (folderPath as NSString).lastPathComponent
+                    let message = outText.split(whereSeparator: \.isNewline).first.map(String.init) ?? "Added project \(folderName)."
+                    continuation.resume(returning: message)
+                } else {
+                    let detail = !errText.isEmpty ? errText : (!outText.isEmpty ? outText : "Could not add project (exit \(finished.terminationStatus)).")
+                    continuation.resume(throwing: ToolrollClientError.refused(detail))
+                }
+            }
+            do {
+                try proc.run()
+            } catch {
+                _ = outDrain.finish(); _ = errDrain.finish()
+                continuation.resume(throwing: ToolrollClientError.refused("Could not run Toolroll CLI: \(error.localizedDescription)"))
+            }
+        }
     }
 
     private static func openLogHandle(at url: URL) -> FileHandle? {

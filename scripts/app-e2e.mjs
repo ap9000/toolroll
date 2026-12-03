@@ -48,6 +48,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
+  "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
 };
@@ -627,7 +628,7 @@ await journey("console", SCRIPTED, "The command line answers: the task list, the
   if (!JSON.stringify(people).includes("sam")) throw new Error(`the approvers: ${JSON.stringify(people).slice(0, 200)}`);
   if (!/npm test/.test(verify)) throw new Error(`the project's check: ${verify.slice(0, 200)}`);
   if (!/task/.test(help)) throw new Error("help doesn't mention tasks");
-  if (!/^Toolroll — /i.test(help) || !/toolroll task add/.test(help)) throw new Error(`help doesn't name the toolroll command: ${help.slice(0, 200)}`);
+  if (!/^Toolroll: /i.test(help) || !/toolroll task add/.test(help)) throw new Error(`help doesn't name the toolroll command: ${help.slice(0, 200)}`);
 });
 
 await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old tasks shows each one and why → untick one, confirm with your password → it's gone from Needs you; Archived → Restore brings it back", [], async () => {
@@ -2979,7 +2980,7 @@ const realClaude = (() => { try { return execFileSync("/bin/sh", ["-c", "command
 const fresh = {};
 /** Every fresh install started, so each one is stopped whichever journeys pass, fail or time out. */
 const installs = [];
-async function freshInstall(name, { claude, crewModels = false, laptop = false }) {
+async function freshInstall(name, { claude, crewModels = false, laptop = false, agents = null }) {
   // An install's console socket lives under its home folder: a short root keeps it under the socket path limit (macOS's
   // own temp folder is too deep), so `toolroll open` finds the console as it would on a real laptop, and `up` has
   // nothing to say about the folder's depth.
@@ -3035,6 +3036,8 @@ async function freshInstall(name, { claude, crewModels = false, laptop = false }
     for (let attempt = 1; ; attempt += 1) {
       install.port = await freePort();
       install.base = `http://127.0.0.1:${install.port}`;
+      // More agents on this computer (a journey's own stand-ins and their files), in place before `up` first looks.
+      if (agents !== null) agents({ bin, home });
       const ended = await startUp(install, { name, env, log, opened, upPid: join(root, "up.pid"), go: join(root, "up.go") });
       if (ended === null) break;
       if (attempt >= 3 || !/port \d+ is taken/.test(ended)) throw new Error(`${name}: toolroll up ended before it opened the browser — ${ended}`);
@@ -3774,6 +3777,191 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     await install.stop();
   }
 });
+
+// ------------------------------------------------------------------ Direct Chat pickers (docs/every-agent-plan.md, steps 1 and 7)
+
+/** A model name long enough to test the picker's layout on a phone (Toolroll keeps 80 characters of one): Codex lists it from its own model cache. */
+const LONG_MODEL = "GPT-6.2 Sol Extended Context Research Preview for Long-Running Agentic Sessions";
+const LONG_SLUG = "gpt-6.2-sol-extended-context-research-preview-2026-11-30";
+const scriptedCodex = (() => { try { return execFileSync("/bin/sh", ["-c", "command -v codex"], { encoding: "utf8" }).trim() || null; } catch { return null; } })();
+/**
+ * This computer's agents for the picker journey, each a run-owned stand-in: Claude Code and Codex (the scripted ones,
+ * signed in); OpenCode (installed and signed in, never checked here); Qwen Code and Pi (installed, not signed in). The
+ * Antigravity CLI that Gemini chats run on, and every other agent, aren't installed, and OpenRouter has no key. The
+ * installed-only stand-ins refuse to run: nothing in this journey may start them.
+ */
+function pickerAgents({ bin, home }) {
+  const user = JSON.stringify(process.env.USER ?? "");
+  // The scripted stand-ins run on this run's node, inside a Direct Chat turn's fence (its output reaches the turn's log
+  // through the turn's own pipes: chat-turn.ts). The fence's stand-in can't write the world's journal: its line rides
+  // the turn's own output instead (the journey reads the scripted answer in the chat).
+  for (const [name, target] of [["claude", realClaude], ["codex", scriptedCodex]]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\nHOME=${JSON.stringify(homedir())} USER=${user} LOGNAME=${user} TOOLROLL_SCRIPTED_UNJOURNALED="a Direct Chat turn's fence" exec ${JSON.stringify(target)} "$@"\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  for (const name of ["opencode", "qwen", "pi"]) {
+    writeFileSync(join(bin, name), `#!/bin/sh\necho "${name}: a stand-in in the picker journey, never run" >&2\nexit 1\n`);
+    chmodSync(join(bin, name), 0o755);
+  }
+  mkdirSync(join(home, ".local", "share", "opencode"), { recursive: true });
+  writeFileSync(join(home, ".local", "share", "opencode", "auth.json"), "{\"journey\":\"stand-in\"}\n");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "models_cache.json"), JSON.stringify({ models: [
+    { slug: "gpt-6.2-sol", display_name: "GPT-6.2 Sol", supported_reasoning_levels: ["low", "medium", "high"], default_reasoning_level: "high", context_window: 500_000 },
+    { slug: LONG_SLUG, display_name: LONG_MODEL, supported_reasoning_levels: ["low", "medium", "high"], default_reasoning_level: "medium", context_window: 1_000_000 },
+  ] }, null, 2));
+}
+/** What a picker should mark each agent this computer has (pickerAgents): null when it's ready. */
+const PICKER_MARKS = { claude: null, codex: null, openrouter: "add a key", gemini: "not installed", pi: "sign in", opencode: "check it first", qwen: "sign in" };
+
+await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop install, desktop and phone, light and dark: every chat agent once with a plain mark and its fix, Gemini once, long model names, a chat started with a ready agent, and a refused model said plainly", [], async () => {
+  if (realClaude === null || scriptedCodex === null) throw new Skip("needs the scripted claude and codex on the PATH");
+  const install = fresh.pickers = await freshInstall("pickers", { claude: false, laptop: true, agents: pickerAgents });
+  try {
+    const rowsOf = query => freshRows(install.db, query);
+    const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`picker install on ${on.url()}: ${String(error)}`); });
+    await on.goto(install.link);
+    // The first start: Claude Code (signed in) and the sample project, as the welcome offers them.
+    await on.goto(`${install.base}/welcome`);
+    await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Claude Code's sign-in check", async () => {
+      if (await on.locator('[data-agent="claude"]').getAttribute("data-state").catch(() => null) === "signed-in") return true;
+      await on.reload();
+      return false;
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await until("the sample project", async () => {
+      if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
+      await on.reload();
+      return false;
+    }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+
+    // The inventory every picker reads: each agent Toolroll can chat with, ready or marked with why not and the fix.
+    const inventory = await until("the agent inventory with every agent checked", async () => {
+      const read = await (await on.request.get(`${install.base}/engine/agents`, { headers: { accept: "application/json" } })).json().catch(() => null);
+      const chat = read?.agents?.filter(one => one.chat?.supported) ?? [];
+      return Object.entries(PICKER_MARKS).every(([id, mark]) => chat.some(one => one.id === id && one.chat.mark === mark && one.chat.ready === (mark === null))) ? chat : null;
+    }, { timeoutMs: 60_000, everyMs: 1000 });
+    const expected = inventory.map(one => one.id);
+
+    await on.goto(`${install.base}/direct-chats`);
+    const agentsOffered = on.locator("[data-direct-chat-agent]");
+    await waitFor(on.locator("#dc-agent-select"), "the new chat's agent picker", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    const shown = await agentsOffered.evaluateAll(all => all.map(one => ({ id: one.getAttribute("data-direct-chat-agent"), ready: one.getAttribute("data-direct-chat-agent-ready"), text: (one.textContent ?? "").replace(/\s+/g, " ").trim() })));
+    /** Choose an agent in the picker. */
+    const pick = id => on.selectOption("#dc-agent-select", id);
+    // Every chat agent once, in the inventory's order; no other.
+    if (JSON.stringify(shown.map(one => one.id)) !== JSON.stringify(expected)) throw new Error(`the picker offers ${shown.map(one => one.id).join(", ")}; the inventory has ${expected.join(", ")}`);
+    for (const agent of inventory) {
+      const tab = shown.find(one => one.id === agent.id);
+      if ((tab.ready === "yes") !== agent.chat.ready) throw new Error(`${agent.id} reads ${tab.ready === "yes" ? "ready" : "not ready"} in the picker, ${agent.chat.ready ? "ready" : "not ready"} in the inventory`);
+      if (!agent.chat.ready && !tab.text.includes(agent.chat.mark)) throw new Error(`${agent.id} isn't marked "${agent.chat.mark}": ${tab.text}`);
+      if (agent.chat.ready && /\(/.test(tab.text)) throw new Error(`${agent.id} is ready but marked: ${tab.text}`);
+    }
+    // One Gemini, named Gemini: never the ACP agent or the CLI it runs on.
+    const geminis = shown.filter(one => /gemini/i.test(one.text));
+    if (geminis.length !== 1 || geminis[0].id !== "gemini") throw new Error(`Gemini shows ${geminis.length} times: ${JSON.stringify(geminis)}`);
+    const jargon = shown.filter(one => /\bACP\b|Antigravity/.test(one.text));
+    if (jargon.length > 0) throw new Error(`a picker label names the harness: ${jargon.map(one => one.text).join(", ")}`);
+    // A ready agent is chosen first, and the Start button says which.
+    const start = on.locator("[data-direct-chat-new-composer] button[type=submit]");
+    if (!/Start with Claude/.test(await start.innerText())) throw new Error(`the Start button reads ${await start.innerText()}`);
+    await pickerShots(on, "1-new-chat");
+
+    // Each agent that can't chat yet says why, with its fix, when it's picked.
+    for (const agent of inventory.filter(one => !one.chat.ready)) {
+      await pick(agent.id);
+      const fix = on.locator("[data-direct-chat-provider-fix]");
+      await waitFor(fix, `${agent.id}'s fix`, { timeoutMs: 10_000, seen: () => saysNow(on) });
+      const said = (await fix.innerText()).replace(/\s+/g, " ");
+      if (!said.includes(agent.chat.reason) || (agent.chat.fix !== null && !said.includes(agent.chat.fix))) throw new Error(`${agent.id}'s fix reads "${said}", not "${agent.chat.reason}" and "${agent.chat.fix}"`);
+      if (await start.isEnabled()) throw new Error(`Start is offered for ${agent.id}, which can't chat yet`);
+      if (await on.locator("[data-direct-chat-model-select]").isEnabled()) throw new Error(`${agent.id}'s models can be chosen before it can chat`);
+    }
+    await pick("opencode");
+    await pickerShots(on, "2-check-it-first");
+    await pick("openrouter");
+    await pickerShots(on, "3-add-a-key");
+
+    // A long model name: chosen, it stays inside the phone's width (pickerShots checks every size for sideways scroll).
+    await pick("codex");
+    const model = on.locator("[data-direct-chat-model-select]");
+    await model.selectOption(LONG_SLUG);
+    if ((await model.locator("option:checked").innerText()).trim() !== LONG_MODEL) throw new Error(`the long model reads ${await model.locator("option:checked").innerText()}`);
+    await pickerShots(on, "4-long-model", { check: async () => {
+      const box = await model.boundingBox();
+      const width = await on.evaluate(() => window.innerWidth);
+      if (box === null || box.x < 0 || box.x + box.width > width + 1) throw new Error(`the model picker runs past the screen's edge at ${width} wide: ${JSON.stringify(box)}`);
+    } });
+
+    // A ready agent starts a chat: Claude, scripted, answers in the chat's own page.
+    script({ role: "chat", when: [/Where is the discount worked out\?/], answer: { text: "In src/price.js: priceWithDiscount(price, percent) takes the percentage off the price." } });
+    await pick("claude");
+    await on.fill("#dc-new-prompt", "Where is the discount worked out?");
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }), start.click()]);
+    const answered = on.locator("[data-turn]", { hasText: "priceWithDiscount(price, percent)" });
+    await until("Claude's answer in the chat", async () => {
+      if (await answered.count() > 0) return true;
+      await on.reload();
+      return false;
+    }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+    const thread = rowsOf("SELECT provider, model_id FROM direct_chat_thread")[0];
+    if (thread?.provider !== "claude") throw new Error(`the chat runs on ${JSON.stringify(thread)}`);
+    // The chat's own picker shows the same agents, once each.
+    const again = await on.locator("[data-direct-chat-agent]").evaluateAll(all => all.map(one => one.getAttribute("data-direct-chat-agent")));
+    if (JSON.stringify(again) !== JSON.stringify(expected)) throw new Error(`the chat's picker offers ${again.join(", ")}`);
+    await pickerShots(on, "5-chat", { at: answered.first() });
+    // Picked in the chat, an agent that can't chat yet shows its fix, and the chat isn't switched to it.
+    await on.selectOption("#dc-agent-select", "pi");
+    await waitFor(on.locator("[data-direct-chat-provider-fix]"), "Pi's fix in the chat", { timeoutMs: 10_000, seen: () => saysNow(on) });
+    await pickerShots(on, "5b-chat-unready");
+    if (rowsOf("SELECT provider FROM direct_chat_thread")[0]?.provider !== "claude" || rowsOf("SELECT COUNT(*) AS n FROM direct_chat_turn WHERE switched_from_provider IS NOT NULL")[0]?.n !== 0) throw new Error("picking an agent that can't chat switched the chat");
+    await on.reload();
+
+    // A refused model: the turn stops, and the chat says why in plain words.
+    const refusal = "Claude Fable isn't available on this plan. Choose another model.";
+    script({ role: "chat", when: [/Write a haiku about the discount/], answer: { fail: refusal } });
+    await on.fill("#direct-chat-reply", "Write a haiku about the discount.");
+    await Promise.all([on.waitForNavigation(), on.locator('form[action$="/reply"] button[type=submit]').click()]);
+    const failed = on.locator("[data-turn]", { hasText: "Write a haiku about the discount." }).locator(".k-notice, [role=alert]");
+    await until("the refused turn's words", async () => {
+      if (await failed.count() > 0) return true;
+      await on.reload();
+      return false;
+    }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+    const words = (await failed.first().innerText()).replace(/\s+/g, " ").trim();
+    if (!words.includes(refusal)) throw new Error(`the refused turn says "${words}"`);
+    if (/[{}[\]]|stderr|exit code|Error:|at \S+:\d+/.test(words)) throw new Error(`the refused turn shows internals: ${words}`);
+    await pickerShots(on, "6-refused", { at: failed.first() });
+    return { agents: expected, chat: thread };
+  } finally {
+    await install.stop();
+  }
+});
+
+/** One picker state at desktop and phone, light and dark: no sideways scroll at either size, then `check` at each; `at`
+ * is scrolled into view for the picture (the sheet scrolls, not the page). */
+async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harness-picker]").first(), check = async () => {} } = {}) {
+  for (const colorScheme of ["light", "dark"]) {
+    await on.emulateMedia({ colorScheme });
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`${name} scrolls sideways by ${overflow}px at ${width} wide (${colorScheme})`);
+      await check();
+      await at.scrollIntoViewIfNeeded();
+      await on.screenshot({ path: join(w.out, `direct-chat-${name}-${colorScheme}-${width}.png`), fullPage: true });
+    }
+  }
+  await on.emulateMedia({ colorScheme: "light" });
+  await on.setViewportSize({ width: 1440, height: 900 });
+}
 
 standIn.close(); standIn.closeAllConnections(); idpServer.close(); idpServer.closeAllConnections();
 // An install a selection of journeys left running (--only without the last one); finish stops anything else still owned.

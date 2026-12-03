@@ -7,6 +7,7 @@
  * spend pins and "new model" notices read one saved snapshot.
  */
 import { isAcpProvider } from "./acp-agents.js";
+import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
 import { accessSync, constants, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -166,7 +167,7 @@ export function modelWords(store: Store, provider: string, model: string | null)
     if (alias !== null) return `${title(model)} (now ${alias.name})`;
     return seenModel(store, "claude", model)?.name ?? model;
   }
-  const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
+  const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" || provider === "gemini-subscription" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
   return source === null ? model : seenModel(store, source, model)?.name ?? model;
 }
 
@@ -195,6 +196,8 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
   if (provider === "gemini") return seenModels(store, "gemini").slice(0, 20).map(option);
   // An ACP agent offers only the models its check recorded, on the runner that checked it — read there, never guessed.
   if (isAcpProvider(provider)) return [];
+  // Pi: the exact provider/model ids its own settings name (pi-build.ts); any other is typed in full.
+  if (provider === "pi") return piBuildModels(home).map(id => ({ value: id, label: id, isNew: false }));
   return seenModels(store, "openrouter").filter(model => model.tools).sort((a, b) => a.name.localeCompare(b.name)).map(option);
 }
 

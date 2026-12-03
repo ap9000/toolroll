@@ -19,7 +19,7 @@ pub fn program_label(program: &str) -> &'static str {
     match program {
         "claude" => "Claude Code",
         "codex" => "Codex",
-        "antigravity" => "Antigravity",
+        "antigravity" => "Gemini",
         "shell" => "Build shell",
         _ => "Terminal",
     }

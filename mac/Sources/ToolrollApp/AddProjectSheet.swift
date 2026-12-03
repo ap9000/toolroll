@@ -45,6 +45,7 @@ public struct AddProjectSheet: View {
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
                 Button {
+                    store.cancelPendingLeadProjectResume()
                     store.isAddProjectSheetOpen = false
                     dismiss()
                 } label: {

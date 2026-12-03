@@ -22,6 +22,8 @@ public struct AgentChatView: View {
     @State private var isDiffBatchExpanded: Bool = false
     @State private var isPosturePopoverOpen: Bool = false
     @State private var isUsagePopoverOpen: Bool = false
+    @State private var isHarnessSwitcherOpen: Bool = false
+    @State private var switcherTab: AgentChatProvider = .claude
     @State private var lightboxSelection: DirectChatGallerySelection? = nil
     @State private var localAttachmentPreview: ([ParsedMessageAttachment], Int)? = nil
     @State private var isLocalLightboxOpen = false
@@ -114,6 +116,31 @@ public struct AgentChatView: View {
     public var body: some View {
         VStack(spacing: 0) {
             workspaceStatusStrip
+
+            if let notice = store.notice {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(notice.message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    NoticeActionButton(store: store, notice: notice)
+                    Spacer(minLength: 0)
+                    Button { store.notice = nil } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.raised)
+                HairlineDivider()
+            }
 
             if store.showBackgroundServiceBanner && !store.directChatBackgroundOn && !store.activeProfile.isDemo {
                 backgroundServiceBanner
@@ -311,7 +338,7 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
                     Spacer()
-                    Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                    Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
@@ -948,7 +975,7 @@ public struct AgentChatView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.left.arrow.right")
                             .font(.system(size: 9.5))
-                        Text("Handed off from \(prev.displayName) to \(thread.provider.displayName)")
+                        Text("Handed off from \(store.agentName(for: prev)) to \(thread.agentName)")
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(ToolrollPalette.muted)
@@ -990,7 +1017,7 @@ public struct AgentChatView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                        Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                             .font(.system(size: 12, weight: .semibold))
                             .tracking(-0.1)
                             .foregroundStyle(ToolrollPalette.ink)
@@ -1180,7 +1207,7 @@ public struct AgentChatView: View {
             }
 
             TextField(
-                "Message \(thread.provider.displayName) in \(thread.projectName)…",
+                "Message \(thread.agentName) in \(thread.projectName)…",
                 text: replyTextBinding,
                 axis: .vertical
             )
@@ -1198,6 +1225,49 @@ public struct AgentChatView: View {
                 ComposerAttachMenuButton(compact: true) { incoming in
                     addChatAttachments(incoming)
                 }
+
+                Button {
+                    switcherTab = store.queuedChatSwitchByThread[thread.id]?.provider ?? thread.pickerChoice
+                    isHarnessSwitcherOpen.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        ProviderBrandGlyph(provider: thread.provider.rawValue, size: 12, tinted: true)
+                        Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .lineLimit(1)
+                        if let eff = thread.effort, !eff.isEmpty {
+                            Text("· \(eff)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(ToolrollPalette.muted)
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(ToolrollPalette.ground, in: Capsule())
+                    .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $isHarnessSwitcherOpen, arrowEdge: .top) {
+                    inChatHarnessSwitcherPopover
+                }
+
+                if let queued = store.queuedChatSwitchByThread[thread.id], isRunning {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(ToolrollPalette.live)
+                            .frame(width: 5, height: 5)
+                        Text("Switching to \(store.agentName(for: queued.provider)) after this turn…")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                    }
+                }
+
                 Spacer()
                 if isRunning {
                     Button {
@@ -1246,6 +1316,142 @@ public struct AgentChatView: View {
         .padding(.top, 6)
         .frame(maxWidth: 868)
         .frame(maxWidth: .infinity)
+    }
+
+    private var inChatHarnessSwitcherPopover: some View {
+        let offer = store.agentsRead.chatOffer(for: switcherTab)
+        let candidates = store.directChatModels(for: switcherTab)
+        let activeModels = offer?.selectableModels(candidates) ?? candidates
+        let selectedModelId = (thread.pickerChoice == switcherTab) ? thread.modelId : (activeModels.first?.modelId ?? switcherTab.defaultModelId)
+        let activeEfforts = offer?.ready == false ? [] : store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
+        let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
+
+        return VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(store.agentsRead.chatOffers) { offer in
+                        let provider = offer.provider
+                        let isSelected = switcherTab == provider
+                        Button {
+                            switcherTab = provider
+                        } label: {
+                            HStack(spacing: 5) {
+                                ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
+                                Text(offer.title)
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            }
+                            .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isSelected ? ToolrollPalette.raised : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .padding(3)
+            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
+                Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if isRunning {
+                Text("Mid-turn switch: finishes the current turn, then hands off with full context.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            VStack(spacing: 2) {
+                ForEach(activeModels) { option in
+                    let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.modelId
+                    Button {
+                        store.updateChatThreadModel(
+                            threadId: thread.id,
+                            provider: switcherTab,
+                            modelId: option.modelId,
+                            effort: option.defaultEffort ?? activeEffort
+                        )
+                        isHarnessSwitcherOpen = false
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(option.label)
+                                .font(.system(size: 12, weight: isCurrent ? .semibold : .regular))
+                                .foregroundStyle(ToolrollPalette.ink)
+                            Spacer(minLength: 8)
+                            if let ctx = option.contextWindow, ctx > 0 {
+                                Text(DirectChatEffortDisplay.formatTokens(ctx))
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                            }
+                            if isCurrent {
+                                Image(systemName: "checkmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.success)
+                            }
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(isCurrent ? ToolrollPalette.raised : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if !activeEfforts.isEmpty {
+                HairlineDivider()
+                HStack(spacing: 5) {
+                    Text("Effort")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ToolrollPalette.muted)
+                    Spacer()
+                    ForEach(activeEfforts, id: \.self) { level in
+                        let selected = activeEffort == level
+                        Button {
+                            store.updateChatThreadModel(
+                                threadId: thread.id,
+                                provider: switcherTab,
+                                modelId: selectedModelId,
+                                effort: level
+                            )
+                            isHarnessSwitcherOpen = false
+                        } label: {
+                            Text(level)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .regular))
+                                .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 3)
+                                .background(
+                                    Capsule().fill(selected ? ToolrollPalette.raised : ToolrollPalette.ground)
+                                )
+                                .overlay(
+                                    Capsule().strokeBorder(selected ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .frame(width: 320)
+        .background(ToolrollPalette.paper)
     }
 
     private func sendReply() {

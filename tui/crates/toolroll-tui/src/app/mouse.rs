@@ -89,6 +89,55 @@ impl App {
             });
         }
         if self.mode == Mode::Normal && ev.kind == MouseEventKind::Down(MouseButton::Left) {
+            if let Some((_, act)) = self
+                .areas
+                .next_step_actions
+                .iter()
+                .find(|(r, _)| inside(*r))
+                .cloned()
+            {
+                self.focus = Focus::Detail;
+                return match act {
+                    NextStepAction::Accept => self.run_action(Action::Accept),
+                    NextStepAction::SendBack => self.run_action(Action::SendBack),
+                    NextStepAction::SendBackPrefill(prefill) => {
+                        self.open_send_back_prefill(prefill)
+                    }
+                    NextStepAction::ViewDiff => self.set_tab(Tab::Diff),
+                    NextStepAction::OpenTerminal => self.set_tab(Tab::Terminal),
+                    NextStepAction::OpenLead => self.open_lead_chat(),
+                    NextStepAction::SettingsAgents => self.run_action(Action::Agents),
+                    NextStepAction::Retry => self.run_action(Action::Retry),
+                };
+            }
+            if self.tab == Tab::Live {
+                if let Some((_, fold_id)) = self
+                    .areas
+                    .fold_toggles
+                    .iter()
+                    .find(|(r, _)| inside(*r))
+                    .copied()
+                {
+                    self.focus = Focus::Detail;
+                    if !self.expanded_folds.remove(&fold_id) {
+                        self.expanded_folds.insert(fold_id);
+                    }
+                    self.line_cache = None;
+                    return vec![];
+                }
+            }
+            if self.tab == Tab::Diff {
+                if let Some((_, idx)) = self
+                    .areas
+                    .diff_files
+                    .iter()
+                    .find(|(r, _)| inside(*r))
+                    .copied()
+                {
+                    self.focus = Focus::Detail;
+                    return self.select_diff_file(idx);
+                }
+            }
             if let Some((_, _, link)) = self
                 .areas
                 .steps
@@ -304,6 +353,20 @@ impl App {
             MouseEventKind::Up(_) => {
                 self.dragging = false;
                 vec![]
+            }
+            MouseEventKind::ScrollUp
+                if self.tab == Tab::Diff
+                    && self.areas.diff_files_rail.width > 0
+                    && inside(self.areas.diff_files_rail) =>
+            {
+                self.diff_step(-1)
+            }
+            MouseEventKind::ScrollDown
+                if self.tab == Tab::Diff
+                    && self.areas.diff_files_rail.width > 0
+                    && inside(self.areas.diff_files_rail) =>
+            {
+                self.diff_step(1)
             }
             MouseEventKind::ScrollUp if inside(self.areas.list) => {
                 self.select(self.selected.saturating_sub(1))

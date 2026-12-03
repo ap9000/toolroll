@@ -125,10 +125,53 @@ impl App {
         }
     }
 
+    /// Jump directly into a live agent PTY for `(task, run, provider)` from `L` Live Fleet (`i`).
+    pub(crate) fn jump_to_live_agent_pty(
+        &mut self,
+        task: String,
+        run: i64,
+        provider: &str,
+    ) -> Vec<Effect> {
+        let program = match provider.trim().to_ascii_lowercase().as_str() {
+            "codex" => "codex",
+            "gemini" | "neon" | "antigravity" => "antigravity",
+            _ => "claude",
+        }
+        .to_string();
+        if run > 0 && !task.is_empty() {
+            self.tab = Tab::Terminal;
+            self.focus = Focus::Detail;
+            self.confirmed.insert((task.clone(), run, program.clone()));
+            return self.open_take_over(task, run, program);
+        }
+        self.take_over_agent()
+    }
+
     /// `i`: open an interactive agent session (`claude` or `codex`, matching the task's builder) on an isolated copy
     /// of this task's build, pre-loaded with the task goal and latest build status. Works on finished, failed, and
     /// running builds alike.
     pub(super) fn take_over_agent(&mut self) -> Vec<Effect> {
+        if let Some(thread_id) = self.thread_selected() {
+            self.focus = Focus::Detail;
+            let has_terminal = self
+                .threads
+                .view
+                .as_ref()
+                .filter(|v| v.id == thread_id)
+                .and_then(|v| v.facts.as_ref())
+                .and_then(|f| f.terminal.as_ref())
+                .is_some_and(|t| t.available);
+            if has_terminal {
+                self.tab = Tab::Terminal;
+                self.say(Tone::Said, "Attached to Direct Session terminal.");
+            } else {
+                self.say(
+                    Tone::Said,
+                    "No interactive PTY attached to this Direct Session — press s to send a message.",
+                );
+            }
+            return vec![];
+        }
         let Some(item) = self.selected_item().filter(|i| i.is_task).cloned() else {
             self.say(Tone::Refused, "Choose a task to open a live agent.");
             return vec![];

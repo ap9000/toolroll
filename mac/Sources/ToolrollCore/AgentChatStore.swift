@@ -1,19 +1,50 @@
 import Foundation
 import ToolrollShared
 
-public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude
-    case codex
-    case gemini
+/// A Direct Chat's agent, as the server names it. The four Direct Chat runs today are named here; any other id the
+/// server sends (a new agent) is kept as its raw string, sent back unchanged, and shown with the server's own label.
+public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public static let claude = AgentChatProvider(rawValue: "claude")
+    public static let codex = AgentChatProvider(rawValue: "codex")
+    public static let gemini = AgentChatProvider(rawValue: "gemini")
+    public static let pi = AgentChatProvider(rawValue: "pi")
+
+    /// The agents this app knows how to show without the server's inventory (an older console, or before it answers).
+    public static let allCases: [AgentChatProvider] = [.claude, .codex, .gemini, .pi]
 
     public var id: String { rawValue }
+
+    /// Whether this app has its own words for it; otherwise the server's label is shown.
+    public var isBuiltIn: Bool { Self.allCases.contains(self) }
 
     public var displayName: String {
         switch self {
         case .claude: return "Claude"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .pi: return "Pi"
+        default: return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
         }
+    }
+
+    /// The name to show: this app's own for the built-in four, else the server's label from the agent inventory.
+    public func displayName(serverLabel: String?) -> String {
+        if isBuiltIn { return displayName }
+        if let serverLabel, !serverLabel.isEmpty { return serverLabel }
+        return displayName
     }
 
     public var shortBadge: String {
@@ -21,14 +52,19 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .claude: return "CL"
         case .codex: return "CX"
         case .gemini: return "GM"
+        case .pi: return "PI"
+        default: return String(rawValue.prefix(2)).uppercased()
         }
     }
 
+    /// An empty id lets the server choose the agent's default model.
     public var defaultModelId: String {
         switch self {
         case .claude: return "opus"
         case .codex: return "gpt-6-astra"
         case .gemini: return "gemini-4-neon-high"
+        case .pi: return "default"
+        default: return ""
         }
     }
 
@@ -52,6 +88,12 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
                 ("gemini-4-carbon-high", "Gemini 4 Carbon"),
                 ("gemini-3.8-flash-high", "Gemini 3.8 Flash"),
             ]
+        case .pi:
+            return [
+                ("default", "Pi Default"),
+            ]
+        default:
+            return []
         }
     }
 
@@ -206,8 +248,20 @@ public extension DirectChatPosture {
         case .gemini:
             return DirectChatPosture(
                 summary: "Runs commands without asking",
-                detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.",
+                detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, inside this chat's isolated clone. Project tools aren't available in this chat.",
                 sandboxed: true
+            )
+        case .pi:
+            return DirectChatPosture(
+                summary: "Runs commands without asking",
+                detail: "Runs Pi inside Toolroll's sandbox in this chat's isolated clone.",
+                sandboxed: true
+            )
+        default:
+            return DirectChatPosture(
+                summary: "Runs commands without asking",
+                detail: "Runs inside this chat's isolated clone.",
+                sandboxed: false
             )
         }
     }
@@ -357,6 +411,10 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let provider: AgentChatProvider
     public let modelId: String
     public let effort: String?
+    /// The server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs) and the picker entry it
+    /// sits under (`gemini` for an `antigravity` chat). Absent from an older console.
+    public let providerLabel: String?
+    public let pickerProvider: AgentChatProvider?
     public let posture: DirectChatPosture
     public let running: Bool
     public let lastStatus: String?
@@ -374,6 +432,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         provider: AgentChatProvider,
         modelId: String,
         effort: String? = nil,
+        providerLabel: String? = nil,
+        pickerProvider: AgentChatProvider? = nil,
         posture: DirectChatPosture,
         running: Bool,
         lastStatus: String? = nil,
@@ -390,6 +450,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         self.provider = provider
         self.modelId = modelId
         self.effort = effort
+        self.providerLabel = providerLabel
+        self.pickerProvider = pickerProvider
         self.posture = posture
         self.running = running
         self.lastStatus = lastStatus
@@ -603,6 +665,9 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var provider: AgentChatProvider
     public var modelId: String
     public var effort: String?
+    /// The server's name for this chat's agent, and the picker entry it sits under (DirectChatSummaryDTO).
+    public var providerLabel: String?
+    public var pickerProvider: AgentChatProvider?
     public var posture: DirectChatPosture
     public var running: Bool
     public var lastStatus: String?
@@ -663,6 +728,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.provider = summary.provider
         self.modelId = summary.modelId
         self.effort = summary.effort
+        self.providerLabel = summary.providerLabel
+        self.pickerProvider = summary.pickerProvider
         self.posture = summary.posture
         self.running = summary.running
         self.lastStatus = summary.lastStatus
@@ -684,6 +751,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.provider = detail.thread.provider
         self.modelId = detail.thread.modelId
         self.effort = detail.thread.effort
+        self.providerLabel = detail.thread.providerLabel
+        self.pickerProvider = detail.thread.pickerProvider
         self.posture = detail.thread.posture
         self.running = detail.thread.running
         self.lastStatus = detail.thread.lastStatus
@@ -698,6 +767,12 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     }
 
     public var room: String { "direct-chat:\(id)" }
+
+    /// The name to show for this chat's agent: the server's, else this app's own words for its id.
+    public var agentName: String { providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? provider.displayName }
+
+    /// The picker entry this chat sits under: the server's, else its own agent.
+    public var pickerChoice: AgentChatProvider { pickerProvider ?? provider }
 
     public var relativeAge: String {
         let secs = max(0, Int(Date().timeIntervalSince(updatedAt)))

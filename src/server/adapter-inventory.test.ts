@@ -46,8 +46,11 @@ test("every route row is marked for the local owner; an allow names one of its a
     "agents.seen=mark-seen", "agents.watch=watch-agent",
     // Shared Browser (`browser.v1`): open, human takeover/input, host-side 1Password fill, and close.
     "api.browser.close=shared-browser", "api.browser.open=shared-browser", "api.browser.takeover=shared-browser",
+    // Agent-to-agent handoffs (Direct Chat + Task): transfer worktree/clone to another agent.
+    "api.direct-chats.handoff=direct-chat-manage",
     // Standing Directions: global and project rules managed via HTTP / Engine API.
     "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
+    "api.tasks.handoff=change-task-agents",
     "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
     "chat.mate-stop=lead-send", "chat.mate-take-back=lead-send", "chat.proposal.confirm=lead-send", "chat.proposal.dismiss=lead-send", "chat.queued-remove=lead-send", "chat.send=lead-send",
     "decision.answer=answer-question",
@@ -60,7 +63,10 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.agents-check=check-agents",
     "engine.browser.close=shared-browser", "engine.browser.open=shared-browser", "engine.browser.takeover=shared-browser",
     "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
+    "engine.direct-chats.handoff=direct-chat-manage",
     "engine.directions.add=manage-directions", "engine.directions.remove=manage-directions", "engine.directions.update=manage-directions",
+    "engine.lead.provider=choose-default-agent",
+    "engine.tasks.handoff=change-task-agents",
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",
@@ -152,17 +158,18 @@ test("every lead proposal kind and chat operation is decided, and the decisions 
   expect(Object.keys(CHAT_TASK_ACTION_LOCAL_ACTS).sort()).toEqual(Object.keys(CHAT_TASK_ACTIONS).sort());
   expect(Object.entries(CHAT_ACTION_LOCAL_ACTS).filter(([, act]) => act !== null).sort()).toEqual([
     ["code_map_switch", "code-map-switch"], ["direct_chat_promote", "file-task"], ["direct_chat_reply", "direct-chat-send"], ["direct_chat_ship", "direct-chat-ship"], ["direct_chat_start", "direct-chat-start"],
-    ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_resume", "resume-run"],
+    ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
     // A Start card is the fast start's own act: the console's tasks.fast route, said in chat.
-    ["task_start", "build-now"], ["trial_stop", "trial-stop"]]);
+    ["task_start", "build-now"], ["trial_stop", "trial-stop"], ["workflow_orchestrate", "file-task"]]);
 });
 
 test("every declared CLI command is marked for the local owner, and no mark names a missing command", () => {
   expect([...LOCAL_POLICY.keys()].sort()).toEqual([...GUIDE_INVOCATIONS].sort());
   expect(LOCAL_ALLOWED_INVOCATIONS.filter(one => !GUIDE_INVOCATIONS.includes(one))).toEqual([]);
   for (const [invocation, mark] of LOCAL_POLICY) if (mark.local === "allow") expect(LOCAL_OWNER_ACTS, invocation).toContain(mark.act);
-  // Never a credential, people, policy or machine command.
-  for (const invocation of ["tokens create", "people invite", "approver add", "mode set", "config set", "lead token", "up", "serve", "release", "update", "keys set", "project check-access"]) {
+  // Never a credential, people, policy or machine command. (`config set` is the local owner's since 2026-12-02 for the
+  // phase agents only, as Settings → Models; its spend settings refuse it: operate.ts configCommand.)
+  for (const invocation of ["tokens create", "people invite", "approver add", "mode set", "lead token", "up", "serve", "release", "update", "keys set", "project check-access"]) {
     if (LOCAL_POLICY.has(invocation)) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
   }
 });

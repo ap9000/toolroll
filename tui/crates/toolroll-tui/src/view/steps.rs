@@ -65,6 +65,8 @@ pub(crate) fn pipeline_at(
 }
 
 type StageRanges<'a> = Vec<(std::ops::Range<usize>, &'a StepCard)>;
+/// The Ready card's clickable next steps: the row they sit on, and each one's column span and action.
+type ReadyActions = (usize, Vec<(u16, u16, crate::app::NextStepAction)>);
 
 pub(super) fn strip_with_mark<'a>(
     app: &App,
@@ -222,7 +224,7 @@ pub(crate) fn facts_line(app: &App, steps: &StepCards, w: usize) -> Option<Line<
     let agent = card.agent.as_ref().map(|agent| {
         clean(&format!(
             "{} {}",
-            agent.provider,
+            toolroll_api::agent_display_name(&agent.provider),
             agent.model.as_deref().unwrap_or("")
         ))
         .trim()
@@ -333,7 +335,13 @@ pub(super) fn outcome_of(card: &StepCard) -> (&'static str, Style) {
 /// carries what the result waiting asks (the review facts Accept and Send back are pinned to).
 pub(crate) fn draw_steps(f: &mut Frame, app: &mut App, area: Rect) {
     let mut cards = Vec::new();
-    let lines = layout_steps(app, Room::screen(usize::from(area.width)), &mut cards);
+    let mut next_buttons = Vec::new();
+    let lines = layout_steps(
+        app,
+        Room::screen(usize::from(area.width)),
+        &mut cards,
+        &mut next_buttons,
+    );
     let height = usize::from(area.height);
     let last = lines.len().saturating_sub(height);
     let mut offset = app.step_nav.offset.min(last);
@@ -355,6 +363,12 @@ pub(crate) fn draw_steps(f: &mut Frame, app: &mut App, area: Rect) {
         height
     };
     app.step_nav.offset = offset;
+    for (row_idx, col_x, col_w, act) in next_buttons {
+        if row_idx >= offset && row_idx < offset + visible_h {
+            let rect = Rect::new(area.x + col_x, area.y + (row_idx - offset) as u16, col_w, 1);
+            app.areas.next_step_actions.push((rect, act));
+        }
+    }
     for (range, link) in cards {
         let start = range.start.max(offset);
         let end = range.end.min(offset + visible_h);
@@ -385,13 +399,14 @@ pub(crate) fn draw_steps(f: &mut Frame, app: &mut App, area: Rect) {
 
 /// Drawing, search and export use the same step layout.
 pub fn steps_lines(app: &App, room: Room) -> Vec<Line<'static>> {
-    layout_steps(app, room, &mut Vec::new())
+    layout_steps(app, room, &mut Vec::new(), &mut Vec::new())
 }
 
 pub(super) fn layout_steps(
     app: &App,
     room: Room,
     ranges: &mut Vec<(std::ops::Range<usize>, StepLink)>,
+    next_buttons: &mut Vec<(usize, u16, u16, crate::app::NextStepAction)>,
 ) -> Vec<Line<'static>> {
     let w = room.w;
     let Some(steps) = &app.steps else {
@@ -423,6 +438,24 @@ pub(super) fn layout_steps(
     }) {
         for l in wrap(&clean(headline), w) {
             lines.push(Line::from(Span::styled(l, ink())));
+        }
+        // "Needs you" on a task with no plan asked for yet: nothing else on the screen says what to do, so say it
+        // (every other step that needs you explains itself in its own card).
+        if headline.eq_ignore_ascii_case("Needs you")
+            && app.live_run().is_none()
+            && app.plan_pins().is_some()
+        {
+            let key = app
+                .prefs
+                .settings
+                .keymap
+                .key_words(crate::keys::Action::Pause);
+            if !key.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    format!("No plan yet. Press {key} to ask for one."),
+                    dim(),
+                )));
+            }
         }
         // Work already on its branch says so under its headline, as the task page leads with it.
         if let Some(landing) = &steps.landing {
@@ -630,7 +663,7 @@ pub(super) fn layout_steps(
             facts.push(
                 clean(&format!(
                     "{} {}",
-                    agent.provider,
+                    toolroll_api::agent_display_name(&agent.provider),
                     agent.model.as_deref().unwrap_or("")
                 ))
                 .trim()
@@ -661,6 +694,7 @@ pub(super) fn layout_steps(
             ));
         }
         // The result waiting for you: what Accept and Send back act on, said on the Ready card.
+        let mut ready_actions: Option<ReadyActions> = None;
         if card.key == "ready" {
             if let Some(review) = &steps.review {
                 let who = upper_first(&app.attempt_words(review.run));
@@ -685,21 +719,77 @@ pub(super) fn layout_steps(
                         c.push(Line::from(Span::styled(format!("  {l}"), dim())));
                     }
                 }
+                if room.hints && !review.accept.blockers.is_empty() {
+                    c.push(Line::raw(""));
+                    c.push(Line::from(Span::styled(
+                        "  Next steps (click or press key):",
+                        ink(),
+                    )));
+                    let options = [
+                        ("View diff", "", false, crate::app::NextStepAction::ViewDiff),
+                        (
+                            "Terminal",
+                            "t",
+                            false,
+                            crate::app::NextStepAction::OpenTerminal,
+                        ),
+                        (
+                            "Send back",
+                            "r",
+                            false,
+                            crate::app::NextStepAction::SendBack,
+                        ),
+                        ("Ask Lead", "", true, crate::app::NextStepAction::OpenLead),
+                        ("Accept", "a", false, crate::app::NextStepAction::Accept),
+                    ];
+                    let mut row_spans = vec![Span::raw("  ")];
+                    let mut col: usize = 2;
+                    let mut hits = vec![];
+                    for (idx, (label, key, primary, act)) in options.into_iter().enumerate() {
+                        let btn = sheet::button(label, key, primary);
+                        let bw = width(&btn.content);
+                        let sep_w = if idx > 0 { 1 } else { 0 };
+                        if col + sep_w + bw > w {
+                            break;
+                        }
+                        if idx > 0 {
+                            row_spans.push(Span::raw(" "));
+                            col += 1;
+                        }
+                        hits.push((col as u16, bw as u16, act));
+                        row_spans.push(btn);
+                        col += bw;
+                    }
+                    ready_actions = Some((c.len(), hits));
+                    c.push(Line::from(row_spans));
+                }
             }
         }
         if raised {
             let full = w + 4;
             let raised = crate::theme::raised();
             lines.push(sheet::band(Line::raw(""), full, raised));
+            let base_row = lines.len();
             for l in c {
                 let mut spans = vec![Span::raw("  ")];
                 spans.extend(l.spans);
                 lines.push(sheet::band(Line::from(spans), full, raised));
             }
+            if let Some((rel_row, hits)) = ready_actions {
+                for (col_x, col_w, act) in hits {
+                    next_buttons.push((base_row + rel_row, col_x + 2, col_w, act));
+                }
+            }
             lines.push(sheet::band(Line::raw(""), full, raised));
             lines.push(Line::raw(""));
         } else {
+            let base_row = lines.len();
             lines.extend(c);
+            if let Some((rel_row, hits)) = ready_actions {
+                for (col_x, col_w, act) in hits {
+                    next_buttons.push((base_row + rel_row, col_x, col_w, act));
+                }
+            }
             if fills {
                 lines.push(Line::raw(""));
             }

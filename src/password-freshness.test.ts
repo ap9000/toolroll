@@ -408,7 +408,7 @@ describe("where freshness may be honoured", () => {
       // nightly-github: turning GitHub's nightly on, a lane alias and a lane's retirement, each a person proved now.
       "src/nightly-github.ts": 1,
       // config show|clear flexible-sign-in: your own sign-in's status, and its removal, each a person proved now.
-      "src/operate.ts": 70, "src/pull-request-flow.ts": 1,
+      "src/operate.ts": 71, "src/pull-request-flow.ts": 1,
       // server/flows.ts: allowing browser use in a flow's script zones (flow-browser.ts) is a person's own step-up.
       // release-cli: ask-every-commit, unsandboxed-carry, and publish-ok (auto-approve-green: a person lets a held release go on).
       // server/settings.ts 27: results routing's raising rule acts (accept a suggestion, keep a paused rule, turn
@@ -417,7 +417,9 @@ describe("where freshness may be honoured", () => {
       // approval's is (a password typed now, or where the existing rules let it stand in, a session or the local owner's act).
       "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 3, "src/server/flows.ts": 9, "src/server/pages.ts": 2, "src/server/people-tokens.ts": 2,
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
-      "src/server/settings.ts": 27,
+      // Spend: accepting a Direct Chat charge whose cost wasn't seen; Settings → Lead: choosing which of two saved
+      // OpenRouter keys to keep. Each an instance operator's step-up (docs/every-agent-plan.md step 5).
+      "src/server/settings.ts": 29,
       "src/server/tasks.ts": 6, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
     expect(using(/freshFacts\.run\(/)).toEqual(["src/device-pair.ts", "src/serve.ts", "src/server/chat.ts", "src/server/remote.ts"]);
     // chat.ts only ever CLEARS the facts, for the lead's detached turn (Passwordless: background work carries no session).
@@ -558,6 +560,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/operate.ts#regateTaskCommand@36": 1,
     "src/operate.ts#repairTaskCommand@100": 2,
     "src/operate.ts#requeueTask@35": 1,
+    // `task send` / `task handoff` (live parity): the laptop's local owner acts with no password; anyone else passes
+    // `--as/--token`, the ordinary approver check.
+    "src/operate.ts#resolveLocalOrAuthedActor@309": 1,
     "src/operate.ts#resolveUpApprover@62": 3,
     "src/operate.ts#resumeTaskCommand@139": 1,
     "src/operate.ts#retentionCommand@156": 1,
@@ -649,6 +654,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>retentionSave@58": 1,
     "src/server/settings.ts#createSettingsHandlers@1>slackAct@82><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>spendBudget@48": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>spendChatCharge@165": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>openRouterKeyKeep@166": 1,
     "src/server/settings.ts#createSettingsHandlers@1>storageAct@59><anonymous>@1": 1,
     // Settings → General: task sizing, an instance operator's step-up proved and written in one transaction.
     "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@119>saved:store.transact(_)@2": 1,

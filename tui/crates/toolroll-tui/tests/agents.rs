@@ -60,7 +60,6 @@ fn every_agent_grouped_with_how_to_add_it() {
     for words in [
         "Ready",
         "Needs sign-in",
-        "Needs a check",
         "Not installed",
         "Sign in again",
         "Models",
@@ -69,6 +68,16 @@ fn every_agent_grouped_with_how_to_add_it() {
     ] {
         assert!(shown.contains(words), "{words}\n{shown}");
     }
+    let groups = toolroll_tui::agents::groups(app.agents.as_ref().unwrap());
+    let ready_ids: Vec<&str> = groups
+        .iter()
+        .find(|(name, _)| *name == "Ready")
+        .map(|(_, rows)| rows.iter().map(|r| r.id.as_str()).collect())
+        .unwrap_or_default();
+    assert!(
+        ready_ids.contains(&"claude") && ready_ids.contains(&"opencode"),
+        "{ready_ids:?}"
+    );
     // Installed already: no install line (y still copies it).
     assert!(
         !shown.contains("npm install -g @anthropic-ai/claude-code"),
@@ -433,6 +442,91 @@ fn a_models_change_is_shown_before_it_is_saved_through_settings_models() {
     // No password is ever carried here: the console proves the person itself.
     assert_eq!(field("password"), Some(""));
     assert_eq!(fields.len(), 4);
+}
+
+#[test]
+fn a_second_builder_is_added_for_small_tasks_through_settings_models() {
+    let mut app = open(fake::fixture("agents.json"));
+    app.key(code(KeyCode::Tab));
+    let shown = screen(&mut app, 120, 34);
+    assert!(
+        shown.contains("Builder for small tasks           Same as the routine builder")
+            && shown.contains("Builder for large or risky tasks  Same as the routine builder"),
+        "{shown}"
+    );
+    // Default, planner, routine builder, then the builder for small tasks.
+    for _ in 0..3 {
+        app.key(key('j'));
+    }
+    assert_eq!(app.key(code(KeyCode::Enter)), vec![]);
+    let Mode::PickModel(pick) = &app.mode else {
+        panic!("{:?}", app.mode)
+    };
+    assert_eq!(pick.role, "build-light");
+    assert_eq!(
+        pick.options[0],
+        ("clear".into(), "Same as the routine builder".into())
+    );
+    // An agent this computer doesn't have is offered, and says so.
+    assert!(pick.options.contains(&(
+        "gemini|gemini-4-neon".into(),
+        "Gemini 4 Neon · $$ (not installed)".into()
+    )));
+    insta::assert_snapshot!("agents_add_builder", screen(&mut app, 120, 34));
+    app.key(key('/'));
+    app.paste("luna");
+    app.key(code(KeyCode::Enter));
+    let shown = screen(&mut app, 120, 34);
+    assert!(
+        shown.contains(
+            "Builder for small tasks: Same as the routine builder → Codex · GPT-6 Luna · $"
+        ),
+        "{shown}"
+    );
+    let fx = app.key(code(KeyCode::Enter));
+    let [Effect::Act { path, fields, .. }] = &fx[..] else {
+        panic!("{fx:?}")
+    };
+    // The web's own write, with only that role: the routine builder stays.
+    assert_eq!(path, "/settings/models/agent");
+    assert!(fields.contains(&("build-light".into(), "codex|gpt-6-luna".into())));
+    assert!(!fields
+        .iter()
+        .any(|(k, _)| k == "build" || k == "plan" || k == "review"));
+    assert_eq!(fields.len(), 4);
+    // Saved: the row says its builder; choosing "Same as the routine builder" takes it away again.
+    let mut read: ModelsRead = parse(fake::fixture("models.json"));
+    let light = read
+        .roles
+        .iter_mut()
+        .find(|r| r.key == "build-light")
+        .unwrap();
+    light.current = "codex|gpt-6-luna".into();
+    let mut app = open(fake::fixture("agents.json"));
+    app.update(Msg::Models(Ok(read)));
+    app.key(code(KeyCode::Tab));
+    assert!(screen(&mut app, 120, 34)
+        .contains("Builder for small tasks           Codex · GPT-6 Luna · $"));
+    for _ in 0..3 {
+        app.key(key('j'));
+    }
+    assert_eq!(app.key(code(KeyCode::Enter)), vec![]);
+    let Mode::PickModel(pick) = &app.mode else {
+        panic!("{:?}", app.mode)
+    };
+    assert_eq!(pick.options[pick.selected].0, "codex|gpt-6-luna");
+    for _ in 0..12 {
+        app.key(key('k'));
+    }
+    app.key(code(KeyCode::Enter));
+    assert!(screen(&mut app, 120, 34)
+        .contains("Builder for small tasks: Codex · GPT-6 Luna · $ → Same as the routine builder"));
+    let fx = app.key(code(KeyCode::Enter));
+    assert!(
+        matches!(fx.as_slice(), [Effect::Act { fields, .. }]
+        if fields.contains(&("build-light".into(), "clear".into()))),
+        "{fx:?}"
+    );
 }
 
 #[test]

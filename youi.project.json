@@ -16,7 +16,7 @@
     "**/*.test.tsx",
     "**/*.d.ts"
   ],
-  "componentsDir": "src/browser/kit",
+  "componentsDir": "src/browser/ui/kit",
   "tokenSources": [
     "src/server/console.css",
     "src/design/kit.css"

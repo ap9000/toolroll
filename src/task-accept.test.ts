@@ -2,11 +2,13 @@
  * `--despite "<reason>"` (with `--note` as its alias) is acceptance only and never completes; `--finish` and `--digest`
  * are exactly `task complete`'s exact-receipt completion, where `--json` and a scoped credential must pass `--digest`;
  * `--despite` with either of them refuses. Real CLI over a throwaway database. */
+import { asLocalOwner } from "./local-owner.js";
+import { runLocalCompletion } from "./task-outcome-cli.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, type Store } from "./store.js";
+import { initLocalMode, openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { runOperate, EXIT } from "./operate.js";
 import { storeEvidence } from "./evidence.js";
@@ -79,6 +81,52 @@ afterEach(() => {
 });
 
 const as = () => ["--as", "alex", "--token", password];
+
+test("the laptop shell accepts with a reason, previews the exact completion command, then finishes, all without a password", async () => {
+  // This fixture's password account is removed before initializing a new laptop owner.
+  store.handle.prepare("DELETE FROM approver").run();
+  expect(initLocalMode(store, { owner: "alex", fenceAvailable: true, now: NOW })).toMatchObject({ ok: true });
+  // Fixture builds use the approver's existing helper; only the completed task is needed for this path.
+  const { enrollOwnerPassword, localModeOf } = await import("./store.js");
+  const { hashPassword } = await import("./scope.js");
+  expect(enrollOwnerPassword(store, "alex", hashPassword(password), localModeOf(store)!.generation, NOW)).toMatchObject({ ok: true });
+  const runId = built("laptop-complete");
+  lines = [];
+  expect(await runOperate("task", ["accept", "laptop-complete", "--despite", "Reviewed the result myself", "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.ok);
+  expect(accepted(runId)).toBe(true);
+  expect(state("laptop-complete")).not.toBe("complete");
+  const digest = receipt("laptop-complete");
+  for (const json of [false, true]) {
+    lines = [];
+    expect(await runOperate("task", ["accept", "laptop-complete", "--finish", ...(json ? ["--json"] : []), "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.usage);
+    expect(lines.join("\n")).toContain(`toolroll task complete laptop-complete --run ${runId} --digest ${digest}`);
+    expect(state("laptop-complete")).not.toBe("complete");
+  }
+
+  const owner = { account: "alex", accountGeneration: store.accountOf("alex")!.generation, localGeneration: localModeOf(store)!.generation, transport: "terminal" as const, act: "complete-task" as const, sessionHash: null, request: null };
+  const context = { store, evidenceRoot: root(), json: false, write: (line: string) => lines.push(line), now: NOW };
+  const preview = () => asLocalOwner(owner, () => runLocalCompletion(["laptop-complete"], new Map(), context));
+  expect(await preview()).toBe(0);
+  expect(lines.join("\n")).toContain(`toolroll task complete laptop-complete --run ${runId} --digest ${digest}`);
+  expect(state("laptop-complete")).not.toBe("complete");
+  lines = [];
+  expect(await runOperate("task", ["accept", "laptop-complete", "--finish", "--digest", digest, "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.ok);
+  expect(payload()["command"]).toBe("task accept");
+  expect(state("laptop-complete")).toBe("complete");
+  for (const flags of [["--digest"], ["--finish", "--run"]]) {
+    const id = flags.includes("--run") ? "laptop-run" : "laptop-digest";
+    const build = built(id), exact = receipt(id);
+    lines = [];
+    const args = flags.includes("--run") ? ["--finish", "--run", String(build), "--digest", exact] : ["--digest", exact];
+    expect(await runOperate("task", ["accept", id, ...args, "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false }), lines.join("\n")).toBe(EXIT.ok);
+    expect(state(id)).toBe("complete");
+  }
+  const protectedRun = built("laptop-protected");
+  store.setApprovalRules(REPO, { protectProject: true, protectedPaths: [], notRequester: false }, "alex", NOW);
+  expect(await runOperate("task", ["accept", "laptop-protected", "--despite", "Reviewed it", "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.refused);
+  expect(accepted(protectedRun)).toBe(false);
+  expect(state("laptop-protected")).not.toBe("complete");
+});
 
 describe("task accept: what each call means", () => {
   test("the contract table", async () => {

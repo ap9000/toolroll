@@ -14,7 +14,7 @@
  */
 import type { Store } from "./store.js";
 import { PROVIDER_IDS, type ProviderId } from "./provider.js";
-import { withAcp, type KeyedProviderId } from "./acp-agents.js";
+import { PI_AGENT, withAcp, type NativeProviderId } from "./acp-agents.js";
 import type { AuthMode } from "./keys.js";
 
 /** Every sign-in message's dedupe key starts here: `signin:<kind>:<provider>:<ordinal>:<person>`.
@@ -34,8 +34,8 @@ export type AuthPause = {
   runs: number;
 };
 
-const NAMES: Record<ProviderId, string> = withAcp<KeyedProviderId, string>({ claude: "Claude", codex: "Codex", openrouter: "OpenRouter", gemini: "Gemini" }, agent => agent.name);
-const SIGN_IN: Record<ProviderId, string> = withAcp<KeyedProviderId, string>({ claude: "claude /login", codex: "codex login", gemini: "gemini", openrouter: "toolroll keys set openrouter" }, agent => agent.signIn);
+const NAMES: Record<ProviderId, string> = withAcp<NativeProviderId, string>({ claude: "Claude", codex: "Codex", openrouter: "OpenRouter", gemini: "Gemini", pi: PI_AGENT.name }, agent => agent.name);
+const SIGN_IN: Record<ProviderId, string> = withAcp<NativeProviderId, string>({ claude: "claude /login", codex: "codex login", gemini: "gemini", openrouter: "toolroll keys set openrouter", pi: PI_AGENT.signIn }, agent => agent.signIn);
 
 export function providerName(provider: string): string {
   return (PROVIDER_IDS as readonly string[]).includes(provider) ? NAMES[provider as ProviderId] : provider;

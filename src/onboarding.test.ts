@@ -302,7 +302,10 @@ test("the welcome: Use this one turns on exactly the agent named, only when it i
   expect(store.getChatConfig()?.provider).toBe("claude-subscription");
   expect((await use("codex")).headers.get("location")).toBe("/welcome");
   expect(store.getChatConfig()?.provider).toBe("codex-subscription");
-  expect((await use("gemini")).status).toBe(400);
+  // Gemini is a choice now (the branch's Gemini lead), but it isn't ready here: nothing changes.
+  expect((await use("gemini")).status).toBe(303);
+  expect(store.getChatConfig()?.provider).toBe("codex-subscription");
+  expect((await use("nonsense")).status).toBe(400);
   store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 7, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", new Date());
   const switchLead = (agent: string) => fetch(`${base}/settings/lead/on`, { method: "POST", headers: { cookie, origin: base }, redirect: "manual", body: new URLSearchParams({ csrf, agent, return: "/chat" }) });
   expect((await switchLead("claude")).headers.get("location")).toMatch(/^\/settings\/lead\?said=/);

@@ -26,7 +26,7 @@ import { searchMemory } from "./project-memory.js";
 import { integrationsNow, STATE_WORDS, type Integration } from "./integrations.js";
 import { CAPABILITIES_UNREAD, capabilitiesOf, needsCapabilities } from "./lead-capabilities.js";
 import type { AuthMode } from "./keys.js";
-import type { ProviderId } from "./provider.js";
+import { isProviderId, validModelId, type ProviderId } from "./provider.js";
 import { feedbackImageProblem } from "./result-actions.js";
 import { readChatResult, reviewInputProblem, type ReviewSnapshot } from "./chat-review.js";
 import { RESULT_IMAGES_PER_TURN_CAP, selectResultImages, type ResultImagePick } from "./chat-evidence.js";
@@ -53,7 +53,9 @@ import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
-import { defaultModelForProvider, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
+import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
 import { projectName } from "./project.js";
@@ -592,6 +594,8 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   release_commitment: ["promise", "commitment", "release", "forget"],
   get_person: ["person", "people", "who", "member", "teammate"],
   shared_browser: ["browser", "shared browser", "login", "sign in", "1password", "screenshot", "takeover", "human takeover", "before after", "before-after", "2fa", "mfa", "visual proof", "web page", "navigate"],
+  handoff_task: ["handoff", "hand off", "transfer", "relay", "switch agent", "claude", "codex", "gemini", "neon", "grok", "worktree", "branch", "pass to"],
+  orchestrate_workflow: ["orchestrate", "workflow", "multi-agent", "pipeline", "stage", "stages", "parallel", "sequential", "handoff", "claude", "codex", "gemini", "neon", "coordinate"],
 };
 
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
@@ -767,7 +771,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   get_project_context: {
-    description: 'Find source excerpts or advisory import impact. Read-only; unavailable indexing falls back to source search.',
+    description: 'Find source excerpts or advisory import impact. Read-only; call once per topic with a focused query instead of repeating similar searches.',
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args['repo']);
       if (!repo || !ctx.store.accountCanAccess(ctx.who.name, repo)) return { ok: false, message: 'Choose an available project from list_repos.' };
@@ -2459,19 +2463,32 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       if (op === "set_model") {
         if (directChatRunning(ctx.store, chatId)) return { ok: false, message: "Stop the running Direct Chat before switching its model." };
-        const currentProvider = String(row["provider"]), nextProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
-        if (!isDirectChatProvider(nextProvider)) return { ok: false, message: "Choose claude, codex, or gemini." };
-        const providerChanged = nextProvider !== currentProvider;
-        const nextModel = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : (providerChanged ? defaultModelForProvider(nextProvider) : String(row["model_id"]));
+        const currentProvider = String(row["provider"]), askedProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
+        if (!isDirectChatProvider(askedProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
+        const askedModel = typeof args["model"] === "string" ? args["model"].trim() : "";
+        if (askedModel.length > 120 || hasForbiddenControls(askedModel)) return { ok: false, message: "Invalid model identifier." };
+        // Gemini runs the way a new Gemini chat would, on a model of that way's (agent-thread/gemini-chat.ts), as the
+        // chat's own picker does.
+        const target = directChatTargetOf(ctx.store, askedProvider, askedModel, isDirectChatProvider(currentProvider) ? currentProvider : null);
+        if (!target.ok) return { ok: false, message: target.error };
+        const nextProvider = target.provider, providerChanged = nextProvider !== currentProvider;
+        const nextModel = askedModel === "" && !providerChanged ? String(row["model_id"]) : target.modelId !== "" ? target.modelId : defaultModelForProvider(nextProvider);
         if (nextModel.length > 120 || hasForbiddenControls(nextModel)) return { ok: false, message: "Invalid model identifier." };
+        // A chat on a paid source (OpenRouter, an API key: what chat-spend.ts prices) spends the person's money, and its
+        // agent and model decide how much: a model never chooses that. Into, out of, or within one, the person changes
+        // it in the chat's own model picker; the lead's call changes nothing.
+        const paid = (provider: string): boolean => { const source = directChatLaunchSource(provider); return source === "openrouter" || source === "api-key"; };
+        if ((paid(currentProvider) || paid(nextProvider)) && (providerChanged || nextModel !== String(row["model_id"]))) {
+          return { ok: false, message: "This chat's agent or model decides what it spends on your key, so only you can change it: use the chat's model picker. Nothing changed." };
+        }
         const nextEffort = args["effort"] === undefined ? (providerChanged ? null : (typeof row["effort"] === "string" ? row["effort"] : null))
           : (args["effort"] === null ? null : normalizeDirectChatEffort(String(args["effort"]), nextProvider));
         ctx.store.handle.prepare(
           "UPDATE direct_chat_thread SET provider = ?, model_id = ?, effort = ?, provider_session_id = CASE WHEN ? THEN NULL ELSE provider_session_id END, updated_at = ? WHERE id = ? AND owner = ?",
-        ).run(nextProvider, nextModel, nextEffort, providerChanged ? 1 : 0, nowIso, chatId, ctx.who.name);
+        ).run(nextProvider, nextModel, nextEffort ?? "", providerChanged ? 1 : 0, nowIso, chatId, ctx.who.name);
         logAction({ provider: nextProvider, model: nextModel, effort: nextEffort });
         ctx.publishDirectChat?.(chatId);
-        return { ok: true, body: { chat: chatId, operation: op, said: `Switched Direct Chat to ${nextProvider} ${nextModel}${nextEffort === null ? "" : ` (${nextEffort} effort)`} for the next message.` } };
+        return { ok: true, body: { chat: chatId, operation: op, said: `Switched Direct Chat to ${directChatProviderLabel(nextProvider)} ${nextModel}${nextEffort === null ? "" : ` (${nextEffort} effort)`} for the next message.` } };
       }
       return { ok: false, message: "Choose stop, archive, unarchive, set_model, or rename." };
     },
@@ -2630,7 +2647,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         const prompt = typeof args["prompt"] === "string" ? args["prompt"].trim() : "";
         if (prompt === "" || !honest(prompt, LIMITS.note)) return { ok: false, message: `Give a plain prompt up to ${LIMITS.note} characters.` };
         const provider = args["provider"] === undefined ? "claude" : String(args["provider"]);
-        if (!isDirectChatProvider(provider)) return { ok: false, message: "Choose claude, codex, or gemini." };
+        if (!isDirectChatProvider(provider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
         const model = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : defaultModelForProvider(provider);
         const effort = args["effort"] === undefined || args["effort"] === null ? null : normalizeDirectChatEffort(String(args["effort"]), provider);
         return draftSharedAction(ctx, "direct_chat_start", { repo, prompt, provider, model, effort }, { awaiting: "human confirmation", fallback: "That Direct Chat card could not be drafted." });
@@ -2751,6 +2768,87 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       } catch (err) {
         return { ok: false, message: err instanceof Error ? err.message : "Shared browser action failed." };
       }
+    },
+  },
+  handoff_task: {
+    description: "Draft a confirmable agent-to-agent handoff card for an existing task, transferring its live worktree/branch and a bounded Handoff Packet to another agent (e.g. claude -> codex or gemini) without discarding uncommitted changes.",
+    handle: (ctx, args) => {
+      const target = requireAdmittedRef(ctx, { task: args.task });
+      if (!target.ok) return target.result;
+      const toAgent = args.toAgent.trim().toLowerCase();
+      if (!isProviderId(toAgent)) {
+        return { ok: false, message: `Unsupported target agent "${args.toAgent}". Choose a configured provider such as claude, codex, gemini, openrouter, or grok.` };
+      }
+      const toModel = args.toModel?.trim();
+      if (toModel !== undefined && toModel !== "" && !validModelId(toModel)) {
+        return { ok: false, message: "Invalid target model id." };
+      }
+      const noteText = args.note?.trim() ?? "";
+      if (noteText !== "" && scanForSecrets(noteText).length > 0) {
+        return { ok: false, message: "Handoff note cannot contain credentials." };
+      }
+      return draftSharedAction(
+        ctx,
+        "task_handoff",
+        {
+          task: target.taskId,
+          toAgent,
+          ...(toModel ? { toModel } : {}),
+          ...(noteText !== "" ? { note: noteText } : {}),
+        },
+        { awaiting: "human confirmation", fallback: "That handoff could not be drafted." },
+      );
+    },
+  },
+  orchestrate_workflow: {
+    description: "Draft a confirmable multi-stage or parallel workflow plan assigning explicit coding agents per step (e.g. Stage 1: claude builds -> Handoff -> Stage 2: codex reviews & hardens tests). Surfaces one proposal card for the operator to confirm.",
+    handle: (ctx, args) => {
+      const repo = repoPathOf(ctx.who, args.repo);
+      if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
+      const mode = args.mode ?? "sequential";
+      const badRoot = validateTaskText({ title: args.title, goal: args.goal, outOfScope: null });
+      if (badRoot !== null) return { ok: false, message: badRoot.message };
+      if (scanForSecrets(args.title).length > 0 || scanForSecrets(args.goal).length > 0) {
+        return { ok: false, message: "Workflow text cannot contain credentials." };
+      }
+      const normalizedSteps = [];
+      for (let i = 0; i < args.steps.length; i += 1) {
+        const step = args.steps[i]!;
+        const agent = step.agent.trim().toLowerCase();
+        if (!isProviderId(agent)) {
+          return { ok: false, message: `Step ${i + 1}: unsupported agent "${step.agent}".` };
+        }
+        const model = step.model?.trim();
+        if (model !== undefined && model !== "" && !validModelId(model)) {
+          return { ok: false, message: `Step ${i + 1}: invalid model id.` };
+        }
+        const badStep = validateTaskText({ title: step.title, goal: step.instructions, outOfScope: null });
+        if (badStep !== null) return { ok: false, message: `Step ${i + 1}: ${badStep.message}` };
+        if (scanForSecrets(step.title).length > 0 || scanForSecrets(step.instructions).length > 0) {
+          return { ok: false, message: `Step ${i + 1}: cannot contain credentials.` };
+        }
+        normalizedSteps.push({
+          title: step.title,
+          agent,
+          ...(model ? { model } : {}),
+          ...(step.role ? { role: step.role } : {}),
+          instructions: step.instructions,
+          ...(step.handoffFromPrevious !== undefined ? { handoffFromPrevious: step.handoffFromPrevious } : {}),
+        });
+      }
+      return draftSharedAction(
+        ctx,
+        "workflow_orchestrate",
+        {
+          repo,
+          title: args.title,
+          mode,
+          goal: args.goal,
+          steps: normalizedSteps,
+          ...(args.acceptance !== undefined ? { acceptance: args.acceptance } : {}),
+        },
+        { awaiting: "human confirmation", fallback: "That workflow plan could not be drafted." },
+      );
     },
   },
 };

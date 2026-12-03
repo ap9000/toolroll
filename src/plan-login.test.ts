@@ -1,6 +1,6 @@
 /** Claude's live sign-in, read strictly: only a first-party claude.ai login with a named plan is a plan. A fake `claude`
  * prints each shape; the real CLI is never run. */
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,4 +47,18 @@ test.each([
   ["signed out", "Not logged in", null],
 ] as const)("Codex: %s", async (_name, stdout, expected) => {
   expect(await codexLoginBilling(fake(stdout, 0, "codex", "login status"), [])).toBe(expected);
+});
+
+// The actual turn strips cloud selectors; a live proof must not merge them back from Toolroll's environment.
+test("the live proof uses exactly the turn environment, even with ambient Bedrock and Vertex selectors", async () => {
+  vi.stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+  vi.stubEnv("CLAUDE_CODE_USE_VERTEX", "1");
+  try {
+    const binary = fake(JSON.stringify(plan));
+    writeFileSync(binary, `#!/bin/sh
+[ -z "${'$'}{CLAUDE_CODE_USE_BEDROCK-}" ] && [ -z "${'$'}{CLAUDE_CODE_USE_VERTEX-}" ] || exit 9
+printf '%s\\n' '${JSON.stringify(plan)}'
+`);
+    expect(await claudeLoginBilling(binary, [], { PATH: process.env["PATH"] })).toBe("subscription");
+  } finally { vi.unstubAllEnvs(); }
 });

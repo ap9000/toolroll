@@ -23,7 +23,7 @@
  * beside its own; under v2 only the primary checkout write-denied.
  */
 import { INSTANCE_DIR } from "./console-instance.js";
-import { ACP_AGENTS, ACP_PROVIDER_IDS } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, PI_AGENT } from "./acp-agents.js";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -284,12 +284,15 @@ const HOME_CONFIGURATION = [
   ".claude", ".claude.json", ".codex", ".gemini", ".ssh", ".aws", ".gnupg", ".netrc", ".git-credentials", ".kube", join(".config", "gh"), join(".docker", "config.json"),
   // Every ACP agent's own configuration and sign-in (acp-agents.ts): fenced from every build but that agent's own.
   ...ACP_PROVIDER_IDS.flatMap(id => ACP_AGENTS[id].home),
+  // Pi's configuration and sign-ins (~/.pi/agent): fenced from every build but Pi's own.
+  ...PI_AGENT.home,
 ];
 /** What a provider's own CLI reads to sign in and keep its sessions. The OS fence around Claude and Gemini holds
- * their whole process, so those stay reachable there. Codex keeps none by name: it signs in and keeps its sessions in a
- * home of the launch's own (provider-home.ts isolatedCodexHome), never the operator's Codex folder. */
+ * their whole process, so those stay reachable there. Codex and Pi keep none by name: each signs in and keeps its
+ * sessions in a folder of the launch's own (provider-home.ts isolatedCodexHome, pi-build.ts isolatedPiHome), never the
+ * operator's — so a Pi build can't read the operator's other Pi sign-ins either. */
 const PROVIDER_HOME: Record<string, readonly string[]> = {
-  claude: [".claude", ".claude.json"], gemini: [".gemini"], codex: [], openrouter: [],
+  claude: [".claude", ".claude.json"], gemini: [".gemini"], codex: [], openrouter: [], pi: [],
   // Each ACP agent keeps its own configuration and sign-in where its row says (acp-agents.ts).
   ...Object.fromEntries(ACP_PROVIDER_IDS.map(id => [id, ACP_AGENTS[id].home])),
 };
@@ -415,7 +418,7 @@ export type RunFolders = { root: string; own: string | null; also?: string[];
   /** This launch's other private folders, read and written like `own` (a Codex build's own home inside the OS fence). */
   alsoOwn?: string[] };
 /** The prefixes of every launch's private folders: its tools' config and a Codex build's own home (and a check's). */
-export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd-"] as const;
+export const RUN_FOLDER_PREFIXES = ["so-tools-", "so-codex-", "so-net-", "so-cmd-", "so-pi-"] as const;
 
 export function runFolders(own: string | null, root?: string): RunFolders {
   // The system's own roots (not one a caller names): on a Mac, checks' launch folders are under the short one too.
@@ -605,6 +608,12 @@ export function writeAllowlist(options: { provider: string; home: string; worktr
   } else if (options.provider === "gemini") {
     for (const name of ["history", "tmp"]) grant(join(home, ".gemini", name));
     prefixes.set("gemini", { path: join(home, ".gemini", "projects.json"), suffix: ATOMIC_NAMES });
+  } else if (options.provider === "pi") {
+    // A Pi build signs in and works in a folder of its launch's own (pi-build.ts isolatedPiHome, a run folder): nothing
+    // of the operator's Pi folder is written (its sign-ins file resolves `!command` keys, its settings, extensions,
+    // skills and instructions load in their next session). Its MCP servers' own sign-ins are never read: a build loads
+    // none of them (--no-mcp).
+    deny.add(join(home, ".pi", "agent", "mcp-auth.json"));
   } else if (Object.hasOwn(ACP_AGENTS, options.provider)) {
     // An ACP agent's configuration stays read-only whole (its MCP servers, hooks, plugins, agents and commands could
     // otherwise be planted for the operator's next session of it); only its known data folders are written (ACP_DATA).
@@ -1469,7 +1478,10 @@ export function homeWriteDenies(home: string, binding: WorktreeBinding | null, p
   env: Readonly<Record<string, string | undefined>> = process.env): string[] {
   const base = real(home);
   const own = new Set(OWN_SIGN_INS[provider ?? ""] ?? []);
-  const names = [...new Set([...PROTECTED_FILES.filter(name => !name.startsWith(".git/")), ...PROTECTED_DIRS.filter(name => !name.startsWith(".git/")), ...HOME_PERSISTENCE, ...HOME_SIGN_INS])]
+  const names = [...new Set([...PROTECTED_FILES.filter(name => !name.startsWith(".git/")), ...PROTECTED_DIRS.filter(name => !name.startsWith(".git/")), ...HOME_PERSISTENCE, ...HOME_SIGN_INS,
+    // Pi's whole folder, for every launch: its sign-ins resolve `!command` keys, its settings, extensions, skills and
+    // sessions load in the operator's next Pi. A Pi build works in a folder of its own (pi-build.ts isolatedPiHome).
+    ...PI_AGENT.home])]
     .filter(name => !own.has(name));
   const xdg = env["XDG_CONFIG_HOME"];
   const roots = (name: string): string[] => [join(base, name), ...(name.startsWith(".config/") && xdg !== undefined && isAbsolute(xdg) ? [join(xdg, name.slice(".config/".length))] : [])];

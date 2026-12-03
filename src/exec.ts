@@ -7,7 +7,7 @@
  * walks repos it has never seen, and one broken repo must not end the scan.
  */
 
-import { ACP_LINE_CAP, createAcpConversation } from "./acp-client.js";
+import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
@@ -1568,6 +1568,8 @@ export function runGeminiStreamJsonl(
 
 /** What runAcpSession needs beyond a process: the conversation's terms (acp-client.ts). */
 export type AcpRun = {
+  /** Hold the agent behind a stdin gate until onSpawn records its process identity. */
+  startGate?: boolean;
   prompt: string;
   model: string;
   /** The agent's name and version as its attestation recorded them; the handshake must say the same. */
@@ -1578,6 +1580,8 @@ export type AcpRun = {
   onControl?: (control: AcpControl) => void;
   /** Each handshake step's deadline (ACP_HANDSHAKE_MS unless a test shortens it). */
   handshakeMs?: number;
+  /** The launch's project tools, offered at session/new (project-tools.ts acpToolArgs). */
+  mcpOffer?: AcpMcpOffer;
 };
 
 /** What a caller (the conformance check) may do with a running ACP conversation. */
@@ -1585,6 +1589,10 @@ export type AcpControl = {
   /** Ask the agent to stop the prompt in flight; unanswered within `deadlineMs`, the agent is stopped and the
    * conversation fails (a check's cancel must be answered in time). */
   cancel: (deadlineMs?: number) => void;
+  /** End the conversation now, for a person's stop (a Direct Chat turn, acp-turn.ts): a prompt in flight is cancelled and
+   * the agent gets `graceMs` to answer it and leave before it is killed; anything earlier (the handshake) is killed at
+   * once, so no prompt is sent after a stop. Its process group is settled as at every other ending. */
+  stop: (graceMs: number) => void;
   /** A fresh, plane-side reading, now, of what the agent itself started and is still running: the live (never zombie)
    * processes beneath the agent's own process — below any wrapper the fence put around it — with their process
    * groups. Null when it can't be read here (Windows). */
@@ -1659,7 +1667,7 @@ export const ACP_SHUTDOWN_MS = { close: 2_000, eof: 5_000, term: 5_000 } as cons
 /** How long each handshake step (initialize, session/new, choosing the model) may take before the agent is stopped. */
 export const ACP_HANDSHAKE_MS = 30_000;
 /** After the agent itself has exited, how long its pipes may stay open (a descendant holding them) before they are closed. */
-const ACP_PIPES_AFTER_EXIT_MS = 5_000;
+export const ACP_PIPES_AFTER_EXIT_MS = 5_000;
 
 /** SIGTERM the child's process group (POSIX) or the child alone; a container's own stop is the forced one, later. */
 function termGroup(child: import("node:child_process").ChildProcess): void {
@@ -1693,11 +1701,14 @@ export function runAcpSession(
   const childEnv = resolveChildEnv(options);
 
   return new Promise(resolve => {
-    const started = startStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv, resolve);
+    const started = acp.startGate === true
+      ? startStream("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", file, ...args], options, ["pipe", "pipe", "pipe"], childEnv, resolve)
+      : startStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv, resolve);
     if (started === null) return;
     const { child, container, attach } = started;
+    if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";
@@ -1820,6 +1831,12 @@ export function runAcpSession(
             conversation.refuse(`the agent didn't answer the cancel within ${Math.round(deadlineMs / 1000)} s`);
             forceKill();
           });
+        },
+        stop: (graceMs: number) => {
+          if (settled || exited()) return;
+          if (conversation.phase() !== "prompt") { forceKill(); return; }
+          write(conversation.cancel());
+          later(graceMs, () => { if (!settled && !exited()) forceKill(); });
         },
         liveDescendants: () => process.platform === "win32" ? null : exited() || child.pid === undefined ? [] : liveUnderAgent(child.pid, agentNames, child.spawnargs.some(arg => arg.endsWith("sandbox-launch.js"))),
       });

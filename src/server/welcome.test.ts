@@ -71,7 +71,7 @@ describe("the welcome page", () => {
   test("other agents found on this computer: listed with their sign-in command or what they still need, nothing to click; who the first task goes to", () => {
     const others = [
       { id: "gemini" as const, name: "Gemini CLI", state: "signed-out" as const, how: null, signIn: "gemini", ready: false, next: "To give it tasks, choose its models in Settings → Models." },
-      { id: "opencode" as const, name: "OpenCode", state: "signed-in" as const, how: "login file", signIn: null, ready: false, next: "To give it tasks, check it once: run `toolroll agents check opencode --model <model>`." },
+      { id: "opencode" as const, name: "OpenCode", state: "signed-in" as const, how: "login file", signIn: null, ready: false, next: "To give it tasks, check it once: run `toolroll agents check opencode --model <model>`. Pick one of its models." },
       { id: "cursor" as const, name: "Cursor", state: "not-installed" as const, how: null, signIn: null, ready: false, next: null },
     ];
     const { body } = render({ others });

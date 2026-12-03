@@ -60,6 +60,11 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   ['task reopen', args('id:task')],
   ['task stop', args('id:task', '', { run: 'run' })],
   ['task resume', args('id:task', '', { run: 'run' })],
+  // Live output and hand-offs. --follow holds the request open until the run ends: a remote caller reads a snapshot.
+  ['task log', args('id:task', 'sub lines', { follow: 'refused' })],
+  ['task send', args('id:task note*', 'note key')],
+  ['task handoff', args('id:task', 'to model note key')],
+  ['task attach', args('id:task', 'lines')],
   ['check-progress', args('run:run')],
   ['cap list', args()], ['cap add', args('name', 'kind probe expires')],
   // These objects are installation-scoped at the outer boundary; only an all-project principal reaches them.

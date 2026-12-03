@@ -126,8 +126,19 @@ public final class WorkbenchStore {
             }
         }
     }
-    public var selectedProject: String? = nil
-    public var activeProject: String? = nil
+    public var selectedProject: String? = nil {
+        didSet { if selectedProject != oldValue { pickerProjectChanged() } }
+    }
+    public var activeProject: String? = nil {
+        didSet { if activeProject != oldValue { pickerProjectChanged() } }
+    }
+    /** The project whose agents and models the chat pickers show: an open chat's own, else the chosen project. */
+    var pickerProject: String? { selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first }
+    /** Gemini's route and models depend on the project (its network settings): a new project reads its own. */
+    private func pickerProjectChanged() {
+        guard let project = pickerProject, client != nil, isLocalSession else { return }
+        Task { try? await refreshDirectChatPicker(project: project) }
+    }
     public var sidebarGrouping: SidebarGrouping = SidebarGrouping(
         rawValue: UserDefaults.standard.string(forKey: "toolroll.sidebarGrouping") ?? ""
     ) ?? .status {
@@ -155,6 +166,11 @@ public final class WorkbenchStore {
     public var isPairSheetOpen: Bool = false
     public var isNewTaskSheetOpen: Bool = false
     public var isAddProjectSheetOpen: Bool = false
+    public private(set) var isAutoConnectingLocal: Bool = false
+    public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
+    private var localReconnectTask: Task<Void, Never>? = nil
+    private var pendingLeadResumePrompt: String? = nil
+    private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var isPhonePairSheetOpen: Bool = false
     public var isAppearanceSheetOpen: Bool = false
@@ -202,6 +218,7 @@ public final class WorkbenchStore {
     public var pendingDroppedFolderURL: URL? = nil
     public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
+    public var leadTurnStartedAt: Date? = nil
     public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: String] = [:]
     public var chatReplyAttachments: [String: [ComposerAttachment]] = [:]
@@ -243,6 +260,8 @@ public final class WorkbenchStore {
     public private(set) var selectedTaskId: String?
     public private(set) var stepCards: StepCardsResponse?
     public private(set) var taskResult: TaskResultResponse? = nil
+    public var taskOverview: TaskOverviewResponse? = nil
+    public var pendingSendBackPrefill: String? = nil
     public private(set) var taskEvidenceImages: [String: Data] = [:]
     public private(set) var selectedLiveRunId: Int? = nil
     public private(set) var liveRunRecords: [LiveAgentRecord] = []
@@ -304,7 +323,7 @@ public final class WorkbenchStore {
     public var preferredOrchestrationMode: String = UserDefaults.standard.string(forKey: "toolroll.orchestrationMode") ?? "lead" {
         didSet { UserDefaults.standard.set(preferredOrchestrationMode, forKey: "toolroll.orchestrationMode") }
     }
-    public var defaultChatProvider: AgentChatProvider = AgentChatProvider(rawValue: UserDefaults.standard.string(forKey: "toolroll.chatProvider") ?? "claude") ?? .claude {
+    public var defaultChatProvider: AgentChatProvider = AgentChatProvider(rawValue: UserDefaults.standard.string(forKey: "toolroll.chatProvider") ?? "claude") {
         didSet { UserDefaults.standard.set(defaultChatProvider.rawValue, forKey: "toolroll.chatProvider") }
     }
     public var defaultChatModelId: String = UserDefaults.standard.string(forKey: "toolroll.chatModelId") ?? AgentChatProvider.claude.defaultModelId {
@@ -451,9 +470,9 @@ public final class WorkbenchStore {
         guard let client else { return }
         busyLabel = "Rechecking agents…"
         defer { busyLabel = nil }
-        if let updated = try? await client.checkAgents() {
+        if let updated = try? await client.checkAgents(project: pickerProject) {
             agentsRead = updated
-        } else if let updated = try? await client.fetchAgents() {
+        } else if let updated = try? await client.fetchAgents(project: pickerProject) {
             agentsRead = updated
         }
         if let mods = try? await client.fetchModels() {
@@ -1024,7 +1043,7 @@ public final class WorkbenchStore {
             return
         }
         guard let client else { return }
-        async let aReq = client.fetchAgents()
+        async let aReq = client.fetchAgents(project: pickerProject)
         async let mReq = client.fetchModels()
         async let pReq = client.fetchProjects()
         if let a = try? await aReq { agentsRead = a }
@@ -1175,7 +1194,7 @@ public final class WorkbenchStore {
                 let q = trimmed.lowercased()
                 return thread.title.lowercased().contains(q)
                     || thread.projectName.lowercased().contains(q)
-                    || thread.provider.displayName.lowercased().contains(q)
+                    || thread.agentName.lowercased().contains(q)
             }
             return true
         }
@@ -1192,6 +1211,8 @@ public final class WorkbenchStore {
         liveRunDiff = nil
         isChatDiffDrawerOpen = false
         composerFocusTick &+= 1
+        // Home's pickers show the chosen project's agents again, not the chat that was open.
+        pickerProjectChanged()
         restartSSE()
     }
 
@@ -1262,6 +1283,30 @@ public final class WorkbenchStore {
         }
     }
 
+    private func refreshDirectChatPicker(project: String) async throws {
+        guard let client else { return }
+        async let list = client.fetchDirectChats(project: project)
+        async let inventory = client.fetchAgents(project: project)
+        let (models, agents) = try await (list, inventory)
+        guard pickerProject == project else { return }
+        directChatModels = models.models
+        agentsRead = agents
+        reconcileDefaultChatModel()
+    }
+
+    /// Home's chosen model must be one this project offers: Gemini's models depend on the project's network settings
+    /// (its route), so after a project change a model only the old project offered is replaced by this one's first.
+    private func reconcileDefaultChatModel() {
+        guard selectedChatThreadId == nil, !useLeadForNextChat else { return }
+        let offered = directChatModels.filter { $0.provider == defaultChatProvider }
+        guard !offered.isEmpty, !offered.contains(where: { $0.modelId == defaultChatModelId }), let first = offered.first else { return }
+        defaultChatModelId = first.modelId
+        let allowed = directChatAvailableEfforts(provider: defaultChatProvider, modelId: first.modelId)
+        if !allowed.contains(defaultChatEffort) {
+            defaultChatEffort = (first.defaultEffort.flatMap { allowed.contains($0) ? $0 : nil }) ?? allowed.first ?? "high"
+        }
+    }
+
     public func directChatModels(for provider: AgentChatProvider) -> [DirectChatModelOption] {
         let filtered = directChatModels.filter { $0.provider == provider }
         if !filtered.isEmpty { return filtered }
@@ -1292,6 +1337,8 @@ public final class WorkbenchStore {
         case .claude: return ["low", "medium", "high", "xhigh", "max"]
         case .codex: return ["low", "medium", "high", "xhigh", "max", "ultra"]
         case .gemini: return ["low", "medium", "high", "xhigh"]
+        case .pi: return ["low", "medium", "high", "xhigh"]
+        default: return ["low", "medium", "high"]
         }
     }
 
@@ -1299,6 +1346,9 @@ public final class WorkbenchStore {
         useLeadForNextChat = false
         defaultChatProvider = provider
         defaultChatModelId = modelId
+        if let offer = agentsRead.chatOffer(for: provider), let reason = offer.reason {
+            notice = WorkbenchNotice(kind: .info, message: [reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+        }
         let allowed = directChatAvailableEfforts(provider: provider, modelId: modelId)
         if let effort, allowed.contains(effort) {
             defaultChatEffort = effort
@@ -1335,11 +1385,11 @@ public final class WorkbenchStore {
         let subtitle: String
         if status == "failed" {
             let errText = lastAssistant?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Turn ended with an error."
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — \(String(errText.prefix(100)))"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — \(String(errText.prefix(100)))"
         } else if changedCount > 0 {
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — \(changedCount) file\(changedCount == 1 ? "" : "s") changed · ready to ship"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — \(changedCount) file\(changedCount == 1 ? "" : "s") changed · ready to ship"
         } else {
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — finished replying"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — finished replying"
         }
         let alert = DirectChatAlert(
             id: "\(thread.id)-\(Int(Date().timeIntervalSince1970))",
@@ -1395,6 +1445,10 @@ public final class WorkbenchStore {
             if !list.models.isEmpty {
                 directChatModels = list.models
             }
+            if selectedChatThreadId == nil, let project = activeProject ?? selectedProject ?? allProjects.first {
+                // The picker is extra: a failed read of it never holds back the threads themselves.
+                try? await refreshDirectChatPicker(project: project)
+            }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
             let pendingThreads = chatThreads.filter { $0.id.hasPrefix("pending-") && !deletingChatThreadIds.contains($0.id) }
             let serverThreads = list.threads
@@ -1430,6 +1484,10 @@ public final class WorkbenchStore {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
             guard !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
+            if selectedChatThreadId == threadId {
+                // The picker is extra: a failed read of it never holds back the chat's own update.
+                try? await refreshDirectChatPicker(project: updated.projectName)
+            }
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx] = updated
             } else {
@@ -1797,12 +1855,20 @@ public final class WorkbenchStore {
         }
     }
 
+    /// An agent's name as the server's inventory gives it (a Gemini chat over ACP, `antigravity`, is Gemini), else this
+    /// app's own words for its id.
+    public func agentName(for provider: AgentChatProvider) -> String {
+        provider.displayName(serverLabel: agentsRead.agents.first(where: { $0.id == provider.rawValue })?.name)
+    }
+
     public func updateChatThreadModel(threadId: String, provider: AgentChatProvider, modelId: String, effort: String? = nil) {
         setDefaultChatModel(provider: provider, modelId: modelId, effort: effort)
         let effectiveEffort = effort ?? defaultChatEffort
         if activeProfile.isDemo {
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx].provider = provider
+                chatThreads[idx].providerLabel = nil
+                chatThreads[idx].pickerProvider = nil
                 chatThreads[idx].modelId = modelId
                 chatThreads[idx].effort = effectiveEffort
                 chatThreads[idx].posture = DirectChatPosture.defaultFor(provider)
@@ -1810,6 +1876,13 @@ public final class WorkbenchStore {
             return
         }
         guard let client, isLocalSession else { return }
+        let isCurrentlyRunning = runningChatThreadIds.contains(threadId)
+            || (chatThreads.first(where: { $0.id == threadId })?.running ?? false)
+        if isCurrentlyRunning {
+            queuedChatSwitchByThread[threadId] = (provider: provider, modelId: modelId, effort: effectiveEffort)
+        } else {
+            queuedChatSwitchByThread.removeValue(forKey: threadId)
+        }
         Task {
             do {
                 let res = try await client.updateDirectChatModel(
@@ -1819,11 +1892,16 @@ public final class WorkbenchStore {
                     effort: effectiveEffort
                 )
                 if !res.ok {
+                    queuedChatSwitchByThread.removeValue(forKey: threadId)
                     notice = WorkbenchNotice(kind: .refusal, message: res.error ?? "Could not switch model.")
                     return
                 }
+                if !isCurrentlyRunning {
+                    queuedChatSwitchByThread.removeValue(forKey: threadId)
+                }
                 await refreshDirectChatDetail(threadId: threadId)
             } catch {
+                queuedChatSwitchByThread.removeValue(forKey: threadId)
                 notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             }
         }
@@ -2473,6 +2551,50 @@ public final class WorkbenchStore {
         return discoveredGitRepos.first(where: { $0.name.caseInsensitiveCompare(projectName) == .orderedSame })?.path
     }
 
+    public func cancelPendingLeadProjectResume() {
+        pendingLeadResumePrompt = nil
+        returnToLeadAfterProjectAdd = false
+    }
+
+    private func waitForConnectedProject(_ folderName: String, path folderPath: String, client: ToolrollClient) async {
+        let targetPath = URL(fileURLWithPath: folderPath).standardizedFileURL.path.lowercased()
+        for _ in 0..<8 {
+            if let fetched = try? await client.fetchProjects() {
+                projectsRead = fetched
+                let found = fetched.projects.contains { proj in
+                    proj.name.caseInsensitiveCompare(folderName) == .orderedSame
+                        || URL(fileURLWithPath: proj.path).standardizedFileURL.path.lowercased() == targetPath
+                }
+                if found {
+                    return
+                }
+            }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+    }
+
+    private func finishLocalProjectAdd(folderName: String, folderPath: String, reply: String, client: ToolrollClient) async {
+        let shouldReturnToLead = returnToLeadAfterProjectAdd || (isShowingWorkHome && preferredOrchestrationMode == "lead")
+        let resumePrompt = pendingLeadResumePrompt
+        pendingLeadResumePrompt = nil
+        returnToLeadAfterProjectAdd = false
+
+        activeProject = folderName
+        notice = WorkbenchNotice(kind: .info, message: reply)
+        await waitForConnectedProject(folderName, path: folderPath, client: client)
+        await refreshAll()
+
+        if shouldReturnToLead {
+            isSetupOpen = false
+            openLeadCanvas()
+            await refreshLeadChat()
+            if let resumePrompt, !resumePrompt.isEmpty {
+                let continuation = "I just connected the \(folderName) project (\(folderPath)). Please continue with my previous request:\n\n\(resumePrompt)"
+                _ = await sendLeadMessage(continuation)
+            }
+        }
+    }
+
     public func addLocalProject(path folderPath: String) async {
         busyLabel = "Adding project…"
         defer { busyLabel = nil }
@@ -2485,11 +2607,24 @@ public final class WorkbenchStore {
         guard let client else { return }
         do {
             let reply = try await client.openLocalProject(path: folderPath)
-            activeProject = folderName
-            notice = WorkbenchNotice(kind: .info, message: reply)
-            await refreshAll()
+            await finishLocalProjectAdd(folderName: folderName, folderPath: folderPath, reply: reply, client: client)
         } catch {
-            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            let message = error.localizedDescription
+            let lower = message.lowercased()
+            let outsideProjectsRoot = lower.contains("projects folder") || lower.contains("signed in with a password")
+            if isLocalSession && outsideProjectsRoot {
+                do {
+                    let cliReply = try await LocalDaemonBootstrapper.addLocalRepositoryViaCLI(path: folderPath)
+                    await finishLocalProjectAdd(folderName: folderName, folderPath: folderPath, reply: cliReply, client: client)
+                    return
+                } catch {
+                    cancelPendingLeadProjectResume()
+                    notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+                    return
+                }
+            }
+            cancelPendingLeadProjectResume()
+            notice = WorkbenchNotice(kind: .refusal, message: message)
         }
     }
 
@@ -2553,9 +2688,6 @@ public final class WorkbenchStore {
             switch roleKey {
             case "plan":
                 fields["plan-strong"] = "clear"
-            case "build":
-                fields["build-strong"] = "clear"
-                fields["build-light"] = "clear"
             case "review":
                 fields["review-strong"] = "clear"
             default:
@@ -2682,20 +2814,25 @@ public final class WorkbenchStore {
             self.selectChatThread(threadId)
         }
         if !activeProfile.isDemo && client == nil {
+            isAutoConnectingLocal = true
             if await connectToLocalConsoleIfAvailable(silent: true) {
+                isAutoConnectingLocal = false
                 return
             }
             if !attemptedAutoBootstrap {
                 attemptedAutoBootstrap = true
-                if LocalDaemonBootstrapper.canAutoStart() {
+                if LocalDaemonBootstrapper.canAutoStartLocally() {
                     await startLocalEngine(silent: true, allowNpxFallback: false)
                     if isLocalSession {
+                        isAutoConnectingLocal = false
                         return
                     }
                 } else if case .missingRuntime(let installCmd) = LocalDaemonBootstrapper.resolvePlan() {
                     missingRuntimeInstallCommand = installCmd
                 }
             }
+            isAutoConnectingLocal = false
+            startLocalReconnectLoopIfNeeded()
         }
         await refreshAll()
         if selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
@@ -2842,6 +2979,9 @@ public final class WorkbenchStore {
         let loaded = profileStore.load()
         self.profiles = [localProf] + loaded.profiles.filter { $0.name != "local" }
         self.activeProfile = localProf
+        localReconnectTask?.cancel()
+        localReconnectTask = nil
+        isAutoConnectingLocal = false
         self.isLocalSession = true
         self.localDatabasePath = creds.databasePath
         self.missingRuntimeInstallCommand = nil
@@ -2864,6 +3004,24 @@ public final class WorkbenchStore {
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
         restartSSE()
+    }
+
+    private func startLocalReconnectLoopIfNeeded() {
+        guard !activeProfile.isDemo, client == nil, localReconnectTask == nil else { return }
+        localReconnectTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                if self.activeProfile.isDemo || self.client != nil {
+                    self.localReconnectTask = nil
+                    return
+                }
+                if let creds = await LocalConsoleConnector.discoverAndConnect() {
+                    await self.adoptConnectedLocalSession(creds, silent: true)
+                    return
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -2966,8 +3124,8 @@ public final class WorkbenchStore {
             async let rowsReq = client.fetchWorkRows(order: order)
             async let presReq = client.fetchPresence()
             async let termsReq = client.fetchTerminals()
-            async let leadReq = client.fetchLeadChat(project: selectedProject)
-            async let agentsReq = client.fetchAgents()
+            async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
+            async let agentsReq = client.fetchAgents(project: pickerProject)
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
             async let fleetReq = client.fetchAgentsLive()
@@ -3014,6 +3172,8 @@ public final class WorkbenchStore {
         selectedTaskId = taskId
         taskViewMode = .activity
         taskResult = nil
+        taskOverview = nil
+        pendingSendBackPrefill = nil
         selectedLiveRunId = nil
         liveRunRecords = []
         liveRunRecordsById = [:]
@@ -3169,6 +3329,7 @@ public final class WorkbenchStore {
 
     public func loadSelectedTaskDetails(taskId: String) async {
         if activeProfile.isDemo {
+            taskOverview = nil
             stepCards = DemoFixtures.steps(for: taskId)
             liveRunRecords = (taskId == "t-handoff-rebase") ? DemoFixtures.liveRunRecords : []
             liveRunSubRecords = (taskId == "t-handoff-rebase")
@@ -3208,6 +3369,7 @@ public final class WorkbenchStore {
         async let candsReq = client.fetchCandidates(taskId: taskId)
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
+        async let overviewReq = client.fetchTaskOverview(taskId: taskId)
 
         var activeLiveRun: Int? = nil
         if let steps = try? await stepsReq {
@@ -3253,6 +3415,10 @@ public final class WorkbenchStore {
         } else if selectedTaskId == taskId {
             taskResult = nil
         }
+        let fetchedOverview = (try? await overviewReq) ?? nil
+        if selectedTaskId == taskId {
+            taskOverview = fetchedOverview
+        }
         if let cands = try? await candsReq { candidatesResponse = cands }
         if let diff = try? await diffReq {
             diffResponse = diff
@@ -3269,6 +3435,47 @@ public final class WorkbenchStore {
         }
         restartSSE()
         syncTaskArtifacts()
+    }
+
+    public func handleOverviewNextStep(_ step: OverviewNextStep, taskId: String) async {
+        switch step.kind {
+        case "diff":
+            inspectorTab = .diff
+            isInspectorVisible = true
+        case "terminal":
+            await attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: true)
+        case "send-back":
+            let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                taskSteerDrafts[taskId] = trimmed
+                pendingSendBackPrefill = trimmed
+            } else {
+                pendingSendBackPrefill = ""
+            }
+            composerFocusTick &+= 1
+        case "ask-lead":
+            let trimmed = step.prefill?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !trimmed.isEmpty {
+                leadDraft = trimmed
+            }
+            inspectorTab = .lead
+            isInspectorVisible = true
+        case "accept":
+            await acceptSelectedResultFromCard()
+        case "settings-agents":
+            isSetupOpen = true
+        case "retry":
+            if stepCards?.retry != nil {
+                await retrySelectedTask()
+            } else if stepCards?.planStopped?.again != nil || stepCards?.plan != nil {
+                await planAgainSelectedTask()
+            } else if let prefill = step.prefill, !prefill.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                taskSteerDrafts[taskId] = prefill
+                composerFocusTick &+= 1
+            }
+        default:
+            break
+        }
     }
 
     public func loadTaskEvidenceImage(urlPath: String) async -> Data? {
@@ -3856,7 +4063,14 @@ public final class WorkbenchStore {
             return
         }
         guard let client else { return }
-        let targetProject = selectedRow?.project ?? selectedProject ?? allProjects.first
+        let taskRow = workRowsResponse.rows.first(where: { $0.id == taskId })
+            ?? archivedRows.first(where: { $0.id == taskId })
+        let stepProject = stepCards?.task.id == taskId ? stepCards?.task.project : nil
+        let rawProject = [taskRow?.project, stepProject, selectedRow?.project, selectedProject, allProjects.first]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty })
+        let targetProject = rawProject.flatMap { resolvedProjectPath(for: $0) } ?? rawProject
+        let targetProjectName = rawProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "the project"
         let buildStepRun = stepCards?.cards
             .first(where: { $0.label.lowercased().contains("build") })?
             .runs.max()
@@ -3881,7 +4095,7 @@ public final class WorkbenchStore {
                 let why = started.note.map { " \($0)" } ?? " This task has no saved build to open yet."
                 notice = WorkbenchNotice(
                     kind: .info,
-                    message: "Opened a scratch shell on \(targetProject ?? "the project")'s own branch.\(why) Agents run in the background; watch them in Activity."
+                    message: "Opened a scratch shell on \(targetProjectName)'s own branch.\(why) Agents run in the background; watch them in Activity."
                 )
             } else {
                 notice = WorkbenchNotice(
@@ -4096,9 +4310,18 @@ public final class WorkbenchStore {
         Task { await refreshLeadChat() }
     }
 
+    public func resolvedProjectPath(for nameOrPath: String?) -> String? {
+        guard let raw = nameOrPath?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        if raw.hasPrefix("/") { return raw }
+        if let matched = (projectsRead?.projects ?? []).first(where: { $0.name.caseInsensitiveCompare(raw) == .orderedSame }) {
+            return matched.path
+        }
+        return localFolderPath(for: raw)
+    }
+
     public func refreshLeadChat() async {
         guard let client, !activeProfile.isDemo else { return }
-        if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+        if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
             leadChat = refreshed
             startLeadBusyPollingIfNeeded()
         }
@@ -4153,6 +4376,12 @@ public final class WorkbenchStore {
             return
         }
         if href == "/projects" {
+            let lastUserPrompt = leadChat.messages
+                .last(where: { $0.role == "user" && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
+                .text
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            pendingLeadResumePrompt = lastUserPrompt
+            returnToLeadAfterProjectAdd = true
             isAddProjectSheetOpen = true
             return
         }
@@ -4345,7 +4574,9 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client else { return "Not connected to Toolroll." }
-        let targetProject = projectOverride ?? selectedProject
+        let scopedProjectPath = resolvedProjectPath(for: selectedProject)
+        let composerProjectName = (projectOverride ?? activeProject ?? selectedProject)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
 
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
@@ -4357,6 +4588,13 @@ public final class WorkbenchStore {
 
         let imageUploads = encodeLeadImages(from: fallbackAttachments)
         var finalMessage = baseMessage
+        if scopedProjectPath == nil,
+           let proj = composerProjectName,
+           !proj.isEmpty,
+           !finalMessage.localizedCaseInsensitiveContains(proj),
+           !finalMessage.hasPrefix("[Project:") {
+            finalMessage = "[Project: \(proj)] \(finalMessage)"
+        }
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
             if !block.isEmpty {
@@ -4365,22 +4603,25 @@ public final class WorkbenchStore {
         }
 
         do {
+            leadTurnStartedAt = Date()
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
-                project: targetProject,
+                project: scopedProjectPath,
                 session: leadChat.session,
                 images: imageUploads,
                 attachmentIds: attachmentIds
             )
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: scopedProjectPath) {
                 leadChat = refreshed
                 if !refreshed.busy {
                     liveLeadTurn = nil
+                    leadTurnStartedAt = nil
                 }
             }
             startLeadBusyPollingIfNeeded()
             return nil
         } catch {
+            leadTurnStartedAt = nil
             let words = error.localizedDescription
             notice = WorkbenchNotice(kind: .refusal, message: words)
             return words
@@ -4390,15 +4631,17 @@ public final class WorkbenchStore {
     public func stopLeadTurn() async {
         if activeProfile.isDemo {
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
             return
         }
         guard let client else { return }
-        guard let turnId = liveLeadTurn?.turnId else { return }
+        guard leadChat.busy || liveLeadTurn != nil else { return }
         do {
-            let reply = try await client.stopLeadTurn(turnId: turnId)
+            let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
             notice = WorkbenchNotice(kind: .info, message: reply)
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }
         } catch {
@@ -4443,7 +4686,7 @@ public final class WorkbenchStore {
             leadDraft = restored
             leadDraftSeed = restored
             composerFocusTick += 1
-            if let refreshed = try? await client.fetchLeadChat(project: selectedProject) {
+            if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }
             return true
@@ -5214,15 +5457,18 @@ public final class WorkbenchStore {
         guard room == "chat" || room.hasPrefix("chat?") else { return }
         if turn.done && !turn.ok {
             liveLeadTurn = nil
+            leadTurnStartedAt = nil
         } else {
+            if leadTurnStartedAt == nil { leadTurnStartedAt = Date() }
             liveLeadTurn = turn
         }
         if turn.done, let client {
-            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
                     liveLeadTurn = nil
+                    leadTurnStartedAt = nil
                 }
             }
         }
@@ -5239,7 +5485,7 @@ public final class WorkbenchStore {
                 await pollLiveRunIncremental(runId: runId, includeDiff: true)
             }
         } else if room == "chat" || room.hasPrefix("chat?"), let client {
-            if let chat = try? await client.fetchLeadChat(project: selectedProject) {
+            if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()

@@ -55,7 +55,7 @@ import type { BackendGrant } from "./grant.js";
 import type { OperateOptions } from "./operate.js";
 import { renderReport, renderPulls, renderGraph, type PullGroup, type RemoteMap } from "./render.js";
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
-import { HELP, INTERNALS_HELP, SCAN_HELP } from "./cli-help.js";
+import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, MODELS_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
 import { withTaskAlias } from "./task-aliases.js";
 import { OPERATE_COMMANDS } from "./operate-commands.js";
 import { quickAnswer } from "./cli-fast.js";
@@ -216,6 +216,11 @@ export async function main(
   write: Write = line => console.log(line),
   mainOptions: MainOptions = {},
 ): Promise<number> {
+  // A Direct Chat turn with an ACP agent, started detached by the console (agent-thread/acp-turn.ts); not for people.
+  if (argv[0] === "internal" && argv[1] === "acp-turn") return (await import("./agent-thread/acp-turn.js")).runAcpTurnCommand(argv.slice(2));
+  // A Direct Chat turn with Claude, Codex, OpenRouter, Pi or Gemini (agy), started detached by the console
+  // (agent-thread/chat-turn.ts): it owns the turn's sandbox, network, tools and sign-in copy; not for people.
+  if (argv[0] === "internal" && argv[1] === "chat-turn") return (await import("./agent-thread/chat-turn.js")).runChatTurnCommand(argv.slice(2));
   const quick = quickAnswer(argv);
   if (quick !== null) {
     write(quick);
@@ -347,6 +352,10 @@ async function dispatch(
   const connected = await maybeRunConnectCommand(argv, write, mainOptions.connect);
   if (connected !== null) return connected;
   if (argv[0] === "handoff") {
+    if (argv.slice(1).includes("--help") || argv.slice(1).includes("-h")) {
+      write(HANDOFF_HELP);
+      return 0;
+    }
     const { maybeRunHandoffCommand } = await import("./handoff-cli.js");
     const handoffCode = await maybeRunHandoffCommand(argv, write, connectOptions ?? {});
     if (handoffCode !== null) return handoffCode;
@@ -375,10 +384,58 @@ async function dispatch(
   if (first === "contract") return runContractCommand(rest, write);
   if (first === "demo") return runDemoCommand(rest, write, mainOptions.demo);
   if (first === "skills") return runSkillsCommand(rest, write);
-  if (first === "repos") return runReposCommand(rest, write, mainOptions.onboard);
+  if (first === "repos") {
+    if (rest.includes("--help") || rest.includes("-h")) { write(REPOS_HELP); return 0; }
+    return runReposCommand(rest, write, mainOptions.onboard);
+  }
   if (first === "pulls") return runPullsCommand(rest, write);
   // The workbench's look: read it, switch its theme, or put it back (undo for the lead's toolroll_view_set).
-  if (first === "view") return (await import("./view-tools.js")).runViewCommand(rest, write, mainOptions.viewRunner);
+  if (first === "view") {
+    if (rest.includes("--help") || rest.includes("-h")) { write(VIEW_HELP); return 0; }
+    return (await import("./view-tools.js")).runViewCommand(rest, write, mainOptions.viewRunner);
+  }
+  if (first === "flows" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(FLOWS_HELP);
+    return 0;
+  }
+  if (first === "lead" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(LEAD_HELP);
+    return 0;
+  }
+  if (first === "card" && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(CARD_HELP);
+    return 0;
+  }
+  if ((first === "config" || first === "models") && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
+    write(first === "config" ? CONFIG_HELP : MODELS_HELP);
+    return 0;
+  }
+  if (first === "card" && !rest.includes("--help") && !rest.includes("-h")) {
+    const [{ CARD_SOURCES }, { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand }, { parseOperateArgs }] = await Promise.all([
+      import("./card-catalog.js"),
+      import("./panels.js"),
+      import("./operate.js"),
+    ]);
+    const parsed = parseOperateArgs(rest, CARD_PANEL_VALUE_FLAGS);
+    if (!("error" in parsed) && isPanelCardCliInvocation(parsed.positional, parsed.flags, CARD_SOURCES)) {
+      const json = parsed.flags.has("json");
+      const registered = await loadRepos(configPath(process.env, homedir())).catch(() => ({ error: "unreadable" as const }));
+      const repos = "error" in registered ? [] : registered.repos;
+      return runPanelCardCommand(parsed.positional, parsed.flags, {
+        json,
+        now: mainOptions.operate?.now ?? new Date(),
+        repos,
+        ok: (result, lines) => {
+          write(json ? envelopeJson({ ok: true, command: "card", ...result }) : lines().join("\n"));
+          return 0;
+        },
+        no: (reason, message) => {
+          write(json ? envelopeJson({ ok: false, command: "card", reason, message }) : message);
+          return reason === "usage" ? 2 : 3;
+        },
+      });
+    }
+  }
   if (first === "graph") return runGraphCommand(rest, write);
   if (first !== undefined && OPERATE_COMMANDS.has(first)) {
     return runOperate(first, rest, write, mainOptions.operate ?? {});
@@ -1749,14 +1806,15 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
     saveCentralBinding(connectOptions, profile.name, { workspaceId, recoveryGeneration, label: probed.workspace.label });
   }
   const { engineContractDigest } = await import("./contracts/engine-api.js");
-  const { chooseTuiBinary, formatCentralBootstrapPayload, runTuiBinary } = await import("./tui-launch.js");
-  const chosen = chooseTuiBinary({
+  const { chooseOrRebuildTuiBinary, formatCentralBootstrapPayload, runTuiBinary } = await import("./tui-launch.js");
+  const chosen = await chooseOrRebuildTuiBinary({
     env: process.env,
     screenReader: false,
     platform: process.platform,
     arch: process.arch,
     contract: engineContractDigest(),
     devBinary,
+    write,
   });
   if (!chosen.ok) {
     write(`Could not start the terminal workbench: ${chosen.why}.`);

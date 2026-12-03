@@ -54,13 +54,15 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
     onChanged();
   };
   const primary = card.primary;
-  const confirmBlocked = primary?.kind === "confirm" && primary.irreversible && !armed;
+  const isConfirmPrimary = primary?.kind === "confirm";
+  const confirmBlocked = isConfirmPrimary && primary.irreversible && !armed;
   const finished = card.state === "confirmed" || card.state === "refused" || card.state === "dismissed" || card.state === "expired";
+  const extraLinks = card.links.filter(link => !(primary?.kind === "link" && link.href === primary.href));
   return <section data-view="chat-card" data-action-card={card.id} data-card-kind={card.kind} data-card-state={card.state}
     className={cn("so-chat-card mt-3 overflow-hidden bg-card text-card-foreground", finished && "opacity-90")}>
     <header className="flex items-center gap-2 px-4 pt-3 pb-1 font-semibold">
       {/* A decision still waiting on the person says so first: the one black chip in the thread. */}
-      {card.state === "pending" && primary !== null && <span className="so-needs-you">Needs you</span>}
+      {card.state === "pending" && isConfirmPrimary && <span className="so-needs-you">Needs you</span>}
       <span className="so-chat-card-title min-w-0 flex-1 truncate">{card.label}</span>
       {card.state === "confirmed" && <span className="inline-flex items-center gap-1 text-success"><Check className="size-3.5" aria-hidden="true" />Done</span>}
       {card.state === "refused" && <span className="inline-flex items-center gap-1 text-destructive"><X className="size-3.5" aria-hidden="true" />Not done</span>}
@@ -68,7 +70,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
     {card.body.length > 0 && <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>}
     <footer className="flex flex-col gap-2 px-4 pb-3.5 pt-1">
       {card.said !== null && <p className={cn("text-body", card.state === "refused" ? "text-destructive" : "text-success")}>{sentence(card.said)}</p>}
-      {card.links.length > 0 && <div className="flex flex-wrap gap-2">{card.links.map(link => <Button key={link.href} asChild variant="outline" size="sm"><a href={link.href}>{link.label}</a></Button>)}</div>}
+      {extraLinks.length > 0 && <div className="flex flex-wrap gap-2">{extraLinks.map(link => <Button key={link.href} asChild variant="outline" size="sm"><a href={link.href}>{link.label}</a></Button>)}</div>}
       {card.note !== null && <p className="text-body text-muted-foreground">{card.note}</p>}
       {primary?.kind === "confirm" && primary.irreversible && <label htmlFor={armId} className="flex items-center gap-2 text-body">
         <input id={armId} type="checkbox" checked={armed} onChange={event => setArmed(event.target.checked)} className="size-4 accent-primary" />
@@ -101,7 +103,9 @@ const CARD_KIND: Record<string, [string, KitIcon]> = {
 /** A card's state as one chip: a proposal that waits on this person's confirmation is the solid ink Needs you. */
 export function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissable">): { word: string; tone: ChipTone } {
   switch (card.state) {
-    case "pending": return card.primary !== null || card.dismissable ? { word: "Needs you", tone: "needs" } : { word: "Waiting", tone: "" };
+    case "pending":
+      if (card.primary?.kind === "link" && !card.dismissable) return { word: "Shortcut", tone: "" };
+      return card.primary !== null || card.dismissable ? { word: "Needs you", tone: "needs" } : { word: "Waiting", tone: "" };
     case "drafting": return { word: "Drafting", tone: "" };
     case "confirming": return { word: "Confirming", tone: "live" };
     case "confirmed": return { word: "Done", tone: "done" };
@@ -139,6 +143,7 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   const [kind, icon] = CARD_KIND[card.kind] ?? ["Action", "file"];
   const chip = cardChip(card);
   const [first, ...more] = card.links;
+  const actionLinks = (waits ? card.links : more).filter(link => !(waits && primary?.kind === "link" && link.href === primary.href));
   const head = <><span className="lc-card-ic" aria-hidden="true"><KIcon name={icon} small /></span>
     <span className="lc-card-t"><span className="lc-card-v">{kind}</span><span className="lc-card-n">{card.label}</span></span>
     <KChip word={chip.word} tone={chip.tone} /></>;
@@ -163,7 +168,7 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
         {waits && primary?.kind === "confirm" && !primary.native && <KButton variant="primary" sm disabled={busy !== null || confirmBlocked} busy={busy === "confirm" ? "Working…" : false}
           onClick={() => { void run("confirm"); }} data-card-confirm label={primary.label} />}
         {waits && card.dismissable && <KButton variant="ghost" sm disabled={busy !== null} busy={busy === "dismiss" ? "Dismissing…" : false} onClick={() => { void run("dismiss"); }} data-card-dismiss label="Dismiss" />}
-        {(waits ? card.links : more).map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}
+        {actionLinks.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}
       </div>}
     </div>}
   </li>;

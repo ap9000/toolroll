@@ -60,13 +60,15 @@ describe("update-safe migrations", () => {
     // v193 adds phone_approval_policy and widens approval_request decision choices additively.
     // v194 adds companion_push_token for paired iPhone APNs alert and Live Activity push tokens.
     // v195 widens seven provider CHECKs to admit Grok, Copilot, Kiro, Amp and Droid while keeping every row.
+    // v196 widens the lead, Direct Chat and build provider CHECKs to every agent and restores Pi chats, keeping every row.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(195);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195]);
+    expect(SCHEMA_VERSION).toBe(196);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {
     expect(updateSafeSchema(SCHEMA_VERSION)).toBe(true);
+    expect(updateSafeSchema(195)).toBe(true);
     expect(updateSafeSchema(194)).toBe(true);
     expect(updateSafeSchema(193)).toBe(true);
     expect(updateSafeSchema(192)).toBe(true);
@@ -87,7 +89,7 @@ describe("update-safe migrations", () => {
     const file = join(dir, "orders.db");
     seedPopulated(file, dir);
 
-    // Roll back v191..v194 tables and stamp schema_version = 190 (v195's CHECKs are already wide; its step leaves them).
+    // Roll back v191..v194 tables and stamp schema_version = 190 (v195's and v196's CHECKs are already wide; their steps leave them).
     const raw = new DatabaseSync(file);
     raw.exec("DROP TABLE IF EXISTS chat_attachment; DROP TABLE IF EXISTS companion_upload; DROP TABLE IF EXISTS phone_approval_policy; DROP TABLE IF EXISTS companion_push_token;");
     raw.exec("UPDATE schema_version SET version = 190");
@@ -106,7 +108,7 @@ describe("update-safe migrations", () => {
     const beforeHistory = historySnapshot(copy);
     copy.close();
 
-    // Rehearsal migrates a copy to 195 and confirms history/chain conservation.
+    // Rehearsal migrates a copy to the current schema and confirms history/chain conservation.
     const rehearsal = join(dir, "rehearsal.db");
     copyFileSync(backup, rehearsal);
     const migrated = openStore(rehearsal);

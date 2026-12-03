@@ -30,7 +30,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
 import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -44,9 +44,10 @@ import { createConnectionChecker, type ConnectionChecker, type ProviderConnectio
 export const DETECT_TIMEOUT_MS = STATUS_TIMEOUT_MS;
 
 export type DetectedState = "signed-in" | "signed-out" | "unknown" | "not-installed";
+export type DetectedAgentId = ProviderId;
 
 export type DetectedAgent = {
-  id: ProviderId;
+  id: DetectedAgentId;
   name: string;
   state: DetectedState;
   /** How it is signed in, in fixed words ("Claude account", "API key", "login file"); null when it isn't. */
@@ -62,7 +63,7 @@ export type DetectedAgent = {
 export type AgentDetection = {
   agents: DetectedAgent[];
   /** The agent the first task goes to (preference order above), or null when none can take it yet. */
-  firstTask: ProviderId | null;
+  firstTask: DetectedAgentId | null;
   /** Where builds go when that isn't the pick (DetectOptions.routed), as asked. */
   routed: string | null;
   checkedAt: string;
@@ -74,13 +75,14 @@ type LoginCheck =
   /** The connection checker: its own status command on a sign-in, key presence on an API key. */
   | { kind: "checker" }
   | { kind: "gemini" }
+  | { kind: "pi" }
   | { kind: "key" }
   /** A login file's presence (stat only), from the home folder and environment. */
   | { kind: "file"; path: (home: string, env: Env) => string; how: string }
   | { kind: "none" };
 
 type Env = Readonly<Record<string, string | undefined>>;
-type Row = { id: ProviderId; name: string; binary: string; signIn: string; install: string | null; login: LoginCheck };
+type Row = { id: DetectedAgentId; name: string; binary: string; signIn: string; install: string | null; login: LoginCheck };
 
 /** Under an XDG base folder when the environment names an absolute one, else the usual folder in the home. */
 const xdg = (env: Env, name: string, home: string, fallback: string): string => {
@@ -107,11 +109,12 @@ const DETECTED_AGENTS: readonly Row[] = [
   { id: "claude", name: "Claude Code", binary: "claude", signIn: "claude auth login", install: "npm install -g @anthropic-ai/claude-code", login: { kind: "checker" } },
   { id: "codex", name: "Codex", binary: "codex", signIn: "codex login", install: "npm install -g @openai/codex", login: { kind: "checker" } },
   { id: "gemini", name: "Gemini CLI", binary: "gemini", signIn: "gemini", install: null, login: { kind: "gemini" } },
+  { id: "pi", name: "Pi", binary: "pi", signIn: "pi /login", install: null, login: { kind: "pi" } },
   { id: "openrouter", name: "OpenRouter", binary: "codex", signIn: "toolroll keys set openrouter --key-file <file>", install: null, login: { kind: "key" } },
   ...ACP_PROVIDER_IDS.map((id): Row => ({ id, name: ACP_AGENTS[id].name, binary: ACP_AGENTS[id].binary, signIn: ACP_AGENTS[id].signIn, install: null, login: ACP_LOGIN[id] })),
 ];
 /** The agents Toolroll can give a first task with nothing else to choose, in order. */
-const FIRST_TASK_ORDER: readonly ProviderId[] = ["claude", "codex"];
+const FIRST_TASK_ORDER: readonly DetectedAgentId[] = ["claude", "codex"];
 const GEMINI_KEY_SIGN_IN = "toolroll keys set gemini --key-file <file>";
 const CHOOSE_MODELS = "To give it tasks, choose its models in Settings → Models.";
 const CHOOSE_AGENT = "To give it tasks, choose it in Settings → Models.";
@@ -191,14 +194,22 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
     }
     const resolved = resolveExecutable(row.binary, path);
     // OpenRouter is there when its key is (it runs through Codex, so Codex must be too); without either, it isn't set up.
-    if (row.login.kind === "key") return resolved !== null && keySet("openrouter", home, env) ? out("signed-in", "API key") : out("not-installed");
+    if (row.login.kind === "key") return resolved === null ? out("not-installed") : keySet("openrouter", home, env) ? out("signed-in", "API key") : out("signed-out");
     if (row.login.kind === "gemini") {
       if (resolved === null) return out("not-installed");
       if (readAuthMode("gemini", home) === "api-key") return keySet("gemini", home, env) ? out("signed-in", "API key") : { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
       return present(join(home, ".gemini", "oauth_creds.json")) ? out("signed-in", "Google account") : out("signed-out");
     }
+    if (row.login.kind === "pi") {
+      if (resolved === null) return out("not-installed");
+      const envDir = env["PI_CODING_AGENT_DIR"];
+      const piDir = envDir !== undefined && isAbsolute(envDir) ? envDir : join(home, ".pi", "agent");
+      if (present(join(piDir, "auth.json"))) return out("signed-in", piDir === join(home, ".pi", "agent") ? "login file" : "custom folder");
+      if (["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"].some(name => (env[name] ?? "") !== "")) return out("signed-in", "API key");
+      return out("signed-out");
+    }
     // Claude Code and Codex: their own status command, or key presence on an API key.
-    const answer = await within(check(row.id).then(value => value as ProviderConnection | null), timeoutMs, null);
+    const answer = await within(check(row.id as ProviderId).then(value => value as ProviderConnection | null), timeoutMs, null);
     /** Unknown: with why Toolroll won't run its status command, and the repair, when its install fails the trust check. */
     const unknown = async (): Promise<DetectedAgent> => {
       const why = await (options.trustProblem ?? defaultTrustProblem)(row.binary);
@@ -232,7 +243,7 @@ export function withNext(agent: DetectedAgent, routed: string | null, acpChecked
   if (isAcpProvider(agent.id)) {
     const checked = acpChecked?.(agent.id) ?? false;
     const ready = checked && routed === agent.id && agent.state !== "signed-out";
-    const next = ready ? null : !checked ? `To give it tasks, check it once: run \`toolroll agents check ${agent.id} --model <model>\`.` : routed !== agent.id ? CHOOSE_MODELS : null;
+    const next = ready ? null : !checked ? checkOnceWords(agent.id) : routed !== agent.id ? CHOOSE_MODELS : null;
     return { ...agent, ready, next };
   }
   const ready = agent.state === "signed-in" && routed === agent.id;
@@ -241,7 +252,7 @@ export function withNext(agent: DetectedAgent, routed: string | null, acpChecked
 
 /** The agent a first task goes to: the one its build is routed to when it can take tasks now (none, when it can't: the
  * task would wait for it), else the first of Claude Code and Codex that is signed in. */
-export function firstTaskOf(agents: readonly Pick<DetectedAgent, "id" | "ready">[], routed: string | null): ProviderId | null {
+export function firstTaskOf(agents: readonly Pick<DetectedAgent, "id" | "ready">[], routed: string | null): DetectedAgentId | null {
   if (routed !== null) return agents.find(one => one.id === routed && one.ready)?.id ?? null;
   for (const id of FIRST_TASK_ORDER) if (agents.some(one => one.id === id && one.ready)) return id;
   return null;
@@ -327,15 +338,27 @@ export type AgentSetup = {
 };
 
 const npm = (pkg: string): { install: string; installRun: AgentCommand } => ({ install: `npm install -g ${pkg}`, installRun: { binary: "npm", args: ["install", "-g", pkg] } });
-const ACP_CHECK = (id: string): string => `toolroll agents check ${id} --model <model>`;
+/** A model each ACP agent is known to offer, for its one-time check's example: only where Toolroll knows the agent's own
+ * model ids (Antigravity runs Gemini; acp-check.ts checks the model given against the agent's own list). */
+const ACP_EXAMPLE_MODEL: Readonly<Partial<Record<AcpProviderId, string>>> = { antigravity: "gemini-4-neon" };
+/** An ACP agent's one-time check, as a command: with a real model where Toolroll knows one, else with `<model>` for the
+ * person to fill in with one of its models (the sentence beside it says so: PICK_A_MODEL). */
+const ACP_CHECK = (id: AcpProviderId): string => `toolroll agents check ${id} --model ${ACP_EXAMPLE_MODEL[id] ?? "<model>"}`;
+/** Said after a reason whose fix has `<model>` in it. */
+const PICK_A_MODEL = "Pick one of its models.";
+/** A check-needed reason, with the sentence that tells a person what to put for `<model>` when its fix has one. */
+const withModelWords = (reason: string, fix: string | null): string => fix !== null && fix.includes("<model>") ? `${reason} ${PICK_A_MODEL}` : reason;
 
-export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.freeze({
+export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object.freeze({
   claude: { ...npm("@anthropic-ai/claude-code"), signIn: "claude auth login", signInRun: { binary: "claude", args: ["auth", "login"] }, key: null, check: null,
     note: "Flexible threads (off for now) need `claude setup-token`." },
   codex: { ...npm("@openai/codex"), signIn: "codex login", signInRun: { binary: "codex", args: ["login"] }, key: null, check: null, note: null },
   gemini: { ...npm("@google/gemini-cli"), signIn: "gemini", signInRun: { binary: "gemini", args: [] },
     key: "Or run it on an API key: switch it with `toolroll keys auth gemini api-key`, then pipe the key in with `toolroll keys set gemini < key.txt` (or paste it in Settings → Agents in the browser).", check: null,
     note: "Its sign-in starts Gemini CLI: choose Login with Google, finish in the browser, then type /quit." },
+  pi: { ...npm("@mariozechner/pi-coding-agent"), signIn: "pi /login", signInRun: { binary: "pi", args: [] },
+    key: null, check: null,
+    note: "Pi coding agent (`@mariozechner/pi-coding-agent`) chats and builds tasks." },
   openrouter: { install: null, installRun: null, signIn: null, signInRun: null,
     key: "It runs on an OpenRouter key through Codex: pipe the key in with `toolroll keys set openrouter < key.txt` (or paste it in Settings → Agents in the browser), then choose its models.", check: null,
     note: "Install Codex first: OpenRouter runs through it." },
@@ -348,7 +371,7 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
     signInRun: { binary: "goose", args: ["configure"] }, key: null, check: ACP_CHECK("goose"), note: null },
   antigravity: { install: null, installRun: null, signIn: ACP_AGENTS.antigravity.signIn,
     signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
-    note: "Uses your Google account through Antigravity ACP (`agy acp`). Run `agy install` if `agy` is not on PATH." },
+    note: "Uses your Google account through the Antigravity CLI (`agy`). Run `agy install` if `agy` is not on PATH." },
   grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
   copilot: { ...npm("@github/copilot"), signIn: ACP_AGENTS.copilot.signIn, signInRun: { binary: "copilot", args: [] }, key: null, check: ACP_CHECK("copilot"),
     note: "Its sign-in starts GitHub Copilot CLI: type /login and finish in the browser, then exit." },
@@ -361,7 +384,7 @@ export const AGENT_SETUP: Readonly<Record<ProviderId, AgentSetup>> = Object.free
 
 /** An agent's setup, or null for an id Toolroll doesn't support. */
 export function agentSetupOf(id: string): AgentSetup | null {
-  return Object.prototype.hasOwnProperty.call(AGENT_SETUP, id) ? AGENT_SETUP[id as ProviderId] : null;
+  return Object.prototype.hasOwnProperty.call(AGENT_SETUP, id) ? AGENT_SETUP[id as DetectedAgentId] : null;
 }
 
 /** Where npm would fetch `pkg` from, as the person's own `~/.npmrc` says (an install's confirm says it), mirroring npm's
@@ -408,4 +431,166 @@ export function agentTrustWords(diagnosis: { why: string; repair: import("./trus
   const fix = commands.length > 0 ? ` Fix it: run ${commands.map(one => `\`${one}\``).join(", then ")}, then \`toolroll agents\` to check again.`
     : " Reinstall it into a folder only you can change.";
   return shownText(`Toolroll won't run its sign-in check: ${diagnosis.why}.${fix}`);
+}
+
+/** An agent's name as a person reads it (Gemini, never the harness that runs it); the id itself when unknown. */
+function agentNameOf(provider: string): string {
+  const names: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter", pi: "Pi" };
+  if (Object.prototype.hasOwnProperty.call(names, provider)) return names[provider]!;
+  return isAcpProvider(provider) ? ACP_AGENTS[provider].name : provider;
+}
+
+/**
+ * A task waiting for an agent that isn't installed where it builds (dispatch.ts, work-index.ts): a short title, and one
+ * sentence with the exact install command (OpenRouter runs through Codex, so Codex's). Null for an id Toolroll doesn't
+ * know.
+ */
+export function notInstalledWords(provider: string): { title: string; sentence: string } | null {
+  const setup = agentSetupOf(provider === "openrouter" ? "codex" : provider);
+  if (setup === null) return null;
+  const name = agentNameOf(provider);
+  const install = setup.install === null
+    ? provider === "antigravity" ? "install the Antigravity CLI (`agy`)" : `install ${name}`
+    : `run \`${setup.install}\``;
+  const what = provider === "openrouter" ? "OpenRouter runs through Codex, which isn't installed on this computer" : `${name} isn't installed on this computer`;
+  return { title: `${provider === "openrouter" ? "Codex" : name} isn't installed`, sentence: `${what}: ${install}, and the task starts by itself.` };
+}
+
+/** What an ACP agent still needs before it takes tasks, in one sentence: its one-time check, with a real model. */
+function checkOnceWords(id: AcpProviderId): string {
+  const example = ACP_EXAMPLE_MODEL[id];
+  return `To give it tasks, check it once: run \`toolroll agents check ${id} --model ${example ?? "<model>"}\`.${example === undefined ? ` ${PICK_A_MODEL}` : ""}`;
+}
+
+// ---- What each agent can be used for (GET /engine/agents `chat` and `build`) ----------------------------------------
+
+/** Whether an agent can be used for one thing now, worked out per agent from its detection and Toolroll's records.
+ * `supported`: Toolroll can use it for this at all (a picker lists it); `mark`: the short words a picker shows beside
+ * one that isn't ready; `reason`: one plain sentence why; `fix`: the command that fixes it, when there is one. */
+export type AgentUse = { supported: boolean; ready: boolean; mark: string | null; reason: string | null; fix: string | null };
+/** Building tasks, with the task roles it may fill. */
+export type AgentBuildUse = AgentUse & { roles: string[] };
+export type AgentUseFacts = {
+  /** Whether this project's network permits Gemini's local helper. */
+  geminiLocalServices?: boolean;
+  /** The models Pi's own settings name (its default and its models list), read at the request. */
+  piChatModels?: () => readonly { id: string }[];
+  /** OpenRouter's tool-capable models in the saved catalog, read at the request. */
+  openRouterChatModels?: () => readonly { id: string }[];
+  /** The models an agent offered when it passed its one-time check on a live runner. */
+  acpModels?: (provider: AcpProviderId) => readonly string[] | null;
+  /** The same for Direct Chat, which runs on this computer: the models its check recorded on a runner here
+   * (agent-thread/acp-chat.ts acpChatModels); null when it has no check standing here. */
+  acpChatModels?: (provider: AcpProviderId) => readonly string[] | null;
+};
+
+/**
+ * Direct Chat's own agents (agent-thread/providers.ts), each with the detected install its turns run on: Gemini chat
+ * runs on the Antigravity CLI (over ACP once checked here, else `agy -p`: agent-thread/gemini-chat.ts), not the Gemini
+ * CLI, so both ways are judged on the agy install. OpenRouter chats on
+ * Codex with its key (chatUseOf). Every ACP agent chats too, through its checked launch (agent-thread/acp-chat.ts); any
+ * other agent reads "not yet" for chat.
+ */
+export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", openrouter: "codex", gemini: "antigravity", pi: "pi" });
+
+/** The task roles each agent may fill: an ACP agent and Pi build and repair only (they ask nothing before they act, so
+ * neither can be held to a planner's read-only work or a reviewer's isolation: invoke.ts, model-choices.ts rowProblem),
+ * and Gemini doesn't review (rowProblem). */
+function buildRolesOf(id: DetectedAgentId): string[] {
+  if (buildsOnly(id)) return ["build", "repair"];
+  if (id === "gemini") return ["plan", "build", "repair"];
+  return ["plan", "build", "repair", "review"];
+}
+
+const READY: AgentUse = Object.freeze({ supported: true, ready: true, mark: null, reason: null, fix: null });
+const blocked = (mark: string, reason: string, fix: string | null): AgentUse => ({ supported: true, ready: false, mark, reason, fix });
+const notYet = (reason: string): AgentUse => ({ supported: false, ready: false, mark: "not yet", reason, fix: null });
+
+/** Not installed, in words and the install command. OpenRouter is "there" with Codex and its key. */
+function notInstalledUse(id: DetectedAgentId): AgentUse {
+  if (id === "openrouter") return blocked("not set up", "OpenRouter runs through Codex on an OpenRouter key: install Codex and add the key.", "toolroll keys set openrouter < key.txt");
+  if (id === "antigravity") return blocked("not installed", "Install the Antigravity CLI (agy) to use Gemini here.", null);
+  return blocked("not installed", `${agentNameOf(id)} isn't installed on this computer.`, AGENT_SETUP[id].install);
+}
+const signInUse = (agent: DetectedAgent, name: string, words?: string | null): AgentUse =>
+  blocked("sign in", words ?? `Sign in to ${name} first.`, agent.signIn ?? AGENT_SETUP[agent.id].signIn);
+
+/** Chatting with it in Direct Chat now: the install its turns run on is there and not signed out; an ACP agent also
+ * checked on this computer with models it offered (the check is enforced at every turn's start, not only here). */
+function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts): AgentUse {
+  const name = agentNameOf(agent.id);
+  // One Gemini in every chat picker (agent-thread/gemini-chat.ts): a Gemini chat runs on agy over ACP once that's
+  // checked here, else on `agy -p`; either way a person picks Gemini (the `gemini` row), never this row.
+  if (agent.id === "antigravity") return { supported: false, ready: false, mark: null, reason: "Chats with it are Gemini chats: choose Gemini.", fix: null };
+  if (isAcpProvider(agent.id)) {
+    if (agent.state === "not-installed") return notInstalledUse(agent.id);
+    if (agent.state === "signed-out") return signInUse(agent, name);
+    const models = facts.acpChatModels?.(agent.id) ?? null;
+    const check = AGENT_SETUP[agent.id].check;
+    if (models === null) return blocked("check it first", withModelWords(`Check ${name} once on this computer before you chat with it.`, check), check);
+    if (models.length === 0) return blocked("check it first", withModelWords(`${name} offered no models when it was checked. Check it again.`, check), check);
+    return READY;
+  }
+  // OpenRouter chats are Codex on the one OpenRouter key (agent-thread/openrouter-chat.ts): ready with both.
+  if (agent.id === "openrouter") {
+    const codex = all.find(one => one.id === "codex");
+    if (codex === undefined || codex.state === "not-installed") return blocked("not installed", "OpenRouter chats run through Codex, which isn't installed on this computer.", AGENT_SETUP.codex.install);
+    if (agent.state !== "signed-in") return blocked("add a key", "Add an OpenRouter key to chat with OpenRouter's models.", "toolroll keys set openrouter < key.txt");
+    if ((facts.openRouterChatModels?.() ?? []).length === 0) return blocked("load models", "Load OpenRouter's models in Settings → Models before starting a chat.", "toolroll models check");
+    return READY;
+  }
+  if (agent.id === "pi" && agent.state === "signed-in" && (agent.how === "API key" || agent.how === "custom folder")) {
+    return blocked("sign in", "Pi chats use sign-ins saved in Pi's default folder. Sign in to Pi there once.", AGENT_SETUP.pi.signIn);
+  }
+  // Signed in but with no model chosen in Pi: there is nothing to chat on yet.
+  if (agent.id === "pi" && agent.state === "signed-in" && facts.piChatModels !== undefined && facts.piChatModels().length === 0) {
+    return blocked("pick a model", "Pi has no model chosen yet. Open Pi, pick one with /model, then come back.", "pi");
+  }
+  const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
+  if (runsOn === undefined) return notYet(`${name} can't chat in Toolroll yet.`);
+  const host = runsOn === agent.id ? agent : all.find(one => one.id === runsOn) ?? { ...agent, id: runsOn, state: "not-installed" as const, signIn: null };
+  if (host.state === "not-installed") return notInstalledUse(host.id);
+  if (host.state === "signed-out") return signInUse(host, name);
+  // Gemini before its check here chats in the Antigravity CLI's own sandbox (`agy -p`: macOS can't put it inside
+  // Toolroll's), without project tools. It can chat, and the picker says how to run it inside Toolroll's sandbox.
+  if (agent.id === "gemini" && facts.geminiLocalServices === false) {
+    return { supported: true, ready: true, mark: "tools need local services", reason: "Gemini chats without project tools when local services are blocked. To attach tools, check Gemini and allow local services in the project's network settings.", fix: null };
+  }
+  if (agent.id === "gemini" && facts.geminiLocalServices === undefined && (facts.acpChatModels?.("antigravity") ?? []).length > 0) {
+    return { supported: true, ready: true, mark: "project tools", reason: "Gemini's project tools depend on its check and the project's local services setting.", fix: null };
+  }
+  if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
+    return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };
+  }
+  return READY;
+}
+
+/** Building tasks with it now: installed and signed in (an ACP agent: not signed out), an ACP agent checked here with
+ * models it offered, and a role it may fill. Whether builds are routed to it is Settings → Models' (`ready`, `next`). */
+function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
+  const roles = buildRolesOf(agent.id);
+  const name = agentNameOf(agent.id);
+  if (roles.length === 0) return { ...notYet(`${name} can't build tasks yet.`), roles };
+  if (agent.state === "not-installed") return { ...notInstalledUse(agent.id), roles };
+  if (isAcpProvider(agent.id)) {
+    if (agent.state === "signed-out") return { ...signInUse(agent, name), roles };
+    const models = facts.acpModels?.(agent.id) ?? null;
+    const check = AGENT_SETUP[agent.id].check;
+    if (models === null) return { ...blocked("check it first", withModelWords(`Check ${name} once before it builds tasks.`, check), check), roles };
+    if (models.length === 0) return { ...blocked("check it first", withModelWords(`${name} offered no models when it was checked. Check it again.`, check), check), roles };
+    return { ...READY, roles };
+  }
+  if (agent.id === "openrouter" && agent.state === "signed-out") return { ...blocked("add a key", "Add an OpenRouter key to build with OpenRouter's models.", "toolroll keys set openrouter < key.txt"), roles };
+  // A Pi build signs in from Pi's own folder only: a key in Toolroll's environment never reaches it (pi-build.ts).
+  if (agent.id === "pi" && agent.state === "signed-in" && (agent.how === "API key" || agent.how === "custom folder")) {
+    return { ...blocked("sign in", "Pi builds use sign-ins saved in Pi's default folder. Sign in to Pi there once.", AGENT_SETUP.pi.signIn), roles };
+  }
+  if (agent.state === "signed-in") return { ...READY, roles };
+  if (agent.state === "unknown") return { ...signInUse(agent, name, agent.next ?? `Toolroll couldn't check ${name}'s sign-in.`), roles };
+  return { ...signInUse(agent, name), roles };
+}
+
+/** What an agent can be used for now: chat and building tasks, each with why not and the fix. */
+export function agentUsesOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts = {}): { chat: AgentUse; build: AgentBuildUse } {
+  return { chat: chatUseOf(agent, all, facts), build: buildUseOf(agent, facts) };
 }

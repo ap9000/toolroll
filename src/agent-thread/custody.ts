@@ -296,10 +296,12 @@ export function assessProcessCustody(input: { pid: number | null; bootId: string
   const host = input.host ?? hostname();
   if (input.bootId !== null && provenDeadByBootChange({ host, bootId: input.bootId }, { host, bootId: input.currentBootId })) return { state: "dead", members: [] };
   if (input.tableSnapshot === null) return { state: "unknown", members: [] };
+  // Exited is not reaped: the parent still owns this process until its table entry disappears.
+  if (input.tableSnapshot.some(o => o.pid === input.pid && o.start === input.startIdentity && o.zombie)) return { state: "unknown", members: [] };
   if (input.startIdentity === null) return input.tableSnapshot.find(o => o.pid === input.pid && !o.zombie) ? { state: "unknown", members: [] } : { state: "dead", members: [] };
   const leader = { pid: input.pid, start: input.startIdentity };
   const scan = scanCustody({ host, machineId: null, bootId: input.bootId, leader, namespaces: [], witnesses: [leader], folder: "" }, { ...input.custody, table: () => input.tableSnapshot }, { holders: false });
-  if (scan.incomplete !== null) return { state: "unknown", members: [] };
+  if (scan.incomplete !== null || scan.blockers.length > 0) return { state: "unknown", members: scan.members.map(m => ({ pid: m.pid, start: m.start })) };
   return scan.members.length > 0 ? { state: "alive", members: scan.members.map(m => ({ pid: m.pid, start: m.start })) } : { state: "dead", members: [] };
 }
 

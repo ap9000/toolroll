@@ -89,7 +89,7 @@
       "how": "login file",
       "signIn": null,
       "ready": false,
-      "next": "To give it tasks, check it once: run `toolroll agents check opencode --model <model>`.",
+      "next": "To give it tasks, check it once: run `toolroll agents check opencode --model <model>`. Pick one of its models.",
       "setup": {
         "install": "npm install -g opencode-ai",
         "canInstall": true,

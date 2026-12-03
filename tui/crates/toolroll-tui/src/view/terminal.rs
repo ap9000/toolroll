@@ -35,6 +35,50 @@ pub(crate) fn draw_terminal(f: &mut Frame, app: &mut App, item: &Item, area: Rec
         .and_then(|card| card.agent.as_ref())
         .map(|a| clean(&a.provider));
     if app.term.as_ref().is_none_or(|p| p.task != item.id) {
+        let build_starting = live_run.is_none()
+            && item.is_task
+            && app.steps_here().is_some_and(|s| {
+                s.cards
+                    .iter()
+                    .flatten()
+                    .any(|c| c.key == "build" && c.mark == "live")
+            });
+        if build_starting {
+            let [head, _, frame] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Length(u16::from(area.height >= 12)),
+                Constraint::Min(1),
+            ])
+            .areas(area);
+            let mut hspans = vec![sheet::badge("Live worker", crate::theme::Role::Running)];
+            if let Some(agent) = worker_agent.filter(|a| !a.is_empty()) {
+                hspans.push(Span::styled(format!(" · {agent}"), ink()));
+            }
+            hspans.push(Span::styled(" · starting…", dim()));
+            f.render_widget(Paragraph::new(fit_line(Line::from(hspans), w)), head);
+            let msg = "Preparing git worktree and starting the builder… Live worker output will stream here once the agent starts. If this stays stuck, check the repo's git state (for iCloud-synced folders, ensure .git/objects are downloaded locally).";
+            if frame.height >= 3 && frame.width >= 6 {
+                sheet::outline(f.buffer_mut(), frame, line());
+                let body = Rect {
+                    x: frame.x + 2,
+                    y: frame.y + 1,
+                    width: frame.width.saturating_sub(4),
+                    height: frame.height.saturating_sub(2),
+                };
+                let lines: Vec<Line> = wrap(msg, body.width as usize)
+                    .into_iter()
+                    .map(|l| Line::from(Span::styled(l, dim())))
+                    .collect();
+                f.render_widget(Paragraph::new(lines), body);
+            } else {
+                let lines: Vec<Line> = wrap(msg, w)
+                    .into_iter()
+                    .map(|l| Line::from(Span::styled(l, dim())))
+                    .collect();
+                f.render_widget(Paragraph::new(lines), frame);
+            }
+            return;
+        }
         if let Some(run) = live_run {
             // Layer 1: Live Worker Console — framed live transcript with direct steering & jump-in controls.
             let [head, _, frame] = Layout::vertical([

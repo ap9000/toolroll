@@ -50,27 +50,36 @@ struct WorkHomeView: View {
                 HairlineDivider()
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(ToolrollPalette.muted)
-                        .frame(width: 6, height: 6)
-                    Text(store.busyLabel ?? "Local Toolroll isn't running.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.muted)
-                    Spacer()
-                    Button {
-                        Task { await store.startLocalEngine(silent: false) }
-                    } label: {
-                        Text("Start Toolroll")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.onSignal)
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 5)
-                            .background(
-                                Capsule().fill(ToolrollPalette.signal)
-                            )
+                    if store.isAutoConnectingLocal || store.busyLabel != nil {
+                        ProgressView()
+                            .controlSize(.mini)
+                        Text(store.busyLabel ?? "Starting Local Toolroll…")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
+                    } else {
+                        Circle()
+                            .fill(ToolrollPalette.muted)
+                            .frame(width: 6, height: 6)
+                        Text("Local Toolroll isn't running.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(store.busyLabel != nil)
+                    Spacer()
+                    if !store.isAutoConnectingLocal && store.busyLabel == nil {
+                        Button {
+                            Task { await store.startLocalEngine(silent: false) }
+                        } label: {
+                            Text("Start Toolroll")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    Capsule().fill(ToolrollPalette.signal)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
@@ -894,16 +903,24 @@ struct WorkHomeView: View {
 
     private var chatTargetMenu: some View {
         Menu {
-            ForEach(AgentChatProvider.allCases) { provider in
-                Section(provider.displayName) {
-                    ForEach(store.directChatModels(for: provider)) { option in
-                        Button {
-                            store.setDefaultChatModel(provider: provider, modelId: option.modelId)
-                        } label: {
-                            HStack {
-                                Text(option.menuTitle)
-                                if store.defaultChatProvider == provider && store.defaultChatModelId == option.modelId {
-                                    Image(systemName: "checkmark")
+            ForEach(store.agentsRead.chatOffers) { offer in
+                let provider = offer.provider
+                Section(offer.title) {
+                    if !offer.ready || store.directChatModels(for: provider).isEmpty {
+                        Button(offer.title) {
+                            store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+                        }
+                    }
+                    if offer.ready {
+                        ForEach(store.directChatModels(for: provider)) { option in
+                            Button {
+                                store.setDefaultChatModel(provider: provider, modelId: option.modelId)
+                            } label: {
+                                HStack {
+                                    Text(option.menuTitle)
+                                    if store.defaultChatProvider == provider && store.defaultChatModelId == option.modelId {
+                                        Image(systemName: "checkmark")
+                                    }
                                 }
                             }
                         }
@@ -1335,7 +1352,7 @@ struct WorkHomeView: View {
 
         switch currentGear {
         case .lead:
-            Task { _ = await store.sendLeadMessage(composed.combinedMessage, attachments: attachments) }
+            Task { _ = await store.sendLeadMessage(composed.combinedMessage, attachments: attachments, projectOverride: targetProject) }
         case .task:
             let planFirst = store.workDraftPlanFirst
             Task {

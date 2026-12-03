@@ -1,0 +1,105 @@
+import Foundation
+import Testing
+import ToolrollShared
+@testable import ToolrollCore
+
+// Both modules name these; the app reads ToolrollCore's.
+private typealias AgentRow = ToolrollCore.AgentRow
+private typealias AgentsReadResponse = ToolrollCore.AgentsReadResponse
+private typealias DirectChatsListResponse = ToolrollCore.DirectChatsListResponse
+
+private let fixtureURL = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .deletingLastPathComponent()
+    .appendingPathComponent("test/fixtures/engine-api/direct-chats-list.json")
+
+/// The Direct Chats list as the server sends it, with every thread and model on `provider`.
+private func listJSON(provider: String) throws -> Data {
+    var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
+    for key in ["threads", "models"] {
+        let rows = try #require(root[key] as? [[String: Any]])
+        root[key] = rows.map { row in var one = row; one["provider"] = provider; return one }
+    }
+    return try JSONSerialization.data(withJSONObject: root)
+}
+
+private func agent(_ id: String, _ name: String, chat: AgentUse?, build: AgentBuildUse?) -> AgentRow {
+    AgentRow(id: id, name: name, state: "signed-in", chat: chat, build: build)
+}
+
+@Test("A Direct Chat on an agent this app doesn't know decodes, keeps its id, and is sent back unchanged")
+func unknownChatAgentRoundTrips() throws {
+    for id in ["futura", "pi", "opencode"] {
+        let list = try JSONDecoder().decode(DirectChatsListResponse.self, from: try listJSON(provider: id))
+        #expect(list.threads.first?.provider.rawValue == id)
+        #expect(list.models.first?.provider.rawValue == id)
+        let again = try #require(try JSONSerialization.jsonObject(with: JSONEncoder().encode(list)) as? [String: Any])
+        let threads = try #require(again["threads"] as? [[String: Any]])
+        #expect(threads.first?["provider"] as? String == id)
+    }
+    // An unknown agent shows the server's label; the built-in four keep their own words.
+    #expect(AgentChatProvider(rawValue: "futura").displayName(serverLabel: "Futura Agent") == "Futura Agent")
+    #expect(AgentChatProvider.gemini.displayName(serverLabel: "Gemini CLI") == "Gemini")
+    #expect(AgentChatProvider(rawValue: "futura").defaultModelId == "")
+}
+
+@Test("Direct Chat pickers offer what the inventory says, marked when not ready; the built-in four before it answers")
+func chatOffersComeFromTheInventory() {
+    #expect(AgentsReadResponse().chatOffers.map(\.provider) == AgentChatProvider.allCases)
+    let read = AgentsReadResponse(agents: [
+        agent("claude", "Claude Code", chat: AgentUse(supported: true, ready: true, mark: "check it first", reason: "Tools need a check.", fix: "toolroll agents check claude"), build: nil),
+        agent("pi", "Pi", chat: AgentUse(supported: true, ready: false, mark: "sign in", reason: "Sign in to Pi first.", fix: "pi /login"), build: nil),
+        agent("antigravity", "Gemini", chat: AgentUse(supported: false, ready: false, mark: "not yet"), build: nil),
+        agent("futura", "Futura Agent", chat: AgentUse(supported: true, ready: true), build: nil),
+    ])
+    #expect(read.chatOffers.map(\.id) == ["claude", "pi", "futura"])
+    #expect(read.chatOffers.map(\.title) == ["Claude (check it first)", "Pi (sign in)", "Futura Agent"])
+    #expect(read.chatOffer(for: .claude)?.reason == "Tools need a check.")
+    #expect(read.chatOffer(for: .pi)?.fix == "pi /login")
+    let fallback = AgentChatProvider.fallbackCatalogModels
+    #expect(read.chatOffer(for: .pi)?.selectableModels(fallback).isEmpty == true)
+    #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).allSatisfy { $0.provider == .claude } == true)
+    #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).isEmpty == false)
+}
+
+@Test("A Gemini chat inside Toolroll's sandbox is shown as Gemini and sits under Gemini, as the server says")
+func geminiChatOverAcpIsGemini() throws {
+    var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
+    var thread = try #require((root["threads"] as? [[String: Any]])?.first)
+    thread["provider"] = "antigravity"
+    thread["providerLabel"] = "Gemini"
+    thread["pickerProvider"] = "gemini"
+    var older = thread
+    older.removeValue(forKey: "providerLabel")
+    older.removeValue(forKey: "pickerProvider")
+    root["threads"] = [thread, older]
+    let list = try JSONDecoder().decode(DirectChatsListResponse.self, from: try JSONSerialization.data(withJSONObject: root))
+    let chat = AgentChatThread(summary: try #require(list.threads.first))
+    #expect(chat.provider.rawValue == "antigravity")
+    #expect(chat.agentName == "Gemini")
+    #expect(chat.pickerChoice == .gemini)
+    // From an older console without the fields: its own id, and this app's words for it.
+    let plain = AgentChatThread(summary: try #require(list.threads.last))
+    #expect(plain.pickerChoice.rawValue == "antigravity")
+    #expect(plain.agentName == AgentChatProvider(rawValue: "antigravity").displayName)
+}
+
+@Test("The model picker offers an agent for a role only when the inventory's build says it can: never Pi for build")
+func buildRolesComeFromTheInventory() {
+    let read = AgentsReadResponse(agents: [
+        agent("pi", "Pi", chat: nil, build: AgentBuildUse(supported: false, ready: false, mark: "not yet", reason: "Pi can't build tasks yet.", roles: [])),
+        agent("antigravity", "Gemini", chat: nil, build: AgentBuildUse(supported: true, ready: true, roles: ["build", "repair"])),
+        agent("claude", "Claude Code", chat: nil, build: AgentBuildUse(supported: true, ready: true, roles: ["plan", "build", "repair", "review"])),
+    ])
+    for role in ["all", "build", "build-light", "build-strong", "plan", "review"] {
+        #expect(!read.offersBuild(provider: "pi", roleKey: role))
+        #expect(read.offersBuild(provider: "claude", roleKey: role))
+    }
+    #expect(read.offersBuild(provider: "antigravity", roleKey: "build-strong"))
+    #expect(!read.offersBuild(provider: "antigravity", roleKey: "plan"))
+    #expect(!read.offersBuild(provider: "antigravity", roleKey: "review"))
+    // An agent the inventory doesn't describe (an older console) is left to the server's own choices.
+    #expect(read.offersBuild(provider: "codex", roleKey: "plan"))
+}

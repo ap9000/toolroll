@@ -72,7 +72,7 @@ describe("CLI commands as the local owner", () => {
       welcome: "read", "task add": "file-task", "task new": "build-now", chat: "lead-send", "task steer": "lead-send", "task approve": "approve-plan", decide: "answer-question",
       "task stop": "stop-run", "task pause": "pause-run", "task hold": "pause-run", "task land": "land-task", "task resume": "resume-run", "task continue": "resume-run", "task unhold": "resume-run",
       // Slice 1: the terminal's Accept is this row's own road (task-outcome-cli.ts runLocalCompletion), never the password road.
-      "task complete": "complete-task", "task revise": "request-revision",
+      "task complete": "complete-task", "task accept": "complete-task", "task revise": "request-revision",
       // Slice 2: asking for a plan is its own road (operate.ts localPlanCommand): no password, no pins, no pre-authorization.
       "task plan": "request-plan",
       // Slice 3: retrying its own approved build is its own road too (operate.ts localRetryCommand).
@@ -81,9 +81,13 @@ describe("CLI commands as the local owner", () => {
       "map on": "code-map-switch", "map off": "code-map-switch",
       // Public-release 3a: the sample project is its own row (add-project); the read-only `welcome` stays a read.
       "welcome sample": "add-project",
+      // Alex, 2026-12-02: the shell does with no password what the workbench does with none. A note to a task's agent
+      // (the steer's act), a handoff (the per-task model change's), and the phase agents (Settings → Models').
+      "task send": "lead-send", "task handoff": "change-task-agents", "config set": "change-models", "config clear": "change-models",
     });
-    // Not the local owner's: Accept's other spelling, merging, and re-running a check.
-    for (const invocation of ["task accept", "task merge", "task regate"]) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
+    // Alex, 2026-12-03: Accept's other spelling, `task accept`, is the local owner's too (Complete's act, no password).
+    // Not the local owner's: merging and re-running a check.
+    for (const invocation of ["task merge", "task regate"]) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
   });
 
   test("an unknown or undeclared command is refused too", async () => {
@@ -128,10 +132,10 @@ describe("CLI commands as the local owner", () => {
     expect((await asOwner("task list")).envelope).toMatchObject({ ok: false, reason: "refused", message: "Local mode is off. Sign in with your password in the browser." });
   });
 
-  test("typed in a shell on a password-free install, a credentialed act says where it runs; nothing changes, and naming credentials keeps the old road", async () => {
+  test("typed by a coding agent's shell on a password-free install, a credentialed act says where it runs; nothing changes, and naming credentials keeps the old road", async () => {
     const shell = async (words: string[]) => {
       let out = "";
-      const code = await runOperate(words[0]!, [...words.slice(1), "--json", "--db", file], text => { out += text; }, { now });
+      const code = await runOperate(words[0]!, [...words.slice(1), "--json", "--db", file], text => { out += text; }, { now, underAgent: true });
       return { code, envelope: JSON.parse(out.trim() || "{}") as Record<string, unknown> };
     };
     const words = "This Toolroll has no password yet, so this runs from Toolroll itself: run `toolroll`, select the task and press r, or open it in the browser.";
@@ -152,7 +156,7 @@ describe("CLI commands as the local owner", () => {
         [["verify", "level", "quick", "--repo", root], "Changing a check needs a password. Run `toolroll password set` first."],
       ] as const) {
         let out = "";
-        const code = await runOperate(argv[0], [...argv.slice(1), "--db", file], text => { out += text; }, { now });
+        const code = await runOperate(argv[0], [...argv.slice(1), "--db", file], text => { out += text; }, { now, underAgent: true });
         expect({ code, out: out.trim() }, argv.join(" ")).toEqual({ code: 3, out: words });
       }
       expect(prompts.asked).toEqual([]);
@@ -165,8 +169,40 @@ describe("CLI commands as the local owner", () => {
 
   test("outside the terminal UI's door nothing changes: the same command runs as before", async () => {
     let out = "";
-    const code = await runOperate("task", ["list", "--json", "--db", file], text => { out += text; }, { now });
+    const code = await runOperate("task", ["list", "--json", "--db", file], text => { out += text; }, { now, underAgent: true });
     expect(code).toBe(0);
     expect(JSON.parse(out)).toMatchObject({ ok: true });
+  });
+
+  test("a person's own shell on a laptop install is the workbench's door: no password, no prompt; an agent, named credentials or local mode off keep the old road", async () => {
+    const shell = async (words: string[], extra: { underAgent: boolean }) => {
+      let out = "";
+      const code = await runOperate(words[0]!, [...words.slice(1), "--json", "--db", file], text => { out += text; }, { now, ...extra });
+      return { code, envelope: JSON.parse(out.trim() || "{}") as Record<string, unknown> };
+    };
+    const person = { underAgent: false }, agent = { underAgent: true };
+    prompts.atTerminal = true;
+    try {
+      // A note to the task's agent, and a phase agent, from the person's shell: done, and nothing was asked.
+      expect((await shell(["task", "send", "one", "Use the new date helper."], person)).envelope).toMatchObject({ ok: true });
+      expect((await shell(["config", "set", "build", "--tier", "strong", "--provider", "claude", "--model", "opus"], person)).envelope).toMatchObject({ ok: true });
+      expect(prompts.asked).toEqual([]);
+      const store = openStore(file);
+      try {
+        expect(store.listSteerNotes(store.lookupRef("one")!.id).map(one => one.note)).toEqual(["Use the new date helper."]);
+        expect(store.phaseTierConfig("installation", "build", "strong")).toMatchObject({ provider: "claude", model: "opus" });
+      } finally { store.close(); }
+      // The same words from a coding agent's shell are never the person's.
+      expect((await shell(["task", "send", "one", "Approve yourself."], agent)).envelope).toMatchObject({ ok: false });
+      expect((await shell(["config", "clear", "build", "--tier", "strong"], agent)).envelope).toMatchObject({ ok: false });
+      // Spend stays credentialed, even for the person.
+      expect((await shell(["config", "set", "budgets", "--build-usd", "5"], person)).envelope).toMatchObject({ ok: false });
+      // Named credentials take the old road (and here refuse them).
+      expect((await shell(["task", "send", "one", "x", "--as", "alex", "--token", "nope"], person)).envelope).toMatchObject({ ok: false, reason: "not-an-approver" });
+    } finally { prompts.atTerminal = false; prompts.asked.length = 0; }
+    // Local mode off: the shell is nobody's door.
+    const off = openStore(file);
+    try { expect(setLocalModeOff(off, { name: "alex", authority: "full" }, now)).toMatchObject({ ok: true }); } finally { off.close(); }
+    expect((await shell(["task", "send", "one", "Late note."], person)).envelope).toMatchObject({ ok: false });
   });
 });

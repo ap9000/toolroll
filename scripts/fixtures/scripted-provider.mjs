@@ -28,6 +28,8 @@
  *   builder   { files: { path: text }, status, conclusion } or { park: { question, options, … } }: the files are
  *             written in the worktree, uncommitted, then the nonce-bound handoff (or park) file the brief names.
  *   thread    { text }: an interactive thread's turn (Claude live input, no handoff file) answers in those words.
+ *   chat      { text }: a Direct Chat turn (`claude -p --output-format stream-json … -- <message>`, no schema, no
+ *             handoff file: agent-thread/providers.ts buildProviderCommand) answers in those words.
  *   lead step { fail } fails that step alone; { streamMs } streams its structured answer as input_json_delta frames that far apart (Claude stream-json
  *             with --include-partial-messages, as the live chat preview reads it); 0 by default.
  *   any role  { delayMs } waits first; { mcp: [{ server, tool, arguments }] } calls tools of the MCP servers the run
@@ -90,7 +92,16 @@ function inPlace(dir, write) {
     return write(spool);
   }
 }
-const record = (dir, entry) => inPlace(dir, base => appendFileSync(join(base, JOURNAL), `${JSON.stringify(entry)}\n`));
+/** A stand-in a journey runs where neither the world's folder nor a spool can be written (a Direct Chat turn's fence):
+ * the journey names why here, and the turn's line goes to stderr instead of failing it. Unset, a refused write fails. */
+const UNJOURNALED_ENV = "TOOLROLL_SCRIPTED_UNJOURNALED";
+const record = (dir, entry) => {
+  try { inPlace(dir, base => appendFileSync(join(base, JOURNAL), `${JSON.stringify(entry)}\n`)); } catch (error) {
+    const why = process.env[UNJOURNALED_ENV];
+    if (!denied(error) || why === undefined || why === "") throw error;
+    process.stderr.write(`scripted ${entry.provider ?? "stand-in"} (not in the world's journal: ${why}): ${JSON.stringify(entry)}\n`);
+  }
+};
 /** Every spool of this world there now: under this process's home and each home the world's children run with (a
  * journey that gives its children a home of their own without replacing this process's, as tui-e2e.mjs does). */
 function spools(dir, homes = []) {
@@ -207,7 +218,7 @@ export function turnsOf(entries) {
 
 // ------------------------------------------------------------------ the stand-in
 
-export const ROLES = ["lead", "subagent", "draft", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread"];
+export const ROLES = ["lead", "subagent", "draft", "sizing", "reviewer", "memory", "scout", "planner", "builder", "thread", "chat"];
 const DONE_FILE = /write ONE file named exactly (STANDING-ORDERS-DONE-[0-9a-f]{16}\.json)/;
 const PLAN_FILE = /`(STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json)`/;
 /** A planner's correction turn (planner.ts plannerRepairBrief) names its files bare: "Rewrite <file> and remove <file>". */
@@ -231,8 +242,9 @@ export function readCall(provider, argv) {
   const all = flag => argv.flatMap((one, at) => one === flag && at + 1 < argv.length ? [argv[at + 1]] : []);
   const json = text => { try { return JSON.parse(text); } catch { return null; } };
   if (provider === "claude") {
-    const at = argv.indexOf("-p");
-    const inline = at !== -1 && at + 1 < argv.length && !argv[at + 1].startsWith("-") ? argv[at + 1] : null;
+    const at = argv.indexOf("-p"), dashes = argv.indexOf("--");
+    // The message follows -p, or ends the line after `--` (a Direct Chat turn's message can start with a dash).
+    const inline = at !== -1 && at + 1 < argv.length && !argv[at + 1].startsWith("-") ? argv[at + 1] : dashes !== -1 && dashes + 1 < argv.length ? argv[dashes + 1] : null;
     const format = value("--output-format") ?? "text";
     return {
       provider, prompt: inline, format, input: value("--input-format") ?? "text",
@@ -265,6 +277,8 @@ export function roleOf(call, prompt) {
   if (call.provider === "claude" && call.schema === null && call.format === "json" && call.tools === "") return "draft";
   // A Claude session with live input that is no build (no handoff file): an interactive thread's turn.
   if (call.provider === "claude" && call.input === "stream-json" && call.schema === null) return "thread";
+  // A Claude turn that streams its words with nothing to write but its reply: a Direct Chat message.
+  if (call.provider === "claude" && call.input === "text" && call.format === "stream-json" && call.schema === null) return "chat";
   return "unknown";
 }
 
@@ -438,7 +452,7 @@ async function perform(role, answer, { prompt, call, cwd, step, signal }) {
       return { text: "Done; the handoff is written.", mcp };
     }
     // An interactive thread's message: the scripted words.
-    case "thread": return { text: String(answer.text ?? ""), mcp };
+    case "thread": case "chat": return { text: String(answer.text ?? ""), mcp };
     default: throw new Error(`no scripted answer for a ${role} turn`);
   }
 }
@@ -568,7 +582,7 @@ async function readStdin() {
 async function plain(provider, argv) {
   if (argv[0] === "--version" || argv[0] === "-v") { console.log(provider === "claude" ? "2.1.99 (Claude Code)" : "codex-cli 0.99.0"); return true; }
   if (argv[0] === "--help") { console.log(`Usage: ${provider} [options] (scripted stand-in)\n  --max-budget-usd <amount>`); return true; }
-  if (provider === "claude" && argv[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "journeys@example.invalid", subscriptionType: "max" })); return true; }
+  if (provider === "claude" && argv[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" })); return true; }
   if (provider === "codex" && argv[0] === "login") { console.log("Logged in using ChatGPT"); return true; }
   if (argv[0] === "mcp") { console.log("[]"); return true; }
   if (provider === "codex" && argv[0] === "app-server") {

@@ -1,4 +1,5 @@
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
+import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
 import { handlersOf } from './handler-registry.js';
@@ -708,15 +709,24 @@ export function createChatHandlers(
     }
     const forget = body.get("forget-key") ?? "";
     if (forget === "anthropic-api" || forget === "openrouter-api") {
-      forgetChatKey(forget);
-      return redirect(response, chatReturnWithSaid(back, "the stored key file is gone (an environment variable, if set, still applies)"));
+      const warning = forgetChatKey(forget);
+      return redirect(response, chatReturnWithSaid(back, warning ?? (forget === "openrouter-api"
+        ? "the stored OpenRouter key is removed — builders and Direct Chat used it too (an environment variable, if set, still applies)"
+        : "the stored key file is gone (an environment variable, if set, still applies)")));
     }
     const provider = body.get("provider") ?? "";
     const requestedModel = (body.get("model") ?? "").trim();
     const weeklyText = (body.get("weekly-usd") ?? "").trim();
     const weekly = Number(weeklyText);
     const daily = (body.get("daily-turns") ?? "").trim() === "" ? 50 : Number(body.get("daily-turns"));
-    if (provider !== "anthropic-api" && provider !== "openrouter-api" && provider !== "claude-subscription" && provider !== "codex-subscription") {
+    if (
+      provider !== "anthropic-api" &&
+      provider !== "openrouter-api" &&
+      provider !== "claude-subscription" &&
+      provider !== "codex-subscription" &&
+      provider !== "gemini-subscription" &&
+      provider !== "grok-subscription"
+    ) {
       return redirect(response, chatRefusal(back, "pick a chat provider"));
     }
     const subscription = isSubscriptionChatProvider(provider);
@@ -832,9 +842,10 @@ export function createChatHandlers(
     const body = readForm(posted, CONSOLE_FORMS.leadStop);
     if (who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
     const back = safeChatReturn(body.get("return"));
-    const wanted = Number(body.get("turn") ?? "");
+    const rawTurn = (body.get("turn") ?? "").trim();
+    const wanted = rawTurn === "" ? null : Number(rawTurn);
     const live = store.liveLeadTurnFor(who.name);
-    if (!Number.isInteger(wanted) || live === null || live.id !== wanted) {
+    if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) {
       noteLead(who.session.csrf, null, "that turn has already finished");
       return redirect(response, chatReturnWithLatest(back));
     }
@@ -1595,6 +1606,14 @@ export function createChatHandlers(
   }
 
   function storeChatKey(provider: DirectChatProviderId, key: string): { ok: true } | { ok: false; message: string } {
+    // OpenRouter is the one shared key (openrouter-key.ts): the lead's form writes it where builders and Direct Chat read
+    // it, and the lead's old file goes, so a person's new key is the only one left.
+    if (provider === "openrouter-api") {
+      if (!plausibleChatKey(provider, key)) return { ok: false, message: "that does not look like an API key (expected sk-…) — nothing was stored" };
+      if (!saveOpenRouterKey(key, { home: runtime.providerHome, configDir: options.configDir }).ok) return { ok: false, message: "that does not look like an API key — nothing was stored" };
+      runtime.catalogCache = null;
+      return { ok: true };
+    }
     if (options.configDir === undefined) {
       return { ok: false, message: "this server has no config directory — export the key in the serve environment instead" };
     }
@@ -1609,14 +1628,20 @@ export function createChatHandlers(
     return { ok: true };
   }
 
-  function forgetChatKey(provider: DirectChatProviderId): void {
-    if (options.configDir === undefined) return;
+  function forgetChatKey(provider: DirectChatProviderId): string | null {
+    if (provider === "openrouter-api") {
+      const forgotten = forgetOpenRouterKey({ home: runtime.providerHome, configDir: options.configDir });
+      runtime.catalogCache = null;
+      return forgotten.warning;
+    }
+    if (options.configDir === undefined) return null;
     try {
       rmFileSync(join(options.configDir, `chat-key-${provider}`));
     } catch {
       // never stored — nothing to forget
     }
     runtime.catalogCache = null;
+    return null;
   }
 
   /** Session-memory hygiene: drafts age out; a filed or dead session frees

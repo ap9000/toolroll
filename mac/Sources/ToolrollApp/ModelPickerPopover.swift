@@ -57,7 +57,7 @@ public struct ModelPickerPopover: View {
             }
         }
         var list = activeRole?.choices ?? []
-        let installedIds = Set(store.agentsRead.agents.filter(\.ready).map { $0.id.lowercased() })
+        let installedIds = Set(store.agentsRead.agents.filter { $0.ready || $0.state == "signed-in" }.map { $0.id.lowercased() })
 
         if !list.contains(where: { $0.provider == "claude" }) {
             let claudeInstalled = installedIds.contains("claude")
@@ -100,7 +100,7 @@ public struct ModelPickerPopover: View {
             if installedIds.contains("antigravity") || Self.hasExecutable("agy") {
                 list.append(ModelChoice(
                     provider: "antigravity",
-                    label: "Gemini (Antigravity)",
+                    label: "Gemini",
                     models: [
                         ModelOption(value: "gemini-4-neon", label: "Gemini 4 Neon"),
                         ModelOption(value: "gemini-4-carbon", label: "Gemini 4 Carbon"),
@@ -110,32 +110,24 @@ public struct ModelPickerPopover: View {
             }
         }
 
-        if targetRoleKey != "review", !list.contains(where: { $0.provider == "gemini" }) {
-            let geminiInstalled = installedIds.contains("gemini") || Self.hasExecutable("gemini")
-            if geminiInstalled {
-                list.append(ModelChoice(
-                    provider: "gemini",
-                    label: "Google Gemini",
-                    models: [
-                        ModelOption(value: "gemini-4-argon", label: "Gemini 4 Argon"),
-                        ModelOption(value: "gemini-3.8-flash", label: "Gemini 3.8 Flash"),
-                        ModelOption(value: "gemini-3.6-flash", label: "Gemini 3.6 Flash"),
-                        ModelOption(value: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite"),
-                        ModelOption(value: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro"),
-                    ]
-                ))
-            }
+        let hasAntigravity = list.contains(where: { $0.provider == "antigravity" })
+            || installedIds.contains("antigravity")
+            || Self.hasExecutable("agy")
+        if hasAntigravity {
+            list.removeAll(where: { $0.provider == "gemini" })
         }
 
-        return list
+        // Which agents can build tasks, and in which roles, is the server's to say (GET /engine/agents `build`).
+        return list.filter { store.agentsRead.offersBuild(provider: $0.provider, roleKey: targetRoleKey) }
     }
 
     private static func providerDisplayName(_ provider: String) -> String {
         switch provider.lowercased() {
         case "claude": return "Claude Code"
         case "codex": return "Codex"
-        case "antigravity": return "Gemini (Antigravity)"
-        case "gemini": return "Google Gemini"
+        case "antigravity": return "Gemini"
+        case "pi": return "Pi"
+        case "gemini": return "Gemini"
         default: return provider.prefix(1).uppercased() + provider.dropFirst()
         }
     }
@@ -283,7 +275,7 @@ public struct ModelPickerPopover: View {
                                             .font(.system(size: 10.5, weight: .semibold))
                                             .foregroundStyle(ToolrollPalette.muted)
                                         HStack(spacing: 6) {
-                                            customModelChip(provider: "gemini", label: "Gemini", modelId: trimmedQuery)
+                                            customModelChip(provider: store.agentsRead.agents.contains(where: { $0.id == "antigravity" && $0.state != "not-installed" }) ? "antigravity" : "gemini", label: "Gemini", modelId: trimmedQuery)
                                             customModelChip(provider: "claude", label: "Claude", modelId: trimmedQuery)
                                             customModelChip(provider: "codex", label: "Codex", modelId: trimmedQuery)
                                         }

@@ -134,6 +134,28 @@ pub struct State {
     pub approvals: HashMap<String, Value>,
     /// Every nonce a card minted, with the task and digest it was minted for and whether a yes spent it.
     pub nonces: Vec<(String, String, String, bool)>,
+    /// Live Fleet overview snapshot (`GET /agents/live`).
+    pub live_fleet: Value,
+    /// Per-task handoff previews (`GET /engine/tasks/:id/handoff-preview`).
+    pub handoff_previews: HashMap<String, Value>,
+    /// Per-task or direct-chat relay chains updated by `POST /engine/.../handoff`.
+    pub handoff_relay_chains: HashMap<String, Vec<String>>,
+    /// Direct chats list (`GET /engine/direct-chats`).
+    pub direct_chats: Value,
+    /// Active Lead provider set via `POST /engine/lead/provider` or `/settings/lead/on`.
+    pub lead_provider: Option<(String, Option<String>)>,
+    /// When true, `POST /engine/lead/provider` returns 404 to test graceful fallback to `/settings/lead/on`.
+    pub legacy_lead_provider_only: bool,
+    /// When true, `/engine/chat/take-back` and `/chat/take-back` return 404 to test graceful fallback.
+    pub take_back_unsupported: bool,
+    /// Text returned by `POST /engine/chat/take-back`.
+    pub take_back_text: String,
+    /// When true, `/engine/directions` and `/api/directions` return 404 to test graceful fallback.
+    pub directions_unsupported: bool,
+    /// Standing directions returned by `GET /engine/directions` and appended by `POST /engine/directions`.
+    pub directions: Vec<Value>,
+    /// Recorded JSON POST requests `(path, body)` for integration test assertions.
+    pub json_posts: Vec<(String, Value)>,
 }
 
 impl State {

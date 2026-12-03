@@ -3,9 +3,15 @@
 // ok | stall | quiet-exit | wrong-version | refuse-model | descendant | slow (holds the prompt until cancelled or killed)
 // | double-answer (a second, conflicting answer with no newline, then exit) | pipe-holder (a stray in its group keeps
 // stdout open) | escaped-pipe-holder (the same, in a group of its own) | ignore-term (answers, then ignores EOF and
-// SIGTERM) | silent-init (never answers initialize).
-// It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts.
-import { appendFileSync, writeFileSync } from "node:fs";
+// SIGTERM) | silent-init (never answers initialize) | permission (asks to run a command, then finishes) | bad-permission
+// (asks with two options under one id) | wait-go (finishes once a file named "go" appears in its working directory,
+// first calling its first offered tool's broker and writing the status to broker.status).
+// With no FAKE_ACP it reads the prompt instead (Direct Chat hands an agent no environment of the test's): "sleep 120",
+// "ask permission", "bad permission" and "wait for go" choose those modes. A permission answer is written to
+// permission.answer in its working directory.
+// It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts. The MCP servers a session is
+// offered at session/new, when there are any, are written to mcp.servers.json in its working directory.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 // With no FAKE_ACP, it does what the prompt asks, as an agent would: "sleep 120" is the slow mode, else ok.
@@ -32,6 +38,7 @@ process.stdin.on("data", chunk => {
       send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: { sessionCapabilities: { close: {} } }, authMethods: [] } });
     } else if (message.method === "session/new") {
       cwd = message.params.cwd;
+      if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
@@ -39,7 +46,34 @@ process.stdin.on("data", chunk => {
     } else if (message.method === "session/prompt") {
       prompt = message.id;
       log(`prompt:${message.params.prompt[0].text}`);
-      if (mode === "auto") mode = message.params.prompt[0].text.includes("sleep 120") ? "slow" : "ok";
+      const asked = message.params.prompt[0].text, lastLine = asked.split("\n").at(-1) ?? "";
+      if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : "ok";
+      if (mode === "permission" || mode === "bad-permission") {
+        const options = mode === "permission"
+          ? [{ optionId: "yes-once", name: "Allow once", kind: "allow_once" }, { optionId: "yes-always", name: "Always", kind: "allow_always" }, { optionId: "no", name: "Reject", kind: "reject_once" }]
+          : [{ optionId: "same", name: "Allow once", kind: "allow_once" }, { optionId: "same", name: "Always", kind: "allow_always" }];
+        update({ sessionUpdate: "tool_call", toolCallId: "t-perm", title: "run npm test", kind: "execute", status: "pending" });
+        send({ id: "perm-1", method: "session/request_permission", params: { sessionId, toolCall: { toolCallId: "t-perm", title: "run npm test", kind: "execute" }, options } });
+        continue;
+      }
+      if (mode === "wait-go") {
+        writeFileSync(join(cwd, "waiting"), String(process.pid));
+        const poll = setInterval(() => {
+          if (!existsSync(join(cwd, "go"))) return;
+          clearInterval(poll);
+          const answer = () => {
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went." } });
+            send({ id: prompt, result: { stopReason: "end_turn" } });
+          };
+          // Its first tool's broker, at the address it was handed, from inside its sandbox: the status goes to broker.status.
+          if (!existsSync(join(cwd, "mcp.servers.json"))) { answer(); return; }
+          const launchFile = JSON.parse(readFileSync(join(cwd, "mcp.servers.json"), "utf8"))[0].args[1];
+          const url = JSON.parse(readFileSync(launchFile, "utf8")).spec.url;
+          void fetch(url, { method: "POST" }).then(r => String(r.status), e => `failed: ${e?.cause?.code ?? e}`)
+            .then(status => { writeFileSync(join(cwd, "broker.status"), status); answer(); });
+        }, 50);
+        continue;
+      }
       // Claims a running command for the sleep prompt, but starts none.
       if (mode === "slow-no-child") mode = message.params.prompt[0].text.includes("sleep 120") ? "slow-fake" : "ok";
       if (mode === "slow-fake") { update({ sessionUpdate: "tool_call", toolCallId: "t-fake", title: "sleep", kind: "execute", status: "in_progress" }); continue; }
@@ -68,6 +102,12 @@ process.stdin.on("data", chunk => {
       send({ id: prompt, result: { stopReason: "end_turn" } });
       if (mode === "double-answer") { process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: prompt, result: { stopReason: "refusal" } })); setTimeout(() => process.exit(0), 50); }
       if (mode === "pipe-holder" || mode === "escaped-pipe-holder") setTimeout(() => process.exit(0), 50);
+    } else if (message.id === "perm-1" && message.method === undefined) {
+      // The client's answer to the permission request: kept, then the turn finishes as an ok one would.
+      writeFileSync(join(cwd, "permission.answer"), JSON.stringify(message.result ?? { error: message.error }));
+      update({ sessionUpdate: "tool_call_update", toolCallId: "t-perm", status: "completed" });
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Ran it." } });
+      send({ id: prompt, result: { stopReason: "end_turn", usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 } } });
     } else if (message.method === "session/cancel") {
       if (prompt !== null) send({ id: prompt, result: { stopReason: "cancelled" } });
     } else if (message.method === "session/close") {

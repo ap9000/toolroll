@@ -198,6 +198,8 @@ const PATH_TYPE_NAMES = {
   "responses.agents": { rust: "AgentsRead", swift: "AgentsReadResponse" },
   "responses.agents.agents[]": { rust: "AgentRow", swift: "AgentRow" },
   "responses.agents.agents[].setup": { rust: "AgentSetup", swift: "AgentSetup" },
+  "responses.agents.agents[].chat": { rust: "AgentUse", swift: "AgentUse" },
+  "responses.agents.agents[].build": { rust: "AgentBuildUse", swift: "AgentBuildUse" },
   "responses.agents.firstTask": { rust: "FirstTask", swift: "FirstTaskAgent" },
   "responses.models": { rust: "ModelsRead", swift: "ModelsReadResponse" },
   "responses.models.roles[]": { rust: "ModelRole", swift: "ModelRoleSummary" },
@@ -262,7 +264,8 @@ const PATH_TYPE_NAMES = {
   "responses.directChatAttached#ok=true.artifact": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
 };
 
-// Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums.
+// Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum
+// is an open set of ids (agent ids): a struct whose unknown values keep their raw string and encode back unchanged.
 const ENUM_SPECS = {
   "responses.liveSessionWindow.thread.runtime": {
     rust: { name: "ThreadRuntime", renameAll: "kebab-case", copyEq: false },
@@ -309,10 +312,10 @@ const ENUM_SPECS = {
   "responses.stepCards.cards[].state": { swift: { name: "StepState" } },
   "responses.stepCards.cards[].mark": { swift: { name: "StepMark" } },
   "responses.resultDiffFile.file.hunks[].lines[].kind": { swift: { name: "DiffLineKind" } },
-  "responses.directChatsList.models[].provider": { swift: { name: "DirectChatProvider" } },
-  "responses.directChatsList.threads[].provider": { swift: { name: "DirectChatProvider" } },
-  "responses.directChatDetail.thread.provider": { swift: { name: "DirectChatProvider" } },
-  "responses.directChatDetail.turns[].switchedFromProvider": { swift: { name: "DirectChatProvider" } },
+  "responses.directChatsList.models[].provider": { swift: { name: "DirectChatProvider", open: true } },
+  "responses.directChatsList.threads[].provider": { swift: { name: "DirectChatProvider", open: true } },
+  "responses.directChatDetail.thread.provider": { swift: { name: "DirectChatProvider", open: true } },
+  "responses.directChatDetail.turns[].switchedFromProvider": { swift: { name: "DirectChatProvider", open: true } },
   "responses.directChatDetail.turns[].tools[].status": { swift: { name: "DirectChatToolStatus" } },
   "responses.directChatDetail.turns[].artifacts[].kind": { swift: { name: "DirectChatArtifactKind" } },
   "responses.directChatDetail.attachments[].kind": { swift: { name: "DirectChatArtifactKind" } },
@@ -922,6 +925,30 @@ function generateSwift(contract, schemas, ir) {
 
   // Emit OpenWireEnums
   for (const e of ir.swiftEnums.values()) {
+    if (e.spec.open) {
+      out.push("/// An open set of ids: one this client doesn't know keeps its raw string and is sent back unchanged.");
+      out.push(`public struct ${e.name}: RawRepresentable, Codable, Sendable, Hashable, ExpressibleByStringLiteral {`);
+      out.push("    public let rawValue: String");
+      out.push("");
+      out.push("    public init(rawValue: String) { self.rawValue = rawValue }");
+      out.push("    public init(stringLiteral value: String) { self.rawValue = value }");
+      out.push("");
+      out.push("    public init(from decoder: Decoder) throws {");
+      out.push("        rawValue = try decoder.singleValueContainer().decode(String.self)");
+      out.push("    }");
+      out.push("");
+      out.push("    public func encode(to encoder: Encoder) throws {");
+      out.push("        var c = encoder.singleValueContainer()");
+      out.push("        try c.encode(rawValue)");
+      out.push("    }");
+      out.push("");
+      for (const val of e.values) out.push(`    public static let ${escapeSwiftIdent(toCamelCase(val))} = ${e.name}(rawValue: "${val}")`);
+      out.push(`    public static let known: [${e.name}] = [${e.values.map(val => `.${escapeSwiftIdent(toCamelCase(val))}`).join(", ")}]`);
+      out.push("    public var isKnown: Bool { Self.known.contains(self) }");
+      out.push("}");
+      out.push("");
+      continue;
+    }
     out.push(`public enum ${e.name}: String, OpenWireEnum {`);
     const emitted = new Set();
     for (const val of e.values) {

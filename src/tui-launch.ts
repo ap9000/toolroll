@@ -50,12 +50,13 @@
  *
  * Every failure before the screen opens falls back to the classic screen with one line saying why.
  */
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, sep } from "node:path";
+import { homedir } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHoldingLink } from "./engine-handoff.js";
-import { trustedBinary } from "./trusted-path.js";
+import { platformAcl, trustedBinary, trustedFolders } from "./trusted-path.js";
 export { aclVerdictOf, trustedBinary } from "./trusted-path.js";
 import { isTuiPage, type TuiExit, type TuiSession } from "./tui-contract.js";
 
@@ -254,6 +255,103 @@ export function chooseTuiBinary(input: TuiChoiceInput): TuiChoice {
   if (said === null || said[1] !== input.contract) return note({ ok: false, why: "the terminal workbench is from another Toolroll version" }, notice);
   if (!sameIdentity(identityOf(binary), identity)) return note({ ok: false, why: "the terminal workbench changed while it was being checked" }, notice);
   return note({ ok: true, binary, identity }, notice);
+}
+
+const STALE_WORKBENCH_WHY = "the terminal workbench is from another Toolroll version";
+const MISSING_WORKBENCH_WHY = "the terminal workbench isn't installed on this computer";
+const REBUILD_STDERR_CAP = 8_192;
+const REBUILD_TICK_MS = 20_000;
+
+type TuiRebuildResult = { ok: true } | { ok: false; why: string };
+export type TuiEnsureInput = TuiChoiceInput & {
+  /** One-line progress notice before rebuilding a stale or missing source-checkout binary. */
+  write?: (line: string) => void;
+  /** Tests: override the source-checkout `cargo build` step. */
+  rebuild?: (tuiDir: string) => Promise<TuiRebuildResult>;
+};
+
+async function defaultRebuildCheckoutTui(tuiDir: string, env: NodeJS.ProcessEnv): Promise<TuiRebuildResult> {
+  const existingPath = env["PATH"] ?? "";
+  const seen = new Set(existingPath.split(delimiter).filter(Boolean));
+  const extras = ["/opt/homebrew/opt/rustup/bin", join(homedir(), ".cargo", "bin")].filter(dir => !seen.has(dir));
+  const pathValue = [existingPath, ...extras].filter(Boolean).join(delimiter);
+  const child = spawn("cargo", ["build", "--release", "--locked", "-p", "toolroll-tui"], {
+    cwd: tuiDir,
+    env: { ...env, PATH: pathValue },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString("utf8");
+    if (stderr.length > REBUILD_STDERR_CAP) stderr = stderr.slice(-REBUILD_STDERR_CAP);
+  });
+  const forward = (signal: NodeJS.Signals) => () => { if (child.exitCode === null) child.kill(signal); };
+  const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(signal => [signal, forward(signal)] as const);
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  const outcome = await new Promise<{ status: number | null; signal: NodeJS.Signals | null; error?: NodeJS.ErrnoException }>(resolve => {
+    child.once("error", error => resolve({ status: null, signal: null, error: error as NodeJS.ErrnoException }));
+    child.once("exit", (status, signal) => resolve({ status, signal }));
+  });
+  for (const [signal, handler] of handlers) process.off(signal, handler);
+  if (outcome.error !== undefined) {
+    return { ok: false, why: outcome.error.code === "ENOENT" ? "cargo isn't installed" : (outcome.error.code ?? outcome.error.message) };
+  }
+  if (outcome.status === 0) return { ok: true };
+  const detail = stderr.split("\n").map(line => line.trim()).find(line => line.startsWith("error"));
+  if (detail !== undefined) return { ok: false, why: detail };
+  return { ok: false, why: outcome.signal !== null ? `interrupted (${outcome.signal})` : `cargo build exited ${outcome.status ?? "unknown"}` };
+}
+
+/**
+ * Choose the terminal workbench binary, and when Toolroll is running directly from a trusted local source checkout
+ * whose compiled workbench binary is missing or from an older contract digest (while its Rust source already matches
+ * this build's contract), rebuild `tui/target/release/toolroll-tui` and re-run every trust and version check before
+ * returning. Installed packages, explicit `--tui-binary` paths, classic/screen-reader modes, and trust refusals never
+ * trigger a build.
+ */
+export async function chooseOrRebuildTuiBinary(input: TuiEnsureInput): Promise<TuiChoice> {
+  const first = chooseTuiBinary(input);
+  if (first.ok) return first;
+  if (input.env["TOOLROLL_SCREEN"] === "classic" || input.screenReader) return first;
+  if (input.devBinary !== undefined && input.devBinary !== null) return first;
+  if (first.why !== STALE_WORKBENCH_WHY && first.why !== MISSING_WORKBENCH_WHY) return first;
+  const root = input.packageRoot ?? defaultRoot();
+  const key = `${input.platform}-${input.arch}`;
+  const name = Object.hasOwn(TUI_PACKAGES, key) ? TUI_PACKAGES[key] : undefined;
+  if (name !== undefined) {
+    if (bundledCandidate(root, key).kind !== "absent") return first;
+    if (packageCandidate(root, name).kind !== "absent") return first;
+  }
+  if (presence(join(root, ".git")).kind !== "present" || presence(join(root, "tui", "Cargo.toml")).kind !== "present") return first;
+  const uid = input.uid ?? process.getuid?.();
+  if (uid === undefined) return first;
+  let realTuiDir: string;
+  try { realTuiDir = realpathSync(join(root, "tui")); } catch { return first; }
+  if (!trustedFolders(realTuiDir, uid, platformAcl()).ok) return first;
+  let sourceContract: string;
+  try {
+    sourceContract = readFileSync(join(realTuiDir, "crates", "toolroll-api", "src", "contract-digest.txt"), "utf8").trim();
+  } catch {
+    return first;
+  }
+  if (sourceContract !== input.contract) {
+    return {
+      ...first,
+      why: "the terminal workbench source is out of date with this build (run `node scripts/gen-client-models.mjs`)",
+    };
+  }
+  input.write?.(`Building the terminal workbench for this Toolroll version (${first.why === MISSING_WORKBENCH_WHY ? "first build: a few minutes" : "usually under a minute"}; Ctrl-C stops it)…`);
+  // A build says it's still going every 20 seconds, so a slow first build never looks hung.
+  const started = Date.now();
+  const ticker = input.write === undefined ? null : setInterval(() => input.write?.(`  still building… ${Math.round((Date.now() - started) / 1000)}s`), REBUILD_TICK_MS);
+  let rebuilt: TuiRebuildResult;
+  try {
+    rebuilt = await (input.rebuild ?? (dir => defaultRebuildCheckoutTui(dir, input.env)))(realTuiDir);
+  } finally {
+    if (ticker !== null) clearInterval(ticker);
+  }
+  if (!rebuilt.ok) return { ...first, why: `${first.why} (auto-rebuild failed: ${rebuilt.why})` };
+  return chooseTuiBinary(input);
 }
 
 export type TuiRunInput = {

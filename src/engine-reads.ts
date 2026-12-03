@@ -29,8 +29,8 @@ import { parseReviewDiff, proofBundleView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
-import { agentSetupOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection } from "./agent-detect.js";
-import { readVerifiedArtifact, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
+import { agentSetupOf, agentUsesOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection, type AgentUseFacts } from "./agent-detect.js";
+import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
@@ -362,11 +362,64 @@ export function patchFiles(text: string): string[] {
 
 type DiffSource = { ok: true; patch: string; truncated: boolean; stat: ReturnType<typeof terminalDiffView> } | { ok: false; problem: string };
 
+function liveFallbackDiffOf(store: Store, run: Run, view: NonNullable<ReturnType<typeof terminalDiffView>>): DiffSource | null {
+  const base = validSha(run.baseRevision);
+  const head = validSha(run.headRevision);
+  if (base === null || head === null) return null;
+  let repo: string | null = null;
+  try { repo = store.refById(run.taskRef)?.repo ?? null; } catch { repo = null; }
+  if (repo === null) return null;
+  let cleanPaths: string[] = [];
+  const stat = view.stat;
+  if (stat !== null && !("problem" in stat) && !stat.filesTruncated) {
+    cleanPaths = stat.files
+      .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
+      .map(one => one.path)
+      .sort((a, b) => (a.startsWith("evidence/") ? 1 : 0) - (b.startsWith("evidence/") ? 1 : 0) || a.localeCompare(b))
+      .slice(0, 200);
+  } else {
+    try {
+      const ns = viewedGitSync(
+        repo,
+        ["--no-replace-objects", "diff", "--numstat", "-z", base, head],
+        { timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024, binding: { repo } },
+      );
+      if (ns.status === 0 && typeof ns.stdout === "string") {
+        cleanPaths = cleanSourcePathsFromNumstat(ns.stdout, 200);
+      }
+    } catch { /* fall back to whatever view.stat had */ }
+    if (cleanPaths.length === 0 && stat !== null && !("problem" in stat)) {
+      cleanPaths = stat.files
+        .filter(one => one.additions !== null && !isTransientDiffBloat(one.path))
+        .map(one => one.path)
+        .slice(0, 200);
+    }
+  }
+  if (cleanPaths.length === 0) return null;
+  try {
+    const ran = viewedGitSync(
+      repo,
+      ["--no-replace-objects", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head, "--", ...cleanPaths],
+      { timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024, binding: { repo } },
+    );
+    if (ran.status !== 0 || typeof ran.stdout !== "string" || ran.stdout.trim() === "") return null;
+    const hits = scanPatchForSecrets(ran.stdout);
+    const patch = hits.length > 0 ? redactSecretLines(ran.stdout, hits) : ran.stdout;
+    return { ok: true, patch, truncated: true, stat: view };
+  } catch {
+    return null;
+  }
+}
+
 function diffSourceOf(store: Store, evidenceRoot: string, run: Run): DiffSource {
   const view = terminalDiffView(store.artifactsFor(run.id), evidenceRoot);
   if (view === null) return { ok: false, problem: "This result recorded no changes." };
   if (view.patch === null) return { ok: false, problem: "This result's changes weren't saved." };
-  if ("problem" in view.patch) return { ok: false, problem: `This result's changes can't be shown: ${view.patch.problem}.` };
+  if ("problem" in view.patch) {
+    const fallback = liveFallbackDiffOf(store, run, view);
+    if (fallback !== null) return fallback;
+    return { ok: false, problem: `This result's changes can't be shown: ${view.patch.problem}.` };
+  }
   return { ok: true, patch: view.patch.text, truncated: view.patch.truncated, stat: view };
 }
 
@@ -598,10 +651,16 @@ function setupOf(id: string, home: string | null = null): AgentsRead["agents"][n
  * (not looked for yet) reads as no agents and the "looking" line. */
 export function agentsReadOf(detection: AgentDetection | null, view: "full" | "summary" = "full", home: string | null = null,
   /** Claude's note as this person's own live status for threads (their sign-in, the switch), in place of the setup's. */
-  claudeNote: string | null = null): AgentsRead {
-  const agents = (detection?.agents ?? []).map(one => {
+  claudeNote: string | null = null,
+  /** Toolroll's records an agent's uses read at the moment of the read (an ACP agent's check), not at detection. */
+  facts: AgentUseFacts = {}): AgentsRead {
+  // Every agent under its exact id (`gemini` the Gemini CLI, `antigravity` the agy ACP agent, both shown as Gemini):
+  // a picker finds each one it offers here; a screen that lists agents chooses which to show.
+  const rawAgents = detection?.agents ?? [];
+  const agents = rawAgents.map(one => {
     const setup = setupOf(one.id, home);
-    return { id: one.id, name: one.name, state: one.state, how: one.how, signIn: one.signIn, ready: one.ready, next: one.next, setup: one.id === "claude" && claudeNote !== null ? { ...setup, note: claudeNote } : setup };
+    return { id: one.id, name: one.name, state: one.state, how: one.how, signIn: one.signIn, ready: one.ready, next: one.next,
+      setup: one.id === "claude" && claudeNote !== null ? { ...setup, note: claudeNote } : setup, ...agentUsesOf(one, rawAgents, facts) };
   });
   const first = detection?.firstTask ?? null;
   const firstTask = first === null ? null : { id: first, name: agents.find(one => one.id === first)?.name ?? first };

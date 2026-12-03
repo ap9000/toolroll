@@ -8,9 +8,28 @@ pub(super) fn router(shared: Shared) -> Router {
         .route("/engine/agents", get(agents))
         .route("/engine/models", get(models))
         .route("/engine/chat", get(lead_chat))
+        .route("/engine/chat/take-back", post(chat_take_back))
+        .route("/chat/take-back", post(chat_take_back))
+        .route(
+            "/engine/directions",
+            get(directions_list).post(directions_add),
+        )
+        .route("/api/directions", get(directions_list).post(directions_add))
+        .route("/engine/lead/provider", post(lead_provider))
+        .route("/engine/tasks/{task}/handoff-preview", get(handoff_preview))
+        .route("/engine/tasks/{task}/handoff", post(task_handoff))
+        .route(
+            "/engine/direct-chats",
+            get(direct_chats).post(direct_chat_start),
+        )
+        .route(
+            "/engine/direct-chats/{id}/handoff",
+            post(direct_chat_handoff),
+        )
         .route("/t/{task}/steps", get(steps))
         .route("/t/{task}/approval", get(approval))
         .route("/t/{task}/diff", get(diff))
+        .route("/agents/live", get(live_fleet))
         .route("/agents/live/run/{run}", get(live_window))
         .route("/agents/live/threads", get(threads))
         .route("/agents/live/thread/{thread}", get(thread_window))
@@ -307,4 +326,373 @@ async fn term_state(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response
     let mut state = fixture("term-state.json");
     state["sessions"] = json!(s.state.lock().unwrap().terms.clone());
     json_answer(200, state)
+}
+
+async fn live_fleet(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
+    serve_state_json(&s, &headers, "/agents/live", |st| &st.live_fleet).await
+}
+
+async fn direct_chats(AxState(s): AxState<Shared>, headers: HeaderMap) -> Response {
+    serve_state_json(&s, &headers, "/engine/direct-chats", |st| &st.direct_chats).await
+}
+
+/// The keyed-JSON check every engine POST makes: 401 once the session ended, 403 without cookie, key and CSRF.
+#[allow(clippy::result_large_err)]
+fn check_json_post_auth(s: &Shared, headers: &HeaderMap, path: &str) -> Result<(), Response> {
+    let mut st = s.state.lock().unwrap();
+    st.bump(path);
+    if st.session_ended {
+        return Err(json_answer(401, json!({ "error": "session" })));
+    }
+    let keyed = headers.get("x-toolroll-key").and_then(|v| v.to_str().ok()) == Some(KEY);
+    let csrf_ok = headers.get("x-csrf-token").and_then(|v| v.to_str().ok()) == Some(CSRF);
+    if !cookie_ok(headers) || !keyed || !csrf_ok {
+        return Err(json_answer(
+            403,
+            json!({ "ok": false, "error": "This tab isn't connected to Toolroll." }),
+        ));
+    }
+    Ok(())
+}
+
+async fn lead_provider(AxState(s): AxState<Shared>, headers: HeaderMap, body: Bytes) -> Response {
+    if let Err(r) = check_json_post_auth(&s, &headers, "/engine/lead/provider") {
+        return r;
+    }
+    let mut st = s.state.lock().unwrap();
+    if st.legacy_lead_provider_only {
+        return json_answer(404, json!({ "error": "not-found" }));
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return json_answer(400, json!({ "ok": false, "error": "Invalid JSON body." }));
+    };
+    let provider = v["provider"].as_str().unwrap_or("").trim().to_string();
+    if provider.is_empty() {
+        return json_answer(400, json!({ "ok": false, "error": "Choose a provider." }));
+    }
+    let model = v["model"].as_str().map(str::to_string);
+    st.json_posts
+        .push(("/engine/lead/provider".into(), v.clone()));
+    st.lead_provider = Some((provider.clone(), model.clone()));
+    let label = match provider.as_str() {
+        "gemini" => "Lead · Gemini 4 Neon".to_string(),
+        "claude" => "Lead · Claude".to_string(),
+        "codex" => "Lead · Codex".to_string(),
+        "grok" => "Lead · Grok".to_string(),
+        other => format!("Lead · {other}"),
+    };
+    st.lead_chat["leadName"] = json!(label);
+    let _ = s.changes.send(LiveMsg::Change("chat".into()));
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "provider": provider,
+            "model": model,
+            "leadName": label,
+            "message": format!("Coordinator switched to {label}.")
+        }),
+    )
+}
+
+async fn handoff_preview(
+    AxState(s): AxState<Shared>,
+    Path(task): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let path = format!("/engine/tasks/{task}/handoff-preview");
+    if let Err(r) = admitted(&s, &headers, &path) {
+        return r;
+    }
+    let st = s.state.lock().unwrap();
+    if let Some(preview) = st.handoff_previews.get(&task) {
+        return json_answer(200, preview.clone());
+    }
+    if !st.steps.contains_key(&task) {
+        return json_answer(404, json!({ "error": "task" }));
+    }
+    let from_agent = st
+        .steps
+        .get(&task)
+        .and_then(|s| s["cards"].as_array())
+        .and_then(|cards| cards.iter().find(|c| c["key"] == "build"))
+        .and_then(|c| c["agent"]["provider"].as_str())
+        .unwrap_or("claude")
+        .to_string();
+    let relay_chain = st
+        .handoff_relay_chains
+        .get(&task)
+        .cloned()
+        .unwrap_or_else(|| vec!["neon".into(), from_agent.clone()]);
+    let ready_agents: Vec<Value> = st.agents["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|a| a["ready"] == true || a["state"] == "signed-in")
+        .map(|a| {
+            json!({
+                "id": a["id"],
+                "name": a["name"],
+                "model": Value::Null,
+            })
+        })
+        .collect();
+    json_answer(
+        200,
+        json!({
+            "taskId": task,
+            "fromAgent": from_agent,
+            "branch": format!("toolroll/{task}"),
+            "changedFiles": 3,
+            "insertions": 42,
+            "deletions": 8,
+            "checkStatus": "passed",
+            "relayChain": relay_chain,
+            "readyAgents": ready_agents,
+        }),
+    )
+}
+
+async fn task_handoff(
+    AxState(s): AxState<Shared>,
+    Path(task): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = format!("/engine/tasks/{task}/handoff");
+    if let Err(r) = check_json_post_auth(&s, &headers, &path) {
+        return r;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return json_answer(400, json!({ "ok": false, "error": "Invalid JSON body." }));
+    };
+    let to_agent = v["toAgent"].as_str().unwrap_or("").trim().to_string();
+    if to_agent.is_empty() {
+        return json_answer(
+            400,
+            json!({ "ok": false, "error": "Choose a target agent." }),
+        );
+    }
+    let mut st = s.state.lock().unwrap();
+    st.json_posts.push((path, v));
+    let from_agent = st
+        .steps
+        .get(&task)
+        .and_then(|s| s["cards"].as_array())
+        .and_then(|cards| cards.iter().find(|c| c["key"] == "build"))
+        .and_then(|c| c["agent"]["provider"].as_str())
+        .unwrap_or("claude")
+        .to_string();
+    let chain = st
+        .handoff_relay_chains
+        .entry(task.clone())
+        .or_insert_with(|| vec!["neon".into(), from_agent.clone()]);
+    if chain.last().map(|s| s.as_str()) != Some(to_agent.as_str()) {
+        chain.push(to_agent.clone());
+    }
+    let relay_chain = chain.clone();
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "taskId": task,
+            "fromAgent": from_agent,
+            "toAgent": to_agent,
+            "relayChain": relay_chain,
+            "message": format!("Handed off {task} from {from_agent} to {to_agent}.")
+        }),
+    )
+}
+
+async fn direct_chat_handoff(
+    AxState(s): AxState<Shared>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = format!("/engine/direct-chats/{id}/handoff");
+    if let Err(r) = check_json_post_auth(&s, &headers, &path) {
+        return r;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else {
+        return json_answer(400, json!({ "ok": false, "error": "Invalid JSON body." }));
+    };
+    let to_agent = v["toAgent"].as_str().unwrap_or("").trim().to_string();
+    if to_agent.is_empty() {
+        return json_answer(
+            400,
+            json!({ "ok": false, "error": "Choose a target agent." }),
+        );
+    }
+    let mut st = s.state.lock().unwrap();
+    st.json_posts.push((path, v));
+    let from_agent = "claude".to_string();
+    let chain = st
+        .handoff_relay_chains
+        .entry(id.clone())
+        .or_insert_with(|| vec![from_agent.clone()]);
+    if chain.last().map(|s| s.as_str()) != Some(to_agent.as_str()) {
+        chain.push(to_agent.clone());
+    }
+    let relay_chain = chain.clone();
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "taskId": id,
+            "fromAgent": from_agent,
+            "toAgent": to_agent,
+            "relayChain": relay_chain,
+            "message": format!("Handed off direct session to {to_agent}.")
+        }),
+    )
+}
+
+async fn direct_chat_start(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = acts::url_decode_form(&String::from_utf8_lossy(&body));
+    let mut st = s.state.lock().unwrap();
+    let header = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned)
+    };
+    let record = Act {
+        path: uri.path().to_string(),
+        keyed: header("x-toolroll-key").as_deref() == Some(KEY),
+        csrf_ok: fields.iter().any(|(k, v)| k == "csrf" && v == CSRF),
+        cookie_ok: cookie_ok(&headers),
+        in_place: header("x-toolroll-act").as_deref() == Some("in-place")
+            && header("x-toolroll-client").as_deref() == Some("terminal"),
+        fields: fields.into_iter().filter(|(k, _)| k != "csrf").collect(),
+    };
+    let ok = record.keyed && record.csrf_ok && record.cookie_ok;
+    let provider = record.field("provider").unwrap_or("claude").to_string();
+    let prompt = record.field("prompt").unwrap_or("").trim().to_string();
+    st.acts.push(record);
+    if st.session_ended {
+        return json_answer(401, json!({ "error": "session" }));
+    }
+    if !ok {
+        return json_answer(
+            403,
+            json!({ "ok": false, "error": "This tab isn't connected to Toolroll." }),
+        );
+    }
+    if prompt.is_empty() {
+        return json_answer(400, json!({ "ok": false, "error": "Enter a prompt." }));
+    }
+    let thread_id = format!("dc{:030x}", st.acts.len());
+    let turn_id = format!("tn{:030x}", st.acts.len());
+    let room = format!("direct-chat:{thread_id}");
+    if let Some(arr) = st.direct_chats["threads"].as_array_mut() {
+        arr.insert(
+            0,
+            json!({
+                "id": thread_id,
+                "title": prompt,
+                "project": "shop",
+                "branch": format!("toolroll/chat-{}", &thread_id[..8]),
+                "provider": provider,
+                "modelId": provider,
+                "effort": Value::Null,
+                "posture": { "summary": "Isolated worktree", "detail": "Runs in a local clone.", "sandboxed": false },
+                "running": true,
+                "lastStatus": "running",
+                "changedFilesCount": 0,
+                "mainDirtyFiles": [],
+                "usage": Value::Null,
+                "createdAt": AT,
+                "updatedAt": AT
+            }),
+        );
+    }
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "threadId": thread_id,
+            "turnId": turn_id,
+            "room": room,
+        }),
+    )
+}
+
+async fn chat_take_back(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let mut st = s.state.lock().unwrap();
+    st.json_posts.push((uri.path().to_string(), payload));
+    if st.take_back_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    json_answer(
+        200,
+        json!({
+            "ok": true,
+            "messageId": 77,
+            "restoredText": st.take_back_text,
+        }),
+    )
+}
+
+async fn directions_list(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let st = s.state.lock().unwrap();
+    if st.directions_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    json_answer(200, json!({ "directions": st.directions }))
+}
+
+async fn directions_add(
+    AxState(s): AxState<Shared>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Err(r) = admitted(&s, &headers, uri.path()) {
+        return r;
+    }
+    let payload: Value = serde_json::from_slice(&body).unwrap_or_else(|_| json!({}));
+    let mut st = s.state.lock().unwrap();
+    st.json_posts
+        .push((uri.path().to_string(), payload.clone()));
+    if st.directions_unsupported {
+        return json_answer(404, json!({ "error": "not found" }));
+    }
+    let text = payload["text"].as_str().unwrap_or("").trim().to_string();
+    if text.is_empty() {
+        return json_answer(400, json!({ "error": "Direction text is required." }));
+    }
+    let scope = payload["scope"].as_str().unwrap_or("global").to_string();
+    let dir = json!({
+        "id": format!("dir_{}", st.directions.len() + 1),
+        "scope": scope,
+        "text": text,
+        "enabled": true,
+        "source": "user",
+        "createdAt": AT,
+        "updatedAt": AT
+    });
+    st.directions.push(dir.clone());
+    json_answer(201, json!({ "direction": dir }))
 }

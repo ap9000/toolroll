@@ -117,7 +117,7 @@ async fn notes_stay_here_until_sent_and_go_back_exactly_as_shown() {
     to_new_line(&mut app, 2);
     note(&mut app, &client, "round to cents").await;
     // Moving everywhere: lines, hunks, files, notes, the view, tabs, another task and back.
-    for k in ['j', 'k', '[', ']', 'n', 'N', 'g', 'G', 'v', 'v', '}'] {
+    for k in ['j', 'k', '[', ']', ')', '(', 'g', 'g', 'G', 'v', 'v', '}'] {
         let fx = app.key(key(k));
         pump(&mut app, &client, fx).await;
     }

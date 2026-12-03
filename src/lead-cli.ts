@@ -15,6 +15,7 @@ import { closedQuestionWords } from "./decision.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { adoptLeadOpenRouterKey, readOpenRouterKey } from "./openrouter-key.js";
 import { LEAD_ASK_OTHER, type ChatConfig, type DirectChatProviderId, type LeadProposal, type Store, type SubscriptionChatProviderId } from "./store.js";
 import { CHAT_KEY_ENV, credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey } from "./converse.js";
 import { reproveApprover, verifyApproverByPassword, type VerifiedApprover } from "./principal.js";
@@ -68,6 +69,8 @@ function money(microusd: number): string {
 }
 
 function keyFor(config: ChatConfig & { provider: DirectChatProviderId }, databaseFile: string, env: Record<string, string | undefined>): string | null {
+  // OpenRouter is the one shared key (openrouter-key.ts): the stored key, then the environment.
+  if (config.provider === "openrouter-api") return readOpenRouterKey({ env })?.key ?? null;
   const fromEnv = env[CHAT_KEY_ENV[config.provider]];
   if (fromEnv !== undefined && fromEnv !== "") return fromEnv;
   try {
@@ -197,6 +200,8 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
   if (direct && priceForConfig(config) === null) return refuse("unpriced", `no pinned price for ${config.model} — re-save the chat configuration`);
+  // The lead's old OpenRouter key file is folded into the shared key first (never overwriting a different one).
+  if (directProvider === "openrouter-api") adoptLeadOpenRouterKey(store, { configDir: dirname(input.databaseFile), env });
   const key = direct ? keyFor(config as ChatConfig & { provider: DirectChatProviderId }, input.databaseFile, env) : null;
   if (direct && key === null) return refuse("no-key", `no ${directProvider} key — export ${CHAT_KEY_ENV[directProvider]}, or paste one on the console's chat page`);
   const repos = [...input.repos];

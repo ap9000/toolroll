@@ -51,6 +51,13 @@ export function boundedAcl(deadline: number, read: ((path: string, ms: number) =
  * `folder` (a real path) and every folder above it: owned by `uid` or root, not group- or world-writable (above the
  * first, a sticky folder may be), and no ACL that lets anyone change it.
  */
+const MAC_ADMIN_GID = 80;
+const isMacHomebrewAdminDir = (path: string, dir: { gid: number; mode: number }): boolean =>
+  process.platform === "darwin"
+  && (dir.mode & 0o002) === 0
+  && dir.gid === MAC_ADMIN_GID
+  && (path === "/opt/homebrew" || path.startsWith("/opt/homebrew/") || path === "/usr/local" || path.startsWith("/usr/local/"));
+
 export function trustedFolders(folder: string, uid: number, acl: AclReader | null): Verdict {
   const owned = (owner: number) => owner === uid || owner === 0;
   try {
@@ -59,7 +66,9 @@ export function trustedFolders(folder: string, uid: number, acl: AclReader | nul
       if (!dir.isDirectory()) return { ok: false, why: `${folder} isn't a folder` };
       if (!owned(dir.uid)) return { ok: false, why: `${folder} is owned by another user` };
       const sticky = (dir.mode & 0o1000) !== 0;
-      if ((dir.mode & 0o022) !== 0 && (first || !sticky)) return { ok: false, why: `others can change ${folder} (group- or world-writable)` };
+      if ((dir.mode & 0o022) !== 0 && (first || !sticky) && !isMacHomebrewAdminDir(folder, dir)) {
+        return { ok: false, why: `others can change ${folder} (group- or world-writable)` };
+      }
       const dirAcl = acl?.(folder);
       if (dirAcl !== undefined && !dirAcl.ok) return { ok: false, why: `the ACL of ${folder} ${dirAcl.why}` };
       const up = dirname(folder);

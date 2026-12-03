@@ -9,7 +9,8 @@ import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./proje
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
-import { isAcpProfile, isAcpProvider } from "./acp-agents.js";
+import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
+import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
@@ -22,6 +23,7 @@ import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAtta
 import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
 import { acpProvidersShapeProblem, adoptAcpProviders, V195_STEPS } from "./acp-providers-schema.js";
+import { adoptDirectChatSpend, adoptEveryAgent, directChatSpendShapeProblem, everyAgentShapeProblem, importPiThreads, removeImportedPiSidecar, V196_STEPS } from "./every-agent-schema.js";
 import { endThreadAuthorityFor } from "./agent-thread/custody.js";
 import { relayCancel } from "./agent-thread/guards.js";
 import { endLapsedFlexible } from "./agent-thread/guards.js";
@@ -279,11 +281,11 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 195;
+export const SCHEMA_VERSION = 196;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -411,7 +413,7 @@ export type TaskRef = {
 /** Chat providers are direct API adapters — a DISJOINT type from the build
  * harness providers, by design (Codex v3 review, change 1). */
 export type DirectChatProviderId = "anthropic-api" | "openrouter-api";
-export type SubscriptionChatProviderId = "claude-subscription" | "codex-subscription";
+export type SubscriptionChatProviderId = "claude-subscription" | "codex-subscription" | "gemini-subscription" | "grok-subscription";
 export type ChatProviderId = DirectChatProviderId | SubscriptionChatProviderId;
 
 /** What chat may know (v3 change 9): repo-indexed, path-free items. The
@@ -1441,7 +1443,7 @@ export type OpenOptions = {
   /** v147: who created a NEW database. "laptop" (`up --laptop`) records installation_fact created-by=laptop in the same
    * transaction as installed-at, the one fact initLocalMode starts from. Ignored for a database that already exists. */
   createdBy?: "laptop";
-  /** Test seam only: told after each migration step (V191_STEPS..V195_STEPS); a throw stops the open there, as a crash would. */
+  /** Test seam only: told after each migration step (V191_STEPS..V196_STEPS); a throw stops the open there, as a crash would. */
   migrationStep?: (step: MigrationStep) => void;
 };
 
@@ -1588,12 +1590,13 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? acpProvidersShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    removeImportedPiSidecar(db, file);
     return new Store(db);
   }
-  // Existing v190..v194 (or interrupted -190..-194): verify v187..v190 shapes, then stamp -preflight and run v191..v195.
+  // Existing v190..v195 (or interrupted -190..-195): verify v187..v190 shapes, then stamp -preflight and run v191..v196.
   const preProblem = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
   if (preProblem !== null) throw new Error(`${file}: refusing to open — ${preProblem}, though the schema says v${read}`);
   if (read > 0) {
@@ -1624,13 +1627,20 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
   runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
-  runStep("acp-providers", adoptAcpProviders, acpProvidersShapeProblem, true);
+  // A file whose v196 step already committed (an interrupted -195) is past v195: its build CHECKs carry v196's lists.
+  const pastV195 = (d: Database) => everyAgentShapeProblem(d) === null;
+  runStep("acp-providers", d => { if (!pastV195(d)) adoptAcpProviders(d); }, d => pastV195(d) ? null : acpProvidersShapeProblem(d), true);
+  runStep("direct-chat-spend", adoptDirectChatSpend, directChatSpendShapeProblem);
+  runStep("every-agent", adoptEveryAgent, everyAgentShapeProblem, true);
+  runStep("pi-threads", d => importPiThreads(d, file), everyAgentShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
     throw new Error(`${file}: refusing to open — the epoch sentinel ${expectedMarker} moved under this migration (another process is migrating it); this build speaks schema v${SCHEMA_VERSION} and alters nothing it cannot name`);
   }
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  // Only now, with v196 committed, may the Pi side file go (importPiThreads read it inside the migration).
+  removeImportedPiSidecar(db, file);
   return new Store(db);
 }
 
@@ -1640,7 +1650,7 @@ function olderThanBaseline(file: string, version: number): string {
   return `${file}: refusing to open — ${what}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131), and this build cannot upgrade it; update through v0.9.131 first, then open it with this build`;
 }
 
-/** A fresh file becomes the v195 baseline, its version row, installation facts, and workspace identity in one transaction. */
+/** A fresh file becomes the v196 baseline, its version row, installation facts, and workspace identity in one transaction. */
 function createBaseline(db: Database, file: string, createdBy?: "laptop"): number {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -1648,6 +1658,9 @@ function createBaseline(db: Database, file: string, createdBy?: "laptop"): numbe
       throw new Error(`${file}: refusing to open — a schema version appeared under this fresh open (another process is creating it); this build speaks schema v${SCHEMA_VERSION} and alters nothing it cannot name`);
     }
     db.exec(BASELINE_SCHEMA);
+    // A new v196 database has no older Pi chats to import. Record that here, inside the v196 creation transaction,
+    // so opening an already-current shape never appends a migration receipt to its saved history.
+    dbRun(db, "INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('created', NULL, 0, ?)", new Date().toISOString());
     dbRun(db, "INSERT INTO schema_version (version) VALUES (?)", BASELINE_SCHEMA_VERSION);
     const installedAt = new Date().toISOString();
     dbRun(db, "INSERT INTO installation_fact (key, value, created_at) VALUES ('installed-at', ?, ?)", installedAt, installedAt);
@@ -3160,7 +3173,7 @@ export class Store {
         profile =
           profile.provider === "claude"
             ? { ...profile, permissionArgv: "bypassPermissions" }
-            : profile.provider === "gemini" ? { ...profile, approvalArgv: "yolo" } : isAcpProfile(profile) ? profile : { ...profile, sandboxMode: "danger-full-access" };
+            : profile.provider === "gemini" ? { ...profile, approvalArgv: "yolo" } : fullAccessProfile(profile) ? profile : { ...profile, sandboxMode: "danger-full-access" };
       }
       // Anything still above the ceiling files at the highest level beneath it its provider has; a provider with none
       // keeps its terms, and approval refuses them in words.
@@ -7743,8 +7756,8 @@ export class Store {
 
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
     this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
-                  (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
-                  excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+                (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
+                excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
   }
 
   getChatConfig(): ChatConfig | null {
@@ -7781,7 +7794,7 @@ export class Store {
     now: Date,
   ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
     return this.transact(() => {
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       // v105: a monthly budget this person's spend counts toward, used up (a subscription chat costs nothing extra).
       if (this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) }).over !== null) return { ok: false as const, reason: "monthly-budget" as const };
@@ -9460,6 +9473,8 @@ export class Store {
   /** How one agent would bill new work now: an ACP agent by its declaration for that exact model on that runner
    * (plan reads as a plan, anything else as metered), every other provider as agentsFor says. */
   agentFor(provider: string, model: string | null, runner: string | null): BudgetAgent {
+    // Pi bills as its sign-in for that model says (pi-build.ts): its plan only when an OAuth sign-in proves one.
+    if (provider === "pi") return { provider, billing: piBillingOf(model) };
     if (isAcpProvider(provider)) {
       const declared = model === null || runner === null ? null : this.acpBillingFor(provider, runner, model);
       return { provider, billing: declared?.kind === "plan" ? "subscription" : "api-key" };
@@ -11992,7 +12007,7 @@ export class Store {
       if (this.budgetGate(now)({ project: threadScope?.["project"] == null ? null : String(threadScope["project"]), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) }).over !== null) {
         return { ok: false as const, reason: "monthly-budget" as const };
       }
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const live = teamBinding
         ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') LIMIT 1", args.thread)
@@ -12035,7 +12050,7 @@ export class Store {
       // The latch is re-checked before EVERY dispatch (finding 11): another
       // approver's unknown-cost turn on the shared credential stops this
       // loop between steps, exactly as it would stop a fresh turn.
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const parent = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE id = ? AND generation = ? AND state = 'running'", args.leadTurn, args.generation);
       if (parent === undefined) return { ok: false as const, reason: "gone" as const };
@@ -14598,7 +14613,7 @@ export function permissionModeOfProfile(profile: ExecutionProfile | null): Unatt
   if (profile === null) return null;
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "bypassPermissions" : "auto";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "bypassPermissions" : "auto";
-  if (isAcpProfile(profile)) return "bypassPermissions";
+  if (fullAccessProfile(profile)) return "bypassPermissions";
   return profile.sandboxMode === "danger-full-access" ? "bypassPermissions" : "auto";
 }
 
@@ -16980,4 +16995,39 @@ function dbMapOne<T>(db: Database, sql: string, map: (row: Record<string, unknow
 }
 function dbMapAll<T>(db: Database, sql: string, map: (row: Record<string, unknown>) => T, ...params: unknown[]): T[] {
   return db.prepare(sql).all(...params).map(map);
+}
+
+/** Drops a store's cached month (monthSpendCached): a write that changes what a budget counts (a Direct Chat charge)
+ * calls it, and so does an admission that must read the month as it is now, not as it was a few seconds ago. A
+ * top-level function, appended, so the reviewed functions above keep their ordinals (password-freshness.test.ts). */
+export function forgetSpendCache(store: Store): void { store["spendCache"] = null; }
+
+/** What one Direct Chat turn was handed of its project's tools (project-tools.ts prepareChatTools): one record per turn. */
+export function recordDirectChatTools(store: Pick<Store, "handle">, input: { turnId: string; threadId: string; person: string; repo: string; agent: string }, toolsJson: string, now: Date): void {
+  store.handle.prepare("INSERT INTO direct_chat_tool_delivery (turn_id, thread_id, person, repo, agent, tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (turn_id) DO UPDATE SET tools_json = excluded.tools_json, agent = excluded.agent")
+    .run(input.turnId, input.threadId, input.person, input.repo, input.agent, toolsJson, now.toISOString());
+}
+
+/** A Direct Chat turn's tool record: what it was handed and what was left out with why; null when none was kept. */
+export function directChatTools(store: Pick<Store, "handle">, turnId: string): { agent: string; tools: { name: string; digest: string }[]; skipped: { name: string; reason: string }[] } | null {
+  const row = store.handle.prepare("SELECT agent, tools_json FROM direct_chat_tool_delivery WHERE turn_id = ?").get(turnId) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  try {
+    const parsed = JSON.parse(String(row["tools_json"])) as { tools?: unknown; skipped?: unknown };
+    return { agent: String(row["agent"]), tools: Array.isArray(parsed.tools) ? parsed.tools as { name: string; digest: string }[] : [], skipped: Array.isArray(parsed.skipped) ? parsed.skipped as { name: string; reason: string }[] : [] };
+  } catch {
+    return null;
+  }
+}
+
+/** Moves the unknown-spend holds on a key (the lead's chat turns and Direct Chat's charges whose cost wasn't seen, not
+ * yet accepted) from one key identity to another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared
+ * one, or a person keeps the other), in one transaction, so a held charge keeps holding the key in use now for the lead
+ * and Direct Chat alike. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
+export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCredentialKey: string): number {
+  if (fromCredentialKey === toCredentialKey) return 0;
+  return store.transact(() => Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
+    .run(toCredentialKey, fromCredentialKey).changes)
+    + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
+      .run(toCredentialKey, fromCredentialKey).changes));
 }

@@ -335,6 +335,30 @@ test("a valid API token never starts one, nor changes models", async () => {
 });
 
 // Last: these change who uses this Toolroll (a password, then a second person).
+test("models: the workbench adds a second builder for small tasks through the same write, and an agent this computer lacks is offered, marked", async () => {
+  path = trusted;
+  const who = await workbench();
+  // This computer's agents, as the console last saw them: Claude Code and Codex on PATH, Gemini CLI not.
+  await post("/engine/agents/check", who, {});
+  const read = async () => modelsReadSchema.parse(JSON.parse((await world.send("/engine/models", "GET", { cookie: who.cookie, accept: "application/json" })).body));
+  const before = await read();
+  expect(before.roles.map(one => one.key)).toEqual(["plan", "build", "build-light", "build-strong", "review"]);
+  const light = before.roles.find(one => one.key === "build-light")!;
+  expect(light).toMatchObject({ label: "Builder for small tasks", current: "" });
+  expect(before.roles.find(one => one.key === "build-strong")!.label).toBe("Builder for large or risky tasks");
+  const labels = light.choices.map(one => one.label);
+  expect(labels).toContain("Gemini (not installed)");
+  expect(labels).toContain("Codex");
+  const saved = await post("/settings/models/agent", who, { password: "", scope: "installation", digest: before.digest, "build-light": "claude|claude-haiku-5-5" });
+  expect(saved.headers.location).toMatch(/said=/);
+  expect(world.store.phaseTierConfig("installation", "build", "light")).toMatchObject({ provider: "claude", model: "claude-haiku-5-5" });
+  const after = await read();
+  expect(after.roles.find(one => one.key === "build-light")!.current).toBe("claude|claude-haiku-5-5");
+  const cleared = await post("/settings/models/agent", who, { password: "", scope: "installation", digest: after.digest, "build-light": "clear" });
+  expect(cleared.headers.location).toMatch(/said=/);
+  expect(world.store.phaseTierConfig("installation", "build", "light")).toBeNull();
+});
+
 test("models: a solo local owner changes them through Settings → Models' write; a full session can't start a pane; a team install refuses both", async () => {
   path = trusted;
   const who = await workbench();

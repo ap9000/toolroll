@@ -432,6 +432,47 @@ pub fn scenario() -> State {
         threads: None,
         thread_next: None,
         thread_windows: HashMap::new(),
+        live_fleet: json!({
+            "version": 1,
+            "tiles": [
+                {
+                    "runId": LIVE_RUN,
+                    "taskId": "t-live",
+                    "title": "Upgrade the test runner",
+                    "project": "shop",
+                    "role": "builder",
+                    "provider": "claude",
+                    "model": "sonnet",
+                    "state": "working",
+                    "now": "Running vitest",
+                    "subagentCount": 1,
+                    "changedFiles": 3,
+                    "insertions": 42,
+                    "deletions": 8,
+                    "startedAt": AT,
+                    "coordinator": "gemini",
+                    "relayChain": ["neon", "claude"]
+                }
+            ]
+        }),
+        handoff_previews: HashMap::new(),
+        handoff_relay_chains: HashMap::new(),
+        direct_chats: fixture("direct-chats-list.json"),
+        lead_provider: None,
+        legacy_lead_provider_only: false,
+        take_back_unsupported: false,
+        take_back_text: "Wait, run clippy first".into(),
+        directions_unsupported: false,
+        directions: vec![json!({
+            "id": "dir_1",
+            "scope": "global",
+            "text": "Always keep themes amber-free.",
+            "enabled": true,
+            "source": "user",
+            "createdAt": AT,
+            "updatedAt": AT
+        })],
+        json_posts: Vec::new(),
     }
 }
 

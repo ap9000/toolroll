@@ -6,9 +6,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
-import { ACP_AGENTS, ACP_PROVIDER_IDS } from "../acp-agents.js";
-import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
-import { NETWORK_POLICY_VERSION, proxyEnv, REGISTRY_HOSTS, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "../egress.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, type AcpProviderId } from "../acp-agents.js";
+import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
+import { localServicesRefusal, NETWORK_POLICY_VERSION, proxyEnv, REGISTRY_HOSTS, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "../egress.js";
 import { confined, ContainmentRefusal } from "../exec.js";
 import { identityEnv, projectGitIdentity, THREAD_IDENTITY, type GitIdentity } from "../git-identity.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -17,6 +17,7 @@ import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from
 import { SANDBOX_LAUNCH_SPEC, SEATBELT_NO_KEYCHAIN, type SandboxLaunchSpec } from "../sandbox-runtime.js";
 import { skillsGrant, type SkillsManifest } from "../skills-manifest.js";
 import type { Store } from "../store.js";
+import { relayToolAddresses, type ToolLaunchArgs } from "../project-tools.js";
 import { recordedCommonDir } from "../teardown-git.js";
 import { poolRootOf } from "../worktree.js";
 import { defaultCustodyIO, holdLaunch, recordGateShut, recordLive, recordNeverStarted, recordSpawning, reserveLaunchOpen, settleLaunch, startIdentityOf, unsettledLaunch, type CustodyIO, type FlexibleLaunchMeta, type SettleResult } from "./custody.js";
@@ -39,40 +40,109 @@ function makeRetryableCloser(proxy: EgressProxy, onClosed?: () => void): () => P
 
 // Direct Chat Fence
 export type DirectChatTurnFence = { launch: LaunchFence; temp: string; env: Record<string, string>; close: () => Promise<void> };
-export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null };
+/** `tools`: the turn's project tools (chat-tools.ts), when it has a broker: its port and launch folder join the fence.
+ * `home`: the chat's own provider folder (a Codex home, a Pi agent folder: direct-host.ts chatHomeOf), read and written as
+ * its clone is; `model`: the model the turn runs, which decides Pi's hosts. */
+export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null; tools?: ToolLaunchArgs | null; home?: string | null; model?: string | null };
 export type DirectChatFenceFn = (input: DirectChatFenceInput) => Promise<DirectChatTurnFence | { problem: string } | { unfenced: true }>;
+/** An ACP chat turn's fence, made by the host, less its network: the turn (acp-turn.ts) starts the proxy it owns. */
+export type DirectChatAcpFencePlan = { launch: LaunchFence; temp: string; policy: NetworkProfile; socketRoots: string[] };
+export type DirectChatAcpFenceFn = (input: DirectChatFenceInput & { provider: AcpProviderId }) => Promise<{ plan: DirectChatAcpFencePlan } | { problem: string }>;
+/** The Direct Chat agents whose turns run as `toolroll internal chat-turn` (chat-turn.ts) inside their builders' fence. */
+export type DirectChatCliProvider = "claude" | "codex" | "openrouter" | "pi";
+/** A Claude, Codex, OpenRouter or Pi chat turn's fence plan, less its network (the turn starts the proxy it owns);
+ * `unfenced` only where no OS fence exists here and an instance operator allowed unconfined agents (never for Pi or OpenRouter). */
+export type DirectChatCliFenceFn = (input: DirectChatFenceInput & { provider: DirectChatCliProvider }) => Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }>;
+
+/**
+ * One Direct Chat turn's fence, for the agent that runs it, as a builder of that agent is fenced (invoke.ts runFence):
+ * its task boundary and write allowlist (its own known data folders, nothing of its configuration), its provider's
+ * hosts and the project's network, and this chat's clone and Git folder read and written back inside the denied
+ * state folder. The temp folder it names is made here; whoever owns the turn removes it.
+ */
+async function planDirectChatFence(store: Store, evidenceRoot: string | null, input: DirectChatFenceInput, provider: string): Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }> {
+  const acp = Object.hasOwn(ACP_AGENTS, provider);
+  // ACP agents and Pi run commands without asking; OpenRouter holds a key. Each requires the OS fence, whatever else is allowed here.
+  if (!macosFenceAvailable() && !linuxFenceAvailable()) return !acp && provider !== "pi" && provider !== "openrouter" && store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
+  const databaseFile = store.databaseFile();
+  if (!databaseFile || databaseFile === ":memory:") return { problem: "Direct Chat has no state folder to fence, so nothing was started." };
+  let clone: string, gitDir: string, repo: string, home: string | null;
+  try { clone = realpathSync(input.clone); gitDir = realpathSync(input.gitDir); repo = realpathSync(input.repo); home = input.home == null ? null : realpathSync(input.home); }
+  catch { return { problem: "The chat's workspace couldn't be found, so nothing was started." }; }
+  const storageRes = await resolveProtectedStorage();
+  if (!storageRes.ok) return { problem: storageRes.message ?? "Toolroll couldn't finish checking other apps' data, so nothing was started." };
+  const storage = storageRes.storage, chats = real(join(input.stateRoot, "direct-chat")), policy = resolveNetwork(provider, store.projectNetwork(input.repo), repositoryEcosystems(input.repo), input.model ?? null);
+  // An agent that needs this Mac's local services runs only where the project's network admits them, never widened.
+  const local = acp && macosFenceAvailable() ? localServicesRefusal(provider, policy.mode === "open" ? { mode: "open" } : { mode: "allowlist", loopback: policy.loopback }, "darwin") : null;
+  if (local !== null) return { problem: local };
+  let temp: string | null = null;
+  try {
+    temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
+    const userHome = homedir(), poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees")]), boundary = taskBoundary({ worktree: clone, provider, binding: null, policy: FENCE_POLICY_CURRENT, storage }), allowed = writeAllowlist({ provider, home: userHome, worktree: clone, binding: null, launchFolder: temp, cache: null }), skills = skillsGrant({ root: join(input.stateRoot, "direct-chat", "skills"), manifest: input.skills ?? null });
+    const made = fenceFor("build", {
+      databaseFile, worktree: clone, boundary, binding: null, runFolders: runFolders(temp), poolRoots, storage, policy: FENCE_POLICY_CURRENT, provider, evidenceRoot,
+      extra: [repo, ...allowed.deny, ...skills.deny], exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders, readDeny: store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, userHome)),
+      writes: { writes: { subpaths: [...allowed.writes.subpaths, gitDir, ...(home === null ? [] : [home])], prefixes: allowed.writes.prefixes }, readOnly: [...allowed.readOnly, ...["config", "hooks", "info"].map(n => join(gitDir, n))] },
+    });
+    // Gemini's agent and Codex check TLS through trustd on a Mac (measured for their builds, invoke.ts).
+    const trustd = (provider === "antigravity" || provider === "codex" || provider === "openrouter") && process.platform === "darwin" ? { machLookup: [...new Set([...made.fenceGrants.machLookup ?? [], "com.apple.trustd.agent"])] } : {};
+    // The chat's own provider folder is given back inside the denied Direct Chat folder as its clone is: another chat's
+    // stays denied with the rest of it.
+    const own = home === null ? [] : [home];
+    return { plan: { launch: { ...made, fenceGrants: { ...made.fenceGrants, ...trustd, readDenyOnly: [...made.fenceGrants.readDenyOnly ?? [], chats], readable: [...made.fenceGrants.readable, clone, gitDir, ...own, ...skills.files], exactFiles: [...made.fenceGrants.exactFiles ?? [], clone, gitDir, ...own, ...skills.files] } }, temp, policy, socketRoots: [clone, temp] } };
+  } catch (error) {
+    if (temp !== null) { try { rmSync(temp, { recursive: true, force: true }); } catch {} }
+    return { problem: `The chat's fence couldn't be made, so nothing was started: ${msgOf(error)}` };
+  }
+}
+
+/**
+ * A chat turn's fence with its project tools (docs/every-agent-plan.md step 4), as a build's is (invoke.ts): the broker's
+ * one port beside the proxy and nothing else of this computer's local services, and the turn's tool launch folder read
+ * as its own (Claude's server list, the launcher's files: each names the broker and the turn's token, never a tool's
+ * secret). On Linux the broker rides the sandbox's second relay, and the turn's tool addresses are moved there. A turn
+ * with no broker gets its fence unchanged.
+ */
+export function withChatTools(grants: FenceGrants, tools: ToolLaunchArgs | null): FenceGrants {
+  if (tools === null || tools.brokerPort === undefined || tools.privateDir === undefined) return grants;
+  const port = tools.brokerPort, own = realpathSync(tools.privateDir), folders = grants.runFolders ?? runFolders(null);
+  if (!macosFenceAvailable() && linuxFenceAvailable()) relayToolAddresses(tools, `http://127.0.0.1:${port}/`, "http://127.0.0.1:1080/");
+  const network = grants.network?.mode === "allowlist" ? { ...grants.network, brokerPorts: [port] } : grants.network;
+  return { ...grants, runFolders: { ...folders, alsoOwn: [...new Set([...folders.alsoOwn ?? [], own])] }, ...(network === undefined ? {} : { network }) };
+}
+
+/** Claude's Direct Chat turn fence, with its network proxy held by the host (closed when the turn settles). */
 export function directChatFence(store: Store, evidenceRoot: string | null = null): DirectChatFenceFn {
   return async input => {
-    if (!macosFenceAvailable() && !linuxFenceAvailable()) return store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
-    const databaseFile = store.databaseFile();
-    if (!databaseFile || databaseFile === ":memory:") return { problem: "Direct Chat has no state folder to fence, so nothing was started." };
-    let clone: string, gitDir: string, repo: string;
-    try { clone = realpathSync(input.clone); gitDir = realpathSync(input.gitDir); repo = realpathSync(input.repo); }
-    catch { return { problem: "The chat's workspace couldn't be found, so nothing was started." }; }
-    const storageRes = await resolveProtectedStorage();
-    if (!storageRes.ok) return { problem: storageRes.message ?? "Toolroll couldn't finish checking other apps' data, so nothing was started." };
-    const storage = storageRes.storage, chats = real(join(input.stateRoot, "direct-chat")), policy = resolveNetwork("claude", store.projectNetwork(input.repo), repositoryEcosystems(input.repo));
+    const planned = await planDirectChatFence(store, evidenceRoot, input, "claude");
+    if (!("plan" in planned)) return planned;
+    const { launch, temp, policy, socketRoots } = planned.plan;
     let proxy: EgressProxy;
     try { proxy = await startEgressProxy(policy.mode === "open" ? { hosts: [], open: true } : { hosts: policy.hosts }); }
-    catch { return { problem: "The chat's network proxy couldn't be started, so nothing was started." }; }
-    let temp: string | null = null, closed: Promise<void> | null = null;
+    catch { try { rmSync(temp, { recursive: true, force: true }); } catch {} return { problem: "The chat's network proxy couldn't be started, so nothing was started." }; }
+    let closed: Promise<void> | null = null;
     const close = (): Promise<void> => closed ??= (async () => {
       const failures: string[] = [];
       try { await proxy.close(); } catch (e) { failures.push(`its network proxy didn't close (${msgOf(e)})`); }
-      if (temp !== null) { try { rmSync(temp, { recursive: true, force: true }); } catch (e) { failures.push(`its temp folder wasn't removed (${msgOf(e)})`); } }
+      try { rmSync(temp, { recursive: true, force: true }); } catch (e) { failures.push(`its temp folder wasn't removed (${msgOf(e)})`); }
       if (failures.length > 0) throw new Error(failures.join("; "));
     })();
-    try {
-      temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
-      const home = homedir(), poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees")]), boundary = taskBoundary({ worktree: clone, provider: "claude", binding: null, policy: FENCE_POLICY_CURRENT, storage }), allowed = writeAllowlist({ provider: "claude", home, worktree: clone, binding: null, launchFolder: temp, cache: null }), skills = skillsGrant({ root: join(input.stateRoot, "direct-chat", "skills"), manifest: input.skills ?? null });
-      const made = fenceFor("build", {
-        databaseFile, worktree: clone, boundary, binding: null, runFolders: runFolders(temp), poolRoots, storage, policy: FENCE_POLICY_CURRENT, provider: "claude", evidenceRoot,
-        extra: [repo, ...allowed.deny, ...skills.deny], exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders, readDeny: store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, home)),
-        writes: { writes: { subpaths: [...allowed.writes.subpaths, gitDir], prefixes: allowed.writes.prefixes }, readOnly: [...allowed.readOnly, ...["config", "hooks", "info"].map(n => join(gitDir, n))] },
-        network: { mode: "allowlist", proxyPort: proxy.port, brokerPorts: [], loopback: policy.loopback, socketRoots: [clone, temp], token: proxy.secret },
-      });
-      return { launch: { ...made, fenceGrants: { ...made.fenceGrants, readDenyOnly: [...made.fenceGrants.readDenyOnly ?? [], chats], readable: [...made.fenceGrants.readable, clone, gitDir, ...skills.files], exactFiles: [...made.fenceGrants.exactFiles ?? [], clone, gitDir, ...skills.files] } }, temp, env: { ...proxyEnv(proxy, policy.loopback), TMPDIR: temp, TMP: temp, TEMP: temp, CLAUDE_CODE_TMPDIR: temp }, close };
-    } catch (error) { try { await close(); } catch {} return { problem: `The chat's fence couldn't be made, so nothing was started: ${msgOf(error)}` }; }
+    const network = { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: policy.loopback, socketRoots, token: proxy.secret };
+    return { launch: { ...launch, fenceGrants: withChatTools({ ...launch.fenceGrants, network }, input.tools ?? null) }, temp, env: { ...proxyEnv(proxy, policy.loopback), TMPDIR: temp, TMP: temp, TEMP: temp, CLAUDE_CODE_TMPDIR: temp }, close };
+  };
+}
+
+/** A Claude, Codex, OpenRouter or Pi Direct Chat turn's fence (its builders' policy, in chat posture: Codex inside the OS
+ * fence with its own sandbox off, as a Mac build runs it), without the network the turn owns (chat-turn.ts). */
+export function directChatCliFence(store: Store, evidenceRoot: string | null = null): DirectChatCliFenceFn {
+  return input => planDirectChatFence(store, evidenceRoot, input, input.provider);
+}
+
+/** An ACP agent's Direct Chat turn fence (its builders' policy, in chat posture), without the network the turn owns. */
+export function directChatAcpFence(store: Store, evidenceRoot: string | null = null): DirectChatAcpFenceFn {
+  return async input => {
+    const planned = await planDirectChatFence(store, evidenceRoot, input, input.provider);
+    return "unfenced" in planned ? { problem: "This computer can't confine the chat's agent, so nothing was started." } : planned;
   };
 }
 // Flexible Launcher & Network Profile

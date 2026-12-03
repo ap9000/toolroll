@@ -226,7 +226,7 @@ describe("the agent fence", () => {
     const folders = runFolders(null, dir);
     const argv = codexFenceArgv([], true, { readOnly: [], readable: [], lookup: [], runFolders: folders });
     const filesystem = argv.find(one => one.startsWith("permissions.standing-orders.filesystem="))!;
-    for (const prefix of ["so-tools-", "so-codex-", "so-net-"]) {
+    for (const prefix of ["so-tools-", "so-codex-", "so-net-", "so-pi-"]) {
       expect(filesystem).toContain(`"${dir}/${prefix}*"="deny"`);
       expect(filesystem).toContain(`"${dir}/${prefix}*/**"="deny"`);
     }

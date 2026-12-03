@@ -40,6 +40,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
+import { PROVIDER_ID_VALUES } from "./provider.js";
 
 /** Bumped on a change a client must know about; the client sends nothing, it checks this. */
 export const ENGINE_API_VERSION = 1 as const;
@@ -468,6 +469,20 @@ export const resultDiffContextSchema = z.object({
 
 // ---- Agents on this computer ---------------------------------------------------------------------------------------
 
+/** What an agent can be used for now (agent-detect.ts agentUsesOf), worked out per agent on the server: `supported`,
+ * Toolroll can use it for this at all (a picker lists it; false reads "not yet"); `ready`, it can now; `mark`, the short
+ * words a picker shows beside one that isn't ready ("not installed", "sign in", "check it first", "not yet"), or beside a
+ * ready one that would run better another way (Gemini before its check: "check it first"); `reason`, one plain sentence
+ * why; `fix`, the command that fixes it, when there is one. A client shows these as given, so a new agent or reason
+ * needs no client change. */
+const agentUseSchema = z.object({
+  supported: z.boolean(),
+  ready: z.boolean(),
+  mark: z.string().nullable(),
+  reason: z.string().nullable(),
+  fix: z.string().nullable(),
+});
+
 /** `GET /engine/agents`: every supported coding agent on the console's computer as its last detection saw it
  * (agent-detect.ts; the console looks in the background, a read never does), who the first task goes to, and the first
  * run's lines every screen shows. `checkedAt` null: not looked for yet since the console started (the lines say so).
@@ -503,13 +518,19 @@ export const agentsReadSchema = z.object({
       registry: z.string().nullable(),
       registryUnsure: z.boolean(),
     }),
+    /** Direct Chat with it (absent from a console older than this field). */
+    chat: agentUseSchema.optional(),
+    /** Building tasks with it, and the task roles it may fill ("plan", "build", "repair", "review"); whether builds are
+     * routed to it is `ready`'s (absent from a console older than this field). */
+    build: agentUseSchema.extend({ roles: z.array(z.string()) }).optional(),
   })),
   firstTask: z.object({ id: z.string(), name: z.string() }).nullable(),
   lines: z.array(z.string()),
 });
 
 /** `GET /engine/models`: the installation's model choices as Settings → Models shows them (server/settings.ts): the
- * planner, the builder and the reviewer, each with what it is now and what it may be set to, the state digest a change
+ * planner, the builder, the builders for small and for large or risky tasks (`build-light`, `build-strong`: "" until
+ * one is added) and the reviewer, each with what it is now and what it may be set to, the state digest a change
  * posts back (POST /settings/models/agent), and each default agent's preset (every role, as one change). `canChange`:
  * this session may change them (an instance operator; a local owner on a solo install). */
 export const modelsReadSchema = z.object({
@@ -518,7 +539,7 @@ export const modelsReadSchema = z.object({
   digest: z.string(),
   problem: z.string().nullable(),
   roles: z.array(z.object({
-    key: z.enum(["plan", "build", "review"]),
+    key: z.enum(["plan", "build", "build-light", "build-strong", "review"]),
     label: z.string(),
     /** "provider|model" as the form posts it; "" when not set. */
     current: z.string(),
@@ -686,7 +707,9 @@ export const projectsSchema = z.object({
   found: z.array(namedPathSchema).max(40),
 });
 
-export const directChatProviderSchema = z.enum(["claude", "codex", "gemini"]);
+/** A Direct Chat's agent: any agent id Toolroll knows (contracts/provider.ts PROVIDER_ID_VALUES), so a new agent is a
+ * server change; clients keep an id they don't know as its string. */
+export const directChatProviderSchema = z.enum(PROVIDER_ID_VALUES);
 export const directChatPostureSchema = z.object({
   summary: z.string(),
   detail: z.string(),
@@ -763,6 +786,11 @@ export const directChatSummarySchema = z.object({
   provider: directChatProviderSchema,
   modelId: z.string(),
   effort: z.string().nullable(),
+  /** How the chat's agent is named (a Gemini chat is Gemini whichever way it runs), and the picker entry it sits under
+   * (agent-thread/gemini-chat.ts directChatPickerProvider: `gemini` for an `antigravity` chat). Optional on the wire so
+   * either side reads the other's older shape. */
+  providerLabel: z.string().optional(),
+  pickerProvider: directChatProviderSchema.optional(),
   posture: directChatPostureSchema,
   running: z.boolean(),
   lastStatus: z.enum(["running", "completed", "stopped", "failed", "interrupted"]).nullable(),

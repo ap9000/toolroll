@@ -105,7 +105,7 @@ export function runAmountOf(run: { billing: Billing | null; spendMicrousd: numbe
   return { kind: "unknown" };
 }
 
-const SUBSCRIPTION_CHAT = new Set(["claude-subscription", "codex-subscription"]);
+const SUBSCRIPTION_CHAT = new Set(["claude-subscription", "codex-subscription", "gemini-subscription", "grok-subscription"]);
 
 /** A chat request's amount: a subscription chat's reported cost is usage; an API chat's settled charge is dollars,
  * unless its spend is unknown (then the amount is, whatever was settled against the reservation). v141 (Codex round 1

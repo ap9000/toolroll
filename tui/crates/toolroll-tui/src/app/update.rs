@@ -10,6 +10,9 @@ impl App {
                     Ok(read) => {
                         self.agents = Some(read);
                         crate::agents::on_agents(self);
+                        crate::handoff::on_agents_loaded(self);
+                        crate::chat_providers::on_agents_loaded(self);
+                        self.threads.refresh_agent_picker(self.agents.as_ref());
                     }
                     // Only an ended session matters here: the lines are a first-run nicety, never a reason to stop.
                     Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
@@ -86,6 +89,8 @@ impl App {
                         run,
                         ..Transcript::default()
                     };
+                    self.expanded_folds.clear();
+                    self.line_cache = None;
                     self.follow = true;
                     self.scroll = 0;
                     self.fetching_live = false;
@@ -101,6 +106,9 @@ impl App {
                             cursor: None,
                         });
                         self.fetching_live = true;
+                    }
+                    if run != before {
+                        fx.push(Effect::FetchOverview(task.clone()));
                     }
                 }
                 // The Diff tab follows the result waiting or the live running build (and falls back cleanly once finished).
@@ -158,6 +166,15 @@ impl App {
             }
             Msg::Steps(task, Err(ApiError::Contract(_))) => self.steps_unreadable(task),
             Msg::Steps(_, Err(e)) => self.read_failed(e),
+            Msg::Overview(task, overview) => {
+                if self.selected_id().as_deref() == Some(task.as_str())
+                    && self.selected_item().is_some_and(|i| i.is_task && !i.thread)
+                {
+                    self.overview = overview;
+                    self.line_cache = None;
+                }
+                vec![]
+            }
             Msg::Approval(task, read) => self.approval_read(task, read),
             Msg::Presence(snapshot) => {
                 self.presence = snapshot;
@@ -570,14 +587,25 @@ impl App {
             Msg::LeadSwitched(plan, result) => {
                 self.chat.switching_provider = false;
                 match result {
-                    Ok(toolroll_api::ActOutcome::Done(_)) => {
+                    Ok(toolroll_api::ActOutcome::Done(said)) => {
+                        let label = plan.header_label();
+                        self.chat.active_coordinator = Some(label.clone());
                         if matches!(self.mode, Mode::LeadProviders(_)) {
-                            self.mode = Mode::ChatCompose(self.chat.draft.clone());
+                            self.mode = if self.chat_visible() {
+                                Mode::ChatCompose(self.chat.draft.clone())
+                            } else {
+                                Mode::Normal
+                            };
                         }
-                        self.say(
-                            Tone::Said,
-                            format!("Lead uses {}. Send your message when ready.", plan.name()),
-                        );
+                        // The engine's own words when it says what changed (a paid lead's price and cap).
+                        let words = if said.starts_with("The lead now uses") {
+                            said
+                        } else {
+                            format!(
+                                "Coordinator switched to {label}. Send your message when ready."
+                            )
+                        };
+                        self.say(Tone::Said, words);
                         vec![Effect::FetchLeadChat]
                     }
                     Err(ApiError::SessionEnded) => self.failed(ApiError::SessionEnded),
@@ -593,16 +621,96 @@ impl App {
                     }
                 }
             }
+            Msg::HandoffPreview(task_id, result) => {
+                crate::handoff::on_preview(self, task_id, result)
+            }
+            Msg::AgentHandedOff(result) => crate::handoff::on_handed_off(self, result),
+            Msg::DirectChats(result) => {
+                match result {
+                    Ok(list) => {
+                        self.threads.direct_chats_available = list.available;
+                        self.threads.direct_models = list.models;
+                        self.threads.refresh_agent_picker(self.agents.as_ref());
+                    }
+                    Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
+                    Err(_) => {}
+                }
+                vec![]
+            }
+            Msg::DirectChatStarted { provider, result } => match result {
+                Ok(toolroll_api::DirectChatStarted::Started { thread_id, .. }) => {
+                    let name = toolroll_api::agent_display_name(&provider);
+                    self.say(
+                        Tone::Said,
+                        format!("Started Direct Chat session with {name}."),
+                    );
+                    self.filed = Some(thread_id);
+                    self.refresh()
+                }
+                Ok(toolroll_api::DirectChatStarted::Refused { error, .. }) => {
+                    self.say(Tone::Refused, clean(&error));
+                    vec![]
+                }
+                Err(e) => self.failed(e),
+            },
+            Msg::DirectChatModelSwitched {
+                thread_id,
+                provider,
+                model,
+                effort,
+                result,
+            } => match result {
+                Ok(toolroll_api::DirectChatMutated::Ok { said, .. }) => {
+                    let name = toolroll_api::agent_display_name(&provider);
+                    let eff_tag = effort
+                        .as_deref()
+                        .filter(|e| !e.trim().is_empty())
+                        .map(|e| format!(" ({e})"))
+                        .unwrap_or_default();
+                    let msg = if said.trim().is_empty() {
+                        format!("Switched to {name} · {model}{eff_tag}.")
+                    } else {
+                        clean(&said)
+                    };
+                    self.say(Tone::Said, msg);
+                    if !crate::thread::turn_working(self, &thread_id) {
+                        self.threads.settle_pending_switch(&thread_id, false);
+                    }
+                    vec![Effect::FetchThreads]
+                }
+                Ok(toolroll_api::DirectChatMutated::Refused { error, .. }) => {
+                    self.threads.pending_switches.remove(&thread_id);
+                    self.say(Tone::Refused, clean(&error));
+                    vec![]
+                }
+                Err(ApiError::SessionEnded) => self.failed(ApiError::SessionEnded),
+                Err(e) => {
+                    self.threads.pending_switches.remove(&thread_id);
+                    self.say(Tone::Refused, clean(&e.to_string()));
+                    vec![]
+                }
+            },
             Msg::ChatSent(result) => {
                 self.chat.sending = false;
                 match result {
                     Ok(ChatSendOutcome::Accepted { queued, .. }) => {
+                        if let Some(ref mut tb) = self.chat.take_back {
+                            tb.sent_at = self.now;
+                        } else if let Some(text) = self.chat.last_submission.clone() {
+                            let project = self.chat.data.as_ref().and_then(|d| d.project.clone());
+                            self.chat.take_back = Some(crate::chat::TakeBackWindow {
+                                text,
+                                sent_at: self.now,
+                                project,
+                                message_id: None,
+                            });
+                        }
                         self.say(
                             Tone::Said,
                             if queued {
-                                "Queued for Lead."
+                                "Queued for Lead (Ctrl-Z takes back for 60s)."
                             } else {
-                                "Submitted to Lead."
+                                "Submitted to Lead (Ctrl-Z takes back for 60s)."
                             },
                         );
                         self.chat.loading = true;
@@ -611,16 +719,75 @@ impl App {
                     Ok(ChatSendOutcome::Refused(words)) => {
                         crate::chat_providers::restore_submission(self);
                         self.chat.optimistic_sent = None;
+                        self.chat.take_back = None;
                         self.say(Tone::Refused, words);
                         vec![Effect::FetchLeadChat]
                     }
                     Err(e) => {
                         crate::chat_providers::restore_submission(self);
                         self.chat.optimistic_sent = None;
+                        self.chat.take_back = None;
                         self.failed(e)
                     }
                 }
             }
+            Msg::ChatTakenBack(result) => {
+                self.chat.taking_back = false;
+                match result {
+                    Ok(toolroll_api::ChatTakeBackOutcome::TakenBack { restored_text, .. }) => {
+                        let fallback = self
+                            .chat
+                            .take_back
+                            .take()
+                            .map(|t| t.text)
+                            .unwrap_or_default();
+                        let text = if restored_text.trim().is_empty() {
+                            fallback
+                        } else {
+                            restored_text
+                        };
+                        self.chat.optimistic_sent = None;
+                        self.chat.draft = text.clone();
+                        if self.chat_focused() {
+                            self.mode = Mode::ChatCompose(text);
+                        }
+                        self.say(Tone::Said, "Message taken back — restored to composer.");
+                        vec![Effect::FetchLeadChat]
+                    }
+                    Ok(toolroll_api::ChatTakeBackOutcome::Unsupported) => {
+                        let fallback = self
+                            .chat
+                            .take_back
+                            .take()
+                            .map(|t| t.text)
+                            .unwrap_or_default();
+                        self.chat.optimistic_sent = None;
+                        if !fallback.is_empty() && self.chat.draft.trim().is_empty() {
+                            self.chat.draft = fallback.clone();
+                            if self.chat_focused() {
+                                self.mode = Mode::ChatCompose(fallback);
+                            }
+                        }
+                        self.say(
+                            Tone::Said,
+                            "Server does not support take-back — copied last message back into composer.",
+                        );
+                        vec![]
+                    }
+                    Ok(toolroll_api::ChatTakeBackOutcome::Refused(words)) => {
+                        self.chat.take_back = None;
+                        self.say(Tone::Refused, clean(&words));
+                        vec![Effect::FetchLeadChat]
+                    }
+                    Err(e) => self.failed(e),
+                }
+            }
+            Msg::Directions(result) => crate::directions::on_listed(self, result),
+            Msg::DirectionAdded {
+                text,
+                scope,
+                result,
+            } => crate::directions::on_added(self, text, scope, result),
             Msg::ProposalActed { result, .. } => match result {
                 Ok(ProposalActOutcome::Done { said, task_id }) => {
                     self.say(Tone::Said, said);
@@ -673,10 +840,11 @@ impl App {
         fx.extend(self.poll_thread());
         if let Some(id) = self
             .selected_item()
-            .filter(|i| i.is_task)
+            .filter(|i| i.is_task && !i.thread)
             .map(|i| i.id.clone())
         {
             fx.push(Effect::FetchSteps(id.clone()));
+            fx.push(Effect::FetchOverview(id.clone()));
             if self.tab == Tab::Diff {
                 fx.push(self.ask_diff(id));
             }
@@ -708,6 +876,7 @@ impl App {
         self.work_needs = (rows.needs_count - covered).max(0);
         self.needs_count = self.work_needs;
         self.spend = rows.spend.clone();
+        self.limits = rows.limits.clone().unwrap_or_default();
         let was: std::collections::HashMap<String, Seen> = self
             .all_items
             .iter()
@@ -780,10 +949,11 @@ impl App {
             fx.extend(self.selection_changed());
         } else if let Some(id) = self
             .selected_item()
-            .filter(|i| i.is_task)
+            .filter(|i| i.is_task && !i.thread)
             .map(|i| i.id.clone())
         {
-            fx.push(Effect::FetchSteps(id));
+            fx.push(Effect::FetchSteps(id.clone()));
+            fx.push(Effect::FetchOverview(id));
         }
         if std::mem::take(&mut self.work_again) {
             fx.extend(self.fetch_work());
@@ -942,12 +1112,19 @@ impl App {
         // New facts (a turn ended, a commit, a Ship moved): a Diff already read for this thread is read again, so it
         // never stays on what it said before the turn (stranger 13: it did until the thread was left and reopened).
         let mut facts_moved = false;
+        let mut settled_still_running: Option<bool> = None;
         if let Some(facts) = window.thread {
             if view.facts.as_ref().map(|f| &f.version) != Some(&facts.version) {
                 if let Some(row) = self.threads.rows.iter_mut().find(|t| t.id == id) {
                     row_moved |= crate::thread::follow_facts(row, &facts);
                 }
                 facts_moved = view.facts.is_some();
+                settled_still_running = Some(
+                    facts
+                        .turn
+                        .as_ref()
+                        .is_some_and(|t| matches!(t.status.as_str(), "admitted" | "running")),
+                );
                 view.facts = Some(facts);
                 changed = true;
             }
@@ -973,6 +1150,9 @@ impl App {
         }
         view.quiet = if changed { 0 } else { (view.quiet + 1).min(3) };
         view.due = (1u32 << view.quiet) - 1;
+        if let Some(still_running) = settled_still_running {
+            self.threads.settle_pending_switch(&id, still_running);
+        }
         crate::thread::check_pin(self);
         if row_moved {
             // Its place and word in the list, from the row as it stands now.
@@ -1156,7 +1336,16 @@ impl App {
                 let mut fx = self.watch_changed(&room);
                 let mine = self.steps.as_ref().is_none_or(|s| s.room == room) || fx.is_empty();
                 if mine {
-                    fx.extend(self.selected_id().map(Effect::FetchSteps));
+                    if let Some(id) = self
+                        .selected_item()
+                        .filter(|i| i.is_task && !i.thread)
+                        .map(|i| i.id.clone())
+                    {
+                        fx.push(Effect::FetchSteps(id.clone()));
+                        fx.push(Effect::FetchOverview(id));
+                    } else if let Some(id) = self.selected_id() {
+                        fx.push(Effect::FetchSteps(id));
+                    }
                 }
                 fx
             }
@@ -1363,6 +1552,9 @@ impl App {
         self.take_over_wanted = None;
         self.steps = None;
         self.steps_unreadable = None;
+        self.overview = None;
+        self.expanded_folds.clear();
+        self.line_cache = None;
         self.transcript = Transcript::default();
         self.diff = None;
         self.diff_is_live = false;
@@ -1426,7 +1618,11 @@ impl App {
             return fx;
         };
         let mut fx = detached;
-        fx.extend([Effect::FetchSteps(id.clone()), Effect::Watch(vec![])]);
+        fx.extend([
+            Effect::FetchSteps(id.clone()),
+            Effect::FetchOverview(id.clone()),
+            Effect::Watch(vec![]),
+        ]);
         if self.tab == Tab::Diff {
             fx.push(self.ask_diff(id));
         }

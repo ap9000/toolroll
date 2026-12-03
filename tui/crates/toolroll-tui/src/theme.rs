@@ -1058,6 +1058,7 @@ pub fn ascii_of(c: char) -> Option<char> {
         '▾' => 'v',
         '◆' => '*',
         '→' => '>',
+        '←' => '<',
         '█' => '#',
         _ => return None,
     })

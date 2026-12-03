@@ -163,6 +163,8 @@ export const CONSOLE_FORMS = {
   galleryUse: formContract("POST /flows/new/<template>", ["repo", "send-result", "name", "intent", "previewed", "password"], { dynamic: true }),
   flows: formContract("POST /flows/new, /flows/example, /flows/import, /flows/<id>/<act>, /flows/<id>/cards/<card>/<act>, /flows/<id>/triggers/<trigger>/<act>", ["repo", "document", "url", "confirm", "previewed", "template", "name", "answers", "password", "secret", "sender", "project", "team", "trigger", "approve", "remove", "about", "body", "timeoutMinutes", "language", "file", "address", "key", "definition", "owner", "revision", "value", "title", "description", "stage", "decision", "note", "draft", "choice", "entry", "label", "watching", "days", "budget", "runs", "include", "schedules", "digest", "version"], { prefixes: ["param."] }),
   spendBudget: formContract("POST /spend/budget", ["password", "target", "action", "usd", "stop"]),
+  spendChatCharge: formContract("POST /spend/chat-charge", ["password", "turn"]),
+  openRouterKeyKeep: formContract("POST /settings/openrouter-key/keep", ["password", "keep"]),
   projectConcurrency: formContract("POST /settings/project/concurrency", ["repo", "concurrency"]),
   projectLiveView: formContract("POST /settings/project/live-view", ["repo", "act", "password", "nonce"]),
   projectNetwork: formContract("POST /settings/project/network", ["repo", "mode", "local", "hosts", "request", "digest", "password"]),
@@ -288,6 +290,12 @@ export const CONSOLE_FORMS = {
   browserClose: formContract("POST /api/browser/close, /engine/browser/close", ["all", "session", "profile"]),
   // Easy-start C1 (N1): what a page load used to write, now a keyed POST from the shell.
   agentSeen: formContract("POST /agents/seen", ["run"]),
+  // Agent-to-agent hand-offs (a JSON body becomes these fields): a task's live worktree, or a Direct Chat, moves to
+  // another coding agent. `agent` and `provider` are the older names for the target.
+  taskHandoff: formContract("POST /api/tasks/<task>/handoff, /engine/tasks/<task>/handoff", ["toAgent", "agent", "toModel", "model", "note"]),
+  directChatHandoff: formContract("POST /api/direct-chats/<id>/handoff, /engine/direct-chats/<id>/handoff", ["toAgent", "provider", "toModel", "model", "effort", "note"]),
+  // Switching the Lead's coordinator from the terminal UI or the engine API (`agent` is the older name).
+  leadProvider: formContract("POST /engine/lead/provider", ["provider", "agent", "model"]),
   agentWatch: formContract("POST /agents/watch", ["run", "view", "op"]),
   leadProposal: formContract("POST /chat/proposal/<id>/confirm|dismiss", ["return", "nonce", "confirm", "token"]),
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
@@ -339,7 +347,7 @@ export const CONSOLE_FORMS = {
   taskPause: formContract("POST /t/<task>/pause", ["run", "request", "note", "mode", "return", "key"]),
   taskResume: formContract("POST /t/<task>/resume|resume-arm", ["run", "token", "nonce", "return"]),
   directChatStart: formContract("POST /engine/direct-chats", ["project", "prompt", "provider", "model", "effort", "request"]),
-  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request"]),
+  directChatSend: formContract("POST /engine/direct-chats/<id>/messages", ["prompt", "request", "queueIfRunning"]),
   directChatModel: formContract("POST /engine/direct-chats/<id>/model", ["provider", "model", "effort"]),
   directChatDelete: formContract("POST /engine/direct-chats/<id>/delete", ["discard", "keepBranch"]),
   directChatAttach: formContract("POST /engine/direct-chats/<id>/attachments", ["filename", "mimeType", "dataBase64"]),

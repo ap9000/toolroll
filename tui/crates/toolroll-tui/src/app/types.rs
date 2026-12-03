@@ -4,8 +4,9 @@ use crate::text::clean;
 use crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use toolroll_api::{
-    ActOutcome, AgentsRead, ApiError, ApprovalCard, ChatSendOutcome, LeadChat, LiveFleetResponse,
-    LiveRecord, LiveRunDiff, LiveRunDiffFile, LiveSessionWindow, LiveSignal, LiveThreads, NeedRow,
+    ActOutcome, AgentHandoffOutcome, AgentHandoffPreview, AgentsRead, ApiError, ApprovalCard,
+    ChatSendOutcome, DirectChatStarted, DirectChatsList, LeadChat, LiveFleetResponse, LiveRecord,
+    LiveRunDiff, LiveRunDiffFile, LiveSessionWindow, LiveSignal, LiveThreads, NeedRow,
     ProposalActOutcome, Question, ResultDiff, ResultDiffContext, ResultDiffFile, StepCards,
     TermEvent, TermSend, WorkRow, WorkRows,
 };
@@ -523,11 +524,19 @@ pub enum Mode {
     ListFilter(String),
     /// Typing a message to the central Lead (`s`/`i` while Lead chat is focused).
     ChatCompose(String),
-    LeadProviders(Option<crate::chat_providers::Membership>),
+    LeadProviders(Option<crate::chat_providers::CoordinatorProvider>),
+    /// Orca-style Agent-Tabs-on-Top Model & Harness Switcher (`Ctrl-M` / `m`).
+    ModelSwitcher(crate::chat_providers::ModelSwitcher),
+    /// 1-Key Agent Handoff modal (`H`): hand a task or Direct Chat session to another agent.
+    AgentHandoff(crate::handoff::HandoffModal),
     /// Confirming a Lead proposal card (pinned lines, `seen_end` gate, and explicit arming if irreversible).
     ConfirmProposal(crate::chat::ProposalPin),
     /// Compact Live Fleet Overview modal (`L`): active agents, selection, focus/split/pause/steer/stop.
     LiveFleet,
+    /// Fast `g` Goto & State-Filter popup (`goto.rs`).
+    Goto,
+    /// Standing Directions quick viewer & adder (`:directions`, `directions.rs`).
+    Directions(crate::directions::DirectionsModal),
     Help,
     /// The settings in use and their file (settings.rs): read-only, but `t` changes the theme for the session.
     Settings,
@@ -805,8 +814,12 @@ pub struct LineCache {
     pub look: (crate::theme::Theme, crate::theme::Glyphs),
     pub width: usize,
     pub from: usize,
+    pub folds_enabled: bool,
+    pub expanded_folds: Vec<usize>,
     pub built: std::time::Instant,
     pub lines: Vec<ratatui::text::Line<'static>>,
+    /// `(line_index, fold_id)` for expandable `"Worked · N steps"` fold headers in `lines`.
+    pub fold_toggles: Vec<(usize, usize)>,
 }
 
 /// A task's situation as its steps say it, for following a status line about it: its state, the build running, a wait
@@ -864,6 +877,8 @@ pub enum Effect {
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
     FetchAgents,
     FetchSteps(String),
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`).
+    FetchOverview(String),
     /// The approval waiting on a task (GET /t/<task>/approval), asked when the person presses Approve.
     FetchApproval(String),
     /// Remote TUI out-of-band approval step-up ping (`POST /api/handoff/task/<task>/approval-ping`).
@@ -969,7 +984,42 @@ pub enum Effect {
     /// Look for this computer's agents again (POST /engine/agents/check), then the agents read.
     CheckAgents,
     CheckLeadProviders,
-    SwitchLead(crate::chat_providers::Membership),
+    SwitchLead(crate::chat_providers::CoordinatorProvider),
+    /// Fetch the agent handoff preview packet (`GET /engine/tasks/:id/handoff-preview`).
+    FetchHandoffPreview(String),
+    /// Hand a task worktree off to another agent (`POST /engine/tasks/:id/handoff`).
+    HandoffTask {
+        task_id: String,
+        to_agent: String,
+        to_model: Option<String>,
+        note: Option<String>,
+    },
+    /// Hand a Direct Chat session off to another agent (`POST /engine/direct-chats/:id/handoff`).
+    HandoffDirectChat {
+        thread_id: String,
+        to_agent: String,
+        to_model: Option<String>,
+        note: Option<String>,
+    },
+    /// List multi-agent Direct Chat sessions (`GET /engine/direct-chats`).
+    FetchDirectChats,
+    /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
+    StartDirectChat {
+        project: String,
+        prompt: String,
+        provider: String,
+        model: Option<String>,
+        effort: Option<String>,
+        request: String,
+    },
+    /// Switch harness, model, and optional reasoning effort on a Direct Chat session
+    /// (`POST /engine/direct-chats/<id>/model`), working both idle and mid-turn.
+    SwitchDirectChatModel {
+        thread_id: String,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+    },
     /// An agent's own sign-in, or its confirmed install (`confirm`: the exact command shown), in a pane: started by
     /// the console from its own command for that agent (POST /term/agent/<kind>), then attached.
     AgentTerm {
@@ -994,6 +1044,18 @@ pub enum Effect {
     },
     /// Remove a queued follow-up message (POST /chat/queued/<id>/remove).
     QueuedRemove(i64),
+    /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`).
+    ChatTakeBack {
+        project: Option<String>,
+        message_id: Option<i64>,
+    },
+    /// Fetch Standing Directions (`GET /engine/directions`).
+    FetchDirections,
+    /// Add a Standing Direction (`POST /engine/directions`).
+    AddDirection {
+        text: String,
+        scope: Option<String>,
+    },
 }
 
 /// One read of a task's changes: which task, which build (None: the newest), and the request's generation. Its answer
@@ -1052,6 +1114,8 @@ pub enum Msg {
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),
     Steps(String, Result<StepCards, ApiError>),
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`), `None` when unavailable / 404.
+    Overview(String, Option<toolroll_api::TaskOverview>),
     Approval(String, Result<ApprovalCard, ApiError>),
     /// Observational workspace presence & task ownership snapshot (`GET /api/presence`).
     Presence(toolroll_api::PresenceSnapshot),
@@ -1102,15 +1166,44 @@ pub enum Msg {
     /// Central Lead message send outcome (POST /chat).
     LeadProvidersChecked(Result<toolroll_api::AgentsRead, ApiError>),
     LeadSwitched(
-        crate::chat_providers::Membership,
+        crate::chat_providers::CoordinatorProvider,
         Result<toolroll_api::ActOutcome, ApiError>,
     ),
+    /// Handoff preview packet (`GET /engine/tasks/:id/handoff-preview`).
+    HandoffPreview(String, Result<AgentHandoffPreview, ApiError>),
+    /// Result of handing a task or Direct Chat off to another agent.
+    AgentHandedOff(Result<AgentHandoffOutcome, ApiError>),
+    /// Direct chats list (`GET /engine/direct-chats`).
+    DirectChats(Result<DirectChatsList, ApiError>),
+    /// Outcome of starting a multi-agent Direct Chat session (`POST /engine/direct-chats`).
+    DirectChatStarted {
+        provider: String,
+        result: Result<DirectChatStarted, ApiError>,
+    },
+    /// Outcome of switching a Direct Chat session's provider/model/effort (`POST /engine/direct-chats/<id>/model`).
+    DirectChatModelSwitched {
+        thread_id: String,
+        provider: String,
+        model: String,
+        effort: Option<String>,
+        result: Result<toolroll_api::DirectChatMutated, ApiError>,
+    },
     ChatSent(Result<ChatSendOutcome, ApiError>),
     /// Central Lead proposal confirm/dismiss outcome.
     ProposalActed {
         id: i64,
         op: &'static str,
         result: Result<ProposalActOutcome, ApiError>,
+    },
+    /// 60s Lead Chat Take Back outcome (`POST /engine/chat/take-back`).
+    ChatTakenBack(Result<toolroll_api::ChatTakeBackOutcome, ApiError>),
+    /// Standing Directions list read (`GET /engine/directions`).
+    Directions(Result<toolroll_api::DirectionsListOutcome, ApiError>),
+    /// Standing Direction add outcome (`POST /engine/directions`).
+    DirectionAdded {
+        text: String,
+        scope: Option<String>,
+        result: Result<toolroll_api::DirectionAddOutcome, ApiError>,
     },
 }
 
@@ -1158,7 +1251,9 @@ impl StepLink {
                     .as_ref()
                     .map(|terms| StepDestination::Plan(terms.key.clone()))
             }
-            "build" if card.mark == "live" => steps.live_run.map(StepDestination::Live),
+            "build" if card.mark == "live" => {
+                Some(StepDestination::Live(steps.live_run.unwrap_or(0)))
+            }
             "ready" => steps
                 .review
                 .as_ref()
@@ -1182,6 +1277,43 @@ pub struct StepNavigation {
     pub reveal: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NextStepAction {
+    Accept,
+    SendBack,
+    SendBackPrefill(String),
+    ViewDiff,
+    OpenTerminal,
+    OpenLead,
+    SettingsAgents,
+    Retry,
+}
+
+pub type OverviewAction = NextStepAction;
+
+impl NextStepAction {
+    pub fn from_overview_step(step: &toolroll_api::OverviewNextStep) -> Option<Self> {
+        match step.kind.as_str() {
+            "diff" => Some(Self::ViewDiff),
+            "terminal" => Some(Self::OpenTerminal),
+            "send-back" => match step
+                .prefill
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(text) => Some(Self::SendBackPrefill(text.to_string())),
+                None => Some(Self::SendBack),
+            },
+            "ask-lead" => Some(Self::OpenLead),
+            "accept" => Some(Self::Accept),
+            "settings-agents" => Some(Self::SettingsAgents),
+            "retry" => Some(Self::Retry),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Areas {
     pub builder_button: Option<(Rect, String)>,
@@ -1191,6 +1323,10 @@ pub struct Areas {
     pub builder_controls: Vec<(Rect, BuilderControl)>,
     pub list: Rect,
     pub steps: Vec<(Rect, Tab, StepLink)>,
+    pub diff_files: Vec<(Rect, usize)>,
+    pub diff_files_rail: Rect,
+    pub next_step_actions: Vec<(Rect, NextStepAction)>,
+    pub fold_toggles: Vec<(Rect, usize)>,
     pub approval_dialog: Rect,
     pub approval_controls: Vec<(Rect, KeyCode)>,
     pub steer_targets: Vec<(Rect, i64, ComposerClick)>,

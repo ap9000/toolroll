@@ -8,7 +8,7 @@ expression: zoomed
 " │ Live · Steps · Diff · Terminal                                                                                                                             │ "
 " │                                                                                                                                                            │ "
 " │ Upgrade the test runner                                                                                                                                    │ "
-" │ claude sonnet · $0.31 · attempt 1                                                                                                                          │ "
+" │ Claude sonnet · $0.31 · attempt 1                                                                                                                          │ "
 " │ ✓ Plan ── ✓ Approval ── ◐ Build · 4m 12s ── Checks ── Ready                                                                                                │ "
 " ├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤ "
 " │   Started.                                                                                                                                                 │ "

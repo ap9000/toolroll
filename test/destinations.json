@@ -183,6 +183,12 @@
     "chat.task-status": {"kind":"data","path":"/chat/task-status","what":"a task's chat status"},
     "decision.evidence": {"kind":"data","path":"/d/1/evidence/2","what":"a decision's evidence file"},
     "sweep.page": {"kind":"page","path":"/sweeps/1"},
-    "settings.passwordless": {"kind":"page","path":"/settings/passwordless"}
+    "settings.passwordless": {"kind":"page","path":"/settings/passwordless"},
+    "api.panels.list": {"kind":"data","path":"/api/panels","what":"the declarative terminal UI panels and their card previews (JSON, read only)"},
+    "engine.panels.list": {"kind":"data","path":"/engine/panels","what":"the declarative terminal UI panels and their card previews (JSON, the engine API, read only)"},
+    "api.tasks.handoff-preview": {"kind":"data","path":"/api/tasks/one/handoff-preview","what":"what handing a task to another agent would carry: branch, changes and packet size (JSON)"},
+    "engine.tasks.handoff-preview": {"kind":"data","path":"/engine/tasks/one/handoff-preview","what":"what handing a task to another agent would carry (JSON, the engine API)"},
+    "api.tasks.overview": {"kind":"data","path":"/api/tasks/one/overview","what":"one task's overview: its runs, agents and hand-offs (JSON)"},
+    "engine.tasks.overview": {"kind":"data","path":"/engine/tasks/one/overview","what":"one task's overview (JSON, the engine API)"}
   }
 }

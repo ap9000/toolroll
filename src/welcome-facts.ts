@@ -70,6 +70,16 @@ export function acpCheckedHere(store: Store): (provider: import("./acp-agents.js
   return provider => runners.some(name => store.acpAttestationFor(provider, name) !== null);
 }
 
+/** The models each ACP agent offered when it passed its check on a live runner here (every runner's, together); null
+ * for one with no check standing (agent-detect.ts agentUsesOf). Read when asked, so a check counts at once. */
+export function acpModelsHere(store: Store): (provider: import("./acp-agents.js").AcpProviderId) => readonly string[] | null {
+  const runners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
+  return provider => {
+    const offered = runners.map(name => store.acpAttestationFor(provider, name)).filter(one => one !== null);
+    return offered.length === 0 ? null : [...new Set(offered.flatMap(one => one.models))];
+  };
+}
+
 export type WelcomeStepKey = "agent" | "project" | "task";
 export const WELCOME_STEPS: readonly WelcomeStepKey[] = ["agent", "project", "task"];
 

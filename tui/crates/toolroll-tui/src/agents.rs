@@ -1,7 +1,7 @@
 //! The Agents screen (A, or Agents in the palette; the first run's Agents button): every agent Toolroll supports, grouped
 //! Ready / Needs sign-in / Needs a check / Not installed, as the console's last detection saw it (GET /engine/agents),
-//! with how to add each; and which agent plans, builds and reviews, and the default agent for new tasks
-//! (GET /engine/models).
+//! with how to add each; and which agent plans, builds and reviews (a second builder for small, or for large or risky,
+//! tasks included), and the default agent for new tasks (GET /engine/models).
 //!
 //! What it does, all through the console's own routes, never by itself:
 //! - Sign in: the agent's OWN sign-in in a pane (POST /term/agent/sign-in; the console starts Toolroll's own command for
@@ -29,6 +29,10 @@ use toolroll_api::{AgentRow, AgentsRead, ApiError, ModelsRead};
 
 /// Said once a models change was sent.
 pub const MODELS_SENT: &str = "Saving the models…";
+/// A size's builder not added yet: that size goes to the routine builder.
+pub const SAME_AS_ROUTINE: &str = "Same as the routine builder";
+/// How the console marks an agent this computer doesn't have (Settings → Models' own words).
+const NOT_INSTALLED: &str = " (not installed)";
 /// Said when this session can't change models.
 pub const MODELS_LOCKED: &str =
     "Only this Toolroll's operator, on a solo install, can change models here. Open Settings → Models in the browser (w).";
@@ -58,7 +62,7 @@ pub struct Screen {
 /// A choice being made: a role's model, or the default agent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
-    /// `plan` | `build` | `review`, or `default` (a preset: every role).
+    /// `plan` | `build` | `build-light` | `build-strong` | `review`, or `default` (a preset: every role).
     pub role: String,
     pub title: String,
     /// The value the form posts ("provider|model", or a preset's agent) and its words.
@@ -98,8 +102,12 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         ("Needs a check", vec![]),
         ("Not installed", vec![]),
     ];
+    let hide_legacy_gemini = read.agents.iter().any(|a| a.id == "antigravity");
     for a in &read.agents {
-        let at = if a.ready {
+        if hide_legacy_gemini && a.id == "gemini" {
+            continue;
+        }
+        let at = if a.ready || a.state == "signed-in" {
             0
         } else if a.state == "not-installed" {
             3
@@ -110,6 +118,7 @@ pub fn groups(read: &AgentsRead) -> Vec<(&'static str, Vec<&AgentRow>)> {
         };
         out[at].1.push(a);
     }
+    out[0].1.sort_by_key(|a| !a.ready);
     out.into_iter().filter(|(_, v)| !v.is_empty()).collect()
 }
 
@@ -143,11 +152,11 @@ pub fn status_of(a: &AgentRow) -> (String, &'static str, Option<Role>) {
         ),
         ("signed-in", false) => (
             format!(
-                "Signed in{}, not taking tasks yet",
-                how.map(|h| format!(" ({h})")).unwrap_or_default()
+                "Signed in{}",
+                how.map(|h| format!(" · {h}")).unwrap_or_default()
             ),
-            m.needs,
-            None,
+            m.passed,
+            Some(Role::Passed),
         ),
         ("signed-out", _) => ("Installed, not signed in".into(), m.needs, None),
         ("unknown", _) => (
@@ -358,6 +367,13 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             }
             vec![]
         }
+        KeyCode::Char('M') => {
+            if let Some(s) = app.agents_screen.as_mut() {
+                s.focus = Focus::Models;
+                s.row = 1;
+            }
+            vec![]
+        }
         KeyCode::Char('r') if focus == Some(Focus::Models) => vec![Effect::FetchModels],
         KeyCode::Char('r') => check_again(app),
         KeyCode::Char('w') => vec![Effect::OpenBrowser],
@@ -386,7 +402,7 @@ pub fn key(app: &mut App, key: KeyEvent) -> Vec<Effect> {
             let Some(a) = current(app).cloned() else {
                 return vec![];
             };
-            if a.ready && a.setup.can_sign_in {
+            if (a.ready || a.state == "signed-in") && a.setup.can_sign_in {
                 // Already signed in: a new sign-in replaces it, so it is asked first.
                 app.mode = Mode::ConfirmSignInAgain {
                     agent: a.id.clone(),
@@ -500,6 +516,9 @@ fn pick(app: &mut App) -> Vec<Effect> {
             .collect();
         if role.key == "review" {
             options.insert(0, ("clear".into(), "Follow the planner".into()));
+        } else if is_tier(&role.key) {
+            // A second builder for one size of task, or none: that size goes to the routine builder.
+            options.insert(0, ("clear".into(), SAME_AS_ROUTINE.into()));
         }
         let selected = options
             .iter()
@@ -705,16 +724,30 @@ fn model_words(role: &toolroll_api::ModelRole, value: &str) -> Option<String> {
 }
 
 fn provider_model_label(provider: &str, model: &str) -> String {
-    let (agent, name) = (clean(provider), clean(model));
-    if name.starts_with(&agent) {
+    // An agent this computer doesn't have can still be chosen: its models say so after their own names.
+    let (agent, missing) = match clean(provider).strip_suffix(NOT_INSTALLED) {
+        Some(agent) => (agent.to_string(), true),
+        None => (clean(provider), false),
+    };
+    let name = clean(model);
+    let words = if name.starts_with(&agent) {
         name
     } else {
         format!("{agent} · {name}")
+    };
+    if missing {
+        format!("{words}{NOT_INSTALLED}")
+    } else {
+        words
     }
 }
 
-/// A role's model as the screen says it: the catalog's name when it has one, else the engine's words.
+/// A role's model as the screen says it: the catalog's name when it has one, else the engine's words; a size's builder
+/// not added yet goes to the routine builder.
 pub fn role_words(role: &toolroll_api::ModelRole) -> String {
+    if role.current.is_empty() && is_tier(&role.key) {
+        return SAME_AS_ROUTINE.into();
+    }
     model_words(role, &role.current).unwrap_or_else(|| clean(&role.words))
 }
 
@@ -909,6 +942,8 @@ pub fn dialog_lines(app: &App, area: Rect) -> Option<(&'static str, Vec<Line<'st
                 "default" => " Default agent ",
                 "plan" => " Planner ",
                 "build" => " Builder ",
+                "build-light" => " Builder for small tasks ",
+                "build-strong" => " Builder for large or risky tasks ",
                 _ => " Reviewer ",
             };
             Some((title, lines))
@@ -948,7 +983,11 @@ pub fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             } else if a.setup.can_sign_in {
                 keys.push((
                     "s".into(),
-                    if a.ready { "sign in again" } else { "sign in" },
+                    if a.ready || a.state == "signed-in" {
+                        "sign in again"
+                    } else {
+                        "sign in"
+                    },
                 ));
             }
         }
@@ -1019,7 +1058,9 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     // The models at the foot, the agents above.
-    let models_h: u16 = if area.height >= 24 { 7 } else { 0 };
+    // Its rule, its heading, the default agent, each role, and a line for what it says.
+    let roles = screen.models.as_ref().map_or(3, |m| m.roles.len()) as u16;
+    let models_h: u16 = if area.height >= 24 { 4 + roles } else { 0 };
     let body = Rect {
         y: area.y + 2,
         height: area.height.saturating_sub(2 + models_h),
@@ -1150,7 +1191,11 @@ fn draw_agent(f: &mut Frame, app: &mut App, a: &AgentRow, area: Rect) {
     }
     if let Some(c) = &a.setup.sign_in {
         let wants = a.state == "signed-out";
-        let label = if a.ready { "Sign in again" } else { "Sign in" };
+        let label = if a.ready || a.state == "signed-in" {
+            "Sign in again"
+        } else {
+            "Sign in"
+        };
         let act = (a.setup.can_sign_in && a.state != "not-installed")
             .then(|| sheet::button(label, "s", wants));
         command(&mut lines, "Sign in", c, act);
@@ -1278,11 +1323,10 @@ fn draw_models(f: &mut Frame, screen: &Screen, area: Rect) {
     let default = models
         .default_agent
         .as_deref()
-        .map(|d| match d {
-            "claude" => "Claude Code".to_string(),
-            "codex" => "Codex".to_string(),
-            "antigravity" => "Antigravity".to_string(),
-            other => clean(other),
+        // The harness by its own name here ("Claude Code"); every other agent by its display name.
+        .map(|d| match d.trim() {
+            "claude" | "claude-code" => "Claude Code".to_string(),
+            other => toolroll_api::agent_display_name(other),
         })
         .unwrap_or_else(|| "not chosen yet".into());
     let mut rows: Vec<(String, String)> = vec![("Default for new tasks".into(), default)];
@@ -1294,7 +1338,7 @@ fn draw_models(f: &mut Frame, screen: &Screen, area: Rect) {
         .map(|(l, _)| width(l))
         .max()
         .unwrap_or(10)
-        .min(28)
+        .min(32)
         .min(w / 2)
         + 2;
     for (i, (label, words)) in rows.into_iter().enumerate() {
@@ -1358,4 +1402,9 @@ pub fn local_hhmm(iso: &str, offset: i64) -> String {
         }
         None => clean(iso.get(11..16).unwrap_or(iso)),
     }
+}
+
+/// A builder for one size of task (`build-light`, `build-strong`): a second builder, beside the routine one.
+fn is_tier(key: &str) -> bool {
+    key.starts_with("build-")
 }

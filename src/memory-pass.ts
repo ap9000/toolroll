@@ -15,6 +15,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { adoptLeadOpenRouterKey, readOpenRouterKey } from './openrouter-key.js';
 import type { Store } from './store.js';
 import { scanForSecrets, readVerifiedArtifact } from './evidence.js';
 import { changeKnowledge, knowledgeView } from './project-knowledge.js';
@@ -190,7 +191,19 @@ function memoryPassModel(store: Store, provider: ChatProviderId, fallback: strin
 }
 
 /** The production analyser: one call through the configured chat provider (Haiku when allowed), no tools, no history. */
-export function defaultAnalyzer(store: Store, options: { configDir?: string; env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; timeoutMs?: number; runner?: Parameters<typeof performSubscriptionLeadRequest>[1] }): MemoryAnalyzer {
+/** The lead's API key for a memory call: OpenRouter's is the one shared key (openrouter-key.ts: the lead's old file folded
+ * in first, then the stored key, then the environment); Anthropic's is the environment, then the lead's file. */
+function leadKeyOf(store: Store, provider: DirectChatProviderId, options: { configDir?: string; home?: string }, env: NodeJS.ProcessEnv): string {
+  if (provider === 'openrouter-api') {
+    adoptLeadOpenRouterKey(store, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), ...(options.home === undefined ? {} : { home: options.home }), env });
+    return readOpenRouterKey({ ...(options.home === undefined ? {} : { home: options.home }), env })?.key ?? '';
+  }
+  let key = env[CHAT_KEY_ENV[provider]] ?? '';
+  if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${provider}`), 'utf8').trim(); } catch { key = ''; } }
+  return key;
+}
+
+export function defaultAnalyzer(store: Store, options: { configDir?: string; home?: string; env?: NodeJS.ProcessEnv; fetcher?: typeof fetch; timeoutMs?: number; runner?: Parameters<typeof performSubscriptionLeadRequest>[1] }): MemoryAnalyzer {
   return async input => {
     // An eval world makes no provider call it can't record (eval-gate.ts, Codex round 1 #3): the backward pass waits.
     if (inEvalWorld()) return { ok: false, problem: 'The backward pass makes no provider call in an eval world.' };
@@ -202,8 +215,7 @@ export function defaultAnalyzer(store: Store, options: { configDir?: string; env
     const history = [{ role: 'operator' as const, text: 'Audit the trace above and return the JSON object.' }];
     if (isDirectChatProvider(config.provider)) {
       const env = options.env ?? process.env;
-      let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
-      if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
+      const key = leadKeyOf(store, config.provider as DirectChatProviderId, options, env);
       if (!key) return { ok: false, problem: `No ${config.provider} key is available for the backward pass.` };
       const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system, dataDocument, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
@@ -216,7 +228,7 @@ export function defaultAnalyzer(store: Store, options: { configDir?: string; env
 }
 
 /** The clean-up's question to the chat model (Haiku when allowed), asked only on a person's request (memory-tidy.ts proposeTidy). */
-export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.ProcessEnv; configDir?: string; fetcher?: typeof fetch; runner?: Parameters<typeof performSubscriptionLeadRequest>[1]; timeoutMs?: number } = {}): TidyAnalyzer {
+export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.ProcessEnv; configDir?: string; home?: string; fetcher?: typeof fetch; runner?: Parameters<typeof performSubscriptionLeadRequest>[1]; timeoutMs?: number } = {}): TidyAnalyzer {
   return async input => {
     if (inEvalWorld()) return { ok: false, problem: 'Clean up makes no provider call in an eval world.' };
     const config = store.getChatConfig();
@@ -225,8 +237,7 @@ export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.Proces
     const history = [{ role: 'operator' as const, text: 'Read the decisions above and return the JSON object.' }];
     if (isDirectChatProvider(config.provider)) {
       const env = options.env ?? process.env;
-      let key = env[CHAT_KEY_ENV[config.provider as DirectChatProviderId]] ?? '';
-      if (!key && options.configDir !== undefined) { try { key = readFileSync(join(options.configDir, `chat-key-${config.provider}`), 'utf8').trim(); } catch { key = ''; } }
+      const key = leadKeyOf(store, config.provider as DirectChatProviderId, options, env);
       if (!key) return { ok: false, problem: `No ${config.provider} key is available, so contradictions were not looked for.` };
       const request = composeLeadRequest({ provider: config.provider as DirectChatProviderId, model, key, system: input.system, dataDocument: input.data, history, tools: [] });
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);

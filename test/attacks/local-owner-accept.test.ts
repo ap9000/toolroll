@@ -221,6 +221,12 @@ describe("accepting in the terminal, as the local owner", () => {
         expect(answer.envelope, `${kind} ${owed}`).toMatchObject({ ok: false, reason: "local-owner" });
         expect(String(answer.envelope["message"])).toMatch(/password/);
         expect(fx.stateOf(result.id, result.runId)).toBe(before);
+        // Acceptance alone has the same eligibility rule, before it can write an exception.
+        let out = "";
+        const code = await runAsLocalOwner(() => runOperate("task", ["accept", result.id, "--despite", "Reviewed the result", "--json", "--db", file], text => { out += text; }, { now: T0 }));
+        expect({ code, envelope: JSON.parse(out) }, `${kind} acceptance`).toMatchObject({ code: 3, envelope: { ok: false, reason: "local-owner" } });
+        expect(acceptance(result.runId)).toEqual([]);
+        expect(fx.stateOf(result.id, result.runId)).toBe(before);
       }
     }
     expect(ledger(LOCAL_ACCEPT_ACTION)).toEqual([]);

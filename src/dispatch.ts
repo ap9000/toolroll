@@ -26,6 +26,8 @@ import { wasInterrupted } from "./run-ending.js";
 import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type ChatSnapshot, type ReviewRequestOrigin, type ReviewRetryState, type Store, type TaskState } from "./store.js";
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
+import { notInstalledWords } from "./agent-detect.js";
+import { INSTALLATION_SCOPE } from "./agentconfig.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
@@ -100,6 +102,8 @@ type DispatchDiagnosisCode =
   | "provider-quota"
   /** The provider's sign-in stopped working; its dispatch is paused. */
   | "signed-out"
+  /** The agent the task runs on isn't installed on any free builder (runner.ts PATH_PROBE); it starts once installed. */
+  | "agent-not-installed"
   | "planning-ready"
   | "planner-source"
   | "scouting-ready"
@@ -511,6 +515,16 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
   // one command, never a routing hint. It starts by itself once a builder sees an agent signed in.
   const agentless = agentlessFirstRun(store, ref, role === "planner", alive.map(one => one.name));
   if (agentless !== null) return answer("signed-out", "waiting", NO_AGENT_TITLE, agentless.words, { role });
+
+  // The agent it runs on isn't installed on any free builder (the readiness halt skips it there, operate.ts): said
+  // once, with the exact install command. It starts by itself once a builder sees the agent (every two minutes).
+  const routed = role === "planner"
+    ? ref.planProvider ?? store.phaseConfig(ref.repo, "plan")?.provider ?? store.phaseConfig(INSTALLATION_SCOPE, "plan")?.provider ?? null
+    : profile?.provider ?? null;
+  if (routed !== null && available.every(one => { const seen = store.runnerReadinessOf(one.name, routed); return seen !== null && notInstalled(seen); })) {
+    const words = notInstalledWords(routed);
+    if (words !== null) return answer("agent-not-installed", "waiting", words.title, words.sentence, { role });
+  }
 
   if (role === "planner") {
     // The filed request's own gate (contract handoff, task 1): a request

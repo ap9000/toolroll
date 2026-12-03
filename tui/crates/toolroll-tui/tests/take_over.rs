@@ -936,14 +936,14 @@ fn confirm_take_over_cycles_programs_and_tags_opened_agent_pane() {
         Mode::ConfirmTakeOver { ref program, .. } if program == "antigravity"
     ));
     let agy_dialog = screen(&mut app, 120, 30);
-    assert!(agy_dialog.contains("Open Antigravity"), "{agy_dialog}");
+    assert!(agy_dialog.contains("Open Gemini"), "{agy_dialog}");
     app.key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
     assert!(matches!(
         app.mode,
         Mode::ConfirmTakeOver { ref program, .. } if program == "shell"
     ));
     screen(&mut app, 120, 30);
-    // `4` selects Antigravity directly; `2` selects Claude Code, then after drawing `i` confirms.
+    // `4` selects Gemini directly; `2` selects Claude Code, then after drawing `i` confirms.
     app.key(key('4'));
     assert!(matches!(
         app.mode,

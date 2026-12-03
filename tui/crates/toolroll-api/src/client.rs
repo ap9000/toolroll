@@ -812,6 +812,182 @@ impl Client {
             .await
     }
 
+    /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`,
+    /// falling back to `POST /chat/take-back`, or `ChatTakeBackOutcome::Unsupported` on 404/405).
+    pub async fn chat_take_back(
+        &self,
+        project: Option<&str>,
+        message_id: Option<i64>,
+    ) -> Result<crate::ChatTakeBackOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        if let Some(p) = project.filter(|p| !p.trim().is_empty()) {
+            payload.insert("project".into(), serde_json::json!(p));
+        }
+        if let Some(id) = message_id {
+            payload.insert("messageId".into(), serde_json::json!(id));
+        }
+        let body = serde_json::Value::Object(payload).to_string();
+        let (mut status, mut text) = self
+            .post_json_raw("/engine/chat/take-back", body.clone(), 15)
+            .await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.post_json_raw("/chat/take-back", body, 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::ChatTakeBackOutcome::Unsupported);
+            }
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            if (200..300).contains(&status) && v["ok"] == serde_json::json!(true) {
+                let message_id = v["messageId"].as_i64();
+                let restored_text = v["restoredText"]
+                    .as_str()
+                    .or_else(|| v["text"].as_str())
+                    .unwrap_or("")
+                    .to_string();
+                return Ok(crate::ChatTakeBackOutcome::TakenBack {
+                    message_id,
+                    restored_text,
+                });
+            }
+            let msg = v["said"]
+                .as_str()
+                .or_else(|| v["error"].as_str())
+                .or_else(|| v["message"].as_str())
+                .unwrap_or("")
+                .to_string();
+            return Ok(crate::ChatTakeBackOutcome::Refused(non_empty(msg, status)));
+        }
+        Ok(crate::ChatTakeBackOutcome::Refused(non_empty(
+            String::new(),
+            status,
+        )))
+    }
+
+    async fn get_json_raw(&self, path: &str, timeout_secs: u64) -> Result<(u16, String), ApiError> {
+        let req = match &*self.auth {
+            ClientAuth::Remote(r) => self
+                .http
+                .get(format!("{}{}", self.origin, path))
+                .header("authorization", r.bearer.as_str())
+                .header("x-toolroll-client", "terminal-remote")
+                .header("x-toolroll-workspace", &r.workspace_id)
+                .header("x-toolroll-recovery", &r.recovery_generation),
+            ClientAuth::Local(c) => self
+                .http
+                .get(format!("{}{}", self.origin, path))
+                .header("cookie", c.cookie.as_str())
+                .header("x-toolroll-client", "terminal"),
+        };
+        let res = req
+            .header("accept", "application/json")
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        Ok((status, text))
+    }
+
+    /// List standing directions (`GET /engine/directions`, fallback `GET /api/directions`,
+    /// graceful `DirectionsListOutcome::Unsupported` on 404/405).
+    pub async fn list_directions(&self) -> Result<crate::DirectionsListOutcome, ApiError> {
+        let (mut status, mut text) = self.get_json_raw("/engine/directions", 15).await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.get_json_raw("/api/directions", 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::DirectionsListOutcome::Unsupported);
+            }
+        }
+        if !(200..300).contains(&status) {
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v["error"]
+                        .as_str()
+                        .or_else(|| v["said"].as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            return Err(ApiError::Refused(non_empty(msg, status)));
+        }
+        #[derive(serde::Deserialize, Default)]
+        struct Resp {
+            #[serde(default)]
+            directions: Vec<crate::StandingDirection>,
+        }
+        let parsed: Resp = serde_json::from_str(&text).map_err(|_| {
+            ApiError::Contract(
+                "The standing directions answer isn't what this version expects.".into(),
+            )
+        })?;
+        Ok(crate::DirectionsListOutcome::Listed(parsed.directions))
+    }
+
+    /// Add a standing direction (`POST /engine/directions`, fallback `POST /api/directions`,
+    /// graceful `DirectionAddOutcome::Unsupported` on 404/405).
+    pub async fn add_direction(
+        &self,
+        text_body: &str,
+        scope: Option<&str>,
+    ) -> Result<crate::DirectionAddOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("text".into(), serde_json::json!(text_body));
+        if let Some(s) = scope.filter(|s| !s.trim().is_empty()) {
+            payload.insert("scope".into(), serde_json::json!(s));
+        }
+        payload.insert("source".into(), serde_json::json!("user"));
+        let body = serde_json::Value::Object(payload).to_string();
+        let (mut status, mut text) = self
+            .post_json_raw("/engine/directions", body.clone(), 15)
+            .await?;
+        if status == 404 || status == 405 {
+            (status, text) = self.post_json_raw("/api/directions", body, 15).await?;
+            if status == 404 || status == 405 {
+                return Ok(crate::DirectionAddOutcome::Unsupported);
+            }
+        }
+        if (200..300).contains(&status) {
+            #[derive(serde::Deserialize)]
+            struct Resp {
+                direction: crate::StandingDirection,
+            }
+            if let Ok(parsed) = serde_json::from_str::<Resp>(&text) {
+                return Ok(crate::DirectionAddOutcome::Added(parsed.direction));
+            }
+            return Ok(crate::DirectionAddOutcome::Added(
+                crate::StandingDirection {
+                    id: String::new(),
+                    scope: scope.unwrap_or("global").to_string(),
+                    text: text_body.to_string(),
+                    enabled: true,
+                    source: "user".into(),
+                    created_at: String::new(),
+                    updated_at: String::new(),
+                },
+            ));
+        }
+        let msg = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                v["error"]
+                    .as_str()
+                    .or_else(|| v["said"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        Ok(crate::DirectionAddOutcome::Refused(non_empty(msg, status)))
+    }
+
     /// Look for this computer's agents again (POST /engine/agents/check: the console's bounded status checks, no model
     /// call), and its answer: the agents read.
     pub async fn agents_check(&self) -> Result<AgentsRead, ApiError> {
@@ -820,6 +996,284 @@ impl Client {
             ApiError::Contract("The agents' answer isn't what this version expects.".into())
         })?;
         versioned(read, |r| r.version)
+    }
+
+    async fn post_json_raw(
+        &self,
+        path: &str,
+        body: String,
+        timeout_secs: u64,
+    ) -> Result<(u16, String), ApiError> {
+        let req = match &*self.auth {
+            ClientAuth::Remote(r) => self
+                .http
+                .post(format!("{}{}", self.origin, path))
+                .header("authorization", r.bearer.as_str())
+                .header("x-toolroll-client", "terminal-remote")
+                .header("x-toolroll-workspace", &r.workspace_id)
+                .header("x-toolroll-recovery", &r.recovery_generation),
+            ClientAuth::Local(c) => self
+                .http
+                .post(format!("{}{}", self.origin, path))
+                .header("cookie", c.cookie.as_str())
+                .header("origin", &self.origin)
+                .header("x-csrf-token", c.csrf.as_str())
+                .header("x-toolroll-key", c.key.as_str())
+                .header("x-toolroll-client", "terminal"),
+        };
+        let res = req
+            .header("content-type", "application/json")
+            .header("accept", "application/json")
+            .body(body)
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        Ok((status, text))
+    }
+
+    /// Switch the active Coordinator (Lead provider) via `POST /engine/lead/provider` with JSON `{ provider, model? }`.
+    /// Gracefully falls back to the legacy `POST /settings/lead/on` form when talking to older consoles (404 / 405).
+    pub async fn switch_lead_provider(
+        &self,
+        provider: &str,
+        model: Option<&str>,
+    ) -> Result<ActOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("provider".into(), serde_json::json!(provider));
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            payload.insert("model".into(), serde_json::json!(m));
+        }
+        let (status, text) = self
+            .post_json_raw(
+                "/engine/lead/provider",
+                serde_json::Value::Object(payload).to_string(),
+                30,
+            )
+            .await?;
+        if status == 404 || status == 405 {
+            return self
+                .act(
+                    "/settings/lead/on",
+                    &[("agent", provider), ("return", "/chat")],
+                    "Lead provider saved.",
+                )
+                .await;
+        }
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+            let msg = v["message"]
+                .as_str()
+                .or_else(|| v["words"].as_str())
+                .or_else(|| v["said"].as_str())
+                .or_else(|| v["error"].as_str())
+                .unwrap_or("")
+                .to_string();
+            if (200..300).contains(&status) && v["ok"] != serde_json::json!(false) {
+                return Ok(ActOutcome::Done(if msg.is_empty() {
+                    "Lead coordinator switched.".into()
+                } else {
+                    msg
+                }));
+            }
+            return Ok(ActOutcome::Refused(non_empty(msg, status)));
+        }
+        if (200..300).contains(&status) {
+            Ok(ActOutcome::Done("Lead coordinator switched.".into()))
+        } else {
+            Ok(ActOutcome::Refused(non_empty(String::new(), status)))
+        }
+    }
+
+    /// Fetch the agent handoff preview packet for a task (`GET /engine/tasks/:id/handoff-preview`).
+    pub async fn handoff_preview(
+        &self,
+        task_id: &str,
+    ) -> Result<crate::AgentHandoffPreview, ApiError> {
+        let path = format!("/engine/tasks/{}/handoff-preview", encode(task_id));
+        self.get::<crate::AgentHandoffPreview>(&path, "the handoff preview")
+            .await
+    }
+
+    /// Hand off a task worktree to another agent (`POST /engine/tasks/:id/handoff`).
+    pub async fn handoff_task(
+        &self,
+        task_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let path = format!("/engine/tasks/{}/handoff", encode(task_id));
+        self.post_agent_handoff(&path, task_id, to_agent, to_model, note)
+            .await
+    }
+
+    /// Hand off a Direct Chat session to another agent (`POST /engine/direct-chats/:id/handoff`).
+    pub async fn handoff_direct_chat(
+        &self,
+        thread_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let path = format!("/engine/direct-chats/{}/handoff", encode(thread_id));
+        self.post_agent_handoff(&path, thread_id, to_agent, to_model, note)
+            .await
+    }
+
+    async fn post_agent_handoff(
+        &self,
+        path: &str,
+        fallback_id: &str,
+        to_agent: &str,
+        to_model: Option<&str>,
+        note: Option<&str>,
+    ) -> Result<crate::AgentHandoffOutcome, ApiError> {
+        let mut payload = serde_json::Map::new();
+        payload.insert("toAgent".into(), serde_json::json!(to_agent));
+        if let Some(m) = to_model.filter(|m| !m.trim().is_empty()) {
+            payload.insert("toModel".into(), serde_json::json!(m));
+        }
+        if let Some(n) = note.map(str::trim).filter(|n| !n.is_empty()) {
+            payload.insert("note".into(), serde_json::json!(n));
+        }
+        let (status, text) = self
+            .post_json_raw(path, serde_json::Value::Object(payload).to_string(), 30)
+            .await?;
+        if status >= 400 {
+            let msg = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v["message"]
+                        .as_str()
+                        .or_else(|| v["error"].as_str())
+                        .or_else(|| v["said"].as_str())
+                        .or_else(|| v["words"].as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| format!("Agent handoff refused (status {status})."));
+            return Err(ApiError::Refused(msg));
+        }
+        let mut outcome =
+            serde_json::from_str::<crate::AgentHandoffOutcome>(&text).map_err(|_| {
+                ApiError::Contract(
+                    "The agent handoff answer isn't what this version expects.".into(),
+                )
+            })?;
+        if outcome.task_id.is_empty() {
+            outcome.task_id = fallback_id.to_string();
+        }
+        if outcome.to_agent.is_empty() {
+            outcome.to_agent = to_agent.to_string();
+        }
+        Ok(outcome)
+    }
+
+    /// List Direct Chat sessions and available multi-agent models (`GET /engine/direct-chats`).
+    pub async fn direct_chats(&self, project: Option<&str>) -> Result<DirectChatsList, ApiError> {
+        let path = match project.filter(|p| !p.is_empty()) {
+            Some(p) => format!("/engine/direct-chats?project={}", encode(p)),
+            None => "/engine/direct-chats".into(),
+        };
+        versioned(
+            self.get::<DirectChatsList>(&path, "direct chats").await?,
+            |r| r.version,
+        )
+    }
+
+    /// Start a new Direct Chat session on any ready agent (`POST /engine/direct-chats`).
+    pub async fn start_direct_chat(
+        &self,
+        project: &str,
+        prompt: &str,
+        provider: &str,
+        model: Option<&str>,
+        request: &str,
+    ) -> Result<DirectChatStarted, ApiError> {
+        self.start_direct_chat_with_effort(project, prompt, provider, model, None, request)
+            .await
+    }
+
+    /// Start a new Direct Chat session on any ready agent with optional reasoning effort (`POST /engine/direct-chats`).
+    pub async fn start_direct_chat_with_effort(
+        &self,
+        project: &str,
+        prompt: &str,
+        provider: &str,
+        model: Option<&str>,
+        effort: Option<&str>,
+        request: &str,
+    ) -> Result<DirectChatStarted, ApiError> {
+        let mut fields: Vec<(&str, &str)> = vec![
+            ("project", project),
+            ("prompt", prompt),
+            ("provider", provider),
+            ("request", request),
+        ];
+        if let Some(m) = model.filter(|m| !m.trim().is_empty()) {
+            fields.push(("model", m));
+        }
+        if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
+            fields.push(("effort", e));
+        }
+        let text = match self.post_form_json("/engine/direct-chats", &fields).await {
+            Ok(t) => t,
+            Err(ApiError::Refused(words)) => {
+                return Ok(DirectChatStarted::Refused {
+                    ok: FalseOnly,
+                    error: words,
+                    code: None,
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        serde_json::from_str::<DirectChatStarted>(&text).map_err(|_| {
+            ApiError::Contract(
+                "The direct chat start answer isn't what this version expects.".into(),
+            )
+        })
+    }
+
+    /// Switch the provider, model, and optional reasoning effort for an existing Direct Chat session
+    /// (`POST /engine/direct-chats/<id>/model`). Works both idle and mid-turn (engine queues the switch for the next turn).
+    pub async fn switch_direct_chat_model(
+        &self,
+        thread_id: &str,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<DirectChatMutated, ApiError> {
+        let path = format!("/engine/direct-chats/{}/model", encode(thread_id));
+        let mut fields: Vec<(&str, &str)> = vec![("provider", provider), ("model", model)];
+        if let Some(e) = effort.filter(|e| !e.trim().is_empty()) {
+            fields.push(("effort", e));
+        }
+        let text = match self.post_form_json(&path, &fields).await {
+            Ok(t) => t,
+            Err(ApiError::Refused(words)) => {
+                return Ok(DirectChatMutated::Refused {
+                    ok: FalseOnly,
+                    error: words,
+                    code: None,
+                })
+            }
+            Err(e) => return Err(e),
+        };
+        serde_json::from_str::<DirectChatMutated>(&text).map_err(|_| {
+            ApiError::Contract(
+                "The direct chat model answer isn't what this version expects.".into(),
+            )
+        })
     }
 
     pub async fn work_rows(&self) -> Result<WorkRows, ApiError> {
@@ -1122,6 +1576,67 @@ impl Client {
                 .await?,
             |r| r.version,
         )
+    }
+
+    /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`).
+    /// Gracefully returns `Ok(None)` on 404 (older servers or non-task items) or non-fatal incompatibilities.
+    pub async fn fetch_task_overview(
+        &self,
+        task_id: &str,
+    ) -> Result<Option<TaskOverview>, ApiError> {
+        let path = format!("/engine/tasks/{}/overview", encode(task_id));
+        let mut req = self
+            .http
+            .get(format!("{}{}", self.origin, path))
+            .header("accept", "application/json");
+        match &*self.auth {
+            ClientAuth::Local(creds) => {
+                req = req.header("cookie", creds.cookie.as_str());
+            }
+            ClientAuth::Remote(remote) => {
+                req = req
+                    .header("authorization", remote.bearer.as_str())
+                    .header("x-toolroll-client", "terminal-remote")
+                    .header("x-toolroll-workspace", remote.workspace_id.as_str())
+                    .header("x-toolroll-recovery", remote.recovery_generation.as_str());
+            }
+        }
+        let res = req
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        let status = res.status().as_u16();
+        if session_gone(
+            status,
+            res.headers().get("location").and_then(|v| v.to_str().ok()),
+        ) {
+            return Err(ApiError::SessionEnded);
+        }
+        if status == 404 {
+            return Ok(None);
+        }
+        let text = res
+            .text()
+            .await
+            .map_err(|e| ApiError::Unreachable(e.to_string()))?;
+        if status != 200 {
+            if let Ok(code) = parse_connection_refusal(&text) {
+                if matches!(
+                    code,
+                    ConnectionRefusal::Unauthenticated
+                        | ConnectionRefusal::RecoveryChanged
+                        | ConnectionRefusal::WorkspaceMismatch
+                ) {
+                    return Err(ApiError::SessionEnded);
+                }
+            }
+            return Ok(None);
+        }
+        match serde_json::from_str::<TaskOverview>(&text) {
+            Ok(overview) => Ok(Some(overview)),
+            Err(_) => Ok(None),
+        }
     }
 
     /// The approval waiting on a task (asked when the person presses Approve: it mints the form's one-time nonce).
@@ -1880,7 +2395,7 @@ impl TaskPresence {
             let prog = match self.terminal_program.as_deref() {
                 Some("claude") => "Claude",
                 Some("codex") => "Codex",
-                Some("antigravity") => "Antigravity",
+                Some("antigravity") => "Gemini",
                 Some("shell") | None => "terminal",
                 Some(other) => other,
             };

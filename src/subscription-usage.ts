@@ -157,7 +157,7 @@ function readGeminiSubscription(options: { command?: string; timeoutMs?: number;
       topModel: null,
       modelCount: 0,
       observedAt: nowIso,
-      note: "Timed out checking Antigravity",
+      note: "Timed out checking Gemini",
     }), options.timeoutMs ?? 12_000);
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");

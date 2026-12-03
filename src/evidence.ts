@@ -1048,6 +1048,46 @@ export function budgetedStatJson(stat: DiffStat): Buffer {
  * explicit zero-stat rather than storing nothing — "no diff" and "capture
  * failed" have to read differently.
  */
+const TRANSIENT_DIFF_BLOAT = /(?:^|\/)(?:tmp|\.tmp|npm-cache|\.npm|\.cache|node_modules)\//i;
+
+/** Whether a path looks like temp/cache bloat inside a worktree (omitted only when full diff overflows). */
+export function isTransientDiffBloat(path: string): boolean {
+  return TRANSIENT_DIFF_BLOAT.test(path);
+}
+
+/**
+ * Extracts all non-binary, non-temp/cache paths from raw `git diff --numstat -z` output
+ * without the 400-file summary cap, sorting real project source files before `evidence/`.
+ */
+export function cleanSourcePathsFromNumstat(raw: string, limit = 200): string[] {
+  const parts = raw.split("\0");
+  const out: string[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const tab1 = entry.indexOf("\t");
+    if (tab1 < 0) continue;
+    const tab2 = entry.indexOf("\t", tab1 + 1);
+    if (tab2 < 0) continue;
+    const adds = entry.slice(0, tab1);
+    const dels = entry.slice(tab1 + 1, tab2);
+    let path = entry.slice(tab2 + 1);
+    // Rename/copy entry in -z mode: empty path after second tab, followed by old\0new\0.
+    if (path === "" && i + 2 < parts.length) {
+      path = parts[i + 2] ?? "";
+      i += 2;
+    }
+    if (!path || adds === "-" || dels === "-" || isTransientDiffBloat(path)) continue;
+    out.push(path);
+  }
+  out.sort((a, b) => {
+    const aEv = a.startsWith("evidence/") ? 1 : 0;
+    const bEv = b.startsWith("evidence/") ? 1 : 0;
+    return aEv - bEv || a.localeCompare(b);
+  });
+  return out.slice(0, limit);
+}
+
 export async function captureTerminalDiff(
   store: Store,
   git: (file: string, args: readonly string[], options?: { cwd?: string }) => Promise<ExecResult>,
@@ -1058,9 +1098,30 @@ export async function captureTerminalDiff(
   runId: number,
   now: Date,
 ): Promise<{ diffId: number; statId: number }> {
+  const statArgs = ["--no-optional-locks", "diff", "--numstat", "-z", base, head];
+  const stat = await git("git", statArgs, { cwd: worktree });
+  const statCommand = `git ${statArgs.filter(a => a !== "--no-optional-locks").join(" ")} (exit ${stat.code})`;
+  const parsedStat = stat.code === 0 ? parseNumstat(stat.stdout, base, head) : null;
+
   const patchArgs = ["--no-optional-locks", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head];
-  const patch = await git("git", patchArgs, { cwd: worktree });
-  const patchCommand = `git ${patchArgs.filter(a => a !== "--no-optional-locks").join(" ")} (exit ${patch.code})`;
+  let patch = await git("git", patchArgs, { cwd: worktree });
+  let patchCommand = `git ${patchArgs.filter(a => a !== "--no-optional-locks").join(" ")} (exit ${patch.code})`;
+  let fallbackTruncated = false;
+
+  // If full diff failed (e.g. exit 125 stdout cap from committed temp/cache bloat), retry with non-binary source files.
+  if (patch.code !== 0 && stat.code === 0) {
+    const cleanPaths = cleanSourcePathsFromNumstat(stat.stdout, 200);
+    if (cleanPaths.length > 0) {
+      const filteredArgs = ["--no-optional-locks", "--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-color", base, head, "--", ...cleanPaths];
+      const retried = await git("git", filteredArgs, { cwd: worktree });
+      if (retried.code === 0) {
+        patch = retried;
+        patchCommand = `git diff --no-ext-diff --no-textconv --no-color ${base} ${head} -- <${cleanPaths.length} source files> (exit 0)`;
+        fallbackTruncated = true;
+      }
+    }
+  }
+
   // The secret scan (audit IV-7): a committed credential must not gain a
   // SECOND durable, console-served copy. Hit lines are redacted in the
   // stored artifact, the row says redacted, a page names the branch — and
@@ -1073,6 +1134,7 @@ export async function captureTerminalDiff(
   const diffId = storeEvidence(store, root, runId, "terminal-diff", "terminal-diff.patch", patchContent, patchCommand, now, {
     redacted: hits.length > 0,
     captureStatus: patch.code === 0 ? "ok" : "failed",
+    ...(fallbackTruncated ? { sourceBytesOriginal: patchContent.length + 1 } : {}),
   });
   if (hits.length > 0) {
     store.enqueueNotification(
@@ -1088,12 +1150,9 @@ export async function captureTerminalDiff(
     );
   }
 
-  const statArgs = ["--no-optional-locks", "diff", "--numstat", "-z", base, head];
-  const stat = await git("git", statArgs, { cwd: worktree });
-  const statCommand = `git ${statArgs.filter(a => a !== "--no-optional-locks").join(" ")} (exit ${stat.code})`;
   const statContent =
-    stat.code === 0
-      ? budgetedStatJson(parseNumstat(stat.stdout, base, head))
+    parsedStat !== null
+      ? budgetedStatJson(parsedStat)
       : Buffer.from(stat.stderr, "utf8");
   const statId = storeEvidence(store, root, runId, "diff-stat", "terminal-diff-stat.json", statContent, statCommand, now, {
     captureStatus: stat.code === 0 ? "ok" : "failed",

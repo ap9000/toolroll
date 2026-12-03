@@ -49,7 +49,7 @@
  * a legacy approval governed by its sealed profile alone.
  */
 
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import { createHash } from "node:crypto";
 import type { EvidenceKind } from "./contracts/acceptance-terms.js";
 import {
@@ -363,7 +363,7 @@ function economyReason(input: RouteInput, phase: Phase): string {
 }
 
 function reviewProblem(spec: { provider: string }): string | null {
-  if (isAcpProvider(spec.provider)) return `${ACP_AGENTS[spec.provider].name} builds and repairs only — configure or override the reviewer to claude or codex`;
+  if (buildsOnly(spec.provider)) return `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the reviewer to claude or codex`;
   return spec.provider === "gemini"
     ? "gemini has no isolation posture for the review phase yet — configure or override the reviewer to claude or codex"
     : null;
@@ -371,7 +371,7 @@ function reviewProblem(spec: { provider: string }): string | null {
 
 /** ACP agents run with full access inside the fence; a plan is read-only work, which they can't be held to. */
 function planProblem(spec: { provider: string }): string | null {
-  return isAcpProvider(spec.provider) ? `${ACP_AGENTS[spec.provider].name} builds and repairs only — configure or override the planner to claude, codex or gemini` : null;
+  return buildsOnly(spec.provider) ? `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the planner to claude, codex or gemini` : null;
 }
 
 /**

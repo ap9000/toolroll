@@ -775,6 +775,9 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
     if matches!(app.mode, Mode::ChatCompose(_)) {
         out.push(("Enter".into(), "send"));
         out.push(("Shift-Enter".into(), "newline"));
+        if app.chat.take_back_remaining(app.now).is_some() {
+            out.push(("Ctrl-Z".into(), "take back"));
+        }
         out.push(("Tab".into(), "choices"));
         out.push(("PgUp/PgDn".into(), "scroll"));
         out.push(("Esc".into(), "browse"));
@@ -790,6 +793,9 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             _ => "open",
         };
         out.push(("Enter".into(), action));
+        if app.chat.take_back_remaining(app.now).is_some() {
+            out.push(("Ctrl-Z".into(), "take back"));
+        }
         out.push(("↑/↓".into(), "choose"));
         out.push(("e".into(), "tools"));
         if app.chat_split_active() {
@@ -811,11 +817,13 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             }
         }
     } else if focus == Focus::Detail {
+        let is_direct_session = app.thread_selected().is_some();
         let mut five: Vec<(&[Action], &'static str)> = match app.tab {
-            Tab::Diff if app.thread_selected().is_some() => {
+            Tab::Diff if is_direct_session => {
                 let mut v: Vec<(&[Action], &str)> = vec![
                     (&[LineDown, LineUp], "line"),
                     (&[PreviousFile, NextFile], "file"),
+                    (&[HandoffAgent], "handoff"),
                 ];
                 thread_acts(&mut v);
                 v
@@ -844,7 +852,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                     (&[NextTab], "next tab"),
                 ]
             }
-            Tab::Steps if app.thread_selected().is_none() => {
+            Tab::Steps if !is_direct_session => {
                 vec![
                     (&[MoveDown, MoveUp], "step"),
                     (&[Open], "open step"),
@@ -877,11 +885,35 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                     (&[NextTab], "next tab"),
                 ]
             }
+            _ if is_direct_session => {
+                let mut v: Vec<(&[Action], &str)> =
+                    vec![(&[HandoffAgent], "handoff"), (&[TakeOverAgent], "attach")];
+                let id = app.thread_selected().unwrap_or_default();
+                let ended = app.threads.rows.iter().any(|t| t.id == id && t.ended);
+                if crate::thread::shipping(app) {
+                    v.push((&[Stop], "stop ship"));
+                    v.push((&[SendBack], "send back"));
+                } else if crate::thread::turn_working(app, &id) {
+                    v.push((&[Stop], "stop"));
+                } else if !ended {
+                    v.push((&[Steer], "send"));
+                    v.push((&[Accept], "ship"));
+                    v.push((&[ThreadSave], "save"));
+                } else {
+                    v.push((&[ThreadSave], "save"));
+                }
+                if !ended {
+                    v.push((&[CancelTask], "end"));
+                }
+                if app.panes.layout.count() > 1 {
+                    v.push((&[NextPane], "next panel"));
+                }
+                v
+            }
             _ => {
                 let mut v: Vec<(&[Action], &str)> =
                     vec![(&[MoveDown, MoveUp], "scroll"), (&[Search], "search")];
                 acts(&mut v);
-                thread_acts(&mut v);
                 if app.panes.layout.count() > 1 {
                     v.push((&[NextPane], "next panel"));
                 }
@@ -894,7 +926,10 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                 out.push((k, what));
             }
         }
-        out.push(("Esc".to_string(), "list"));
+        out.push((
+            "Esc".to_string(),
+            if is_direct_session { "back" } else { "list" },
+        ));
     } else {
         let mut five: Vec<(&[Action], &'static str)> =
             vec![(&[MoveDown, MoveUp], "move"), (&[Open], "open")];
@@ -913,7 +948,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                 out.push((k, what));
             }
         }
-        // A result's Diff: its own keys (n the next note among them) shadow the list's while it shows; Esc leaves it.
+        // A result's Diff: Esc leaves it back to Live/list.
         if app.tab == Tab::Diff && !app.items.is_empty() {
             out.push(("Esc".into(), "list"));
         }
@@ -923,6 +958,77 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
         out.push((palette, "all actions"));
     }
     out
+}
+
+fn quota_provider_order(id: &str) -> u8 {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "claude" | "claude-code" => 0,
+        "codex" | "openai" => 1,
+        "gemini" | "neon" | "antigravity" => 2,
+        "grok" | "xai" => 3,
+        "copilot" | "github-copilot" => 4,
+        _ => 9,
+    }
+}
+
+/// Compact quota headroom summary from `WorkRows.limits` (e.g. `"Claude 74% · Codex 88% · Gemini 95%"`).
+/// Returns `None` when no provider limits are reported by the engine.
+pub fn quota_headroom_line(app: &App) -> Option<String> {
+    quota_headroom_pill(app).map(|(text, _)| text)
+}
+
+/// Returns `(label, Role)` for the bottom-bar quota headroom pill.
+/// Strictly uses `Role::Fill` (healthy) or `Role::Failed` (exhausted / <= 10% headroom) — never amber/yellow.
+fn quota_headroom_pill(app: &App) -> Option<(String, crate::theme::Role)> {
+    if app.limits.is_empty() {
+        return None;
+    }
+    // Keep the tightest (lowest remaining headroom) window per canonical provider name.
+    let mut per_provider: Vec<(u8, String, i64, bool)> = Vec::new();
+    for limit in &app.limits {
+        let name = toolroll_api::relay_chip_name(&limit.provider);
+        if name.trim().is_empty() {
+            continue;
+        }
+        let used = limit.used_percent.clamp(0.0, 100.0);
+        let remaining = if limit.reached {
+            0
+        } else {
+            (100.0 - used).round().clamp(0.0, 100.0) as i64
+        };
+        if let Some(existing) = per_provider.iter_mut().find(|(_, n, _, _)| *n == name) {
+            if remaining < existing.2 || (limit.reached && !existing.3) {
+                existing.2 = remaining;
+                existing.3 = existing.3 || limit.reached;
+            }
+        } else {
+            per_provider.push((
+                quota_provider_order(&limit.provider),
+                name,
+                remaining,
+                limit.reached,
+            ));
+        }
+    }
+    if per_provider.is_empty() {
+        return None;
+    }
+    per_provider.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let critical = per_provider
+        .iter()
+        .any(|(_, _, rem, reached)| *reached || *rem <= 10);
+    let text = per_provider
+        .into_iter()
+        .take(4)
+        .map(|(_, name, rem, _)| format!("{name} {rem}%"))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let role = if critical {
+        crate::theme::Role::Failed
+    } else {
+        crate::theme::Role::Fill
+    };
+    Some((text, role))
 }
 
 pub(crate) fn draw_keys(f: &mut Frame, app: &App, area: Rect) {
@@ -944,6 +1050,16 @@ pub(crate) fn draw_keys(f: &mut Frame, app: &App, area: Rect) {
         f.render_widget(Paragraph::new(line), area);
         return;
     }
+    let quota_badge = quota_headroom_pill(app).and_then(|(label, role)| {
+        let badge = sheet::badge(&label, role);
+        let bw = width(&badge.content) as u16;
+        // Only render the quota pill when the footer still has room for the key bar on the left.
+        (bw + 16 <= area.width).then_some((badge, bw))
+    });
+    let left_budget = match &quota_badge {
+        Some((_, bw)) => (area.width as usize).saturating_sub(usize::from(*bw) + 2),
+        None => area.width as usize,
+    };
     let keys = bar_keys(app);
     // Everything that fits, always ending with the palette.
     let render = |set: &[(String, &str)]| -> (Vec<Span<'static>>, usize) {
@@ -969,8 +1085,20 @@ pub(crate) fn draw_keys(f: &mut Frame, app: &App, area: Rect) {
             set.push(l.clone());
         }
         let (spans, w) = render(&set);
-        if w <= area.width as usize || keep == 0 {
-            f.render_widget(Paragraph::new(Line::from(spans)), area);
+        if w <= left_budget || keep == 0 {
+            let left_area = Rect {
+                width: (left_budget as u16).min(area.width),
+                ..area
+            };
+            f.render_widget(Paragraph::new(Line::from(spans)), left_area);
+            if let Some((badge, bw)) = quota_badge {
+                let right_area = Rect {
+                    x: area.right().saturating_sub(bw),
+                    width: bw.min(area.width),
+                    ..area
+                };
+                f.render_widget(Paragraph::new(Line::from(badge)), right_area);
+            }
             return;
         }
         keep -= 1;

@@ -144,6 +144,11 @@ export const GEMINI_LIMITS = {
   timeoutSeconds: 1200,
   repairTimeoutSeconds: 300,
 } as const;
+/** Pi: one no-progress window per attempt, as Codex has. */
+export const PI_LIMITS = {
+  timeoutSeconds: 1200,
+  repairTimeoutSeconds: 300,
+} as const;
 /** An ACP agent runs under two clocks at once: the whole attempt, and silence (no line from the agent). */
 export const ACP_LIMITS = {
   timeoutSeconds: 3600,
@@ -283,7 +288,36 @@ export type AcpProfile = {
   machLookup?: string[];
 };
 
-export type ExecutionProfile = ClaudeProfile | CodexShapedProfile | GeminiProfile | AcpProfile;
+/**
+ * Pi (docs/every-agent-plan.md step 6). Pi has no permission prompts of its own: it runs commands without asking, so
+ * full access inside the OS fence is its only posture, as an ACP agent's is. One no-progress clock bounds an attempt,
+ * as Codex's does, and there is no turn limit.
+ */
+export type PiProfile = {
+  provider: "pi";
+  /** Exact, as `provider/model` (pi-build.ts): which of Pi's sign-ins pays is read from the provider part. */
+  model: string;
+  permission: "full";
+  maxTurns: "unsupported";
+  repairMaxTurns: "unsupported";
+  timeoutSeconds: number;
+  timeoutKind?: "idle";
+  repairTimeoutSeconds: number;
+  repairModel: string;
+  network?: NetworkProfile;
+  /** Where the build may write (writes-mode.ts), resolved when the scope was written. */
+  writes?: WritesMode;
+  /** How far its checks reach beyond the check fence (check-access.ts), sealed when wider than sandboxed; absent: sandboxed. */
+  checkAccess?: Exclude<CheckAccess, "sandboxed">;
+  /** The fence policy it was sealed under (agent-fence.ts FencePolicy). */
+  fencePolicy?: 2;
+  /** What its builds and checks may not read (project-sandbox.ts), sealed when the project lists any. */
+  readDeny?: string[];
+  /** macOS services its builds may also reach (project-sandbox.ts), sealed when the project lists any. */
+  machLookup?: string[];
+};
+
+export type ExecutionProfile = ClaudeProfile | CodexShapedProfile | GeminiProfile | AcpProfile | PiProfile;
 
 /** Whether a profile's clock is a no-progress window (an ACP profile has both clocks; its overall one is a deadline). */
 export function idleClock(profile: ExecutionProfile): boolean {
@@ -482,6 +516,7 @@ const SHAPED_PERMISSIONS: Readonly<Record<string, readonly [string, readonly str
   codex: ["sandboxMode", ["workspace-write", "danger-full-access"]],
   openrouter: ["sandboxMode", ["workspace-write", "danger-full-access"]],
   gemini: ["approvalArgv", ["auto_edit", "yolo"]],
+  pi: ["permission", ["full"]],
 };
 
 /** Strict re-hydration of a stored snapshot — every field type-proved;

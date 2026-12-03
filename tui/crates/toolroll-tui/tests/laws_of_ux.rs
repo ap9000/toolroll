@@ -117,7 +117,7 @@ fn pipeline_gives_each_fact_one_home_and_highlights_active_stage() {
     assert!(shown.contains("◐ Build · 4m 12s"), "{shown}");
     assert!(!shown.contains("Building now"), "{shown}");
     assert!(
-        shown.contains("claude sonnet · $0.31 · attempt 1"),
+        shown.contains("Claude sonnet · $0.31 · attempt 1"),
         "{shown}"
     );
 

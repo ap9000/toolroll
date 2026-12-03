@@ -135,6 +135,8 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   ...KNOWLEDGE_DESCRIPTORS.map(spec => ({ invocation: `knowledge ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text or source file for impact" }] } : {}) })),
   ...MEMORY_DESCRIPTORS.map(spec => ({ invocation: `memory ${spec.action}`, synopsis: spec.synopsis, audience: "audience" in spec ? spec.audience : "agent" as const, agentMayInvoke: !("audience" in spec), mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "query", required: true, meaning: "search text, a decision id, or the decision sentence" }] } : {}) })),
   { invocation: CARD_DESCRIPTOR.invocation, synopsis: CARD_DESCRIPTOR.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const, flags: CARD_DESCRIPTOR.flags, positionals: [{ name: "source", required: true, meaning: "which data to show" }] },
+  { invocation: "card list", synopsis: "list registered declarative TUI panels (~/.toolroll/panels.toml) and their live card previews (read only)", audience: "agent" as const, agentMayInvoke: true, mutation: "none" as const, flags: [jsonFlag, { name: "list", takesValue: false, meaning: "list registered declarative panels" }] },
+  { invocation: "card remove", synopsis: "remove a declarative TUI panel from ~/.toolroll/panels.toml by id", audience: "operator" as const, agentMayInvoke: false, mutation: "identity-idempotent" as const, positionals: [{ name: "id", required: true, meaning: "panel id slug to remove" }], flags: [jsonFlag, { name: "remove", takesValue: true, meaning: "panel id slug to remove" }] },
   ...FLAKY_DESCRIPTORS.map(spec => ({ invocation: `flaky ${spec.action}`, synopsis: spec.synopsis, audience: "agent" as const, agentMayInvoke: true, mutation: spec.mutation, flags: spec.flags, ...(spec.takesQuery ? { positionals: [{ name: "identity", required: true, meaning: "a row's key from flaky list" }] } : {}) })),
   // Flow writes carry an approver's credential: an agent runs them only as the person asked, after showing the preview.
   // Letting a flow run on its own raises authority: the owner's own password ceremony, never an agent's act.
@@ -297,6 +299,22 @@ const GUIDE_ROWS: readonly GuideRow[] = [
     flags: [jsonFlag, dbFlag, keyFlag, { name: "undo", takesValue: false, meaning: "back to filing order" }],
     notableReasons: ["unknown-task", "claimed"] },
     operator("task steer", "one credentialed note for the task's agent — a running Claude build gets it in seconds, another running build reads it when it next checks for notes, otherwise the next attempt does; --now pauses the running Claude build first; steering speaks with the operator's voice"),
+    { invocation: "task log", synopsis: "tail a task's live or finished agent output (--follow, --sub, --lines)", audience: "agent", agentMayInvoke: true, mutation: "none",
+      positionals: [{ name: "id", required: true, meaning: "the task" }],
+      flags: [jsonFlag, dbFlag, { name: "follow", takesValue: false, meaning: "stream appended output while running" }, { name: "sub", takesValue: false, meaning: "read subagent helper output" }, { name: "lines", takesValue: true, meaning: "maximum trailing lines to display" }],
+      notableReasons: ["unknown-task", "usage"] },
+    { invocation: "task send", synopsis: "send a live message or steering note directly to a task's agent", audience: "operator", agentMayInvoke: false, mutation: "keyed",
+      positionals: [{ name: "id", required: true, meaning: "the task" }, { name: "note", required: true, meaning: "message for the agent" }],
+      flags: [jsonFlag, dbFlag, keyFlag, { name: "note", takesValue: true, meaning: "message text (optional if given positionally)" }],
+      notableReasons: ["unknown-task", "task-finished", "usage"] },
+    { invocation: "task handoff", synopsis: "hand a task's live worktree and compact Handoff Packet to another coding agent", audience: "operator", agentMayInvoke: false, mutation: "keyed",
+      positionals: [{ name: "id", required: true, meaning: "the task" }],
+      flags: [jsonFlag, dbFlag, keyFlag, { name: "to", takesValue: true, meaning: "target agent provider (claude, codex, gemini, ...)" }, { name: "model", takesValue: true, meaning: "optional target model id" }, { name: "note", takesValue: true, meaning: "handoff instructions for the receiving agent" }],
+      notableReasons: ["unknown-task", "invalid-agent", "task-finished", "usage"] },
+    { invocation: "task attach", synopsis: "attach to a task's active run, worktree status, and live output stream", audience: "operator", agentMayInvoke: false, mutation: "none",
+      positionals: [{ name: "id", required: true, meaning: "the task" }],
+      flags: [jsonFlag, dbFlag, { name: "lines", takesValue: true, meaning: "initial trailing lines to display" }],
+      notableReasons: ["unknown-task", "usage"] },
     operator("task pause", "stop a running Claude build's current turn and keep the build (--run <id> names the attempt): its next note continues it; never a stop"),
     operator("task continue", "resume a paused Claude build where it stopped, without a note (--run <id> names the attempt)"),
   { invocation: "task assign", synopsis: "reserve a task for one worker, or return it to the shared queue", audience: "agent", agentMayInvoke: true, mutation: "keyed",
@@ -567,6 +585,8 @@ const REMOTE_NO: readonly string[] = [
   "flows browser",
   // Reads this machine owner's own Claude and Codex session files (~/.claude, ~/.codex).
   "memory propose",
+  // Declarative TUI panels live in this machine's ~/.toolroll/panels.toml.
+  "card list", "card remove",
 ];
 const REMOTE_FOLLOW_THROUGH: readonly string[] = [
   // On the server's machine or in the console: each writes through a verified person, and they read saved model text.
@@ -591,6 +611,7 @@ const REMOTE_YES: readonly string[] = [
   "task add", "task ask", "task checks", "task ship", "task ready", "task add-tests", "task list", "task show", "check-progress", "task wait", "task complete", "task revise",
   "task state", "task block", "task unblock", "task next", "task steer", "task pause", "task continue", "task assign", "task scope", "task plan", "task hold", "task unhold", "task require",
   "task requeue", "task review", "task repair", "task route", "task reopen", "task stop", "task resume",
+  "task log", "task send", "task handoff", "task attach",
   "runner list", "coordinator list", "cap list", "cap add", "outbox list", "incident list", "incident resolve",
   "config show", "verify show", "intake show", "intake run", "intake preview", "intake pr-comments", "template list", "template show",
   "webhook status", "review show", "chat-approval show", "chat-approval off",
@@ -639,6 +660,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "task continue": "resume-run",
   "task unhold": "resume-run",
   "task complete": "complete-task",
+  "task accept": "complete-task",
   // Everyday-8 #1: landing accepted work, the same authority as Accept (local-landing.ts checks this exact act).
   "task land": "land-task",
   // Local-owner slice 2: its own road (operate.ts localPlanCommand); the writer checks this exact act.
@@ -658,6 +680,12 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "models stop": "trial-stop",
   "map on": "code-map-switch",
   "map off": "code-map-switch",
+  // Alex, 2026-12-02: what the workbench does with no password, the shell does too. A note to a task's agent is the
+  // steer's act; a handoff is the per-task model change's; the phase agents are Settings → Models' (spend stays credentialed).
+  "task send": "lead-send",
+  "task handoff": "change-task-agents",
+  "config set": "change-models",
+  "config clear": "change-models",
 };
 /** Every guide row's local-owner mark, by invocation: `allow` with its act, else `deny`. Exported for the inventory test. */
 export const LOCAL_POLICY: ReadonlyMap<string, { local: "allow"; act: LocalOwnerAct } | { local: "deny" }> = new Map(GUIDE_ROWS.map(row => [row.invocation,

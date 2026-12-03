@@ -6,8 +6,9 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
@@ -15,11 +16,12 @@ import { createContainer, currentContainment, type Container } from "../containm
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
 import { isOwnEnv } from "../names.js";
+import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
 import { observeProcessTree, sampleProcessTree, stopProcessTree, type ProcessObservationFailure } from "../process-tree.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
 import { isProtectedEnvName, type ProtectedStorage } from "../protected-storage.js";
-import { CLAUDE_BUILD_ISOLATION_ARGV, HEADLESS_DISALLOWED_TOOLS } from "../provider.js";
+import { CLAUDE_BUILD_ISOLATION_ARGV, HEADLESS_DISALLOWED_TOOLS, openRouterCodexArgs } from "../provider.js";
 import { formatSkillsBrief } from "../skill-library.js";
 import { sleep } from "../sleep.js";
 import type { Store } from "../store.js";
@@ -177,16 +179,18 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // ---------------------------------------------------------------------------
 // 2. Direct Chat Subscription Catalog
 // ---------------------------------------------------------------------------
-export type DirectChatCatalogProvider = "claude" | "codex" | "gemini";
 const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
-const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
-export type DirectChatModelOption = { provider: DirectChatCatalogProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const, PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type DirectChatModelOption = { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };
 
-export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatCatalogProvider): DirectChatEffort | null {
-  if (typeof raw !== "string") return null;
+export function normalizeDirectChatEffort(raw: string | null | undefined, provider?: DirectChatProvider): DirectChatEffort | null {
+  // An ACP agent is asked for a model only: it offers no effort setting Toolroll can confirm. Nor is an OpenRouter model
+  // (each model takes reasoning its own way, and Codex's effort setting isn't one OpenRouter promises to honour).
+  if (typeof raw !== "string" || (provider !== undefined && (isAcpProvider(provider) || provider === "openrouter"))) return null;
   const lower = raw.trim().toLowerCase();
   if (!(DIRECT_CHAT_EFFORTS as readonly string[]).includes(lower)) return null;
+  if (provider === "pi" && (lower === "ultra" || lower === "max")) return "xhigh";
   return (provider === "claude" || provider === "gemini") && lower === "ultra" ? "max" : lower as DirectChatEffort;
 }
 const prettyCodexLabel = (slug: string, displayName?: string) => typeof displayName === "string" && displayName.trim() !== "" && /[A-Z]/.test(displayName.trim()) ? displayName.trim().slice(0, 80) : slug.split("-").map(p => p.toLowerCase() === "gpt" ? "GPT" : /^[0-9]/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)).join(" ").replace(/^GPT /, "GPT-");
@@ -265,6 +269,82 @@ export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffo
   return trimmed;
 }
 
+export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessEnv = process.env): DirectChatModelOption[] {
+  const out: DirectChatModelOption[] = [];
+  const seen = new Set<string>(["default"]);
+  const push = (idRaw: string, labelRaw?: string, contextWindow?: number | null) => {
+    const id = idRaw.trim();
+    if (id === "" || id.length > 160 || /\s/.test(id) || seen.has(id) || out.length >= 24) return;
+    seen.add(id);
+    const label = sanitizeLine((labelRaw && labelRaw.trim() !== "" ? labelRaw : id).slice(0, 80)) || id;
+    out.push({
+      provider: "pi",
+      id,
+      label,
+      efforts: [...PI_DEFAULT_EFFORTS],
+      defaultEffort: "high",
+      contextWindow: typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow > 0 ? Math.round(contextWindow) : 200_000,
+    });
+  };
+  const envDir = env["PI_CODING_AGENT_DIR"];
+  const piDir = envDir && isAbsolute(envDir) ? envDir : join(homeDir, ".pi", "agent");
+  const readJson = (filename: string): unknown => {
+    const p = join(piDir, filename);
+    try {
+      if (!existsSync(p) || lstatSync(p).size >= 2_000_000) return null;
+      return JSON.parse(readFileSync(p, "utf8")) as unknown;
+    } catch { return null; }
+  };
+  const settings = readJson("settings.json");
+  if (settings && typeof settings === "object" && !Array.isArray(settings)) {
+    const s = settings as Record<string, unknown>;
+    const defModel = typeof s["defaultModel"] === "string" ? s["defaultModel"].trim() : "";
+    const defProv = typeof s["defaultProvider"] === "string" ? s["defaultProvider"].trim() : "";
+    if (defModel !== "") {
+      out.push({ provider: "pi", id: "default", label: "Pi Default", efforts: [...PI_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: 200_000 });
+      push(defProv && !defModel.includes("/") ? `${defProv}/${defModel}` : defModel);
+    }
+    if (Array.isArray(s["enabledModels"])) {
+      for (const entry of s["enabledModels"]) {
+        if (typeof entry === "string") push(entry);
+      }
+    }
+  }
+  const modelsDoc = readJson("models.json");
+  const ingestEntry = (raw: unknown, prefix?: string) => {
+    if (typeof raw === "string") { push(prefix && !raw.includes("/") ? `${prefix}/${raw}` : raw); return; }
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+    const m = raw as Record<string, unknown>;
+    const id = typeof m["id"] === "string" ? m["id"].trim() : "";
+    if (id === "") return;
+    const fullId = prefix && !id.includes("/") ? `${prefix}/${id}` : id;
+    const label = typeof m["name"] === "string" ? m["name"] : typeof m["label"] === "string" ? m["label"] : fullId;
+    const cw = typeof m["contextWindow"] === "number" ? m["contextWindow"] : typeof m["context_window"] === "number" ? m["context_window"] : null;
+    push(fullId, label, cw);
+  };
+  if (Array.isArray(modelsDoc)) {
+    for (const entry of modelsDoc) ingestEntry(entry);
+  } else if (modelsDoc && typeof modelsDoc === "object") {
+    const doc = modelsDoc as Record<string, unknown>;
+    if (Array.isArray(doc["models"])) for (const entry of doc["models"]) ingestEntry(entry);
+    const providers = doc["providers"];
+    if (providers && typeof providers === "object" && !Array.isArray(providers)) {
+      for (const [provName, provVal] of Object.entries(providers as Record<string, unknown>)) {
+        if (!provVal || typeof provVal !== "object" || Array.isArray(provVal)) continue;
+        const pModels = (provVal as Record<string, unknown>)["models"];
+        if (Array.isArray(pModels)) for (const entry of pModels) ingestEntry(entry, provName);
+      }
+    }
+  }
+  return out;
+}
+
+/** The models each ACP agent offered when it passed its check on this computer (acp-chat.ts acpChatModels), as picker
+ * options: no efforts, no known context window. */
+export function acpChatModelOptions(models: (provider: AcpProviderId) => readonly string[] | null): DirectChatModelOption[] {
+  return ACP_PROVIDER_IDS.flatMap(provider => (models(provider) ?? []).map(id => ({ provider, id, label: id, efforts: [], defaultEffort: null, contextWindow: null })));
+}
+
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
   warmAgyCatalog(homeDir);
   const claudeModels: DirectChatModelOption[] = [
@@ -290,33 +370,65 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
       ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
       ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
     ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
-  const geminiModels: DirectChatModelOption[] = cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
+  const piModels = readPiConfiguredModels(homeDir);
+  return [...claudeModels, ...codexModels, ...geminiAgyModels(), ...piModels];
+}
+/** The models Direct Chat's own Gemini (`agy -p`) offers: agy's catalogue as last read (warmAgyCatalog), else the
+ * known list. Ids are base ids; a turn adds the effort (resolveAgyModelForEffort). */
+export function geminiAgyModels(): DirectChatModelOption[] {
+  return cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
     ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
   ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
-  return [...claudeModels, ...codexModels, ...geminiModels];
 }
-export function defaultContextWindowFor(provider: DirectChatCatalogProvider, modelId: string, homeDir = homedir()): number | null {
+export function defaultContextWindowFor(provider: DirectChatProvider, modelId: string, homeDir = homedir()): number | null {
   const lower = modelId.trim().toLowerCase();
   if (provider === "claude") return lower.includes("haiku") ? 200_000 : 1_000_000;
   if (provider === "codex") { const f = readCodexSubscriptionModels(homeDir).find(m => m.slug.toLowerCase() === lower); return f?.contextWindow ?? ((lower.includes("6.2-sol") || lower.includes("6.1-sol") || lower.includes("6.1-terra")) ? 500_000 : 272_000); }
+  if (provider === "pi") { const f = readPiConfiguredModels(homeDir).find(m => m.id.toLowerCase() === lower); return f?.contextWindow ?? 200_000; }
   return provider === "gemini" ? 1_000_000 : null;
 }
 
 // ---------------------------------------------------------------------------
 // 3. Direct Chat Provider Types, Parsers, Commands & Allowlist Env
 // ---------------------------------------------------------------------------
-export type DirectChatProvider = "claude" | "codex" | "gemini";
-export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini"]);
+/** The agents Direct Chat runs: its own five (a per-turn CLI; OpenRouter is Codex pointed at an OpenRouter model) and every
+ * ACP agent (a per-turn `toolroll internal acp-turn`). */
+export type DirectChatProvider = "claude" | "codex" | "gemini" | "pi" | "openrouter" | AcpProviderId;
+/** Direct Chat's own agents that sign in with their own CLI login, each a per-turn CLI (buildProviderCommand). */
+export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini", "pi"]);
+/** Every agent a Direct Chat may hold: its own, OpenRouter (Codex on the stored OpenRouter key and catalogue, refused
+ * until both exist), then every ACP agent (admitted by its check, acp-chat.ts). */
+const DIRECT_CHAT_AGENTS: readonly string[] = Object.freeze([...DIRECT_CHAT_PROVIDERS, "openrouter", ...ACP_PROVIDER_IDS]);
 export type DirectChatTurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export type DirectChatToolStatus = "running" | "done" | "error";
-export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => v === "claude" || v === "codex" || v === "gemini";
+export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => typeof v === "string" && DIRECT_CHAT_AGENTS.includes(v);
+/** A Direct Chat agent spoken to over ACP (acp-turn.ts), not one of Direct Chat's own CLIs. */
+export const isAcpChatProvider = (p: DirectChatProvider): p is AcpProviderId => isAcpProvider(p);
+/**
+ * How a Direct Chat agent gets its earlier turns, chosen per agent: `resume` hands the agent's own session id back
+ * (Claude, Codex, Gemini, Pi); `replay` starts a fresh session every turn and passes the last turns in the prompt (every
+ * ACP agent, until `session/load` is advertised and tested for one). A replay agent's session id is never saved.
+ */
+export const directChatHistoryOf = (p: DirectChatProvider): "resume" | "replay" => isAcpProvider(p) ? "replay" : "resume";
 export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
-export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => p === "claude"
-  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
-  : p === "codex" ? { summary: "Runs commands without asking", detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.", sandboxed: true }
-  : { summary: "Runs commands without asking", detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.", sandboxed: true };
-export const defaultModelForProvider = (p: DirectChatProvider): string => p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : "gemini-4-neon-high";
+export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => isAcpProvider(p)
+  ? { summary: "Runs commands without asking", detail: `Runs ${ACP_AGENTS[p].name} inside Toolroll's sandbox in this chat's isolated clone; each permission it asks for is allowed once.`, sandboxed: true }
+  // Each runs inside Toolroll's sandbox (chat-turn.ts, fence.ts directChatCliFence), with its sign-in and sessions in the
+  // chat's own folder for Codex and Pi (chat-home.ts).
+  : p === "claude"
+  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside Toolroll's sandbox, in this chat's isolated clone.", sandboxed: true }
+  : p === "codex" ? { summary: "Runs commands without asking", detail: "Runs Codex inside Toolroll's sandbox, in this chat's isolated clone, with a Codex folder of this chat's own.", sandboxed: true }
+  // The disclosed limit builders share (provider.ts openRouterCodexArgs): Codex holds the OpenRouter key in its own
+  // environment, and its commands can read it.
+  : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key inside Toolroll's sandbox, in this chat's isolated clone. Commands Codex runs can read that key.", sandboxed: true }
+  : p === "pi" ? { summary: "Runs commands without asking", detail: "Runs Pi inside Toolroll's sandbox, in this chat's isolated clone, signed in with a copy of the one sign-in its model uses.", sandboxed: true }
+  // Gemini outside Toolroll's sandbox: the Antigravity CLI's own (macOS can't nest one sandbox in another), no project
+  // tools (chat-tools.ts). A Gemini chat inside Toolroll's sandbox is `antigravity` above (gemini-chat.ts).
+  : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, in this chat's isolated clone, without project tools. Check Gemini once to run its new chats inside Toolroll's sandbox with them.", sandboxed: false };
+/** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel); an
+ * OpenRouter chat's is one from OpenRouter's catalogue (openrouter-chat.ts). */
+export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
 
 export type DirectChatUsage = { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; thinkingTokens: number; contextTokens: number; contextWindow: number | null; costUsd: number | null };
 type DirectChatToolRow = { id: string; ordinal: number; name: string; detail: string; status: DirectChatToolStatus; updatedAt: string };
@@ -376,8 +488,17 @@ export function parseUsageJson(raw: unknown): DirectChatUsage | null {
 export function parseDirectChatLine(line: string, provider: DirectChatProvider): DirectChatStreamEvent[] {
   const trimmed = line.trim();
   if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) return [];
+  // The turn's own process (chat-turn.ts) says a note before the agent's answer, or why the agent didn't start, in the
+  // ACP turn's line shape: only those two kinds for an agent that writes its own lines.
+  if (!isAcpProvider(provider) && trimmed.startsWith('{"acpTurn":1')) {
+    try { const own = JSON.parse(trimmed) as Record<string, unknown>; return own["kind"] === "notice" || own["kind"] === "failed" ? parseAcpTurnJson(own) : []; } catch { return []; }
+  }
+  if (provider === "pi") return parsePiJson(trimmed);
   let json: Record<string, unknown>;
   try { const p = JSON.parse(trimmed); if (p === null || typeof p !== "object" || Array.isArray(p)) return []; json = p as Record<string, unknown>; } catch { return []; }
+  if (isAcpProvider(provider)) return parseAcpTurnJson(json);
+  // An OpenRouter turn that fails says so plainly: OpenRouter's or Codex's own words follow.
+  if (provider === "openrouter") return parseCodexJson(json).map(ev => ev.kind === "failed" ? { kind: "failed", message: `OpenRouter couldn't finish this turn: ${ev.message}` } : ev);
   return provider === "claude" ? parseClaudeJson(json) : provider === "codex" ? parseCodexJson(json) : parseGeminiJson(json);
 }
 
@@ -479,22 +600,121 @@ function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   return events;
 }
 
-export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null }): string[] {
-  const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider);
-  if (provider === "claude") {
-    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), "--", prompt];
+/**
+ * One line of an ACP turn's log (acp-turn.ts writes them, one normalized object per line, `acpTurn: 1`): text, a step,
+ * a step's status, usage (the agent's own report: never priced), a note, the session, and how it ended. A stop writes
+ * no ending of its own: the host settles a stopped turn when its process is gone.
+ */
+function parseAcpTurnJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
+  if (json["acpTurn"] !== 1) return [];
+  const kind = json["kind"], status = (v: unknown): DirectChatToolStatus => (v === "done" || v === "error" ? v : "running");
+  const id = nonEmptyStr(json["id"]);
+  switch (kind) {
+    case "session": return id === null ? [] : [{ kind: "session_id", sessionId: id.slice(0, 256) }];
+    case "message_start": return [{ kind: "message_start" }];
+    case "text": return nonEmptyStr(json["delta"]) === null ? [] : [{ kind: "text_delta", delta: json["delta"] as string }];
+    case "tool": return id === null ? [] : [{ kind: "tool", id: id.slice(0, 256), name: typeof json["name"] === "string" ? json["name"].slice(0, 80) : "Tool", detail: typeof json["detail"] === "string" ? sanitizeLine(json["detail"].slice(0, 200)) : "", status: status(json["status"]) }];
+    case "tool_status": return id === null ? [] : [{ kind: "tool_status", id: id.slice(0, 256), status: status(json["status"]) }];
+    case "notice": return nonEmptyStr(json["text"]) === null ? [] : [{ kind: "tool", id: nonEmptyStr(json["noticeId"]) ?? "notice", name: "Note", detail: sanitizeLine((json["text"] as string).slice(0, 300)), status: "done" }];
+    case "usage": {
+      const u = objOrNull(json["usage"]); if (u === null) return [];
+      const usage: Partial<DirectChatUsage> = {};
+      for (const key of ["inputTokens", "outputTokens", "cacheReadTokens", "cacheCreationTokens", "thinkingTokens", "contextTokens"] as const) if (typeof u[key] === "number") usage[key] = finiteNonNeg(u[key]);
+      const contextWindow = numOpt(u["contextWindow"]); if (contextWindow !== null) usage.contextWindow = contextWindow;
+      return Object.keys(usage).length === 0 ? [] : [{ kind: "usage", usage, cumulative: true }];
+    }
+    case "done": return [{ kind: "completed" }];
+    case "failed": return [{ kind: "failed", message: nonEmptyStr(json["message"]) ?? "The agent's turn failed." }];
+    default: return [];
   }
-  if (provider === "codex") {
-    return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), "--", prompt];
+}
+
+function parsePiJson(line: string): DirectChatStreamEvent[] {
+  const events: DirectChatStreamEvent[] = [];
+  for (const ev of parsePiJsonlLine(line)) {
+    switch (ev.kind) {
+      case "session":
+        events.push({ kind: "session_id", sessionId: ev.sessionId });
+        break;
+      case "text_delta":
+        events.push({ kind: "text_delta", delta: ev.delta });
+        break;
+      case "tool_execution_start":
+        events.push({
+          kind: "tool",
+          id: ev.toolCallId,
+          name: friendlyToolName(ev.toolName),
+          detail: ev.detail,
+          status: "running",
+        });
+        break;
+      case "tool_execution_end":
+        if (ev.toolCallId !== "") {
+          events.push({ kind: "tool_status", id: ev.toolCallId, status: ev.isError ? "error" : "done" });
+        }
+        break;
+      case "turn_end":
+        if (ev.usage !== null) events.push({ kind: "usage", usage: ev.usage, cumulative: true });
+        if (ev.stopReason === "error" || ev.errorMessage !== null) {
+          events.push({ kind: "failed", message: ev.errorMessage ?? "Pi turn failed." });
+        } else if (!ev.hasToolResults && ev.stopReason !== "toolUse") {
+          if (ev.assistantText !== null && ev.assistantText !== "") {
+            events.push({ kind: "text_replace", text: ev.assistantText });
+          }
+          events.push({ kind: "completed" });
+        }
+        break;
+      case "agent_end":
+        if (ev.usage !== null) events.push({ kind: "usage", usage: ev.usage, cumulative: true });
+        events.push({ kind: "completed" });
+        break;
+      case "error":
+        events.push({ kind: "failed", message: ev.message });
+        break;
+      // Nothing a Direct Chat shows: Pi's own response frames, thinking, tool progress and its exit.
+      case "response":
+      case "thinking_delta":
+      case "tool_execution_update":
+      case "exit":
+        break;
+    }
+  }
+  return events;
+}
+
+/** `toolArgv`: the project's tools for this turn, as its agent takes them on its command line (chat-tools.ts): Claude's
+ * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env).
+ * `fenced`: the turn runs inside Toolroll's OS fence (chat-turn.ts), so Codex's own sandbox is off, as a Mac build's is
+ * (macOS can't run one sandbox inside another); unfenced, Codex keeps its workspace-write sandbox. */
+export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean }): string[] {
+  const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
+  // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
+  if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
+  if (provider === "claude") {
+    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), ...tools, "--", prompt];
+  }
+  // OpenRouter is Codex with the builders' own OpenRouter settings (provider.ts openRouterCodexArgs), before the tools so
+  // their shell_environment_policy stays the last word, as in a build. Its key rides the environment, never this line.
+  if (provider === "codex" || provider === "openrouter") {
+    const sandbox = input.fenced === true ? ["--dangerously-bypass-approvals-and-sandbox"] : sessionId ? ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"'];
+    return ["exec", ...(sessionId ? ["resume", sessionId] : []), ...sandbox, "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "openrouter" ? openRouterCodexArgs() : []), ...tools, "--", prompt];
+  }
+  if (provider === "pi") {
+    return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
   }
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
-export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(({ claude: "claude", codex: "codex", gemini: "agy" } as const)[p]);
-const SIGN_IN_LOCATION_ENV: Readonly<Record<DirectChatProvider, readonly string[]>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], gemini: [] };
+/** What a Pi chat turns off, as a Pi build does (pi-build.ts PI_BUILD_ISOLATION_ARGV) less `--no-session`, since a chat
+ * resumes its session: a repository's own Pi extensions, MCP servers, approvals, skills and prompt templates never load,
+ * so the sign-in billing judged (chat-spend.ts) is the one Pi uses. Toolroll's own tools extension still loads: it is
+ * named with --extension, which Pi loads under --no-extensions. A test holds the two lists together. */
+export const PI_CHAT_ISOLATION_ARGV: readonly string[] = ["--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates"];
+export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(isAcpProvider(p) ? ACP_AGENTS[p].binary : ({ claude: "claude", codex: "codex", openrouter: "codex", gemini: "agy", pi: "pi" } as const)[p]);
+const SIGN_IN_LOCATION_ENV: Readonly<Partial<Record<DirectChatProvider, readonly string[]>>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], openrouter: [], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
 export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...plainAgentEnv(baseEnv), HOME: baseEnv["HOME"] ?? homeDir };
-  for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider]]) { const v = baseEnv[name]; if (v) out[name] = v; }
+  for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider] ?? []]) { const v = baseEnv[name]; if (v) out[name] = v; }
   const extra = `${homeDir}/.local/bin:${homeDir}/.gemini/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`;
   out["PATH"] = out["PATH"] ? `${extra}:${out["PATH"]}` : extra;
   out["GIT_TERMINAL_PROMPT"] = "0";

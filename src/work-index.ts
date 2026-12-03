@@ -24,6 +24,8 @@ import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLO
 import { LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
+import { notInstalledWords } from './agent-detect.js';
+import { INSTALLATION_SCOPE } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
@@ -137,7 +139,7 @@ const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earli
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
 const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'decision-queue', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
-  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'storage-blocked'];
+  'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked'];
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
 /** LAZY: a settled version (done, cancelled or failed) is classified before the first branch that reads a dispatch fact
@@ -194,6 +196,8 @@ const CUSTODY_WAITS = `(custody_unresolved AND code IN ('process-needs-attention
  * over the family) with the family's versions as JSON lists built once per family (`versions`, which reads only
  * `admitted` and `lineage` again), and the page's totals ride on its rows; nothing reads `members`, `ordered`, `ready`
  * or `ranked` a second time. src/sqlite-compat.test.ts holds every read to a third of the limit. */
+/** A free builder for the task's project (the `available_count` read, as dispatch.ts buildersFor decides). */
+const FREE_WORKER = `w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND w.watching AND w.occupied<w.capacity`;
 const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   SELECT t.id, t.title, t.state, t.created_at, t.updated_at, r.id ref_id, r.repo,
     r.revision_of, r.revision_brief_artifact, r.assigned_runner, r.plan,
@@ -310,6 +314,13 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
       WHEN EXISTS(SELECT 1 FROM workers w JOIN provider_readiness pr ON pr.runner=w.name WHERE w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND pr.provider='codex' AND pr.probe='identity') THEN 3 ELSE 1 END ELSE 0 END no_agent,
     -- Models chosen here once and cleared (dispatch.ts modelsEverChosen): the no-agent line then promises no start by itself.
     EXISTS(SELECT 1 FROM models_generation) models_cleared,
+    -- The agent it runs on isn't installed on any free builder (dispatch.ts agent-not-installed): the build's approved
+    -- agent, or a plan's pinned or configured planner; read only while the task waits (classified below).
+    ${unlessSettled(`(SELECT pv.p FROM (SELECT CASE WHEN json_valid(sc.approved_profile_json) THEN json_extract(sc.approved_profile_json,'$.profile.provider')
+        WHEN c.plan='requested' THEN COALESCE((SELECT plan_provider FROM task_ref WHERE id=c.ref_id),(SELECT provider FROM phase_config WHERE scope=c.repo AND phase='plan'),
+          (SELECT provider FROM phase_config WHERE scope='${INSTALLATION_SCOPE}' AND phase='plan')) END p) pv
+      WHERE pv.p IS NOT NULL AND EXISTS(SELECT 1 FROM workers w WHERE ${FREE_WORKER})
+        AND NOT EXISTS(SELECT 1 FROM workers w WHERE ${FREE_WORKER} AND NOT EXISTS(SELECT 1 FROM provider_readiness pr WHERE pr.runner=w.name AND pr.provider=pv.p AND pr.state='unavailable' AND pr.probe='path')))`)} missing_agent,
     CASE WHEN ${SETTLED} THEN NULL WHEN NOT json_valid(c.capability_requirements) THEN 1 ELSE EXISTS(
       SELECT 1 FROM json_each(c.capability_requirements) req WHERE req.type<>'text' OR instr(req.value,':')<2
         OR NOT EXISTS(SELECT 1 FROM capability cap WHERE cap.repo=c.repo AND cap.kind=substr(req.value,1,instr(req.value,':')-1)
@@ -397,6 +408,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN available_count=0 THEN 'worker-at-capacity'
     WHEN signed_out IS NOT NULL AND (gate_signed_out OR NOT (plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0))) THEN 'signed-out'
     WHEN no_agent>0 AND plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'signed-out'
+    WHEN missing_agent IS NOT NULL THEN 'agent-not-installed'
     WHEN (plan='requested' OR park_rate>0) AND (SELECT COUNT(*) FROM decision WHERE state<>'answered' AND answered_at IS NULL)>=5 THEN 'decision-queue'
     WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) THEN 'planning-ready'
     -- Plane-enforced quiet (release-quiet.ts): a build or research waits while a release check runs on this Mac.
@@ -692,7 +704,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     'proof_failed_check',(SELECT verdict='refuted' AND reasons_json LIKE '%approved verification command exited%' FROM proof_verdict WHERE run=page_result_id),'code',code,'ask_group',ask_group,'needs',needs,'person_need',person_need,'lead_claim',lead_claim,'family_running',family_running,'rank',rank,'ask_rank',ask_rank,'list_order',${ORDER},'sort_at',sort_at,'list_at',list_at,
     'checked_actor',checked_actor,'checked_at',checked_at,'checked_digest',checked_digest,'checked_detail',checked_detail,'question_id',question_id,
     'dependency_id',dependency_id,'dependency_state',dependency_state,'hold_until',hold_until,'attempt_run',(SELECT id FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),'attempt_no',CASE WHEN code='retry-scheduled' THEN (SELECT count(*) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer')) END,'custody_unresolved',custody_unresolved,'hold_kind',hold_kind,'hold_reason',substr(hold_reason,1,600),'hold_id',hold_id,'live_lease',live_lease IS NOT NULL,'approved',COALESCE(approved,0),
-    'plan_changed',scope_digest IS NOT NULL AND digest IS NOT scope_digest,'head_ok',length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*','stop_run',stop_run,'unfinished',unfinished,'signed_out',signed_out,'no_agent',no_agent,'models_cleared',models_cleared,
+    'plan_changed',scope_digest IS NOT NULL AND digest IS NOT scope_digest,'head_ok',length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*','stop_run',stop_run,'unfinished',unfinished,'signed_out',signed_out,'no_agent',no_agent,'missing_agent',missing_agent,'models_cleared',models_cleared,
     'question_run',(SELECT run FROM decision WHERE id=page.question_id),'agent_ask',page.agent_ask,
     'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),'replaced_by',(SELECT successor FROM task_replacement WHERE task_ref=page.ref_id),
     'completed_by_lead',(SELECT lead FROM task_act WHERE task_ref=page.root_ref AND act='completed' ORDER BY id DESC LIMIT 1),'machine_check',COALESCE(machine_check,0),
@@ -1055,6 +1067,10 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     label = signInReason(pause);
     detail = signInAgainWords(pause);
   }
+  if (code === 'agent-not-installed') {
+    const words = notInstalledWords(s(row, 'missing_agent') ?? '');
+    if (words !== null) { label = words.title; detail = words.sentence; }
+  }
   if (code === 'running' && n(row, 'version_count') > 1) label = 'Building again';
   // Replaced, never "Cancelled": the successor is one tap away.
   const successor = code === 'cancelled' ? s(row, 'replaced_by') : null;
@@ -1115,8 +1131,8 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     ...(landed === null ? {} : { landed }),
     ...(lead === null ? {} : { lead, ...(leadName === undefined ? {} : { leadName }) }) });
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
-  label = code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
-  detail = shared.sentence;
+  label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
+  detail = code === 'agent-not-installed' ? notInstalledWords(s(row, 'missing_agent') ?? '')?.sentence ?? shared.sentence : shared.sentence;
   // A person paused retries; use the workbench's words in CLI and engine rows too.
   if (code === 'held' && s(row, 'hold_reason') === 'stopped retrying from the terminal') {
     label = 'On hold';

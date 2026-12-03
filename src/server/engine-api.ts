@@ -16,6 +16,10 @@
  * person's yes to its terms card (flexible-start.ts), named by the card's key and proved as an approval's yes is; its
  * agent's network and storage come from this console's launcher (flexible-launcher.ts).
  */
+import { readPiConfiguredModels } from "../agent-thread/providers.js";
+import { geminiChatAllowed } from "../agent-thread/gemini-chat.js";
+import { projectName } from "../project.js";
+import { openRouterChatModels } from "../agent-thread/openrouter-chat.js";
 import { inRehearsal } from "../rehearsal.js";
 import { homedir } from "node:os";
 import type { IncomingMessage } from "node:http";
@@ -54,6 +58,8 @@ import { matchTaskPath, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { agentInventoryOf } from "./welcome.js";
+import { acpModelsHere } from "../welcome-facts.js";
+import { acpChatModels } from "../agent-thread/acp-chat.js";
 import type { ServerRuntime } from "./runtime.js";
 import { SESSION_COOKIE, sessionWithinLifetime, type Who } from "./session.js";
 
@@ -130,8 +136,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   async function agents(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
     if (who.via !== "cookie") return refusal(response, 403, "session");
-    if ([...url.searchParams.keys()].length > 0) return refusal(response, 400, "request");
-    return agentsAnswer(response, who);
+    if ([...url.searchParams.keys()].some(key => key !== "project")) return refusal(response, 400, "request");
+    return agentsAnswer(response, who, url.searchParams.get("project"));
   }
 
   /** POST /engine/agents/check (the Agents screen's Check again): this computer's agent CLIs asked again through the same
@@ -146,7 +152,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([runtime.checkLocalAgents(true), new Promise<void>(done => { timer = setTimeout(done, 8_000); timer.unref?.(); })]).finally(() => clearTimeout(timer));
     }
-    return agentsAnswer(response, who);
+    return agentsAnswer(response, who, ctx.url.searchParams.get("project"));
   }
 
   /** GET /agents/live/run/<id>: a run's LiveSession window (browser sessions or admitted terminal-remote API tokens). */
@@ -780,9 +786,11 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** GET /engine/agents' answer (the inventory policy /welcome shares, welcome.ts agentInventoryOf): each agent for an
    * instance operator, who the first task goes to for anyone else's session. */
-  const agentsAnswer = (response: JsonResponse, who: Who): void => {
+  const agentsAnswer = (response: JsonResponse, who: Who, project: string | null): void => {
     const view = agentInventoryOf(who, store);
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name)));
+    const repo = project === null ? null : runtime.managedRepos().find(repo => runtime.visible(repo) && store.accountCanAccess(who.name, repo) && (repo === project || projectName(repo).toLowerCase() === project.toLowerCase())) ?? null;
+    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
+      view === "full" ? { ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) } : {}));
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

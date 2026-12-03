@@ -1,10 +1,11 @@
 import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { keyed } from "../mutation-key.js";
-import { KActs, KButton, KLinkButton, KNotice, KNote } from "../ui/kit/index.js";
+import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
+import type { AgentsRead, DirectChatsList } from "../../contracts/engine-api.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
-  BrowserDirectChatDetailView, BrowserDirectChatShipView, BrowserDirectChatsListView,
+  BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
 
 function LinkedText({ text }: { text: string }) {
@@ -404,7 +405,207 @@ export function CodeNoticeView({ view }: { view: BrowserCodeNoticeView }) {
   );
 }
 
+/** The agents a picker offers: the server's inventory (server/direct-chat.ts directChatAgentsOf), or, from an older
+ * console that sends none, one per agent its models name. Ids stay exactly as the server sent them. */
+function chatAgentsOf(agents: readonly BrowserDirectChatAgent[] | undefined, models: readonly BrowserDirectChatModelItem[]): readonly BrowserDirectChatAgent[] {
+  if (agents !== undefined && agents.length > 0) return agents;
+  return [...new Set(models.map(m => m.provider))].map(id => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1), ready: true, mark: null, reason: null, fix: null }));
+}
+
+/** An agent's fix on a line of its own: the command to run, and any words after it ("pi, then /login",
+ * "qwen (then /auth)") outside the code. */
+function FixCommand({ fix }: { fix: string }) {
+  const found = [fix.indexOf(", "), fix.indexOf(" (")].filter(at => at > 0);
+  const at = found.length === 0 ? -1 : Math.min(...found);
+  const command = at === -1 ? fix : fix.slice(0, at);
+  return <span className="block">Run <code className="k-mono wrap-anywhere">{command}</code>{at === -1 ? "" : `${fix.slice(at)}.`}</span>;
+}
+
+/** An effort level as a person reads it: "Extra high", never "xhigh". */
+function effortWords(effort: string): string {
+  return effort === "xhigh" ? "Extra high" : effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
+function agentLabel(agents: readonly BrowserDirectChatAgent[], id: string): string {
+  return agents.find(a => a.id === id)?.label ?? id;
+}
+
+function DirectChatHarnessPicker({
+  agents,
+  models,
+  provider,
+  modelId,
+  effort,
+  disabled,
+  onSelect,
+}: {
+  agents: readonly BrowserDirectChatAgent[];
+  models: readonly BrowserDirectChatModelItem[];
+  provider: string;
+  modelId: string;
+  effort: string;
+  disabled?: boolean;
+  onSelect: (next: { provider: string; modelId: string; effort: string }) => void;
+}) {
+  const providerModels = models.filter(m => m.provider === provider);
+  const chosen = agents.find(a => a.id === provider);
+  // An agent that can't chat yet shows why and its fix; its models wait until it can. A ready one may say how to run it
+  // better (Gemini before its check: "check it first", for Toolroll's sandbox and project tools).
+  const unready = chosen !== undefined && !chosen.ready;
+  const said = chosen !== undefined && chosen.reason !== null ? chosen : null;
+  const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
+  const efforts = currentModel?.efforts ?? [];
+  return (
+    <div className="k-form max-w-2xl" data-direct-chat-harness-picker="">
+      <div className="k-field">
+        <label className="k-label" htmlFor="dc-agent-select">Agent</label>
+        <span className="k-selw wide">
+          <select
+            id="dc-agent-select"
+            className="k-sel"
+            data-direct-chat-agents=""
+            value={provider}
+            disabled={disabled}
+            aria-describedby={said !== null ? "dc-agent-fix" : undefined}
+            onChange={e => {
+              const next = e.target.value;
+              const firstForAgent = models.find(m => m.provider === next);
+              onSelect({ provider: next, modelId: firstForAgent?.id ?? "", effort: firstForAgent?.defaultEffort ?? "high" });
+            }}
+          >
+            {agents.map(agent => (
+              <option key={agent.id} value={agent.id} data-direct-chat-agent={agent.id} data-direct-chat-agent-ready={agent.ready ? "yes" : "no"}>
+                {agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
+              </option>
+            ))}
+          </select>
+        </span>
+        {said !== null && (
+          <p className="k-note" id="dc-agent-fix" data-direct-chat-provider-fix="">
+            {said.reason}{said.fix !== null && <FixCommand fix={said.fix} />}
+          </p>
+        )}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="k-field">
+          <label className="k-label" htmlFor="dc-model-select">Model</label>
+          <span className="k-selw wide">
+            <select
+              id="dc-model-select"
+              className="k-sel"
+              data-direct-chat-model-select=""
+              value={currentModel?.id ?? modelId}
+              disabled={disabled || unready}
+              onChange={e => {
+                const nextId = e.target.value;
+                const opt = providerModels.find(m => m.id === nextId);
+                onSelect({ provider, modelId: nextId, effort: opt?.defaultEffort ?? effort });
+              }}
+            >
+              {providerModels.length > 0 ? (
+                providerModels.map(m => <option key={m.id} value={m.id}>{m.label}</option>)
+              ) : (
+                <option value={modelId || "default"}>{modelId || "Default"}</option>
+              )}
+            </select>
+          </span>
+        </div>
+        {efforts.length > 0 && (
+          <div className="k-field">
+            <label className="k-label" htmlFor="dc-effort-select">Effort</label>
+            <span className="k-selw wide">
+              <select
+                id="dc-effort-select"
+                className="k-sel"
+                data-direct-chat-effort-select=""
+                value={efforts.includes(effort) ? effort : (currentModel?.defaultEffort ?? efforts[0] ?? "")}
+                disabled={disabled || unready}
+                onChange={e => onSelect({ provider, modelId: currentModel?.id ?? modelId, effort: e.target.value })}
+              >
+                {efforts.map(eff => <option key={eff} value={eff}>{effortWords(eff)}</option>)}
+              </select>
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView }) {
+  const csrf = useContext(FormToken);
+  const [models, setModels] = useState(view.models ?? []);
+  const [inventory, setInventory] = useState(view.agents);
+  const agents = chatAgentsOf(inventory, models);
+  const projects = view.projects ?? [];
+  const firstAgent = (agents.find(a => a.ready) ?? agents[0])?.id ?? "claude";
+  const [provider, setProvider] = useState(firstAgent);
+  const [modelId, setModelId] = useState(() => models.find(m => m.provider === firstAgent)?.id ?? "");
+  const [effort, setEffort] = useState(() => models.find(m => m.provider === firstAgent)?.defaultEffort ?? "high");
+  const [project, setProject] = useState(() => projects[0]?.path ?? "");
+  const [prompt, setPrompt] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [pickerProject, setPickerProject] = useState<string | null>(null);
+  const [pickerVersion, setPickerVersion] = useState(0);
+
+  useEffect(() => {
+    const request = new AbortController();
+    const query = new URLSearchParams({ project });
+    setPickerProject(null);
+    void Promise.all([
+      fetch(`/engine/direct-chats?${query}`, { signal: request.signal }),
+      fetch(`/engine/agents?${query}`, { signal: request.signal }),
+    ]).then(async ([catalog, inventory]) => {
+      if (!catalog.ok || !inventory.ok) throw new Error("Couldn't load this project's agents.");
+      const list = await catalog.json() as DirectChatsList, read = await inventory.json() as AgentsRead;
+      if (request.signal.aborted) return;
+      setModels(list.models);
+      setInventory(read.agents.flatMap(one => one.chat?.supported ? [{ id: one.id, label: view.agents?.find(agent => agent.id === one.id)?.label ?? one.name, ...one.chat }] : []));
+      setModelId(current => list.models.some(m => m.provider === provider && m.id === current) ? current : list.models.find(m => m.provider === provider)?.id ?? "");
+      setPickerProject(project);
+      setError(null);
+    }).catch(error => { if (!request.signal.aborted) setError(error instanceof Error ? error.message : "Couldn't load this project's agents."); });
+    return () => request.abort();
+  }, [project, provider, pickerVersion]);
+
+  const chosenUnready = agents.find(a => a.id === provider)?.ready === false || pickerProject !== project;
+  const pickerFailed = pickerProject !== project && error !== null;
+
+  async function startChat(e: React.FormEvent) {
+    e.preventDefault();
+    if (pickerFailed) { setError(null); setPickerVersion(version => version + 1); return; }
+    if (!prompt.trim() || !project || busy || chosenUnready) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        project,
+        provider,
+        model: modelId,
+        effort,
+        prompt: prompt.trim(),
+        request: view.requestId ?? "",
+      });
+      const res = await fetch("/engine/direct-chats", {
+        method: "POST",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => ({})) as { ok?: boolean; threadId?: string; error?: string };
+      if (res.ok && data.ok && data.threadId) {
+        window.location.href = `/direct-chats/${encodeURIComponent(data.threadId)}`;
+        return;
+      }
+      setError(data.error ?? "Could not start Direct Chat.");
+    } catch {
+      setError("Could not reach the Toolroll console.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div data-kit-page="">
       <h1>Direct Chats</h1>
@@ -413,57 +614,189 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
           <KNotice>{view.problem}</KNotice>
           <p><a className="k-link" href="/direct-chats">All Direct Chats</a></p>
         </>
-      ) : view.threads.length === 0 ? (
-        <p>No Direct Chats yet. Ask the lead in Chat to start one in a project.</p>
       ) : (
-        <ul className="k-list" data-direct-chats="">
-          {view.threads.map(t => (
-            <li key={t.id} className="k-row" data-direct-chat={t.id}>
-              <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
-              <span className="k-note">
-                {t.project} · {t.provider}
-                {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
-                {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <>
+          {projects.length > 0 && (
+            <form className="card k-form max-w-2xl" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
+              <DirectChatHarnessPicker
+                agents={agents}
+                models={models}
+                provider={provider}
+                modelId={modelId}
+                effort={effort}
+                disabled={busy}
+                onSelect={next => { setProvider(next.provider); setModelId(next.modelId); setEffort(next.effort); }}
+              />
+              <div className="k-field">
+                <label className="k-label" htmlFor="dc-new-project">Project</label>
+                <span className="k-selw wide">
+                  <select id="dc-new-project" className="k-sel" value={project} onChange={e => setProject(e.target.value)} disabled={busy}>
+                    {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
+                  </select>
+                </span>
+              </div>
+              <div className="k-field">
+                <label className="k-label" htmlFor="dc-new-prompt">Message</label>
+                <KTextarea id="dc-new-prompt" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Ask about the project or describe a change…" />
+              </div>
+              {error !== null && <KNotice>{error}</KNotice>}
+              <KActs>
+                <KButton variant="primary" type="submit" formNoValidate={pickerFailed} label={pickerFailed ? "Retry agents" : busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || (!pickerFailed && chosenUnready)} />
+              </KActs>
+            </form>
+          )}
+          {view.threads.length === 0 ? (
+            <p>No Direct Chats yet. Ask the lead in Chat to start one in a project.</p>
+          ) : (
+            <ul className="k-list" data-direct-chats="">
+              {view.threads.map(t => (
+                <li key={t.id} className="k-row" data-direct-chat={t.id}>
+                  <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
+                  <span className="k-note">
+                    {t.project} · {t.providerLabel ?? agentLabel(agents, t.provider)}
+                    {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
+                    {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );
 }
 
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
+  const csrf = useContext(FormToken);
+  const models = view.models ?? [];
+  const agents = chatAgentsOf(view.agents, models);
+  // The picker shows the entry the chat sits under (a Gemini chat's is Gemini's, whichever way it runs).
+  const activeProvider = view.pickerProvider ?? view.provider ?? "claude";
+  const initialQueued = view.queuedSwitch ?? null;
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialQueued?.pickerProvider ?? initialQueued?.provider ?? activeProvider);
+  const [selectedModel, setSelectedModel] = useState(initialQueued?.modelId ?? view.modelId);
+  const [selectedEffort, setSelectedEffort] = useState(initialQueued?.effort ?? view.effort ?? "high");
+  const [queuedSwitch, setQueuedSwitch] = useState(initialQueued);
+  const [switchStatus, setSwitchStatus] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+
+  const selectedUnready = agents.find(a => a.id === selectedProvider)?.ready === false;
+
+  async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
+    setSelectedProvider(next.provider);
+    setSelectedModel(next.modelId);
+    setSelectedEffort(next.effort);
+    // An agent that can't chat yet is shown with its fix (the picker), never switched to.
+    if (agents.find(a => a.id === next.provider)?.ready === false) { setSwitchError(null); setSwitchStatus(null); return; }
+    setSwitching(true);
+    setSwitchError(null);
+    setSwitchStatus(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        provider: next.provider,
+        model: next.modelId,
+        effort: next.effort,
+      });
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(view.id)}/model`, {
+        method: "POST",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => ({})) as {
+        ok?: boolean;
+        said?: string;
+        error?: string;
+        queued?: boolean;
+        queuedSwitch?: { provider: string; providerLabel?: string; modelId: string; effort: string | null } | null;
+      };
+      if (!res.ok || !data.ok) {
+        setSwitchError(data.error ?? "Could not switch harness.");
+        return;
+      }
+      if (data.queued && data.queuedSwitch) {
+        setQueuedSwitch({
+          provider: data.queuedSwitch.provider,
+          providerLabel: data.queuedSwitch.providerLabel ?? agentLabel(agents, data.queuedSwitch.provider),
+          modelId: data.queuedSwitch.modelId,
+          effort: data.queuedSwitch.effort,
+        });
+      } else {
+        setQueuedSwitch(null);
+        setSwitchStatus(data.said ?? "Model updated.");
+      }
+    } catch {
+      setSwitchError("Could not reach the Toolroll console.");
+    } finally {
+      setSwitching(false);
+    }
+  }
+
   return (
     <div data-kit-page="">
       <h1>{view.title || "Direct Chat"}</h1>
       <p className="k-note">{view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}</p>
       {view.turns.map(t => (
-        <section key={t.id} className="card" data-turn={t.id}>
-          <p><b>You</b> · <span className="k-note">{t.statusLabel}</span></p>
-          <p className="pre-wrap">{t.userPrompt}</p>
-          {t.assistantText.trim() !== "" && (
-            <>
-              <p><b>{view.providerLabel}</b></p>
-              <p className="pre-wrap">{t.assistantText}</p>
-            </>
+        <div key={t.id}>
+          {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (
+            <p className="k-note" role="separator" data-direct-chat-switch-divider="">
+              Switched from {t.switchedFromLabel ?? agentLabel(agents, t.switchedFromProvider)} → {t.providerLabel ?? view.providerLabel}
+            </p>
           )}
-          {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
-        </section>
+          <section className="card" data-turn={t.id}>
+            <p><b>You</b> · <span className="k-note">{t.statusLabel}</span></p>
+            <p className="pre-wrap">{t.userPrompt}</p>
+            {t.assistantText.trim() !== "" && (
+              <>
+                <p><b>{t.providerLabel ?? view.providerLabel}</b></p>
+                <p className="pre-wrap">{t.assistantText}</p>
+              </>
+            )}
+            {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
+          </section>
+        </div>
       ))}
       {view.isLegacy ? (
         <p className="k-note" data-direct-chat-read-only="">Imported from an earlier version: read only. Start a new Direct Chat to go on.</p>
-      ) : view.running ? (
-        <KNote>It's working on your last message. Reply when it finishes.</KNote>
       ) : (
-        <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`}>
-          <input type="hidden" name="request" value={view.requestId} />
-          <div className="k-field">
-            <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-            <textarea className="k-textarea" id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
-          </div>
-          <KButton variant="primary" type="submit" label="Send" />
-        </PostForm>
+        <section className="card k-form" data-direct-chat-composer="">
+          <DirectChatHarnessPicker
+            agents={agents}
+            models={models}
+            provider={selectedProvider}
+            modelId={selectedModel}
+            effort={selectedEffort}
+            disabled={switching}
+            onSelect={next => void applyHarnessSwitch(next)}
+          />
+          {queuedSwitch !== null && (
+            <p className="k-note" data-direct-chat-queued-switch="">
+              Switching to {queuedSwitch.providerLabel} after this turn…
+            </p>
+          )}
+          {switchStatus !== null && queuedSwitch === null && <p className="k-note">{switchStatus}</p>}
+          {switchError !== null && <KNotice>{switchError}</KNotice>}
+          {view.running ? (
+            <>
+              <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
+              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
+            </>
+          ) : (
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => { if (selectedUnready || switching || switchError !== null) event.preventDefault(); }}>
+              {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
+              <input type="hidden" name="request" value={view.requestId} />
+              <div className="k-field">
+                <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
+                <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
+              </div>
+              <KActs>
+                <KButton variant="primary" type="submit" label="Send" disabled={selectedUnready || switching || switchError !== null} />
+              </KActs>
+            </PostForm>
+          )}
+        </section>
       )}
 
       <h2>Changes</h2>
@@ -542,6 +875,20 @@ export function DirectChatShipView({ view }: { view: BrowserDirectChatShipView }
           <KLinkButton variant="ghost" href={`/direct-chats/${encodeURIComponent(view.threadId)}`} label="Cancel" />
         </KActs>
       </PostForm>
+    </div>
+  );
+}
+
+/**
+ * Messages typed while the agent worked: what they say, and when they go out — after this turn, or (held: the agent
+ * stopped or failed first) ahead of the next message, so nobody types them again.
+ */
+function QueuedFollowUpNote({ queued }: { queued: { prompt: string; held?: string | null } }) {
+  const held = queued.held !== null && queued.held !== undefined && queued.held !== "";
+  return (
+    <div className="mb-3 flex flex-col gap-1" data-direct-chat-queued-followup="" data-held={held ? "" : undefined}>
+      <p className="k-note">{held ? queued.held : "Sends when the agent finishes:"}</p>
+      <p className="whitespace-pre-wrap break-words border-l-2 border-border pl-3 text-muted-foreground">{queued.prompt}</p>
     </div>
   );
 }

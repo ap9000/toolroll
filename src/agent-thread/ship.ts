@@ -629,7 +629,7 @@ function previewWithInspection(store: Store, input: DcPreviewInput): { ok: true;
   const thread = sqlGet(store, "SELECT * FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL", input.threadId, input.owner);
   if (!thread) return dcFail(404, "Chat thread not found.");
   if (Number(thread["is_legacy"] ?? 0) === 1) return dcFail(409, "Imported chats are read-only history and cannot be shipped.");
-  if (sqlGet(store, "SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND status = 'running' LIMIT 1", input.threadId) !== undefined) return dcFail(409, "Wait for the running or stopping turn to finish before shipping this chat.");
+  if (sqlGet(store, "SELECT 1 FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) LIMIT 1", input.threadId) !== undefined) return dcFail(409, "Wait for the running or stopping turn to finish before shipping this chat.");
   const account = store.accountOf(input.owner); if (account === null || account.revokedAt !== null || account.role !== "approver") return dcFail(403, "Approver standing is required to ship.");
   const binding = bindingFromThreadRow(input.stateRoot, thread); if (binding === null) return dcFail(409, "This chat has no trusted isolated clone workspace.");
   const verified = assertTrustedCloneGit(binding); if (!verified.ok) return dcFail(409, verified.error);

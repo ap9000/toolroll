@@ -120,6 +120,22 @@ export const chatActionRequestSchemas = {
   direct_chat_reply: z.strictObject({ repo: words, chat: words, prompt: words }),
   direct_chat_promote: z.strictObject({ repo: words, chat: words, title: words, goal: words, planning: z.enum(["auto", "required", "skip"]).optional() }),
   direct_chat_ship: z.strictObject({ repo: words, chat: words, mode: z.enum(["ship", "keep-branch"]).optional(), title: words.optional(), goal: words.optional() }),
+  task_handoff: z.strictObject({ task: words, toAgent: words, toModel: words.optional(), note: words.optional() }),
+  workflow_orchestrate: z.strictObject({
+    repo: words,
+    title: words,
+    mode: z.enum(["sequential", "parallel"]),
+    goal: words,
+    steps: z.array(z.strictObject({
+      title: words,
+      agent: words,
+      model: words.optional(),
+      role: z.enum(["build", "review", "test", "research"]).optional(),
+      instructions: words,
+      handoffFromPrevious: z.boolean().optional(),
+    })).min(2).max(8),
+    acceptance: z.array(z.unknown()).optional(),
+  }),
 } as const;
 
 export type ChatActionOperation = keyof typeof chatActionRequestSchemas;

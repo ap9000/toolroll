@@ -6,6 +6,7 @@
  * states (or not computed where a row needs it) changes a row here. Read through a request's kept copy and bare.
  */
 import { afterEach, expect, test } from "vitest";
+import { notInstalledWords } from "./agent-detect.js";
 import { resolve } from "node:path";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
@@ -65,6 +66,14 @@ function cycles(id: string, act: string, detail?: RegExp): void {
 
 test("worker_count: no builder connected", () => {
   cycles(setup(), "start-worker", /No builder works on this project/);
+});
+
+test("an unavailable builder keeps its install instructions in the waiting row", () => {
+  const id = setup();
+  enroll();
+  store.recordProviderReadiness("worker", [{ provider: "claude", state: "unavailable", reason: "not installed", probe: "path" }], T0);
+  const row = rowOf(id), words = notInstalledWords("claude")!;
+  expect(row.status).toMatchObject({ label: words.title, detail: words.sentence });
 });
 
 test("online_count: the builder stopped checking in", () => {

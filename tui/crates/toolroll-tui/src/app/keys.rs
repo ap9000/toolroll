@@ -23,15 +23,40 @@ impl App {
                 return vec![];
             }
         }
-        if key.code == KeyCode::F(2)
-            && self.agents_screen.is_none()
-            && self.chat_focused()
-            && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_))
-        {
-            return crate::chat_providers::open_providers(self);
+        let switch_lead_key = key.code == KeyCode::F(2)
+            || (key.code == KeyCode::Char('m') && key.modifiers.contains(KeyModifiers::CONTROL));
+        if switch_lead_key && self.agents_screen.is_none() {
+            if self.chat_focused() && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_)) {
+                return crate::chat_providers::open_providers(self);
+            }
+            match self.mode.clone() {
+                Mode::NewThread(draft) => {
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::NewDirectSession { draft },
+                    );
+                }
+                Mode::ThreadReply(thread_id, draft) => {
+                    let target = self.direct_session_switcher_target(&thread_id, Some(draft));
+                    return crate::chat_providers::open_model_switcher(self, target);
+                }
+                Mode::Normal => {
+                    if let Some(thread_id) = self.thread_selected() {
+                        let target = self.direct_session_switcher_target(&thread_id, None);
+                        return crate::chat_providers::open_model_switcher(self, target);
+                    }
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::Coordinator,
+                    );
+                }
+                _ => {}
+            }
         }
         match self.mode.clone() {
             Mode::LeadProviders(plan) => crate::chat_providers::provider_key(self, plan, key.code),
+            Mode::ModelSwitcher(modal) => crate::chat_providers::switcher_key(self, modal, key),
+            Mode::AgentHandoff(modal) => crate::handoff::key(self, modal, key),
             Mode::Fatal(_, code) => vec![Effect::Exit(code)],
             Mode::Copied => {
                 self.mode = Mode::Normal;
@@ -102,6 +127,8 @@ impl App {
                 vec![]
             }
             Mode::LiveFleet => crate::fleet::key(self, key),
+            Mode::Goto => crate::goto::key(self, key),
+            Mode::Directions(modal) => crate::directions::key(self, modal, key),
             Mode::Help => {
                 self.mode = if key.code == KeyCode::Char('s') {
                     Mode::Settings
@@ -189,6 +216,11 @@ impl App {
                     self.chat.draft = text.clone();
                     self.mode = Mode::ChatCompose(text);
                     vec![]
+                }
+                KeyCode::Char('z') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.chat.draft = text.clone();
+                    self.mode = Mode::ChatCompose(text);
+                    self.trigger_chat_take_back()
                 }
                 KeyCode::Enter => {
                     if text.trim().is_empty() {
@@ -712,12 +744,49 @@ impl App {
                 }
             }
             Mode::StartThread(terms) => crate::thread::start_key(self, terms, key),
-            Mode::NewThread(text) => self.typing(
-                key,
-                text,
-                |app, text| app.mode = Mode::NewThread(text),
-                |app, text| app.new_thread(text),
-            ),
+            Mode::NewThread(text) => match key.code {
+                KeyCode::Tab | KeyCode::BackTab
+                    if !self.threads.agent_picker.options.is_empty() =>
+                {
+                    if let Some(chosen) = self
+                        .threads
+                        .agent_picker
+                        .cycle(key.code == KeyCode::BackTab)
+                        .cloned()
+                    {
+                        self.say(Tone::Said, format!("Direct Chat agent: {}", chosen.name));
+                    }
+                    self.mode = Mode::NewThread(text);
+                    vec![]
+                }
+                KeyCode::Char(d @ '1'..='8')
+                    if text.is_empty()
+                        && !key
+                            .modifiers
+                            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                        && ((d as u8 - b'1') as usize)
+                            < self.threads.agent_picker.options.len() =>
+                {
+                    let idx = (d as u8 - b'1') as usize;
+                    if let Some(chosen) = self.threads.agent_picker.select_index(idx).cloned() {
+                        self.say(
+                            Tone::Said,
+                            format!(
+                                "Direct Chat agent: {} — type prompt, Enter to start.",
+                                chosen.name
+                            ),
+                        );
+                    }
+                    self.mode = Mode::NewThread(text);
+                    vec![]
+                }
+                _ => self.typing(
+                    key,
+                    text,
+                    |app, text| app.mode = Mode::NewThread(text),
+                    |app, text| app.new_thread(text),
+                ),
+            },
             Mode::ThreadSendBack(thread, text) => {
                 let (kept, sent) = (thread.clone(), thread);
                 self.typing(
@@ -939,6 +1008,17 @@ impl App {
                 grow(t);
                 self.chat.draft = t.clone();
             }
+            Mode::AgentHandoff(m) if m.editing_note => {
+                grow(&mut m.note);
+            }
+            Mode::Directions(m) if m.adding => {
+                for c in add.chars() {
+                    if m.draft.chars().count() >= crate::directions::MAX_DIRECTION_CHARS {
+                        break;
+                    }
+                    m.draft.push(c);
+                }
+            }
             Mode::Steer(t)
             | Mode::NewTask(t, _)
             | Mode::NewThread(t)
@@ -988,6 +1068,9 @@ impl App {
         }
         // When Central Lead chat holds Detail focus, handle its stream-specific keys before global task shortcuts.
         if self.chat_focused() {
+            if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                return self.trigger_chat_take_back();
+            }
             match key.code {
                 KeyCode::Char(digit @ '1'..='9') if key.modifiers.is_empty() => {
                     let index = (digit as u8 - b'1') as usize;

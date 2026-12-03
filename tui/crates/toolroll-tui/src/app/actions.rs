@@ -22,7 +22,9 @@ impl App {
                     self.open_lead_chat()
                 }
             }
+            Action::SwitchLead => crate::chat_providers::open_providers(self),
             Action::DockChat => self.toggle_dock_chat(),
+            Action::HandoffAgent => crate::handoff::open(self),
             Action::MoveDown | Action::MoveUp if chat_here => {
                 if action == Action::MoveDown {
                     self.chat.scroll_down(1);
@@ -335,18 +337,25 @@ impl App {
                 }
             },
             Action::NewThread => {
-                // Never a dead key: with threads off, it says so and where to turn them on.
-                if self.threads.off {
+                // Never a dead key: with threads off (and Direct Chats unavailable), it says so and where to turn them on.
+                if self.threads.off && !self.threads.direct_chats_available {
                     self.say(Tone::Refused, crate::thread::THREADS_OFF);
                     return vec![];
                 }
+                self.threads.refresh_agent_picker(self.agents.as_ref());
+                self.threads.agent_picker.explicit = self.threads.direct_chats_available;
                 // A first message a setup step sent back, in this same project: back in the box, to send again.
                 let draft = match self.thread_draft.take() {
                     Some((project, text)) if project == self.project => text,
                     _ => String::new(),
                 };
                 self.mode = Mode::NewThread(draft);
-                vec![]
+                let mut fx = vec![];
+                if self.agents.is_none() && !self.fetching_agents {
+                    self.fetching_agents = true;
+                    fx.push(Effect::FetchAgents);
+                }
+                fx
             }
             // A plan waiting for this person's yes: `a` reads its terms (the approval card), then asks.
             Action::Accept if self.approval_waiting() => {
@@ -535,6 +544,7 @@ impl App {
             Action::NextNeedsYou => self.jump_to_waiting(WaitingJump::Next),
             Action::PreviousNeedsYou => self.jump_to_waiting(WaitingJump::Previous),
             Action::JumpBack => self.jump_back(),
+            Action::Goto => crate::goto::open(self),
             Action::Search
                 if focus == Focus::List
                     && !self.all_items.is_empty()
@@ -753,8 +763,19 @@ impl App {
                 self.mode = Mode::Settings;
                 vec![]
             }
+            Action::Directions => crate::directions::open(self),
             Action::Agents => crate::agents::open(self),
             Action::TaskBuilder => {
+                if let Some(thread_id) = self.thread_selected() {
+                    let target = self.direct_session_switcher_target(&thread_id, None);
+                    return crate::chat_providers::open_model_switcher(self, target);
+                }
+                if self.chat_focused() {
+                    return crate::chat_providers::open_model_switcher(
+                        self,
+                        crate::chat_providers::SwitcherTarget::Coordinator,
+                    );
+                }
                 let Some(task) = self.builder_task() else {
                     self.say(
                         Tone::Refused,
@@ -1080,6 +1101,10 @@ impl App {
             | Mode::ThreadSendBack(..)
             | Mode::SendBack(..)
             | Mode::Palette(_)
+            | Mode::Goto
+            | Mode::Directions(_)
+            | Mode::AgentHandoff(_)
+            | Mode::ModelSwitcher(_)
             | Mode::PickModel(_)
             | Mode::Search(_)
             | Mode::ListFilter(_)
@@ -2004,12 +2029,41 @@ impl App {
         self.act("/tasks/add".into(), fields, done.into())
     }
 
-    /// A new thread with its first message, in this terminal's project. The engine refuses it while Flexible isn't
-    /// available, and says so in its own words.
+    /// A new thread or multi-agent Direct Chat session with its first message, in this terminal's project.
+    /// When the operator explicitly picks an agent in the multi-agent picker (or Direct Chats are active),
+    /// launches via `POST /engine/direct-chats` on ANY ready agent without being blocked by Claude-only `flexible-sign-in`.
     pub(super) fn new_thread(&mut self, text: String) -> Vec<Effect> {
         let message = text.trim().to_string();
         if message.is_empty() {
             return vec![];
+        }
+        if self.threads.agent_picker.explicit {
+            if let Some(chosen) = self.threads.agent_picker.current().cloned() {
+                let project = self
+                    .project
+                    .as_deref()
+                    .and_then(|p| {
+                        std::path::Path::new(p)
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                    })
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| (!self.project_name.is_empty()).then(|| self.project_name.clone()))
+                    .unwrap_or_else(|| "default".into());
+                let request = self.token(32);
+                self.say(
+                    Tone::Said,
+                    format!("Starting Direct Chat with {}…", chosen.name),
+                );
+                return vec![Effect::StartDirectChat {
+                    project,
+                    prompt: message,
+                    provider: chosen.id,
+                    model: chosen.model,
+                    effort: chosen.effort,
+                    request,
+                }];
+            }
         }
         // Kept for the terms card the engine answers with (the start posts this message under its key), and for T
         // after a setup step the start names.
@@ -2024,6 +2078,46 @@ impl App {
             fields,
             "The thread started.".into(),
         )
+    }
+
+    /// Build a `SwitcherTarget::DirectSession` from the currently viewed/listed thread state.
+    pub(crate) fn direct_session_switcher_target(
+        &self,
+        thread_id: &str,
+        reply_draft: Option<String>,
+    ) -> crate::chat_providers::SwitcherTarget {
+        let title = self
+            .threads
+            .view
+            .as_ref()
+            .filter(|v| v.id == thread_id)
+            .and_then(|v| v.facts.as_ref())
+            .map(|f| f.title.clone())
+            .or_else(|| {
+                self.threads
+                    .rows
+                    .iter()
+                    .find(|r| r.id == thread_id)
+                    .map(|r| r.title.clone())
+            })
+            .unwrap_or_else(|| thread_id.to_string());
+        let from_provider = self
+            .threads
+            .view
+            .as_ref()
+            .filter(|v| v.id == thread_id)
+            .and_then(|v| v.facts.as_ref())
+            .and_then(|f| f.agent.as_ref())
+            .map(|a| a.provider.clone())
+            .unwrap_or_else(|| "claude".into());
+        let turn_running = crate::thread::turn_working(self, thread_id);
+        crate::chat_providers::SwitcherTarget::DirectSession {
+            thread_id: thread_id.to_string(),
+            title,
+            from_provider,
+            turn_running,
+            reply_draft,
+        }
     }
 
     // ---- mouse -----------------------------------------------------------------------------------------------------

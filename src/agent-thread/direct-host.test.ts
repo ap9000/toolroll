@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { recordRunCheckLevel } from "../check-levels.js";
 import { storeEvidence } from "../evidence.js";
@@ -20,12 +20,12 @@ const T0 = new Date("2026-10-27T12:00:00.000Z");
 const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const gitOut = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { env: GIT_ENV, encoding: "utf8" }).trim();
 const makeHost = (store: ReturnType<typeof openStore>, stateRoot: string, custody: CustodyIO, spawnTurn: (i: { logPath: string; cwd: string; args: string[] }) => { pid: number; pgid: number; startIdentity: string | null }, extra: Partial<ConstructorParameters<typeof DirectChatHost>[1]> = {}) =>
-  new DirectChatHost(store, { stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude", spawnTurn, ...extra });
+  new DirectChatHost(store, { testOnlyInProcessLaunch: true, stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude", spawnTurn, ...extra });
 
 describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", () => {
   const dirs: string[] = [];
   const tempDir = (p = "dc-test-") => mkTempDir(dirs, p);
-  afterEach(() => cleanTempDirs(dirs));
+  afterEach(() => { vi.unstubAllEnvs(); cleanTempDirs(dirs); });
 
   test("isolated clone separation, pinned-config/commondir tamper guards, and repairCloneGit", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), spawned: Array<{ cwd: string; args: string[] }> = [];
@@ -92,7 +92,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { hostB.close(); storeB.close(); }
   });
 
-  test("idempotent requestId, 409 switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
+  test("idempotent requestId, queued mid-turn switchModel while running, stopThread SIGTERM, switchModel handoff, and deleteThread 409/keepClone", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), prompts: string[] = [];
     let pidSeq = 120;
     const host = makeHost(store, join(root, "state"), custody, i => { prompts.push(i.args.join(" ")); const pid = fakePid(pidSeq++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` }; }, { locateBinary: () => "/fake/bin" });
@@ -101,20 +101,60 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(s.ok).toBe(true); if (!s.ok) return;
       expect((await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "3".repeat(32), repo, provider: "claude", prompt: "First question" })).ok).toBe(true);
       expect(prompts).toHaveLength(1);
-      const blockedSwitch = host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" });
-      expect(blockedSwitch.ok).toBe(false); if (!blockedSwitch.ok) expect(blockedSwitch.status).toBe(409);
+      const queuedSwitch = host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" });
+      expect(queuedSwitch.ok).toBe(true);
+      if (queuedSwitch.ok) {
+        expect(queuedSwitch.queued).toBe(true);
+        expect(queuedSwitch.queuedSwitch).toMatchObject({ provider: "codex", modelId: "gpt-5.4", fromProvider: "claude" });
+      }
+      expect(host.getThread("alex", s.thread.id)?.queuedSwitch).toMatchObject({ provider: "codex", modelId: "gpt-5.4" });
       expect(host.stopThread("alex", s.thread.id)).toEqual({ ok: true, stopped: true, stopping: false });
       expect(custody.signaled).toEqual([{ targets: [{ pid: fakePid(120), start: `start-${fakePid(120)}` }], signal: "SIGTERM" }]);
-      expect(host.switchModel({ owner: "alex", threadId: s.thread.id, provider: "codex", modelId: "gpt-5.4" }).ok).toBe(true);
+      expect(host.getThread("alex", s.thread.id)?.queuedSwitch).toBeNull();
+      expect(host.getThread("alex", s.thread.id)?.thread.provider).toBe("codex");
       const f = await host.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "4".repeat(32), prompt: "Continue with Codex" });
       expect(f.ok).toBe(true); if (f.ok) expect(f.turn.switchedFromProvider).toBe("claude");
-      expect(prompts[1]).toContain("[Context handed off from earlier turns in this chat:]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
+      expect(prompts[1]).toContain("[Agent Handoff Packet v1]"); expect(prompts[1]).toContain("First question"); expect(prompts[1]).toContain("Continue with Codex");
       host.stopThread("alex", s.thread.id); writeFileSync(join(s.thread.clonePath, "new-feature.ts"), "export const x = 1;\n");
       const delBlocked = host.deleteThread({ owner: "alex", threadId: s.thread.id });
       expect(delBlocked.ok).toBe(false); if (!delBlocked.ok) expect(delBlocked).toMatchObject({ status: 409, code: "unmerged_changes" });
       expect(host.deleteThread({ owner: "alex", threadId: s.thread.id, keepClone: true }).ok).toBe(true);
       expect(existsSync(s.thread.clonePath)).toBe(true); expect(host.getThread("alex", s.thread.id)).toBeNull();
     } finally { host.close(); store.close(); }
+  });
+
+  test("a Pi chat is saved as Pi (no side file), survives a restart as Pi, switches away and back, and imports as Pi", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), dbPath = join(root, "state.db"), stateRoot = join(root, "state"), custody = new FakeCustody();
+    vi.stubEnv("HOME", root);
+    mkdirSync(join(root, ".pi", "agent"), { recursive: true });
+    writeFileSync(join(root, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "test-access", refresh: "test-refresh", expires: 1 } }));
+    writeFileSync(join(root, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5" }));
+    let pidSeq = 140;
+    const spawn = () => { const pid = fakePid(pidSeq++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` }; };
+    const providerColumn = (store: ReturnType<typeof openStore>, id: string) => store.handle.prepare("SELECT provider FROM direct_chat_thread WHERE id = ?").get(id)?.["provider"];
+    const storeA = openStore(dbPath), hostA = makeHost(storeA, stateRoot, custody, spawn, { locateBinary: () => "/fake/pi" });
+    let id = "";
+    try {
+      const made = await hostA.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo, provider: "pi", prompt: "Hello Pi" });
+      expect(made.ok).toBe(true); if (!made.ok) return;
+      id = made.thread.id;
+      expect(made.thread.provider).toBe("pi");
+      expect(providerColumn(storeA, id)).toBe("pi");
+      expect(existsSync(join(stateRoot, "direct-chat", "providers.json"))).toBe(false);
+      hostA.stopThread("alex", id);
+    } finally { hostA.close(); storeA.close(); }
+    const storeB = openStore(dbPath), hostB = makeHost(storeB, stateRoot, custody, spawn, { locateBinary: () => "/fake/pi" });
+    try {
+      expect(hostB.getThread("alex", id)?.thread.provider).toBe("pi");
+      expect(hostB.switchModel({ owner: "alex", threadId: id, provider: "gemini", modelId: "gemini-4-neon-high" }).ok).toBe(true);
+      expect([providerColumn(storeB, id), hostB.getThread("alex", id)?.thread.provider]).toEqual(["gemini", "gemini"]);
+      expect(hostB.switchModel({ owner: "alex", threadId: id, provider: "pi", modelId: "default" }).ok).toBe(true);
+      expect([providerColumn(storeB, id), hostB.getThread("alex", id)?.thread.provider]).toEqual(["pi", "pi"]);
+      const legacyPath = join(root, "chat-threads.json");
+      writeFileSync(legacyPath, JSON.stringify([{ id: "F1B2C3D4-E5F6-4789-ABCD-0123456789AB", title: "Pi from the Mac app", project: repo, provider: "pi", createdAt: "2026-10-01T10:00:00.000Z", messages: [] }]));
+      expect(importLegacyDirectChatJson({ store: storeB, owner: "alex", accountGeneration: 1, jsonPath: legacyPath })).toBe(1);
+      expect(providerColumn(storeB, "f1b2c3d4e5f64789abcd0123456789ab")).toBe("pi");
+    } finally { hostB.close(); storeB.close(); }
   });
 
   test("stream parser redaction, sanitized env allowlist, posture, turn prompt, and legacy read-only import", async () => {
@@ -137,7 +177,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(importLegacyDirectChatJson({ store, owner: "alex", accountGeneration: 1, jsonPath: legacyPath })).toBe(0);
       expect(readFileSync(legacyPath, "utf8")).toBe(legacyPayload);
       expect(store.handle.prepare("SELECT archived_at, clone_path, is_legacy FROM direct_chat_thread WHERE id = ?").get("a1b2c3d4e5f64789abcd0123456789ab")).toMatchObject({ archived_at: "2026-10-01T10:05:00.000Z", clone_path: "", is_legacy: 1 });
-      const host = new DirectChatHost(store, { stateRoot: join(root, "state") }); expect(host.listThreads("alex")).toHaveLength(0);
+      const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true, stateRoot: join(root, "state") }); expect(host.listThreads("alex")).toHaveLength(0);
       store.handle.prepare("UPDATE direct_chat_thread SET archived_at = NULL, clone_path = ? WHERE id = ?").run(repo, "a1b2c3d4e5f64789abcd0123456789ab");
       const sendBlocked = await host.sendMessage({ owner: "alex", threadId: "a1b2c3d4e5f64789abcd0123456789ab", requestId: "9".repeat(32), prompt: "Touch real repo" });
       expect(sendBlocked.ok).toBe(false); if (!sendBlocked.ok) expect(sendBlocked.status).toBe(409);
@@ -176,7 +216,10 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect((await missingIdHost.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "6".repeat(32), prompt: "No start id" })).ok).toBe(true);
       const beforeSig = signalsSent.length;
       expect(missingIdHost.stopThread("alex", s.thread.id)).toEqual({ ok: true, stopped: false, stopping: true }); expect(signalsSent).toHaveLength(beforeSig);
-      nowMs += 6_000; missingIdHost.reconcileRunningTurns(); expect(signalsSent).toHaveLength(beforeSig); expect(missingIdHost.getThread("alex", s.thread.id)?.turns.at(-1)?.status).toBe("interrupted");
+      nowMs += 6_000; missingIdHost.reconcileRunningTurns(); expect(signalsSent).toHaveLength(beforeSig); expect(missingIdHost.getThread("alex", s.thread.id)?.running).toBe(true);
+      expect((await missingIdHost.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "5".repeat(32), prompt: "Must wait" })).ok).toBe(false);
+      rows.delete(fakePid(150)); missingIdHost.reconcileRunningTurns();
+      expect(missingIdHost.getThread("alex", s.thread.id)?.turns.at(-1)?.status).toBe("stopped");
       missingIdHost.close();
     } finally { host.close(); store.close(); }
   });

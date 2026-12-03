@@ -26,6 +26,7 @@ import { saveScript } from "../flow-scripts.js";
 import { activeUnattendedGrant, signUnattended } from "../flow-unattended.js";
 import { validateFlowDefinition } from "../flows.js";
 import { NO_OS_FENCE } from "../../test/inside-fence.js";
+import { fileWaitingHandoffNote, holdHandoffNote, waitingHandoffNoteOf } from "../handoff-relay.js";
 import { AGENTS_DRIFTED, AGENTS_PICK_AGAIN, applyPendingAgentChanges, LOCAL_AGENT_CHANGE_ACTION, TASK_RUNNING_NOW } from "../local-owner-acts.js";
 
 type Answer = { status: number; body: string; headers: IncomingHttpHeaders };
@@ -559,6 +560,78 @@ test("MO4: restart — the run is asked to stop, the pick applies once it has st
   const again = acquire(world.store, ref, "mac-runner", { token: "tok-mac-runner", now: now(), ttlMs: 3_600_000 });
   expect(again).toMatchObject({ ok: true });
   if (again.ok) release(world.store, again.claim.leaseId, now());
+});
+
+test("HO1: handing off a running task stops it, starts again on the new builder, and its packet waits for that run", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho1");
+  const build = building(world, ref);
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  // "opus" is the short name of the configured claude-opus-5-5.
+  const answer = await world.send("/engine/tasks/ho1/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "Pick up the failing date test." }));
+  expect(answer.status, answer.body).toBe(200);
+  expect(JSON.parse(answer.body)).toMatchObject({ ok: true, state: "restarting", toModel: "claude-opus-5-5" });
+  expect(JSON.parse(answer.body).message).toMatch(/^Stopping Claude; Claude \(claude-opus-5-5\) picks up the same worktree\.$/);
+  // The run is asked to stop, and the packet is held back so the stopping run never reads it.
+  expect(world.store.stopOf(build.run)).not.toBeNull();
+  expect(world.store.listSteerNotes(ref)).toHaveLength(0);
+  expect(finalize(world.store, build.lease, { kind: "interrupted", runId: build.run, taskId: "ho1", stopRun: build.run, now: now() })).toMatchObject({ ok: true });
+  if (world.store.stopOf(build.run)?.settledAt == null) world.store.settleRunStop(build.run, "interrupted", now());
+  expect(applyPendingAgentChanges(world.store, now())).toBe(1);
+  // Now the builder is the new agent, still approved, and the packet is waiting for its first run.
+  const scope = world.store.getScope("ho1")!;
+  expect(scope.approvedDigest).toBe(scope.digest);
+  expect(JSON.parse(scope.approvedRouteJson!).legs.find((one: { phase: string }) => one.phase === "build")).toMatchObject({ provider: "claude", model: "claude-opus-5-5" });
+  const notes = world.store.listSteerNotes(ref);
+  expect(notes).toHaveLength(1);
+  expect(notes[0]!.note).toContain("[Agent Handoff Packet v1]");
+  expect(notes[0]!.note).toContain("Pick up the failing date test.");
+  expect(world.store.stopOf(build.run)?.resumedAt).not.toBeNull();
+});
+
+test("HO2: a handoff's packet is filed only for its own pick — a planner pick that replaces it never gets it, and filing is once", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho2");
+  const build = building(world, ref);
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  const answer = await world.send("/engine/tasks/ho2/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "Meant for the new builder only." }));
+  expect(JSON.parse(answer.body)).toMatchObject({ ok: true, state: "restarting" });
+  expect(waitingHandoffNoteOf(world.store, "ho2")).not.toBeNull();
+  // The person changes their mind: a planner pick for the same model replaces the handoff's pending build pick.
+  expect(await pick(mac, "ho2", "plan", OPUS, "restart")).toHaveProperty("done");
+  expect(finalize(world.store, build.lease, { kind: "interrupted", runId: build.run, taskId: "ho2", stopRun: build.run, now: now() })).toMatchObject({ ok: true });
+  if (world.store.stopOf(build.run)?.settledAt == null) world.store.settleRunStop(build.run, "interrupted", now());
+  expect(applyPendingAgentChanges(world.store, now())).toBe(1);
+  expect(world.store.listSteerNotes(ref).filter(one => one.note.includes("Meant for the new builder only."))).toHaveLength(0);
+  expect(waitingHandoffNoteOf(world.store, "ho2")).toBeNull();
+
+  // Its own pick files it exactly once, even if a pass runs again before the sidecar is cleared.
+  const again = building(world, ref);
+  const second = await world.send("/engine/tasks/ho2/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "Second try, for the builder." }));
+  expect(JSON.parse(second.body), second.body).toMatchObject({ ok: true });
+  const held = waitingHandoffNoteOf(world.store, "ho2");
+  if (held !== null) {
+    expect(finalize(world.store, again.lease, { kind: "interrupted", runId: again.run, taskId: "ho2", stopRun: again.run, now: now() })).toMatchObject({ ok: true });
+    if (world.store.stopOf(again.run)?.settledAt == null) world.store.settleRunStop(again.run, "interrupted", now());
+    expect(applyPendingAgentChanges(world.store, now())).toBe(1);
+    expect(fileWaitingHandoffNote(world.store, "ho2", held, now())).toBe(true);
+    applyPendingAgentChanges(world.store, now());
+  }
+  expect(world.store.listSteerNotes(ref).filter(one => one.note.includes("Second try, for the builder."))).toHaveLength(1);
+});
+
+test("HO3: a second handoff's packet, held while the first one's change still waits, is never swept away", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho3");
+  building(world, ref);
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  const first = await world.send("/engine/tasks/ho3/handoff", "POST", headers, JSON.stringify({ csrf: mac.csrf, toAgent: "claude", toModel: "opus", note: "First handoff." }));
+  expect(JSON.parse(first.body)).toMatchObject({ ok: true, state: "restarting" });
+  // A second handoff has held its packet but not yet written its own change (the moment the worker could run).
+  const firstNote = waitingHandoffNoteOf(world.store, "ho3")!;
+  holdHandoffNote(world.store, "ho3", { ...firstNote, body: "Second handoff.", at: new Date(Date.parse(firstNote.at) + 1_000).toISOString() });
+  applyPendingAgentChanges(world.store, now());
+  expect(waitingHandoffNoteOf(world.store, "ho3")?.body).toBe("Second handoff.");
 });
 
 test("MO4: a pending pick that can't apply when its run ends keeps its words in the steps read (and a restart keeps the run's stop)", async () => {

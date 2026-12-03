@@ -223,7 +223,7 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     const body = readForm(ctx.posted, CONSOLE_FORMS.term);
     if ([...new Set(body.keys())].some(key => body.sent.getAll(key).length !== 1)) return answer(400, { ok: false, error: "Submit one value for each field." });
     const program = body.get("program") ?? "";
-    if (!(TERMINAL_PROGRAMS as readonly string[]).includes(program)) return answer(400, { ok: false, error: "Choose Claude Code, Codex, Antigravity or a shell." });
+    if (!(TERMINAL_PROGRAMS as readonly string[]).includes(program)) return answer(400, { ok: false, error: "Choose Claude Code, Codex, Gemini or a shell." });
     // A take-over names its task and build, and nothing else: no project, no folder. Either both, or neither.
     const taskField = body.get("task"), runField = body.get("run");
     if ((taskField === null) !== (runField === null)) return answer(400, { ok: false, error: "Name the task and its build." });

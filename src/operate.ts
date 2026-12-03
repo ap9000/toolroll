@@ -1,13 +1,20 @@
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
+import { readPiConfiguredModels } from "./agent-thread/providers.js";
+import { executeTaskHandoff } from "./agent-handoff.js";
+import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
+import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
 import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { liveCommandsShown } from "./live-detail.js";
 import { directChatArmedPass, flexibleArmedPass, flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "./agent-thread/ship.js";
 import { closeFlexibleThread, flexibleShipNeedsFor, flexibleThreadRecords, flexibleThreadShipTerms, flexibleThreadTitleOf, latestFlexibleShip, removeFlexibleThreadCopy, shipFlexibleThread, stopFlexibleThreadsEverywhere, type FlexibleStopReport } from "./agent-thread/session.js";
+import { CARD_SOURCES } from "./card-catalog.js";
 import { runCardCommand } from "./card-cli.js";
+import { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand } from "./panels.js";
 import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
-import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
 import { runAcpChecks } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
@@ -162,7 +169,7 @@ import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } fr
 import { LOCAL_POLICY } from "./surface.js";
 import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
-import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
+import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan, type CheckAccess } from "./check-access.js";
 import { CLI_PASSWORD_SOURCE, withPasswordSource } from "./sign-in-guard.js";
 import { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } from "./sign-in-page.js";
@@ -263,7 +270,7 @@ import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, 
 import { runLeadCli, answerContextLines, type LeadCliSeams } from "./lead-cli.js";
 import { liveTerminalWanted, processTerminal } from "./lead-cli-live.js";
 import { confirmCoordinatorProposal, dismissCoordinatorProposal } from "./lead-doors.js";
-import { verifyApproverByPassword as approverByPassword } from "./principal.js";
+import { verifyApproverByPassword as approverByPassword, verifyApproverStanding } from "./principal.js";
 import { activeRemote, REMOTE_MESSAGES, REMOTE_REFUSED_FLAGS, REMOTE_SCOPES, RemoteRefusal, remoteAllows, remoteLensOf, remoteProjectOf, remoteRowOf, remoteSecret, reproveRemote, withRemote, type Principal, type RemoteRun, type RemoteSource } from "./operate-remote.js";
 import { projectAuthority } from "./project-access.js";
 import { authorizedProject, canonicalProject, projectName, resolveCeiling, type ProjectCeiling } from "./project.js";
@@ -338,7 +345,7 @@ import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage 
 import { readExecutorOf } from "./read-executor.js";
 import { parseWorkView } from "./workspace-projection.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
-import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, type AssignmentSnapshot } from "./assignment.js";
+import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { fileTaskProposal, validateTaskText } from "./proposal.js";
@@ -381,6 +388,7 @@ import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapsho
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
+import { forgetOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
 import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -494,6 +502,12 @@ export type OperateOptions = {
   upRole?: UpRoleHost;
   /** Injected by tests: how the console looks at project folders off its thread (folder-look.ts). */
   folderLook?: FolderLookOptions;
+  /**
+   * Injected by tests: whether this process runs under a coding agent (prompt.ts underAgent; default: this process's
+   * environment and parents, and always under the test runner). A person's own shell on a laptop install acts as the
+   * local owner; an agent's never does.
+   */
+  underAgent?: boolean;
 };
 
 export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "interactive" | "confirm" | "findRepo" | "checkConnection" | "pullRequests" | "youiyoux">>;
@@ -501,11 +515,17 @@ export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "int
 const STATES: readonly TaskState[] = ["queued", "running", "done", "failed", "cancelled"];
 
 /** Focused help for `toolroll task --help` (and bare `toolroll task`), keeping the task loop scannable. */
-export const TASK_HELP = `toolroll task — create, inspect, and ship tasks
+export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tasks
 
   toolroll task add "<change>" --repo .     queue a task (--plan to review plan first; --checks quick|full|off)
   toolroll task list [--view <v>]           list tasks (needs-you, ready, running, queued, completed, archived)
   toolroll task show <id>                   current state, diff summary, checks, and next action
+  toolroll task log <id> [-f] [--sub] [--lines <n>]
+                                            tail live or finished agent output (--sub: subagent stream)
+  toolroll task send <id> "<note>"          send a live message or steering note to the task's agent
+  toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"]
+                                            hand off a task's worktree to another coding agent
+  toolroll task attach <id>                 attach to a task's active run, worktree, and live output
   toolroll task wait <id> [--timeout <s>]   wait until this attempt finishes or needs you
   toolroll task accept <id>                 accept a Ready result
   toolroll task revise <id> --note "<text>" send a result back with feedback (catches up with main automatically)
@@ -969,7 +989,7 @@ type Args = {
  * (surface.ts) is tested for exact equality against them.
  */
 export const TASK_ACTIONS = [
-  "add", "new", "keep", "list", "show", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
+  "add", "new", "keep", "list", "show", "log", "send", "handoff", "attach", "wait", "state", "block", "unblock", "next", "steer", "pause", "continue", "assign",
   "reopen", "scope", "approve", "hold", "unhold", "require", "requeue", "regate", "plan",
   "review", "accept", "repair", "route", "stop", "resume", "complete", "revise", "merge", "ask",
   "checks", "add-tests", "archive", "restore", "tidy", "ship", "ready", "handover", "before-after", "failing-first", "land",
@@ -1097,6 +1117,10 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   // agent --request: wait until the person approves or declines the filed request in Toolroll.app.
   "wait",
   "live",
+  // task log --sub: read subagent helper stream.
+  "sub",
+  // card --list: list registered declarative panels.
+  "list",
 ]);
 
 /** `project network` reads --remove <hosts> and --local any|none as values, where every other verb's --remove and
@@ -1123,6 +1147,10 @@ export function parseOperateArgs(argv: readonly string[], ownValues: ReadonlySet
       // are flags here, so normalize it rather than scanning it as data.
       if (argument === "-h") {
         flags.set("help", true);
+        continue;
+      }
+      if (argument === "-f") {
+        flags.set("follow", true);
         continue;
       }
       positional.push(argument);
@@ -1188,7 +1216,20 @@ async function runOperateLocal(
   // and `serve --help` must print help, never start a server (round-4
   // findings 2/7).
   if (flags.has("help")) {
-    const helpText = command === "task" && positional.length === 0 ? TASK_HELP : OPERATE_HELP;
+    const helpText =
+      command === "task" && positional.length === 0
+        ? TASK_HELP
+        : command === "flows"
+          ? FLOWS_HELP
+          : command === "lead"
+            ? LEAD_HELP
+            : command === "card"
+              ? CARD_HELP
+              : command === "config"
+                ? CONFIG_HELP
+                : command === "models"
+                  ? MODELS_HELP
+                  : OPERATE_HELP;
     if (json) {
       write(envelopeJson({ ok: true, command: "help", help: helpText }));
     } else {
@@ -1246,7 +1287,9 @@ async function runOperateLocal(
   if (file !== ":memory:") startToolSecrets(store, file, () => new Date(), { eager: SECRETS_FIRST.has(command) });
   // Easy-start C3: the terminal UI's commands run as the local owner (runAsLocalOwner; never argv or the environment):
   // bound here from local mode as it reads now, and only a command marked for the local owner (surface.ts LOCAL_ALLOW).
-  if (localOwnerRequested()) {
+  // A person's own shell on a laptop install is the same door as the terminal UI: no password for what the workbench
+  // does without one (shellActsAsLocalOwner). Credentials named, a lead or remote caller, or an agent: the old road.
+  if (localOwnerRequested() || shellActsAsLocalOwner(store, command, positional, flags, options)) {
     const admitted = localOwnerCommand(store, command, positional, flags);
     if (!admitted.ok) {
       store.close();
@@ -2995,7 +3038,7 @@ async function tickCommand(
     const sealedModel = store.getScope(id)?.approvedProfile?.model ?? null;
     // A paid fallback entry is a dollar spend whatever its provider's current setting says.
     const budgeted = budgetHold(ref.id, fallback?.paid === true ? [{ provider: spec.provider, billing: "api-key" as const }] : [...new Set([spec.provider, ...skipProviders])].map(provider =>
-      isAcpProvider(provider) ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
+      isAcpProvider(provider) || provider === "pi" ? store.agentFor(provider, provider === spec.provider ? spec.model ?? sealedModel : sealedModel, runner) : store.agentsFor([provider])[0]!));
     if (budgeted.over !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "budget", detail: budgetWords(budgeted) });
       continue;
@@ -5075,11 +5118,12 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
     const { acpCheckedHere, firstTaskRouted } = await import("./welcome-facts.js");
     const detection = await detectAgents({ routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
-    const { version: _version, ...detected } = agentsReadOf(detection);
+    const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
+    const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
     if (json) { write(envelopeJson({ ok: true, command: "agents", detected: { ...detected, tookMs: detection.tookMs }, agents: rows })); return EXIT.ok; }
     for (const line of detectionReport(detection)) write(line);
     write("");
-    write("Checks (agents that run over ACP)");
+    write("Agent checks");
     for (const row of rows) {
       write(`  ${row.name.padEnd(10)} ${row.installed === null ? "not installed" : row.installed}`);
       for (const one of row.checked) write(`             checked on ${one.runner}: ${one.agent.name} ${one.agent.version}, ${one.models.length} models (${one.at.slice(0, 10)})`);
@@ -5155,16 +5199,18 @@ async function keysCommand(
     return EXIT.ok;
   }
   if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${PROVIDER_IDS.filter(isKeyedProvider).join(", ")}`, EXIT.usage);
-  if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ACP_AGENTS[provider].name} signs in its own way (\`${ACP_AGENTS[provider].signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
+  if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
-    const cleared = clearProviderKey(provider);
+    // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
+    const forgotten = provider === "openrouter" ? forgetOpenRouterKey({ configDir: dirname(context.databaseFile) }) : null;
+    const cleared = forgotten?.removed ?? clearProviderKey(provider);
     const mode = readAuthMode(provider);
-    return succeed(write, json, "keys clear", { provider, cleared, mode }, () => [
-      !cleared
+    return succeed(write, json, "keys clear", { provider, cleared, mode, warning: forgotten?.warning ?? null }, () => [
+      forgotten?.warning ?? (!cleared
         ? "No stored key to remove."
         : mode === "subscription"
           ? `The ${provider} key is removed. ${provider} uses its own login (subscription mode), so builds are unaffected.`
-          : `The ${provider} key is removed — an environment variable, if one exists, takes over.`,
+          : `The ${provider} key is removed — an environment variable, if one exists, takes over.`),
     ]);
   }
   if (action === "verify") {
@@ -5198,7 +5244,7 @@ async function keysCommand(
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
     value = Buffer.concat(chunks).toString("utf8");
   }
-  const saved = saveProviderKey(provider, value);
+  const saved = provider === "openrouter" ? saveOpenRouterKey(value, { configDir: dirname(context.databaseFile) }) : saveProviderKey(provider, value);
   if (!saved.ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
   // Save is instant (shape-checked); verification is a live credential
   // check that spends no tokens — skip it with --no-verify for an offline
@@ -5508,6 +5554,11 @@ async function configCommand(
   // Global dollar thresholds (v15, operator request): defaults for filings
   // and an installation-wide backstop. Authenticated like every spend
   // routing act; the per-task digest stays the authority.
+  // Spend (budgets, the lead's paid provider and weekly cap) stays credentialed: the local owner's no-password door
+  // (the workbench, or a person's own shell) changes which agents run, never what may be spent.
+  if ((phase === "budgets" || phase === "chat") && currentLocalOwner() !== null) {
+    return fail(write, json, `config ${action}`, "refused", "Spend settings need your password: change them in Settings → Spend (or Settings → Lead), or pass `--as <you> --token <t>`.", EXIT.refused);
+  }
   if (phase === "budgets") {
     const acting = await askCredentials(flags, context);
     if (acting === null) return fail(write, json, `config ${action}`, "usage", "changing spend defaults takes `--as <you> --token <t>`", EXIT.usage);
@@ -5550,7 +5601,14 @@ async function configCommand(
     const requestedModel = text(flags, "model");
     const weeklyUsd = text(flags, "weekly-usd");
     const dailyGiven = text(flags, "daily-turns");
-    if (provider !== "anthropic-api" && provider !== "openrouter-api" && provider !== "claude-subscription" && provider !== "codex-subscription") return fail(write, json, "config set", "usage", "chat provider is one of claude-subscription, codex-subscription, anthropic-api, openrouter-api", EXIT.usage);
+    if (
+      provider !== "anthropic-api" &&
+      provider !== "openrouter-api" &&
+      provider !== "claude-subscription" &&
+      provider !== "codex-subscription" &&
+      provider !== "gemini-subscription" &&
+      provider !== "grok-subscription"
+    ) return fail(write, json, "config set", "usage", "chat provider is one of claude-subscription, codex-subscription, gemini-subscription, grok-subscription, anthropic-api, openrouter-api", EXIT.usage);
     const model = requestedModel ?? (isSubscriptionChatProvider(provider) ? "default" : "");
     if (!validModelId(model)) return fail(write, json, "config set", "usage", "--model must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes", EXIT.usage);
     const priced = isDirectChatProvider(provider) ? livePin(store, provider, model) ?? priceOf(model) : null;
@@ -5590,12 +5648,15 @@ async function configCommand(
 
   if (phase === undefined || !["plan", "build", "repair", "review"].includes(phase)) return fail(write, json, `config ${action}`, "usage", "which phase? plan, build, repair, review — or chat", EXIT.usage);
 
-  const acting = await askCredentials(flags, context);
+  // This laptop's local owner (the workbench, or a person's own shell) changes models with no password, as Settings →
+  // Models does: model-choices.ts re-checks it as exactly `change-models` inside the write.
+  const owner = currentLocalOwner();
+  const acting = owner !== null ? { name: owner.account, token: "" } : await askCredentials(flags, context);
   // The credential generation the proof below is checked against, read BEFORE it: a rotation after this read makes
   // the write refuse (model-choices.ts re-checks it inside the transaction), never borrow the new generation.
   const provedGeneration = acting === null ? -1 : store.accountOf(acting.name)?.generation ?? -1;
-  const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
-  if (acting === null || !verified?.ok) return refuseApprover(context, `config ${action}`, verified, "changing spend routing takes `--as <you> --token <t>`", phase);
+  const verified = owner !== null ? { ok: true as const, method: "local-owner" } : acting === null ? null : authenticateApprover(store, acting.name, acting.token);
+  if (acting === null || verified === null || !verified.ok) return refuseApprover(context, `config ${action}`, verified, "changing spend routing takes `--as <you> --token <t>`", phase);
 
   // The STRONG tier (v47): a second, named row per phase the routing policy
   // reaches for when size, quality, evidence, or publication demand it.
@@ -9537,6 +9598,14 @@ function taskAction(
       return tidyTasksCommand(rest, flags, context);
     case "show":
       return showTask(rest, context);
+    case "log":
+      return logTaskCommand(rest, flags, context);
+    case "send":
+      return sendTaskCommand(rest, flags, context);
+    case "handoff":
+      return handoffTaskCommand(rest, flags, context);
+    case "attach":
+      return attachTaskCommand(rest, flags, context);
     case "wait":
       return waitTask(rest, flags, context);
     case "evidence":
@@ -10323,6 +10392,7 @@ async function acceptTaskProof(
     if (flags.get("finish") !== undefined && flags.get("finish") !== true) return fail(write, json, "task accept", "usage", "--finish takes no value.", EXIT.usage);
     const rest = new Map(flags);
     rest.delete("finish");
+    if (currentLocalOwner() !== null) return runLocalCompletion(positional, rest, { ...context, command: "task accept" });
     return runTaskOutcomeCommand("complete", positional, rest, { ...context, command: "task accept", operator: async () => {
       const acting = await askCredentials(flags, context);
       if (acting === null) return null;
@@ -10338,6 +10408,23 @@ async function acceptTaskProof(
 
   const task = store.getTask(id);
   if (task === null) return fail(write, json, "task accept", "unknown-task", `no task \`${id}\``, EXIT.refused);
+
+  if (currentLocalOwner() !== null) return store.transact(() => {
+    const owner = localActNow(store, "complete-task");
+    if (owner === null) return fail(write, json, "task accept", "local-owner", LOCAL_OWNER_LAPSED, EXIT.refused);
+    const ref = store.lookupRef(id);
+    if (ref?.repo == null || !store.accountCanAccess(owner.account, ref.repo)) return fail(write, json, "task accept", "unknown-task", "That task is unavailable in your projects.", EXIT.refused);
+    const standing = verifyApproverStanding(store, owner.account, owner.accountGeneration, [ref.repo]);
+    if (!standing.ok) return fail(write, json, "task accept", "local-owner", LOCAL_OWNER_LAPSED, EXIT.refused);
+    const latest = store.runsFor(ref.id).find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout"));
+    if (latest === undefined) return fail(write, json, "task accept", "no-run", `${id} has no finished attempt to accept`, EXIT.refused);
+    const local = localCompletionRefusal(store, `operator:${owner.account}`, [task.id, store.taskFamilyOf(task.id, null, true)?.root.id ?? task.id], latest.id, context.evidenceRoot);
+    if (local !== null) return fail(write, json, "task accept", local.reason, local.message, EXIT.refused);
+    store.acceptProof(latest.id, owner.account, validated.note, now);
+    return succeed(write, json, "task accept", { id, run: latest.id, acceptedBy: owner.account }, () => [
+      `Accepted ${id}'s build #${latest.id} with your reason. It isn't finished: \`toolroll task accept ${id} --finish\` finishes it.`,
+    ]);
+  });
 
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);
@@ -12822,6 +12909,7 @@ async function knownProject(context: Context, repoFlag: string, match: { listed:
 /** The value flags a verb reads under a global switch's name, for parseOperateArgs. */
 export function ownValueFlags(command: string, argv: readonly string[]): ReadonlySet<string> | undefined {
   if (command === "flows") return FLOWS_VALUE_FLAGS;
+  if (command === "card") return CARD_PANEL_VALUE_FLAGS;
   if (command === "project" && argv.find(arg => !arg.startsWith("-")) === "network") return PROJECT_NETWORK_VALUE_FLAGS;
   return undefined;
 }
@@ -14804,6 +14892,15 @@ export async function refreshLearning(store: Store, now: () => Date, reads?: GhR
 
 /** `toolroll card <source>`: reads only, for the remembered local login (or --as/--token) and its projects. */
 async function cardCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
+  if (activeRemote() === null && isPanelCardCliInvocation(positional, flags, CARD_SOURCES)) {
+    return runPanelCardCommand(positional, flags, {
+      json: context.json,
+      now: context.clock(),
+      repos: context.store.knownRepos(),
+      ok: (result, lines) => succeed(context.write, context.json, "card", result, lines),
+      no: (reason, message) => fail(context.write, context.json, "card", reason, message, reason === "usage" ? EXIT.usage : EXIT.refused),
+    });
+  }
   const acting = await askCredentials(flags, context);
   const verified = acting === null || currentLocalOwner() !== null ? null : verifyApproverByPassword(context.store, acting.name, acting.token, context.store.knownRepos().filter(repo => context.store.accountCanAccess(acting.name, repo)));
   const who = currentLocalOwner() !== null ? localReader(context) : verified !== null && verified.ok ? verified.who : null;
@@ -16361,4 +16458,321 @@ function longCommandProgress(write: Write, json: boolean): (line: string) => voi
     if (json) process.stderr.write(`${line}\n`);
     else write(line);
   };
+}
+
+// ---- Live parity CLI commands (task log, send, handoff, attach). Appended last: src/password-freshness.test.ts pins
+// this file's functions by position.
+
+function formatLiveLogLines(raw: string, sub: boolean): string[] {
+  const out: string[] = [];
+  if (sub) {
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (trimmed === "") continue;
+      try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const stream = typeof parsed["s"] === "number" ? `sub#${parsed["s"]}` : "sub";
+        const kind = typeof parsed["k"] === "string" ? parsed["k"] : "";
+        const textVal = typeof parsed["t"] === "string" ? parsed["t"] : typeof parsed["n"] === "string" ? parsed["n"] : typeof parsed["w"] === "string" ? parsed["w"] : "";
+        if (textVal !== "") out.push(`[${stream}] ${kind ? `${kind}: ` : ""}${textVal}`);
+        else if (kind !== "") out.push(`[${stream}] ${kind}`);
+      } catch {
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+  const records = parseLiveRecords(raw);
+  if (records.length > 0) {
+    for (const rec of records) {
+      if (rec.k === "say") {
+        for (const line of rec.t) {
+          if (line.trim() !== "") out.push(line);
+        }
+      } else if (rec.k === "step") {
+        out.push(`[${rec.kind}]${rec.target ? ` ${rec.target}` : ""}`);
+      } else if (rec.k === "done") {
+        if (rec.out && rec.out.length > 0) {
+          for (const line of rec.out) if (line.trim() !== "") out.push(line);
+        } else {
+          out.push(`[done] ${rec.ok === false ? "failed" : "ok"}`);
+        }
+      }
+    }
+    return out;
+  }
+  return raw.split("\n").map(l => l.trimEnd()).filter(l => l !== "");
+}
+
+function readTaskLogSnapshot(evidenceRoot: string, run: { id: number; reason: string | null }, sub: boolean, maxLines: number): { lines: string[]; totalLines: number; path: string | null } {
+  const candidates = sub
+    ? [liveSubLogPath(evidenceRoot, run.id)]
+    : [liveLogPath(evidenceRoot, run.id), legacyLiveLogPath(evidenceRoot, run.id)];
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      const raw = readFileSync(filePath, "utf8");
+      const all = formatLiveLogLines(raw, sub);
+      const sliced = all.length > maxLines ? all.slice(all.length - maxLines) : all;
+      return { lines: sliced, totalLines: all.length, path: filePath };
+    } catch { /* fall through */ }
+  }
+  if (!sub && run.reason && run.reason.trim() !== "") {
+    const reasonLines = run.reason.trim().split("\n");
+    return { lines: reasonLines.slice(-maxLines), totalLines: reasonLines.length, path: null };
+  }
+  return { lines: [], totalLines: 0, path: null };
+}
+
+/** `toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]` */
+async function logTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task log", "usage", "`toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task log", "unknown-task", `no task \`${id}\``, EXIT.refused);
+
+  const linesRaw = text(flags, "lines");
+  let maxLines = 50;
+  if (linesRaw !== undefined) {
+    const parsed = Number(linesRaw);
+    if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
+      return fail(write, json, "task log", "usage", "--lines must be a whole number between 1 and 1000", EXIT.usage);
+    }
+    maxLines = parsed;
+  }
+  const sub = flags.has("sub");
+  const follow = flags.has("follow");
+  const runFlag = text(flags, "run");
+  const runs = store.runsFor(ref.id);
+  const run = runFlag !== undefined
+    ? runs.find(r => String(r.id) === runFlag) ?? null
+    : runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+
+  if (run === null) {
+    return succeed(write, json, "task log", { task: id, runId: null, agent: null, model: null, sub, live: false, lines: [], totalLines: 0 }, () => [
+      `${id}: no runs recorded yet.`,
+    ]);
+  }
+
+  const snap = readTaskLogSnapshot(evidenceRoot, run, sub, maxLines);
+  if (json || !follow || run.outcome !== null) {
+    return succeed(write, json, "task log", {
+      task: id,
+      runId: run.id,
+      agent: run.provider,
+      model: run.model,
+      sub,
+      live: run.outcome === null,
+      lines: snap.lines,
+      totalLines: snap.totalLines,
+    }, () => (snap.lines.length === 0
+      ? [`${id} (run #${run.id} · ${run.provider}${sub ? " · subagents" : ""}): no log output yet.`]
+      : snap.lines));
+  }
+
+  // Follow live output until the run finishes or --timeout elapses.
+  const timeoutRaw = text(flags, "timeout");
+  const timeoutMs = timeoutRaw !== undefined && Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) * 1_000 : null;
+  for (const line of snap.lines) write(line);
+  let seenTotal = snap.totalLines;
+  const startedAt = Date.now();
+  while (true) {
+    const current = store.getRun(run.id);
+    const next = readTaskLogSnapshot(evidenceRoot, current ?? run, sub, 1_000);
+    if (next.totalLines > seenTotal) {
+      const delta = next.lines.slice(Math.max(0, next.lines.length - (next.totalLines - seenTotal)));
+      for (const line of delta) write(line);
+      seenTotal = next.totalLines;
+    }
+    if (current === null || current.outcome !== null) break;
+    if (timeoutMs !== null && Date.now() - startedAt >= timeoutMs) break;
+    await new Promise<void>(resolve => setTimeout(resolve, 250));
+  }
+  return EXIT.ok;
+}
+
+/**
+ * Who runs `task send` / `task handoff`: the terminal UI's local owner (its own door), else `--as/--token`, the ordinary
+ * approver check. Anything else says who to be, and on a laptop install, which workbench key does it with no password.
+ */
+async function resolveLocalOrAuthedActor(
+  command: string,
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<{ ok: true; name: string } | { ok: false; code: number }> {
+  const { store, write, json } = context;
+  const local = currentLocalOwner();
+  if (local !== null) return { ok: true, name: local.account };
+  const hasExplicitCreds = text(flags, "as") !== undefined || text(flags, "token") !== undefined || context.principal !== undefined || context.leadToken !== undefined;
+  if (hasExplicitCreds) {
+    const acting = await askCredentials(flags, context);
+    if (acting === null) return { ok: false, code: fail(write, json, command, "usage", "pass `--as <you> --token <t>`", EXIT.usage) };
+    const authed = authenticateApprover(store, acting.name, acting.token);
+    if (!authed.ok) return { ok: false, code: fail(write, json, command, "not-an-approver", "that is not an approver, or the token does not match", EXIT.refused) };
+    return { ok: true, name: acting.name };
+  }
+  // On a laptop install the workbench is the password-free door for these (its H and s keys).
+  const words = !localModeOn(store) ? "say who you are: `--as <you> --token <t>`"
+    : command === "task handoff" ? "hand it off in the workbench: run `toolroll`, open the task and press H — or pass `--as <you> --token <t>`"
+    : "send it from the workbench: run `toolroll`, open the task and press s — or pass `--as <you> --token <t>`";
+  return { ok: false, code: fail(write, json, command, "usage", words, EXIT.usage) };
+}
+
+/** `toolroll task send <id> "<note>" [--json]` */
+async function sendTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json } = context;
+  const id = positional[0];
+  const note = (positional.slice(1).join(" ").trim() || text(flags, "note") || "").trim();
+  if (id === undefined || note === "") {
+    return fail(write, json, "task send", "usage", "`toolroll task send <id> \"<note>\" [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task send", flags, context);
+  if (!actor.ok) return actor.code;
+  const filed = store.fileSteerNote(id, verifiedAuthor(actor.name), note, context.now, mutationFrom(flags, context.now));
+  if (!filed.ok) {
+    const detail =
+      filed.reason === "unknown-task"
+        ? `no task \`${id}\``
+        : filed.reason === "task-finished"
+          ? `${id} is finished — a message has no active or next attempt to reach`
+          : (filed.problem ?? "that message could not be stored");
+    return fail(write, json, "task send", filed.reason, detail, EXIT.refused);
+  }
+  const steered = store.lookupRef(id);
+  const live = steered !== null && store.steeringLiveBuild(steered.id, context.now) !== null;
+  const liveInput = steered !== null && store.liveInputRun(steered.id, context.now) !== null;
+  return succeed(write, json, "task send", { task: id, note: filed.id, standing: live ? "waiting" : "next-attempt" }, () => [
+    `Sent to ${id}. ${steerDestinationWords(live, liveInput)}`,
+  ]);
+}
+
+/** `toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"] [--json]` */
+async function handoffTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot, now } = context;
+  const id = positional[0];
+  const toAgent = text(flags, "to") ?? text(flags, "agent");
+  const toModel = text(flags, "model");
+  const note = text(flags, "note") ?? "";
+  if (id === undefined || toAgent === undefined) {
+    return fail(write, json, "task handoff", "usage", "`toolroll task handoff <id> --to <agent> [--model <m>] [--note \"<text>\"] [--json]`", EXIT.usage);
+  }
+  const actor = await resolveLocalOrAuthedActor("task handoff", flags, context);
+  if (!actor.ok) return actor.code;
+  const res = executeTaskHandoff(store, {
+    taskId: id,
+    toAgent,
+    ...(toModel !== undefined ? { toModel } : {}),
+    note,
+    by: actor.name,
+    evidenceRoot,
+    now,
+  });
+  if (!res.ok) {
+    return fail(write, json, "task handoff", res.reason, res.error, res.status === 400 ? EXIT.usage : EXIT.refused);
+  }
+  return succeed(write, json, "task handoff", {
+    taskId: res.taskId,
+    fromAgent: res.fromAgent,
+    toAgent: res.toAgent,
+    toModel: res.toModel,
+    branch: res.branch,
+    headSha: res.headSha,
+    relayChain: res.relayChain,
+    packetSummary: res.packetSummary,
+    state: res.state,
+    message: res.words,
+  }, () => [
+    res.words,
+    `  relay    ${res.relayChain.join(" -> ")}`,
+    ...(res.branch ? [`  branch   ${res.branch}${res.headSha ? ` @ ${res.headSha.slice(0, 10)}` : ""}`] : []),
+    `  changes  ${res.packetSummary.changedFilesCount} files (+${res.packetSummary.insertions}/-${res.packetSummary.deletions}) · packet ${res.packetSummary.bytes} B`,
+    ...(note !== "" ? [`  note     ${note}`] : []),
+  ]);
+}
+
+/** `toolroll task attach <id>` */
+async function attachTaskCommand(
+  positional: readonly string[],
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<number> {
+  const { store, write, json, evidenceRoot } = context;
+  const id = positional[0];
+  if (id === undefined) {
+    return fail(write, json, "task attach", "usage", "`toolroll task attach <id> [--lines <n>] [--json]`", EXIT.usage);
+  }
+  const task = store.getTask(id);
+  const ref = store.lookupRef(id);
+  if (task === null || ref === null) return fail(write, json, "task attach", "unknown-task", `no task \`${id}\``, EXIT.refused);
+  const runs = store.runsFor(ref.id);
+  const run = runs.find(r => r.outcome === null) ?? runs[0] ?? null;
+  const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
+  const maxLinesRaw = text(flags, "lines");
+  const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
+  const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
+  const live = run !== null && run.outcome === null;
+
+  // A remote caller gets the snapshot: following would hold its request open until the run ends.
+  if (json || !live || activeRemote() !== null) {
+    return succeed(write, json, "task attach", {
+      task: id,
+      title: task.title,
+      state: task.state,
+      runId: run?.id ?? null,
+      agent: run?.provider ?? ref.agentProvider ?? null,
+      model: run?.model ?? ref.agentModel ?? null,
+      live,
+      branch: run?.branch ?? null,
+      worktree,
+      lines: snap.lines,
+    }, () => [
+      `${id} (${task.state}) · ${task.title}`,
+      ...(run !== null ? [`  run      #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""} · ${run.outcome ?? "running"}`] : ["  run      none yet"]),
+      ...(run?.branch ? [`  branch   ${run.branch}`] : []),
+      ...(worktree ? [`  worktree ${worktree}`] : []),
+      ...(snap.lines.length > 0 ? ["", ...snap.lines] : []),
+    ]);
+  }
+
+  write(`Attached to ${id} · run #${run.id} · ${run.provider}${run.model ? ` (${run.model})` : ""}${run.branch ? ` · ${run.branch}` : ""}`);
+  if (worktree) write(`worktree: ${worktree}`);
+  const followFlags = new Map(flags);
+  followFlags.set("follow", true);
+  return logTaskCommand([id], followFlags, context);
+}
+
+/**
+ * Whether a command typed in a shell runs as this laptop's local owner, as the terminal UI's would (Alex, 2026-12-02:
+ * the shell needs no password where the workbench needs none): local mode on, a row marked for the local owner
+ * (surface.ts LOCAL_ALLOW), no credentials named, and no lead, remote caller or coding agent behind it. Everything else
+ * keeps its own road, unchanged.
+ */
+function shellActsAsLocalOwner(store: Store, command: string, positional: readonly string[], flags: Map<string, string | true>, options: OperateOptions): boolean {
+  if (machineActing() || currentActor() !== null) return false;
+  if (envValue(process.env, "LEAD_TOKEN") !== undefined) return false;
+  // Toolroll's own agent runs carry one of these: whatever runs inside one is never the person.
+  if (["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "")) return false;
+  // A person types at a real terminal: no terminal on stdin (a script, a pipe, most agents' shells) is nobody's door,
+  // and neither is a known coding agent. Under the test runner it stays shut unless a test says so (underAgent: false).
+  const person = options.underAgent !== undefined ? !options.underAgent
+    : process.env["VITEST"] === undefined && process.stdin.isTTY === true && !underAgent(process.env);
+  if (!person) return false;
+  if (!localModeOn(store)) return false;
+  return localOwnerRowAct(command, positional, flags) !== null;
 }

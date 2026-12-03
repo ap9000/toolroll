@@ -133,6 +133,20 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
       taskId: null, runId: null, provider: String(row["provider"]), modelChosen: text(row["model"]), modelReported: text(row["model_reported"]), ...request });
   }
 
+  // v196: a Direct Chat turn on a paid source (agent-thread/chat-spend.ts): billed to Toolroll's key, its settlement the
+  // charge, or its reservation while it runs or when it ended unknown. One on an agent's own sign-in is unproved and
+  // unknown: its usage report is never priced. A subscription turn has no row.
+  for (const row of db.prepare(`SELECT turn_id, admitted_at, person, repo, trust, ledger_provider, model, state, cost_basis, reserved_microusd, settled_microusd
+      FROM direct_chat_spend WHERE state <> 'released' AND admitted_at >= ? AND admitted_at < ? ORDER BY admitted_at, turn_id`).all(from, to)) {
+    const priced = row["trust"] === "priced";
+    const settled = row["state"] === "settled" && row["cost_basis"] !== "unpriced" ? micro(row["settled_microusd"]) : null;
+    const amount: ReportedAmount = priced && settled !== null ? { kind: "api", microusd: settled } : { kind: "unknown" };
+    const held = priced && row["state"] !== "settled" ? micro(row["settled_microusd"]) ?? micro(row["reserved_microusd"]) : null;
+    rows.push({ ref: `direct_chat_spend:${String(row["turn_id"])}`, at: String(row["admitted_at"]), source: "chat", role: "chat", project: text(row["repo"]), person: text(row["person"]), subagent: null,
+      taskId: null, runId: null, provider: String(row["ledger_provider"]), modelChosen: text(row["model"]), modelReported: null, billing: priced ? "api-key" : "unproved", amount,
+      charge: settled !== null ? chargeOf(amount, settled, row["cost_basis"] === "reported" ? "reported" : "estimated") : held !== null && held > 0 ? { microusd: held, basis: "estimated" } : null });
+  }
+
   // A lead turn: each request at the turn's creation, and whatever the turn settled beyond its requests' charges (a held
   // reservation) once, as an estimate attributed to the turn.
   const turns = new Map<number, { at: string; person: string | null; project: string | null; settled: number | null; provider: string | null; model: string | null; charged: number; unknown: boolean }>();

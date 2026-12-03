@@ -31,6 +31,7 @@ import {
 import { run } from "./exec.js";
 import { CLAUDE_NO_TOOLS_ARGS, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
 import { claudeStreamReader } from "./lead-progress.js";
+import { resolveExecutable } from "./attest.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { SubscriptionChatProviderId } from "./store.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
@@ -287,21 +288,62 @@ function lastResultLine(stdout: string): string {
   return "";
 }
 
+function genericJsonOutput(stdout: string): HarnessOutput {
+  let text: string | null = null;
+  let tokensIn = 0;
+  let tokensOut = 0;
+  const trimmed = stdout.trim();
+  if (trimmed === "") return { text: null, tokensIn: 0, tokensOut: 0, report: null };
+  // Try NDJSON / event-stream lines (agy / gemini --output-format stream-json or json).
+  for (const rawLine of trimmed.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    try {
+      const obj = JSON.parse(line) as Record<string, unknown>;
+      if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
+      if (obj["event"] === "result" && obj["result"] && typeof obj["result"] === "object") {
+        const res = obj["result"] as Record<string, unknown>;
+        if (typeof res["response"] === "string") text = res["response"];
+        const stats = (res["usage"] ?? res["stats"]) as Record<string, unknown> | undefined;
+        if (stats) {
+          const tin = Number(stats["input_tokens"] ?? stats["prompt_tokens"] ?? 0);
+          const tout = Number(stats["output_tokens"] ?? stats["completion_tokens"] ?? 0);
+          if (tokenCount(tin)) tokensIn = tin;
+          if (tokenCount(tout)) tokensOut = tout;
+        }
+      } else if (typeof obj["response"] === "string") {
+        text = obj["response"];
+      } else if (typeof obj["result"] === "string") {
+        text = obj["result"];
+      } else if (typeof obj["text"] === "string" && Array.isArray(obj["calls"])) {
+        text = line;
+      }
+    } catch { /* fall through to whole-output parse */ }
+  }
+  if (text === null) text = trimmed;
+  // Unwrap a fenced ```json ... ``` reply if the harness wrapped its structured JSON in markdown fences.
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
+  if (fenced && fenced[1]) text = fenced[1].trim();
+  return { text, tokensIn, tokensOut, report: null };
+}
+
 /** Production runner; injectable so tests never consume a subscription turn. */
 export async function performSubscriptionLeadRequest(
   request: SubscriptionLeadRequest,
   runner: CommandRunner = run,
+  locate: (binary: string) => string | null = resolveExecutable,
 ): Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string; quiet?: boolean }> {
   // An eval world (eval-gate.ts): each request takes one of the attempt's dispatch slots; past the limit nothing is
   // sent ("status-": nothing billed).
   const evalSlot = takeEvalDispatch(`chat:${request.provider}`);
   if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit" };
-  const scratchDir = request.provider === "codex-subscription" ? mkdtempSync(join(tmpdir(), "standing-orders-mate-")) : null;
+  const needsScratch = request.provider === "codex-subscription" || request.provider === "gemini-subscription" || request.provider === "grok-subscription";
+  const scratchDir = needsScratch ? mkdtempSync(join(tmpdir(), "standing-orders-mate-")) : null;
   try {
     const parts = composeSubscriptionLeadParts(request);
     const images = request.images ?? [];
     const hasImages = images.length > 0;
-    const streaming = request.provider !== "codex-subscription" && (request.onText !== undefined || hasImages);
+    const streaming = request.provider === "claude-subscription" && (request.onText !== undefined || hasImages);
     const schema = request.outputSchema ?? outputSchema(request.tools);
     let command: string;
     let args: string[];
@@ -328,9 +370,43 @@ export async function performSubscriptionLeadRequest(
         "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
         "-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
         "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
-        "-c", "apps._default.enabled=false",
+        ...LEAD_NATIVE_TOOLS_OFF.codex,
         ...(request.model === "default" ? [] : ["--model", request.model]),
         "-",
+      ];
+    } else if (request.provider === "gemini-subscription") {
+      cwd = scratchDir!;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      stdinPayload = "";
+      const agyBin = locate("agy");
+      if (agyBin !== null) {
+        command = agyBin;
+        args = [
+          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+          "--output-format", "stream-json",
+          ...LEAD_NATIVE_TOOLS_OFF.agy,
+          ...(request.model === "default" ? [] : ["--model", request.model]),
+        ];
+      } else {
+        command = "gemini";
+        const policy = join(cwd, "lead-policy.toml");
+        writeFileSync(policy, GEMINI_LEAD_POLICY, { mode: 0o600 });
+        args = [
+          "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+          "--output-format", "json",
+          ...geminiLeadToolsOff(policy),
+          ...(request.model === "default" ? [] : ["-m", request.model]),
+        ];
+      }
+    } else if (request.provider === "grok-subscription") {
+      cwd = scratchDir!;
+      const prompt = `${parts.systemPrompt}\n\nREQUIRED JSON SCHEMA:\n${JSON.stringify(schema)}\n\n${parts.userMessage}`;
+      stdinPayload = "";
+      command = "grok";
+      args = [
+        "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
+        ...LEAD_NATIVE_TOOLS_OFF.grok,
+        ...(request.model === "default" ? [] : ["--model", request.model]),
       ];
     } else {
       // Static prefix + deterministic empty cwd (docs/plans/token-efficiency.md #1): the contract, protocol and core
@@ -350,7 +426,7 @@ export async function performSubscriptionLeadRequest(
         "--system-prompt-file", systemPromptFile,
         "--exclude-dynamic-system-prompt-sections",
         "--json-schema", JSON.stringify(schema),
-        ...CLAUDE_NO_TOOLS_ARGS, ...claudeModelArgs(request.model),
+        ...LEAD_NATIVE_TOOLS_OFF.claude, ...claudeModelArgs(request.model),
         "--effort", effort,
       ];
       stdinPayload = hasImages
@@ -411,7 +487,11 @@ export async function performSubscriptionLeadRequest(
       billingReported = billing;
     }
     if (result.code !== 0) return { ok: false, problem: `status-${result.code}` };
-    const output = request.provider === "codex-subscription" ? codexOutput(result.stdout) : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
+    const output = request.provider === "codex-subscription"
+      ? codexOutput(result.stdout)
+      : request.provider === "gemini-subscription" || request.provider === "grok-subscription"
+        ? genericJsonOutput(result.stdout)
+        : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
     if (request.outputSchema !== undefined) {
       return { ok: true, answer: { text: output.text, calls: [], tokensIn: output.tokensIn, tokensOut: output.tokensOut, reportedCostMicrousd: null, ...reportFields(output.report), billingReported } };
@@ -421,4 +501,44 @@ export async function performSubscriptionLeadRequest(
   } finally {
     if (scratchDir !== null) rmSync(scratchDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Lead parity (one definition, every harness): whatever runs the lead, its model's only tools are the host tools
+ * listed in its prompt — the same set, the same skills (get_skills) and the same confirmation cards for every
+ * provider — and none of the harness's own. Each entry is that harness's strongest per-run way to switch its own
+ * tools, MCP servers, extensions and subagents off; the run also starts in an empty folder with every credential left
+ * out. What a harness can't switch off per run is said here, plainly:
+ *
+ * - agy (Antigravity) has no per-run flag or file for its tools: its deny rules live only in the operator's own
+ *   settings. It keeps its tools, confined to the empty folder it starts in (its default keeps it out of every
+ *   other folder) with its terminal sandboxed; MCP servers in the operator's own Antigravity config still load.
+ * - grok's `--deny *` refuses every call; the tools are still described to the model, which is told never to use them.
+ */
+export const LEAD_NATIVE_TOOLS_OFF = {
+  claude: CLAUDE_NO_TOOLS_ARGS,
+  codex: [
+    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
+    "-c", "features.shell_tool=false", "-c", "features.unified_exec=false",
+    "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
+    "-c", "apps._default.enabled=false", "-c", "features.plugins=false", "-c", "features.hooks=false",
+  ],
+  agy: ["--sandbox"],
+  grok: ["--deny", "*", "--no-subagents", "--disable-web-search", "--no-memory"],
+} as const satisfies Record<string, readonly string[]>;
+
+/** Gemini CLI's admin-tier policy (its highest): every tool, built-in or MCP, denied — and so never offered to the model. */
+export const GEMINI_LEAD_POLICY = [
+  "# Toolroll lead: the only tools are the host tools in the prompt.",
+  "[[rule]]",
+  'toolName = "*"',
+  'decision = "deny"',
+  "priority = 999",
+  'denyMessage = "This chat uses only the host tools in its prompt."',
+  "",
+].join("\n");
+
+/** Gemini CLI with no tools of its own: the deny-all policy above, no MCP server, no extension. */
+function geminiLeadToolsOff(policyFile: string): string[] {
+  return ["--admin-policy", policyFile, "--allowed-mcp-server-names", "standing-orders-none", "--extensions", "none"];
 }

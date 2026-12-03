@@ -22,6 +22,7 @@
 
 import { mintSecret } from "./secret-mint.js";
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { piSignIns } from "./pi-build.js";
 import { verifyLaunch } from "./acp-attest.js";
 import type { AcpAttestation } from "./store.js";
 import { inspectAcpAgent, inspectionWords } from "./acp-inspect.js";
@@ -581,7 +582,7 @@ export async function observeProviderReadiness(
         const seen = inspectAcpAgent(provider, env);
         return seen.found
           ? { provider, state: "unavailable" as const, reason: `${inspectionWords(seen)}; not checked on this computer — run \`toolroll agents check ${provider}\``, probe: "version" }
-          : { provider, state: "unavailable" as const, reason: inspectionWords(seen), probe: "version" };
+          : { provider, state: "unavailable" as const, reason: inspectionWords(seen), probe: PATH_PROBE };
       }
       const facts = inspectionOf(provider);
       const version = await probe(facts.binary, ["--version"], { timeoutMs: READINESS_PROBE_TIMEOUT_MS, omitEnv: ALL_CREDENTIAL_ENV });
@@ -604,6 +605,14 @@ export async function observeProviderReadiness(
       // needs no harness login. A login-driven one asks the harness.
       if (facts.requiresEnv !== null) {
         return { provider, state: "ready" as const, reason: `installed (${installed}); ${facts.requiresEnv} present (presence, not authorization)`, probe: "key" };
+      }
+      // Pi: its sign-ins file, read, never run (pi-build.ts). A build signs in from there only, so none saved is none.
+      if (provider === "pi") {
+        const signIns = piSignIns(homedir());
+        if (signIns === null) return { provider, state: "unavailable" as const, reason: "Pi's sign-ins file (~/.pi/agent/auth.json) can't be read", probe: "identity" };
+        return signIns === 0
+          ? { provider, state: "unavailable" as const, reason: "Pi isn't signed in to any model service — run `pi`, then /login", probe: "identity" }
+          : { provider, state: "ready" as const, reason: `installed (${installed}); signed in to ${signIns === 1 ? "one model service" : `${signIns} model services`}`, probe: "identity" };
       }
       if (facts.identityProbe !== null) {
         const identity = await probe(facts.binary, [...facts.identityProbe], { timeoutMs: READINESS_PROBE_TIMEOUT_MS, omitEnv: ALL_CREDENTIAL_ENV });

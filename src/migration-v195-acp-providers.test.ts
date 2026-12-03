@@ -9,11 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, readSchemaVersion, SCHEMA_VERSION } from "./store.js";
-import { BASELINE_SCHEMA, BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
-import { acpProvidersShapeProblem, V195_ACP_PROVIDERS, V195_PROVIDERS, V195_WIDENED } from "./acp-providers-schema.js";
+import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
+import { everyAgentShapeProblem } from "./every-agent-schema.js";
+import { V195_ACP_PROVIDERS, V195_PROVIDERS, V195_WIDENED } from "./acp-providers-schema.js";
 import { PROVIDER_ID_VALUES } from "./contracts/provider.js";
 import { ACP_PROVIDER_IDS } from "./acp-agents.js";
 import { runOperate } from "./operate.js";
+import { V194_SHAPE_SHA256, V195_SHAPE_SHA256, v194Schema, v195Schema } from "../test/schema-history.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -21,17 +23,16 @@ const fileIn = (name: string) => { const dir = mkdtempSync(join(tmpdir(), "toolr
 const T0 = "2026-12-01T00:00:00.000Z";
 const NEW_AGENTS = ["grok", "copilot", "kiro", "amp", "droid"] as const;
 const TABLES = V195_WIDENED.map(([table]) => table);
-/** schemaShape of the v194 baseline (BASELINE_SHAPE_SHA256 as 0.9.132 shipped it): the fixture below is that file. */
-const V194_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";
+/** Every step an upgrade from v194 runs (v196's follow v195's). */
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads"];
 
-/** A file exactly as the v194 baseline made it, stamped v194: this build's baseline with each clause narrowed back. */
+/** A file exactly as the v194 baseline made it, stamped v194: this build's baseline with v196's and v195's clauses
+ * narrowed back (its shape is held to the one 0.9.132 shipped). */
 function v194File(name = "v194.db"): string {
   const file = fileIn(name);
-  let schema = BASELINE_SCHEMA;
-  for (const [, before, after] of V195_WIDENED) schema = schema.replaceAll(after, before);
   const db = new DatabaseSync(file);
   try {
-    db.exec(schema);
+    db.exec(v194Schema());
     expect(schemaShape(db as never)).toBe(V194_SHAPE_SHA256);
     db.prepare("INSERT INTO schema_version (version) VALUES (194)").run();
     db.prepare("INSERT INTO workspace_identity (singleton, workspace_id, recovery_generation, created_at) VALUES (1, ?, ?, ?)").run(randomUUID(), randomBytes(16).toString("hex"), T0);
@@ -78,14 +79,20 @@ const tableSql = (db: DatabaseSync, table: string) => String(db.prepare("SELECT 
 
 describe("v195: the newer ACP agents in the provider CHECKs", () => {
   test("the CHECK lists are the code's lists, and BASELINE_SCHEMA declares exactly them, once per widened table", () => {
-    expect(SCHEMA_VERSION).toBe(195);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(195);
     // The next agent added to the code fails here until a migration widens the CHECKs (and BASELINE_SCHEMA with it).
-    expect([...V195_PROVIDERS]).toEqual([...PROVIDER_ID_VALUES]);
+    // v196 widened them for Pi, the one agent added since (migration-v196-every-agent.test.ts holds v196's lists).
+    expect([...V195_PROVIDERS, "pi"]).toEqual([...PROVIDER_ID_VALUES]);
     expect([...V195_ACP_PROVIDERS]).toEqual([...ACP_PROVIDER_IDS]);
     // Every provider CHECK that names an ACP agent is one of the seven, with the whole list. (Other provider columns —
     // chat services, the direct and flexible chat harnesses, subagent and thread turns — name their own fixed sets.)
+    // The v195 baseline is this build's with v196's widening narrowed back, and is exactly what the v195 build shipped.
     const declared = new Map<string, string[]>();
-    for (const found of BASELINE_SCHEMA.matchAll(/CREATE TABLE "?(\w+)"? \(([\s\S]*?)\n\);/g)) {
+    const v195 = new DatabaseSync(":memory:");
+    v195.exec(v195Schema());
+    expect(schemaShape(v195 as never)).toBe(V195_SHAPE_SHA256);
+    v195.close();
+    for (const found of v195Schema().matchAll(/CREATE TABLE "?(\w+)"? \(([\s\S]*?)\n\);/g)) {
       const clauses = [...found[2]!.matchAll(/provider\s+IN\s*\([^)]*\)/g)].map(one => one[0])
         .filter(one => V195_ACP_PROVIDERS.some(id => one.includes(`'${id}'`)));
       if (clauses.length > 0) declared.set(found[1]!, clauses);
@@ -104,12 +111,13 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     const steps: string[] = [];
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
-      expect(steps).toEqual(["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers"]);
-      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 195 });
+      expect(steps).toEqual(ALL_STEPS);
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       expect(store.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
       expect(store.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
-      expect(acpProvidersShapeProblem(store.handle)).toBeNull();
+      // Past v195: v196 then widened the build tables again (everyAgentShapeProblem holds the current file).
+      expect(everyAgentShapeProblem(store.handle)).toBeNull();
     } finally { store.close(); }
     expect(held(file)).toEqual(before);
     const reopen: string[] = [];
@@ -189,8 +197,8 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     const steps: string[] = [];
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
-      expect(steps.at(-1)).toBe("acp-providers");
-      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 195 });
+      expect(steps.at(-1)).toBe(ALL_STEPS.at(-1));
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     } finally { store.close(); }
     expect(held(file)).toEqual(before);
@@ -206,7 +214,7 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     raw.close();
     const steps: string[] = [];
     openStore(file, { migrationStep: step => steps.push(step) }).close();
-    expect(steps.at(-1)).toBe("acp-providers");
+    expect(steps).toEqual(ALL_STEPS);
     const after = new DatabaseSync(file, { readOnly: true });
     try {
       // No table was dropped and made again: each keeps its root page, and the schema cookie did not move.
@@ -216,7 +224,7 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     } finally { after.close(); }
   });
 
-  test("a v195 file that lost a widened clause refuses to open by name", () => {
+  test("a current file that lost a widened clause refuses to open by name", () => {
     const file = fileIn("damaged.db");
     openStore(file).close();
     const raw = new DatabaseSync(file);
@@ -229,7 +237,7 @@ describe("v195: the newer ACP agents in the provider CHECKs", () => {
     raw.exec("PRAGMA writable_schema = OFF");
     raw.close();
     const bytes = readFileSync(file);
-    expect(() => openStore(file)).toThrow(/the acp_check_request table has an unknown shape \(it can't record the newer agents\), though the schema says v195/);
+    expect(() => openStore(file)).toThrow(new RegExp(`the acp_check_request table has an unknown shape \\(it can't record every agent\\), though the schema says v${SCHEMA_VERSION}`));
     expect(readFileSync(file).equals(bytes)).toBe(true);
   });
 

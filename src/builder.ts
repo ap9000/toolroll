@@ -9,7 +9,7 @@ import { wholeChangeBaseOf } from "./task-base.js";
 import type { WritesMode } from "./writes-mode.js";
 import type { LaunchNetwork } from "./invoke.js";
 import type { ProviderId } from "./contracts/provider.js";
-import { isAcpProvider } from "./acp-agents.js";
+import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { OBSERVATION_MAILBOX, observationBrief, parseObservationCases, collectObservations } from "./observations.js";
 import { checkCommandFor, effectiveCheckLevel, recordRunCheckLevel } from "./check-levels.js";
 import { captureCheckConditions, learnRequestFor, recordCheckFacts, type CheckConditions } from "./check-facts.js";
@@ -87,6 +87,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, type AgentOutcome, type InvokeResult } from "./invoke.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { OPENROUTER_ENV_KEY, auditOf, ALL_CREDENTIAL_ENV } from "./provider.js";
+import { postBuildDebriefToTaskLead } from "./lead-debrief.js";
 import { liveLogContext } from "./live-detail.js";
 import { openLiveLog } from "./live.js";
 import { fence } from "./brief-fence.js";
@@ -523,8 +524,8 @@ function profileWantsSkip(profile: ExecutionProfile): boolean {
     (profile.provider === "claude" && profile.permissionArgv === "bypassPermissions") ||
     ((profile.provider === "codex" || profile.provider === "openrouter") && profile.sandboxMode === "danger-full-access") ||
     (profile.provider === "gemini" && profile.approvalArgv === "yolo") ||
-    // An ACP agent's only posture is full access inside the fence.
-    isAcpProfile(profile)
+    // An ACP agent's and Pi's only posture is full access inside the fence.
+    fullAccessProfile(profile)
   );
 }
 
@@ -537,7 +538,7 @@ function providerVersionOf(provider: string): string | null {
   if (PROVIDER_VERSIONS.has(provider)) return PROVIDER_VERSIONS.get(provider) ?? null;
   let version: string | null = null;
   try {
-    const bin = provider === "claude" ? "claude" : provider === "gemini" ? "gemini" : "codex";
+    const bin = provider === "claude" ? "claude" : provider === "gemini" ? "gemini" : provider === "pi" ? "pi" : "codex";
     const probeEnv: Record<string, string | undefined> = { ...process.env };
     for (const name of ALL_CREDENTIAL_ENV) delete probeEnv[name];
     version = execFileSync(bin, ["--version"], { timeout: 2_000, encoding: "utf8", env: probeEnv }).trim().slice(0, 100) || null;
@@ -2351,6 +2352,15 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
           store.addRunNote(request.runId, "Toolroll", `The check's result could not be saved: ${error instanceof Error ? error.message : String(error)}`.slice(0, 500), clock());
         } catch { /* the missing verdict still says enough */ }
       }
+      postBuildDebriefToTaskLead(store, {
+        taskId,
+        title: store.getTask(taskId)?.title ?? taskId,
+        runId: request.runId,
+        conclusion: handoff.conclusion,
+        verification: handoff.verification,
+        notDone: handoff.notDone,
+        risks: handoff.risks,
+      }, clock());
     }
   }
   return made;
@@ -3279,7 +3289,7 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       return { ok: false, reason: "fenced", message: `${taskId}'s lease did not survive the resumed turn — the work is still in ${worktree}` };
     }
     // An ACP agent's turn bills as its own model's declaration on this runner, never as the attempt it continues.
-    if (store.budgetGate(clock())({ ...store.budgetSubject(request.taskRef), agents: [isAcpProvider(provider) ? store.agentFor(provider, model ?? null, request.runner) : { provider, billing: store.runBilling(request.runId) ?? store.agentsFor([provider])[0]!.billing }] }).over !== null) break;
+    if (store.budgetGate(clock())({ ...store.budgetSubject(request.taskRef), agents: [isAcpProvider(provider) || provider === "pi" ? store.agentFor(provider, model ?? null, request.runner) : { provider, billing: store.runBilling(request.runId) ?? store.agentsFor([provider])[0]!.billing }] }).over !== null) break;
     if (store.agentPolicyRefusal(provider, model ?? null) !== null) break;
     const admitted = admitProtocolRepair(store, request, effective.profile, sessionId, clock);
     if (!admitted.ok) break;
@@ -3611,7 +3621,7 @@ async function ingestPark(args: {
     // v105: a repair turn spends too — a budget used up since the build began stops further turns (billed to a key).
     // It bills as the attempt it mends did.
     // An ACP repair bills as its own model's declaration on this runner, never as the attempt it mends.
-    if (store.budgetGate(clock())({ ...store.budgetSubject(request.taskRef), agents: [isAcpProvider(repairProvider) ? store.agentFor(repairProvider, repairModel ?? null, request.runner) : { provider: repairProvider, billing: store.runBilling(request.runId) ?? store.agentsFor([repairProvider])[0]!.billing }] }).over !== null) break;
+    if (store.budgetGate(clock())({ ...store.budgetSubject(request.taskRef), agents: [isAcpProvider(repairProvider) || repairProvider === "pi" ? store.agentFor(repairProvider, repairModel ?? null, request.runner) : { provider: repairProvider, billing: store.runBilling(request.runId) ?? store.agentsFor([repairProvider])[0]!.billing }] }).over !== null) break;
     // Sprint 8: nor does a repair run on a provider or model the organisation policy doesn't allow.
     if (store.agentPolicyRefusal(repairProvider, repairModel ?? null) !== null) break;
     const admitted = admitProtocolRepair(store, request, args.profile, sessionId, clock);

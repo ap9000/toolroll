@@ -10,7 +10,7 @@ import { loadOrCreateVapidKeys } from "./push.js";
 import { checkoutPlan } from "./checkout-cleanup.js";
 import { latestReleaseFor, usageChipOf, type ProjectSettingsView, type ToolsView } from "./settings-data.js";
 import { LastChecks } from "./server/last-checks.js";
-import { readProviderKey } from "./keys.js";
+import { adoptLeadOpenRouterKey, openRouterCredentialKey, readOpenRouterKey } from "./openrouter-key.js";
 import { closeExpiredUnattendedGrants } from "./flow-unattended.js";
 import { isKeyedProvider } from "./acp-agents.js";
 import { PROVIDER_IDS } from "./provider.js";
@@ -60,6 +60,9 @@ import { isEdgeAddress,refuseEdge } from "./server/edge-refusal.js";
 import { announcePasswordBearer, isPasswordBearer, PASSWORD_BEARER_REFUSED, passwordBearerAccepted } from "./password-bearer.js";
 import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
+import { createPanelHandlers } from "./server/panels.js";
+import { createHandoffHandlers } from "./server/handoff.js";
+import { createTaskOverviewHandlers } from "./server/task-overview.js";
 import { createSharedBrowserHandlers, createSharedBrowserLeadRunner } from "./server/shared-browser.js";
 import { BrowserControlManager } from "./browser-control.js";
 import { CredentialBroker } from "./credential-broker.js";
@@ -1448,7 +1451,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
   function leadWords(): string | null {
     const config = store.getChatConfig();
-    return config?.provider === "claude-subscription" ? "your Claude Code sign-in" : config?.provider === "codex-subscription" ? "your Codex sign-in" : null;
+    if (config === null) return null;
+    if (config.provider === "claude-subscription") return "your Claude Code sign-in";
+    if (config.provider === "codex-subscription") return "your Codex sign-in";
+    if (config.provider === "gemini-subscription") return "your Gemini sign-in";
+    if (config.provider === "grok-subscription") return "your Grok sign-in";
+    return null;
   }
   /** The one command that gets an agent signed in here, for this operating system: sign in when its CLI is installed, else install Claude Code and sign in. */
   function agentSignInCommand(): string {
@@ -1477,6 +1485,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   const chatFetcher = options.chatFetcher ?? fetch;
   const chatEnv = options.chatEnv ?? process.env;
+  // One OpenRouter key (openrouter-key.ts): the lead's old key file is folded into the shared one as the console starts,
+  // never overwriting a different key (Settings asks a person to pick then), and its held charges follow the key.
+  if (!store.isDemo()) {
+    try { adoptLeadOpenRouterKey(store, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome, env: chatEnv }); }
+    catch (error) { console.warn(`Toolroll couldn't fold the lead's OpenRouter key into the shared one: ${error instanceof Error ? error.message : String(error)}`); }
+  }
   /** The lead's last non-answer per BROWSER session (keyed by its csrf —
    * never by name, so two browsers on one account do not read each other's
    * notes), bound to the mate turn it came from so a note from a session
@@ -1646,6 +1660,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * in the UI; the environment exists so operators who prefer it keep it.
    */
   function chatKeyFor(provider: DirectChatProviderId): { key: string; source: "environment" | "stored" } | null {
+    // OpenRouter is the one shared key (openrouter-key.ts): the stored key, then the environment — as builders read it.
+    if (provider === "openrouter-api") return readOpenRouterKey({ home: providerHome, env: chatEnv });
     const fromEnv = chatEnv[CHAT_KEY_ENV[provider]];
     if (fromEnv !== undefined && fromEnv !== "") return { key: fromEnv, source: "environment" };
     if (options.configDir === undefined) return null;
@@ -1661,23 +1677,25 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * arrives WITH the price the config will pin (operator request — the
    * whole catalog, not a hand-pinned shortlist). null = no key or the
    * catalog is unreachable; callers fall back to the compiled table. */
-  let catalogCache: { at: number; models: import("./converse.js").CatalogModel[] } | null = null;
+  let catalogCache: { at: number; models: import("./converse.js").CatalogModel[]; credential?: string } | null = null;
 
   /** The catalog as last fetched, for a page to show (docs/plans/get-side-effects.md): a page never fetches it. The
    * background checks keep it current while an OpenRouter key is saved; saving a choice fetches it (chatCatalog). */
   function chatCatalogKnown(): import("./converse.js").CatalogModel[] | null {
-    return chatKeyFor("openrouter-api") === null ? null : catalogCache?.models ?? null;
+    const key = chatKeyFor("openrouter-api");
+    // A list fetched with another key (one written since, by the CLI too) is never shown for this one.
+    return key === null || catalogCache?.credential !== openRouterCredentialKey(key.key) ? null : catalogCache.models;
   }
   async function chatCatalog(): Promise<import("./converse.js").CatalogModel[] | null> {
     const key = chatKeyFor("openrouter-api")?.key;
     if (key === undefined) return null;
-    if (catalogCache !== null && Date.now() - catalogCache.at < 600_000) return catalogCache.models;
+    if (catalogCache !== null && catalogCache.credential === openRouterCredentialKey(key) && Date.now() - catalogCache.at < 600_000) return catalogCache.models;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 5_000);
     try {
       const got = await fetchOpenRouterCatalog(key, chatFetcher, controller.signal);
       if (!got.ok) return null;
-      catalogCache = { at: Date.now(), models: got.models };
+      catalogCache = { at: Date.now(), models: got.models, credential: openRouterCredentialKey(key) };
       return got.models;
     } catch {
       return null;
@@ -2277,7 +2295,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const sso = ssoSettings();
         if (sso !== null && (ssoProvider === null || ssoProvider.issuer !== sso.issuer || Date.now() - ssoProvider.at >= 10 * 60_000)) waits.push(providerFor(sso.issuer));
         if (chatKeyFor("openrouter-api") !== null) waits.push(chatCatalog());
-        const openrouter = readProviderKey("openrouter", providerHome);
+        const openrouter = readOpenRouterKey({ home: providerHome, env: chatEnv })?.key ?? null;
         // The cache answers until its list is due again (ten minutes, or 30 s after a failure), then fetches.
         if (openrouter !== null) waits.push(modelCatalog(openrouter));
         // What used to be closed by whichever page read it first: an operating mode or a flow's "runs on its own"
@@ -2528,6 +2546,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,
+    ...createPanelHandlers(handlerRuntime).registrations,
+    ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
+    ...createTaskOverviewHandlers(handlerRuntime).registrations,
     ...sharedBrowserHandlers.registrations,
   ]);
   /** The row's role, after admission and before its one handler. */

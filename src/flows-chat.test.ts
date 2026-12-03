@@ -227,7 +227,8 @@ describe("the lead builds and runs a flow", () => {
       .toEqual({ ok: false, message: "That looks like a key or password. Cards become agent instructions; keep secrets out of them." });
     expect(lead("propose_flow", { operation: "create", repo: "r1", name: "Both", template: "coding", steps: [{ title: "A", kind: "inbox" }] })).toEqual({ ok: false, message: "Give a template or the steps, not both." });
     expect(lead("propose_action", { operation: "flow_create", repo: "r1" })).toMatchObject({ ok: false });
-    expect(JSON.stringify(lead("get_actions", {}))).not.toContain("flow_");
+    // Whole operation names: workflow_orchestrate (a multi-agent plan, not a flow) only contains the letters.
+    expect(JSON.stringify(lead("get_actions", {}))).not.toMatch(/"operation":"flow_/);
     // Cards have people too: the lead comments and takes a card on, each a card the operator confirms.
     const target = store.addFlowCard({ flow, title: "Login is slow", description: null, stage: "inbox", by: "operator", byKind: "person" }, now);
     const comment = proposalOf(lead("propose_flow", { operation: "comment", card: target, note: "Profiling shows the session lookup." }));

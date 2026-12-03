@@ -118,14 +118,18 @@ public enum BackgroundServiceBridge {
                 let errPipe = Pipe()
                 proc.standardOutput = outPipe
                 proc.standardError = errPipe
+                // Read while it runs (PipeDrain): waiting for exit first deadlocks once the output fills a pipe.
+                let outDrain = PipeDrain(outPipe)
+                let errDrain = PipeDrain(errPipe)
 
                 do {
                     try proc.run()
                     proc.waitUntilExit()
-                    let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
-                    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                    let out = String(data: outDrain.finish(), encoding: .utf8) ?? ""
+                    let err = String(data: errDrain.finish(), encoding: .utf8) ?? ""
                     continuation.resume(returning: (proc.terminationStatus, out, err))
                 } catch {
+                    _ = outDrain.finish(); _ = errDrain.finish()
                     continuation.resume(returning: (1, "", error.localizedDescription))
                 }
             }

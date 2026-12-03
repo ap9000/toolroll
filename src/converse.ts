@@ -36,7 +36,7 @@ export const REPLY_CAP_BYTES = 32_768;
 const MAX_PROPOSALS = 3;
 export const MAX_DEPTH = 6;
 export const MAX_OUTPUT_TOKENS = 2_048;
-export const TURN_WALL_CLOCK_MS = 120_000;
+export const TURN_WALL_CLOCK_MS = 240_000;
 
 // ---------------------------------------------------------------- pricing
 
@@ -149,7 +149,12 @@ export function settleForPrice(price: ModelPrice, tokensIn: number, tokensOut: n
 // ---------------------------------------------------------------- keys
 
 export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProviderId[] = ["anthropic-api", "openrouter-api"];
-const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = ["claude-subscription", "codex-subscription"];
+const SUBSCRIPTION_CHAT_PROVIDERS: readonly SubscriptionChatProviderId[] = [
+  "claude-subscription",
+  "codex-subscription",
+  "gemini-subscription",
+  "grok-subscription",
+];
 
 export function isDirectChatProvider(provider: ChatProviderId): provider is DirectChatProviderId {
   return (DIRECT_CHAT_PROVIDERS as readonly string[]).includes(provider);

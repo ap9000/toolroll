@@ -78,6 +78,15 @@ export type AcpConversationOptions = {
   authMethod?: string | null;
   /** MCP servers offered to the session (http entries only). */
   mcpServers?: readonly { type: "http"; name: string; url: string; headers: readonly { name: string; value: string }[] }[];
+  /** The project's tools, each in both ACP spellings: http, for an agent whose `initialize` says it reads them, and the
+   * stdio form every agent must read otherwise. Takes the place of `mcpServers` when given. */
+  mcpOffer?: AcpMcpOffer;
+};
+
+/** One launch's project tools as an ACP agent is offered them (project-tools.ts acpToolArgs). */
+export type AcpMcpOffer = {
+  http: readonly { type: "http"; name: string; url: string; headers: readonly { name: string; value: string }[] }[];
+  stdio: readonly { name: string; command: string; args: readonly string[]; env: readonly { name: string; value: string }[] }[];
 };
 
 /** What one received line asks of the runner. */
@@ -391,6 +400,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   let sessionId: string | null = null;
   let agent: { name: string; version: string } | null = null;
   let canClose = false;
+  let readsHttp = false;
   let closeId: number | null = null;
   let closeDone = false;
   let mechanism: AcpModelMechanism | null = null;
@@ -469,7 +479,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       if (result !== null && (!isRecord(result) || !meta(result))) return fail("protocol", "authenticate: the answer was not an object");
       keep({ type: "acp.auth", methodId: options.authMethod ?? "" });
       phase = "session";
-      return { send: [request("session/new", { cwd: options.cwd, mcpServers: options.mcpServers ?? [] }, "session/new")], live: [] };
+      return { send: [request("session/new", { cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/new")], live: [] };
     }
     if (!isRecord(result)) return fail("protocol", `${purpose}: the answer was not an object`);
     if (purpose === "initialize") {
@@ -484,6 +494,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       const capabilities = result["agentCapabilities"];
       const sessions = isRecord(capabilities) ? capabilities["sessionCapabilities"] : undefined;
       canClose = isRecord(sessions) && isRecord(sessions["close"]);
+      const mcp = isRecord(capabilities) ? capabilities["mcpCapabilities"] : undefined;
+      readsHttp = isRecord(mcp) && mcp["http"] === true;
       keep({ type: "acp.agent", name: agent.name, version: agent.version });
       const authMethod = typeof options.authMethod === "string" && options.authMethod !== "" ? options.authMethod : null;
       if (authMethod !== null) {
@@ -497,7 +509,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
         }
       }
       phase = "session";
-      return { send: [request("session/new", { cwd: options.cwd, mcpServers: options.mcpServers ?? [] }, "session/new")], live: [] };
+      return { send: [request("session/new", { cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/new")], live: [] };
     }
     if (purpose === "session/new") {
       const id = result["sessionId"];
@@ -788,4 +800,10 @@ export function acpParse(stdout: string): AcpEnvelope {
     agent,
     stop: terminals === 1 ? stop : null,
   };
+}
+
+/** The MCP servers session/new names: the project's tools over http when the agent said it reads http, else as stdio. */
+export function sessionMcpServers(options: Pick<AcpConversationOptions, "mcpServers" | "mcpOffer">, readsHttp: boolean): readonly unknown[] {
+  if (options.mcpOffer === undefined) return options.mcpServers ?? [];
+  return readsHttp ? options.mcpOffer.http : options.mcpOffer.stdio;
 }

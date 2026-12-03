@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "e494a45c594181bfcf01e66f50cc12a44c29cf54381c914189054376e052cf57";
+    "bceac93df77ba6cf9ecdd3a5b03f2ed8a5856c37f46dce9973f6e9180484bc5f";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -136,6 +136,8 @@ pub enum LiveRecord {
         once: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         s: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        checklist: Option<Vec<OverviewChecklistItem>>,
     },
     Done {
         at: String,
@@ -221,6 +223,8 @@ pub struct ThreadTurn {
     pub end_words: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub billing: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switched_from_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -986,6 +990,27 @@ pub struct AgentSetup {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUse {
+    pub supported: bool,
+    pub ready: bool,
+    pub mark: Option<String>,
+    pub reason: Option<String>,
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBuildUse {
+    pub supported: bool,
+    pub ready: bool,
+    pub mark: Option<String>,
+    pub reason: Option<String>,
+    pub fix: Option<String>,
+    pub roles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentRow {
     pub id: String,
@@ -996,6 +1021,10 @@ pub struct AgentRow {
     pub ready: bool,
     pub next: Option<String>,
     pub setup: AgentSetup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<AgentUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<AgentBuildUse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1375,6 +1404,12 @@ pub struct DirectChatSummary {
     pub provider: String,
     pub model_id: String,
     pub effort: Option<String>,
+    /// How the chat's agent is named (a Gemini chat is Gemini whichever way it runs), and the picker entry it sits
+    /// under (`gemini` for an `antigravity` chat). Absent from an older console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker_provider: Option<String>,
     pub posture: DirectChatPosture,
     pub running: bool,
     pub last_status: Option<String>,
@@ -1563,4 +1598,120 @@ pub enum DirectChatAttached {
 #[serde(deny_unknown_fields)]
 pub struct LinkRedemptionRequest {
     pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewNowDoing {
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_sec: Option<i64>,
+    #[serde(default)]
+    pub files_edited: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_step: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewChecklistItem {
+    pub text: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewChecklist {
+    #[serde(default)]
+    pub done: usize,
+    #[serde(default)]
+    pub total: usize,
+    #[serde(default)]
+    pub items: Vec<OverviewChecklistItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewSummary {
+    #[serde(default)]
+    pub headline: String,
+    #[serde(default)]
+    pub shipped_bullets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_line: Option<String>,
+    #[serde(default)]
+    pub source_files_count: i64,
+    #[serde(default)]
+    pub additions: i64,
+    #[serde(default)]
+    pub deletions: i64,
+    #[serde(default)]
+    pub hidden_bloat_count: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewSnag {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_requirement: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewNextStep {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub primary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefill: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskOverview {
+    #[serde(default)]
+    pub version: u32,
+    pub task_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now_doing: Option<OverviewNowDoing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checklist: Option<OverviewChecklist>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<OverviewSummary>,
+    #[serde(default)]
+    pub snags: Vec<OverviewSnag>,
+    #[serde(default)]
+    pub next_steps: Vec<OverviewNextStep>,
 }

@@ -1007,6 +1007,16 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Refused on the phone by design: the Shared Browser is driven only from the person's own conversation in the console on this computer; a phone turn has no browser to drive, so the tool answers in words and nothing opens.",
     gap: "No phone path by design: open the Shared Browser from the Mac app (⌘⇧B) or the console on this computer, and sign in there when it asks for a takeover.",
   },
+  handoff_task: {
+    support: "direct",
+    how: "Drafts a hand-off card for an existing task through the shared confirm door; confirming moves its live branch and worktree, uncommitted changes and a bounded Handoff Packet included, to the chosen agent.",
+    gap: null,
+  },
+  orchestrate_workflow: {
+    support: "direct",
+    how: "Drafts one card for a 2 to 8 stage workflow, each stage naming its agent, through the shared confirm door; confirming files every stage as a task routed to its agent (a sequential stage waits on the one before), and building still follows the approval policy.",
+    gap: null,
+  },
 };
 
 /** Every tool the model can call, mapped; a new tool must name its phone road. */

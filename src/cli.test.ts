@@ -104,17 +104,132 @@ describe("missing paths", () => {
     const code = await main(["help"], line => lines.push(line));
 
     expect(code).toBe(0);
-    expect(lines.join("\n")).toContain("Toolroll — your agents build. You decide.");
+    expect(lines.join("\n")).toContain("Toolroll: local-first workbench for coding agents.");
   });
 
-  test("help leads with the README's tagline and stays short", async () => {
+  test("help leads with crisp description without em dash and stays short", async () => {
     const lines: string[] = [];
     expect(await main(["--help"], line => lines.push(line))).toBe(0);
     const help = lines.join("\n").split("\n");
-    const tagline = /^### (.+)$/m.exec(readFileSync(new URL("../README.md", import.meta.url), "utf8"))?.[1] ?? "";
-    expect(tagline).toBe("Your agents build. You decide.");
-    expect(help[0]!.toLowerCase()).toContain(tagline.toLowerCase());
+    expect(help[0]).toBe("Toolroll: local-first workbench for coding agents.");
+    expect(help[0]).not.toContain("—");
     expect(help.length).toBeLessThanOrEqual(12);
+  });
+
+  test("dedicated per-noun --help covers task, repos, flows, view, lead, card, config, models, and handoff", async () => {
+    const cases: Array<[string[], string]> = [
+      [["task", "--help"], "toolroll task handoff <id> --to <agent>"],
+      [["task", "--help"], "toolroll task log <id>"],
+      [["task", "--help"], "toolroll task send <id>"],
+      [["task", "--help"], "toolroll task attach <id>"],
+      [["repos", "--help"], "toolroll repos: manage connected local repositories"],
+      [["flows", "--help"], "toolroll flows: inspect and manage automated workflows"],
+      [["view", "--help"], "toolroll view: customize the terminal workbench look"],
+      [["lead", "--help"], "toolroll lead: configure and speak as the Lead coordinator"],
+      [["card", "--help"], "toolroll card: read live workspace data cards"],
+      [["config", "--help"], "toolroll config: which agent and model plan, build and review"],
+      [["config", "-h"], "toolroll config set build --tier light"],
+      [["models", "--help"], "toolroll models: the models each agent can run, and the agent CLIs"],
+      [["models", "-h"], "toolroll models update claude|codex|gemini"],
+      [["handoff", "--help"], "toolroll handoff: pull/push remote worktrees or hand off tasks between agents"],
+    ];
+    for (const [argv, expected] of cases) {
+      const lines: string[] = [];
+      expect(await main(argv, line => lines.push(line)), argv.join(" ")).toBe(0);
+      expect(lines.join("\n"), argv.join(" ")).toContain(expected);
+    }
+  });
+
+  test("CLI live parity: task send, task handoff, task log (--lines, --sub), and task attach", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "toolroll-cli-parity-"));
+    try {
+      const dbFile = join(dir, "orders.db");
+      const evidenceLiveDir = join(dir, "evidence", "live");
+      await mkdir(evidenceLiveDir, { recursive: true });
+
+      const { openStore } = await import("./store.js");
+      const store = openStore(dbFile);
+      const now = new Date("2026-12-02T12:00:00.000Z");
+      store.createTask({ id: "t-cli-1", title: "CLI parity check" }, now);
+      const ref = store.refFor("built-in", "t-cli-1");
+      store.placeTask(ref.id, dir, {}, now);
+      // One approver, and Claude and Codex configured as builders: the handoff's target must be one of them.
+      const { addApprover } = await import("./scope.js");
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "claude-opus-5-5", "test", now);
+      store.setPhaseTierConfig("installation", "build", "strong", "codex", "gpt-6-astra", "test", now);
+      const leaseId = "lease-cli-1";
+      store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, ?, ?, ?, ?)")
+        .run(leaseId, ref.id, "local-cli", now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
+      const runInfo = store.handle.prepare("INSERT INTO run (task_ref, lease_id, runner, role, provider, model, branch, worktree, started_at, finished_at, outcome) VALUES (?, ?, ?, 'builder', 'claude', 'opus', 'toolroll/t-cli-1', ?, ?, ?, 'built')")
+        .run(ref.id, leaseId, "local-cli", dir, now.toISOString(), now.toISOString());
+      const runId = Number(runInfo.lastInsertRowid);
+      store.close();
+
+      const { writeFileSync } = await import("node:fs");
+      writeFileSync(
+        join(evidenceLiveDir, `${runId}.jsonl`),
+        [
+          JSON.stringify({ k: "say", at: now.toISOString(), t: ["First line", "Second line"] }),
+          JSON.stringify({ k: "step", at: now.toISOString(), id: "s1", kind: "edit", target: "src/app.ts" }),
+        ].join("\n") + "\n",
+        "utf8",
+      );
+      writeFileSync(
+        join(evidenceLiveDir, `${runId}.sub.jsonl`),
+        JSON.stringify({ k: "child", s: 1, t: "Helper checked tests" }) + "\n",
+        "utf8",
+      );
+
+      // 1. task log --lines 2 --json
+      const logLines: string[] = [];
+      expect(await main(["task", "log", "t-cli-1", "--lines", "2", "--json", "--db", dbFile], l => logLines.push(l))).toBe(0);
+      const logPayload = JSON.parse(logLines.join("\n"));
+      expect(logPayload).toMatchObject({ ok: true, command: "task log", task: "t-cli-1", runId, sub: false });
+      expect(logPayload.lines).toEqual(["Second line", "[edit] src/app.ts"]);
+
+      // 2. task log --sub --json
+      const subLines: string[] = [];
+      expect(await main(["task", "log", "t-cli-1", "--sub", "--json", "--db", dbFile], l => subLines.push(l))).toBe(0);
+      const subPayload = JSON.parse(subLines.join("\n"));
+      expect(subPayload.sub).toBe(true);
+      expect(subPayload.lines[0]).toContain("Helper checked tests");
+
+      // 3. task send <id> "<note>" --json
+      const sendLines: string[] = [];
+      // Off a laptop install a person says who they are; without it the command says how.
+      const anonymous: string[] = [];
+      expect(await main(["task", "send", "t-cli-1", "Please keep diff minimal", "--json", "--db", dbFile], l => anonymous.push(l))).not.toBe(0);
+      expect(anonymous.join("\n")).toContain("--as <you> --token <t>");
+      expect(await main(["task", "send", "t-cli-1", "Please keep diff minimal", "--as", "operator", "--token", op.token, "--json", "--db", dbFile], l => sendLines.push(l))).toBe(0);
+      const sendPayload = JSON.parse(sendLines.join("\n"));
+      expect(sendPayload).toMatchObject({ ok: true, command: "task send", task: "t-cli-1" });
+
+      // 4. task handoff <id> --to codex --model gpt-6-astra --note "..." --json
+      const handoffLines: string[] = [];
+      expect(await main(["task", "handoff", "t-cli-1", "--to", "codex", "--model", "gpt-6-astra", "--note", "Verify edge cases", "--as", "operator", "--token", op.token, "--json", "--db", dbFile], l => handoffLines.push(l))).toBe(0);
+      const handoffPayload = JSON.parse(handoffLines.join("\n"));
+      expect(handoffPayload).toMatchObject({
+        ok: true,
+        command: "task handoff",
+        taskId: "t-cli-1",
+        fromAgent: "claude",
+        toAgent: "codex",
+        toModel: "gpt-6-astra",
+        relayChain: ["claude", "codex"],
+        state: "switched",
+        message: "Codex (gpt-6-astra) is the builder now.",
+      });
+
+      // 5. task attach <id> --json
+      const attachLines: string[] = [];
+      expect(await main(["task", "attach", "t-cli-1", "--json", "--db", dbFile], l => attachLines.push(l))).toBe(0);
+      const attachPayload = JSON.parse(attachLines.join("\n"));
+      expect(attachPayload).toMatchObject({ ok: true, command: "task attach", task: "t-cli-1", runId, branch: "toolroll/t-cli-1", worktree: dir });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   test("`toolroll scan --help` prints the scan's options; top-level help leaves them out", async () => {

@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, test, vi } from "vitest";
 import { easyStartArgs } from "./easy-start-args.js";
-import { aclVerdictOf, bundledBinary, chooseTuiBinary, packageRootOf, REOPEN_PROMPT, reopenAfterSignOut, runTuiBinary, trustedBinary, type TuiChoiceInput } from "./tui-launch.js";
+import { aclVerdictOf, bundledBinary, chooseOrRebuildTuiBinary, chooseTuiBinary, packageRootOf, REOPEN_PROMPT, reopenAfterSignOut, runTuiBinary, trustedBinary, type TuiChoiceInput } from "./tui-launch.js";
 import type { TuiSession } from "./tui-contract.js";
 
 const CONTRACT = "c".repeat(64);
@@ -326,6 +326,90 @@ describe.skipIf(!unix)("which screen opens", () => {
   test("--screen-reader is an easy start's flag", () => {
     expect(easyStartArgs(["--screen-reader"])).toEqual({ web: false, projectRoot: null, port: null, screenReader: true });
     expect(easyStartArgs([])).toEqual({ web: false, projectRoot: null, port: null });
+  });
+
+  test("source checkout auto-rebuilds a stale or missing workbench binary when source matches contract, never for installed packages or trust refusals", async () => {
+    const root = join(dir, "auto-rebuild");
+    mkdirSync(join(root, ".git"), { recursive: true });
+    place(join(root, "tui", "Cargo.toml"), "[workspace]\n", 0o644);
+    const digestFile = place(join(root, "tui", "crates", "toolroll-api", "src", "contract-digest.txt"), `${CONTRACT}\n`, 0o644);
+    const builtPath = join(root, "tui", "target", "release", "toolroll-tui");
+
+    // Missing checkout binary: rebuilds, then re-checks the newly built binary.
+    let currentDigest = "d".repeat(64);
+    const notices: string[] = [];
+    const rebuildCalls: string[] = [];
+    const missingRes = await chooseOrRebuildTuiBinary({
+      ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${currentDigest}\n` }) }),
+      write: line => notices.push(line),
+      rebuild: async tuiDir => {
+        rebuildCalls.push(tuiDir);
+        place(builtPath, "#!/bin/sh\n");
+        currentDigest = CONTRACT;
+        return { ok: true };
+      },
+    });
+    expect(missingRes).toMatchObject({ ok: true, binary: builtPath });
+    expect(notices).toEqual([expect.stringMatching(/^Building the terminal workbench for this Toolroll version \(.+; Ctrl-C stops it\)…$/)]);
+    expect(rebuildCalls).toEqual([join(root, "tui")]);
+
+    // Stale checkout binary (wrong contract): rebuilds and succeeds, saying it's still going every 20 seconds.
+    currentDigest = "e".repeat(64);
+    const progress: string[] = [];
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    let staleRes;
+    try {
+      staleRes = await chooseOrRebuildTuiBinary({
+        ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${currentDigest}\n` }) }),
+        write: line => progress.push(line),
+        rebuild: async tuiDir => {
+          rebuildCalls.push(tuiDir);
+          vi.advanceTimersByTime(41_000);
+          currentDigest = CONTRACT;
+          return { ok: true };
+        },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(staleRes).toMatchObject({ ok: true, binary: builtPath });
+    expect(progress.slice(1)).toEqual(["  still building… 20s", "  still building… 40s"]);
+    expect(progress[0]).toContain("usually under a minute");
+    expect(rebuildCalls).toHaveLength(2);
+
+    // Failed rebuild surfaces the reason cleanly.
+    currentDigest = "e".repeat(64);
+    const failRes = await chooseOrRebuildTuiBinary({
+      ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${currentDigest}\n` }) }),
+      rebuild: async () => ({ ok: false, why: "cargo isn't installed" }),
+    });
+    expect(failRes).toEqual({ ok: false, why: "the terminal workbench is from another Toolroll version (auto-rebuild failed: cargo isn't installed)" });
+
+    // Out-of-date Rust source contract: does not invoke cargo; points to gen-client-models.mjs.
+    writeFileSync(digestFile, `${"f".repeat(64)}\n`);
+    const sourceMismatch = await chooseOrRebuildTuiBinary({
+      ...base({ packageRoot: root, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${"e".repeat(64)}\n` }) }),
+      rebuild: async () => { throw new Error("must not rebuild when source contract disagrees"); },
+    });
+    expect(sourceMismatch).toEqual({ ok: false, why: "the terminal workbench source is out of date with this build (run `node scripts/gen-client-models.mjs`)" });
+    writeFileSync(digestFile, `${CONTRACT}\n`);
+
+    // Installed package (no .git / tui/Cargo.toml): never triggers rebuild.
+    const installedRes = await chooseOrRebuildTuiBinary({
+      ...base({ packageRoot: ROOT, selfCheck: () => ({ status: 0, stdout: `toolroll-tui 0.1.0 contract ${"e".repeat(64)}\n` }) }),
+      rebuild: async () => { throw new Error("must not rebuild installed package"); },
+    });
+    expect(installedRes).toEqual({ ok: false, why: "the terminal workbench is from another Toolroll version" });
+
+    // Trust refusal (group-writable binary) never triggers rebuild.
+    chmodSync(builtPath, 0o775);
+    const refusedRes = await chooseOrRebuildTuiBinary({
+      ...base({ packageRoot: root }),
+      rebuild: async () => { throw new Error("must not rebuild on trust refusal"); },
+    });
+    chmodSync(builtPath, 0o755);
+    expect(refusedRes.ok).toBe(false);
+    if (!refusedRes.ok) expect(refusedRes.why).toContain("can't be trusted");
   });
 });
 

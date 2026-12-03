@@ -27,7 +27,8 @@ import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSessi
 import { scanForSecrets } from "./evidence.js";
 import { FINDINGS_MODEL_SCHEMA } from "./contracts/review-findings.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
-import { ACP_AGENTS, isAcpProvider, withAcp, type AcpProviderId, type KeyedProviderId } from "./acp-agents.js";
+import { ACP_AGENTS, isAcpProvider, PI_AGENT, withAcp, type AcpProviderId, type NativeProviderId } from "./acp-agents.js";
+import { PI_BUILD_ENV, PI_BUILD_ISOLATION_ARGV, PI_INHERITED_ENV, piBuildArgv, piFinishedCleanly, piModelProblem, piTerminal, readPiOutcome, runPiStreamJsonl } from "./pi-build.js";
 import { acpParse } from "./acp-client.js";
 import { agentSpecSchema, MODEL_ID, modelIdSchema, PROVIDER_ID_VALUES, providerIdSchema, type AgentSpec, type ProviderId } from "./contracts/provider.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
@@ -225,6 +226,9 @@ type Adapter = {
    * own key (API-key mode only) stays: the provider needs it, and its
    * agent's shell inherits the environment. */
   extraOmitEnv: readonly string[];
+  /** When set, the only variables of Toolroll's own environment the launch keeps (Pi: no model service's key can
+   * ride in by a name nobody listed). Absent: everything but what is omitted. */
+  inheritEnv?: readonly string[];
   /** Normalize the phase's bounded interval. For ordinary current profiles
    * this is the no-progress watchdog; for repair and legacy profiles it is
    * a hard wall clock. */
@@ -249,6 +253,25 @@ function toml(value: string): string {
 const OPENROUTER_PROVIDER_KEY = "standing-orders_openrouter";
 export const OPENROUTER_ENV_KEY = "OPENROUTER_API_KEY";
 const OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1";
+
+/**
+ * Codex pointed at OpenRouter: the `-c` settings an OpenRouter launch adds to Codex's own, shared by builders (the
+ * openrouter adapter below) and Direct Chat's OpenRouter agent (agent-thread/providers.ts), so both run one config. The
+ * key itself is never here: Codex reads it from OPENROUTER_API_KEY in its environment (env_key), where the launch puts
+ * it. Disclosed limit: Codex can expose that key to its own shells — it asks Codex to keep the key out of them
+ * (shell_environment_policy), which codex-cli 0.156 ignores, so the key IS readable from the agent's shell in practice;
+ * kept for Codex builds that honour it. What holds for builds is the agent fence: nothing else of Toolroll's (other
+ * keys, logins, tokens, the database) is reachable.
+ */
+export function openRouterCodexArgs(): string[] {
+  return [
+    "-c", `model_provider=${toml(OPENROUTER_PROVIDER_KEY)}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.name=${toml("OpenRouter")}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.base_url=${toml(OPENROUTER_BASE_URL)}`,
+    "-c", `model_providers.${OPENROUTER_PROVIDER_KEY}.env_key=${toml(OPENROUTER_ENV_KEY)}`,
+    "-c", `shell_environment_policy.exclude=[${toml(OPENROUTER_ENV_KEY)}]`,
+  ];
+}
 
 /**
  * Reviewer isolation (fail-closed for the phase that must never mutate):
@@ -460,6 +483,8 @@ const ISOLATION_FLAGS: Partial<Record<ProviderId, readonly string[]>> = {
   claude: ["--setting-sources", "--strict-mcp-config", "--settings", "--add-dir", "--mcp-config"],
   codex: ["--ignore-user-config", "--ignore-rules"],
   openrouter: ["--ignore-user-config", "--ignore-rules"],
+  // Pi stops on an unknown short flag and reads an unknown long one as an extension's; these are its long names.
+  pi: [...PI_BUILD_ISOLATION_ARGV, "--extension"],
 };
 
 /**
@@ -472,7 +497,7 @@ export function isolationUnsupported(provider: ProviderId, stderr: string): stri
   const said = stderr.slice(0, 8192);
   const flag = flags.find(one => new RegExp(`(unknown|unexpected|unrecognized) (option|argument)[^\\n]{0,8}${one.replace(/-/g, "\\-")}\\b`, "i").test(said));
   if (flag === undefined) return null;
-  const name = provider === "claude" ? "Claude Code" : "Codex";
+  const name = provider === "claude" ? "Claude Code" : provider === "pi" ? "Pi" : "Codex";
   return `The installed ${name} doesn't support ${flag}, which builds need to run without your own hooks, plugins and MCP servers. Update ${name} and try again.`;
 }
 
@@ -999,11 +1024,13 @@ function safeDiagnostic(text: string): string | null {
  * provider gets its OWN keys and nobody else's: S4 (live spike) confirmed
  * what inheritance makes true by construction — an agent's shell reads its
  * process env, so a foreign key in that env is a foreign key disclosed. */
-const CREDENTIAL_ENV: Record<ProviderId, readonly string[]> = withAcp<KeyedProviderId, readonly string[]>({
+const CREDENTIAL_ENV: Record<ProviderId, readonly string[]> = withAcp<NativeProviderId, readonly string[]>({
   claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"],
   codex: ["OPENAI_API_KEY", "CODEX_API_KEY"],
   openrouter: [OPENROUTER_ENV_KEY],
   gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  // Pi signs in from its own folder: Toolroll holds no key for it, and its launch keeps only listed variables.
+  pi: [],
   // An ACP agent signs in its own way; Toolroll holds no key for it, so it sheds every key above.
 }, () => []);
 const foreignCredentialEnv = (own: ProviderId): string[] =>
@@ -1051,7 +1078,38 @@ function acpAdapter(provider: AcpProviderId): Adapter {
   };
 }
 
-const ADAPTERS: Record<ProviderId, Adapter> = withAcp<KeyedProviderId, Adapter>({
+/** A Pi build's outcome (pi-build.ts) read into the gateway's envelope. Its tokens are kept; its own cost figure is not
+ * (Pi prices from its catalogue, not the bill), so nothing about a Pi run is priced from what Pi says. */
+function piParse(stdout: string): ParsedEnvelope {
+  const outcome = readPiOutcome(stdout);
+  const terminal = piTerminal(outcome);
+  const measured = outcome.usage.messages > 0;
+  return {
+    sessionId: outcome.sessionConflict ? null : outcome.sessionId,
+    protocolError: outcome.sessionConflict ? "Pi emitted conflicting session ids" : null,
+    finalMessage: outcome.finalText,
+    tokensIn: measured ? outcome.usage.input : null,
+    tokensOut: measured ? outcome.usage.output : null,
+    costUsd: null,
+    usageRaw: measured ? JSON.stringify(outcome.usage).slice(0, USAGE_JSON_CAP) : null,
+    initObserved: outcome.sessionSeen,
+    promptConsumed: piFinishedCleanly(outcome),
+    diagnostic: outcome.error === null ? null : safeDiagnostic(outcome.error),
+    structuralTerminal: terminal === null ? null : { ...terminal, text: terminal.text === null ? null : safeDiagnostic(terminal.text) },
+    agentReportedUsage: measured ? JSON.stringify(outcome.usage).slice(0, USAGE_JSON_CAP) : null,
+    modelReported: outcome.model === null || outcome.model === "mixed" ? null : outcome.model,
+  };
+}
+
+/** Pi interval caps: inactivity for current profiles, wall clock for repair (as Codex). */
+const PI_TIMEOUT_CAP_MS: Record<Phase, number> = {
+  build: 20 * 60_000,
+  plan: 20 * 60_000,
+  repair: 5 * 60_000,
+  review: 20 * 60_000,
+};
+
+const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>({
   claude: {
     binary: "claude",
     argv: claudeArgv,
@@ -1073,23 +1131,7 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<KeyedProviderId, Adapter>(
   openrouter: {
     binary: "codex",
     stdin: invocation => invocation.phase === "review" ? invocation.brief : undefined,
-    argv: codexArgv([
-      "-c",
-      `model_provider=${toml(OPENROUTER_PROVIDER_KEY)}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.name=${toml("OpenRouter")}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.base_url=${toml(OPENROUTER_BASE_URL)}`,
-      "-c",
-      `model_providers.${OPENROUTER_PROVIDER_KEY}.env_key=${toml(OPENROUTER_ENV_KEY)}`,
-      // Asks Codex to keep the key out of the agent's shells. codex-cli
-      // 0.156 ignores shell_environment_policy, so the key IS readable from
-      // the agent's shell in practice; kept for Codex builds that honour it.
-      // What does hold is the agent fence: nothing else of Toolroll's
-      // (other keys, logins, tokens, the database) is reachable.
-      "-c",
-      `shell_environment_policy.exclude=[${toml(OPENROUTER_ENV_KEY)}]`,
-    ]),
+    argv: codexArgv(openRouterCodexArgs()),
     parse: codexParse,
     defaultRunner: runStreamJsonl,
     extraOmitEnv: foreignCredentialEnv("openrouter"),
@@ -1102,6 +1144,17 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<KeyedProviderId, Adapter>(
     defaultRunner: runGeminiStreamJsonl,
     extraOmitEnv: foreignCredentialEnv("gemini"),
     clampTimeout: (phase, requested) => Math.min(requested, GEMINI_TIMEOUT_CAP_MS[phase]),
+  },
+  pi: {
+    binary: PI_AGENT.binary,
+    argv: invocation => piBuildArgv({ brief: invocation.brief, model: invocation.model, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) }),
+    env: () => ({ ...PI_BUILD_ENV }),
+    parse: piParse,
+    defaultRunner: runPiStreamJsonl,
+    // PI_CODING_AGENT_DIR is never inherited (inheritEnv): the gateway sets it to the launch's own folder (isolatedPiHome).
+    extraOmitEnv: [...foreignCredentialEnv("pi"), "PI_CODING_AGENT_SESSION_DIR", "PI_PACKAGE_DIR"],
+    inheritEnv: PI_INHERITED_ENV,
+    clampTimeout: (phase, requested) => Math.min(requested, PI_TIMEOUT_CAP_MS[phase]),
   },
 }, (_agent, provider) => acpAdapter(provider));
 
@@ -1155,7 +1208,7 @@ export type ProviderAudit = {
   configSurface: readonly string[];
 };
 
-const AUDITS: Record<ProviderId, ProviderAudit> = withAcp<KeyedProviderId, ProviderAudit>({
+const AUDITS: Record<ProviderId, ProviderAudit> = withAcp<NativeProviderId, ProviderAudit>({
   claude: {
     transport: "streaming-jsonl",
     resume: "native",
@@ -1217,6 +1270,22 @@ const AUDITS: Record<ProviderId, ProviderAudit> = withAcp<KeyedProviderId, Provi
       "trusted-folder store (S2, live at 0.57.0: headless REFUSES untrusted directories; the plane grants --skip-trust per-invocation to its own leased worktrees)",
     ],
   },
+  pi: {
+    transport: "streaming-jsonl",
+    // Every build is a fresh session that is never saved (--no-session): a repair starts again.
+    resume: "none",
+    initSignal: "init-event",
+    sessionIdentity: "announced",
+    // Exit 0 is believed only with the session header seen and the last answer ending cleanly (pi-build.ts).
+    terminalContract: "required",
+    isolation: { flag: PI_BUILD_ISOLATION_ARGV.join(" "), resumeSafe: null, enforced: true },
+    configSurface: [
+      "the project's named tools (Settings → Tools), through Toolroll's own Pi extension",
+      "repository AGENTS.md (and CLAUDE.md)",
+      "your Pi sign-ins and model settings (~/.pi/agent: auth.json, settings.json, models.json)",
+      "your own Pi AGENTS.md, SYSTEM.md and APPEND_SYSTEM.md in ~/.pi/agent",
+    ],
+  },
 }, agent => ({
   // One ACP conversation per build: the prompt's answer is the only success (acp-client.ts), so exit 0 alone is never believed.
   transport: "acp-jsonrpc",
@@ -1244,7 +1313,7 @@ export type ProviderMoneyCapabilities = {
   usageSemantics: "per-invocation" | "cumulative-session";
 };
 
-export const MONEY_CAPABILITIES: Record<ProviderId, ProviderMoneyCapabilities> = withAcp<KeyedProviderId, ProviderMoneyCapabilities>({
+export const MONEY_CAPABILITIES: Record<ProviderId, ProviderMoneyCapabilities> = withAcp<NativeProviderId, ProviderMoneyCapabilities>({
   claude: {
     incrementalUsage: true,
     nativeDollarCapFlag: "--max-budget-usd",
@@ -1265,6 +1334,12 @@ export const MONEY_CAPABILITIES: Record<ProviderId, ProviderMoneyCapabilities> =
     nativeDollarCapFlag: null,
     // Stats come from a per-process telemetry service: an invocation's
     // numbers cover that invocation only (conformance fixture j).
+    usageSemantics: "per-invocation",
+  },
+  // Pi's usage arrives per answer, but it is never priced (pi-build.ts), and it has no dollar cap to hold.
+  pi: {
+    incrementalUsage: false,
+    nativeDollarCapFlag: null,
     usageSemantics: "per-invocation",
   },
 }, () => ({
@@ -1296,6 +1371,10 @@ export function validateSpec(spec: AgentSpec): { ok: true } | { ok: false; probl
   }
   if (spec.provider === "gemini" && spec.model === null) {
     return { ok: false, problem: "model: gemini needs an explicit model — the harness default drifts with its releases" };
+  }
+  if (spec.provider === "pi") {
+    const problem = piModelProblem(spec.model);
+    if (problem !== null) return { ok: false, problem: `model: ${problem}` };
   }
   if (isAcpProvider(spec.provider) && spec.model === null) {
     return { ok: false, problem: `model: ${ACP_AGENTS[spec.provider].name} needs an explicit model — one it offered when it was checked` };

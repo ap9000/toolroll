@@ -18,7 +18,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, write
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ProviderId } from "./provider.js";
-import { isAcpProvider, type KeyedProviderId } from "./acp-agents.js";
+import { isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
 import { namedPath } from "./names.js";
 
 /** The ONE env name each provider's own harness reads its key from —
@@ -85,7 +85,8 @@ function authModeFileFor(provider: KeyedProviderId, home: string): string {
 }
 
 export function readAuthMode(provider: ProviderId, home: string = homedir()): AuthMode {
-  if (isAcpProvider(provider)) return "agent-login";
+  // An ACP agent and Pi sign in their own way: Toolroll holds no key or mode for them.
+  if (!isKeyedProvider(provider)) return "agent-login";
   if (!SUBSCRIPTION_CAPABLE[provider]) return "api-key";
   try {
     const value = readFileSync(authModeFileFor(provider, home), "utf8").trim();
@@ -103,7 +104,7 @@ export function readAuthMode(provider: ProviderId, home: string = homedir()): Au
  * no subscription login is the key, whatever the file says.
  */
 export function readAuthModeStrict(provider: ProviderId, home: string = homedir()): { ok: true; mode: AuthMode } | { ok: false; problem: string } {
-  if (isAcpProvider(provider)) return { ok: true, mode: "agent-login" };
+  if (!isKeyedProvider(provider)) return { ok: true, mode: "agent-login" };
   if (!SUBSCRIPTION_CAPABLE[provider]) return { ok: true, mode: "api-key" };
   let raw: string;
   try {

@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "e494a45c594181bfcf01e66f50cc12a44c29cf54381c914189054376e052cf57"
+    public static let engineContractDigest = "bceac93df77ba6cf9ecdd3a5b03f2ed8a5856c37f46dce9973f6e9180484bc5f"
     public static let engineAPIVersion = 1
 }
 
@@ -196,11 +196,40 @@ public enum DefaultChain: String, OpenWireEnum {
     case other
 }
 
-public enum DirectChatProvider: String, OpenWireEnum {
-    case claude
-    case codex
-    case gemini
-    case other
+/// An open set of ids: one this client doesn't know keeps its raw string and is sent back unchanged.
+public struct DirectChatProvider: RawRepresentable, Codable, Sendable, Hashable, ExpressibleByStringLiteral {
+    public let rawValue: String
+
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public init(stringLiteral value: String) { self.rawValue = value }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public static let claude = DirectChatProvider(rawValue: "claude")
+    public static let codex = DirectChatProvider(rawValue: "codex")
+    public static let openrouter = DirectChatProvider(rawValue: "openrouter")
+    public static let gemini = DirectChatProvider(rawValue: "gemini")
+    public static let opencode = DirectChatProvider(rawValue: "opencode")
+    public static let cursor = DirectChatProvider(rawValue: "cursor")
+    public static let cline = DirectChatProvider(rawValue: "cline")
+    public static let qwen = DirectChatProvider(rawValue: "qwen")
+    public static let goose = DirectChatProvider(rawValue: "goose")
+    public static let antigravity = DirectChatProvider(rawValue: "antigravity")
+    public static let grok = DirectChatProvider(rawValue: "grok")
+    public static let copilot = DirectChatProvider(rawValue: "copilot")
+    public static let kiro = DirectChatProvider(rawValue: "kiro")
+    public static let amp = DirectChatProvider(rawValue: "amp")
+    public static let droid = DirectChatProvider(rawValue: "droid")
+    public static let pi = DirectChatProvider(rawValue: "pi")
+    public static let known: [DirectChatProvider] = [.claude, .codex, .openrouter, .gemini, .opencode, .cursor, .cline, .qwen, .goose, .antigravity, .grok, .copilot, .kiro, .amp, .droid, .pi]
+    public var isKnown: Bool { Self.known.contains(self) }
 }
 
 public enum DirectChatTurnStatus: String, OpenWireEnum {
@@ -1824,6 +1853,40 @@ public struct AgentSetup: Codable, Equatable, Sendable {
     }
 }
 
+public struct AgentUse: Codable, Equatable, Sendable {
+    public let supported: Bool
+    public let ready: Bool
+    public let mark: String?
+    public let reason: String?
+    public let fix: String?
+
+    public init(supported: Bool, ready: Bool, mark: String? = nil, reason: String? = nil, fix: String? = nil) {
+        self.supported = supported
+        self.ready = ready
+        self.mark = mark
+        self.reason = reason
+        self.fix = fix
+    }
+}
+
+public struct AgentBuildUse: Codable, Equatable, Sendable {
+    public let supported: Bool
+    public let ready: Bool
+    public let mark: String?
+    public let reason: String?
+    public let fix: String?
+    public let roles: [String]
+
+    public init(supported: Bool, ready: Bool, mark: String? = nil, reason: String? = nil, fix: String? = nil, roles: [String] = []) {
+        self.supported = supported
+        self.ready = ready
+        self.mark = mark
+        self.reason = reason
+        self.fix = fix
+        self.roles = roles
+    }
+}
+
 public struct AgentRow: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let name: String
@@ -1833,8 +1896,10 @@ public struct AgentRow: Codable, Equatable, Sendable, Identifiable {
     public let ready: Bool
     public let next: String?
     public let setup: AgentSetup
+    public let chat: AgentUse?
+    public let build: AgentBuildUse?
 
-    public init(id: String, name: String, state: String, how: String? = nil, signIn: String? = nil, ready: Bool, next: String? = nil, setup: AgentSetup) {
+    public init(id: String, name: String, state: String, how: String? = nil, signIn: String? = nil, ready: Bool, next: String? = nil, setup: AgentSetup, chat: AgentUse? = nil, build: AgentBuildUse? = nil) {
         self.id = id
         self.name = name
         self.state = state
@@ -1843,6 +1908,8 @@ public struct AgentRow: Codable, Equatable, Sendable, Identifiable {
         self.ready = ready
         self.next = next
         self.setup = setup
+        self.chat = chat
+        self.build = build
     }
 }
 
@@ -2479,6 +2546,8 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let provider: DirectChatProvider
     public let modelId: String
     public let effort: String?
+    public let providerLabel: String?
+    public let pickerProvider: String?
     public let posture: DirectChatPosture
     public let running: Bool
     public let lastStatus: DirectChatTurnStatus?
@@ -2488,7 +2557,7 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: String
     public let updatedAt: String
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
         self.id = id
         self.title = title
         self.project = project
@@ -2496,6 +2565,8 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
         self.provider = provider
         self.modelId = modelId
         self.effort = effort
+        self.providerLabel = providerLabel
+        self.pickerProvider = pickerProvider
         self.posture = posture
         self.running = running
         self.lastStatus = lastStatus

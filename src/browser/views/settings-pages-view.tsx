@@ -2782,6 +2782,23 @@ export function LearningPageView({ state }: { state: Extract<SettingsBrowserView
   );
 }
 
+/** Two different OpenRouter keys are saved (the lead's old one and the one in Settings → Agents): Toolroll uses the
+ * Agents one until a person picks which to keep (openrouter-key.ts). One line and two choices, with a step-up. */
+function OpenRouterKeyChoice() {
+  const [password, setPassword] = useState("");
+  return (
+    <KSettingsSection id="lead-openrouter-key" title="OpenRouter key" lead="Two different OpenRouter keys are saved. Toolroll uses the one in Settings → Agents until you choose.">
+      <HiddenPostForm action="/settings/openrouter-key/keep" data-openrouter-key-keep="">
+        <StepUpField proof="openrouter-key-keep" id="openrouter-key-keep-pw" value={password} onChange={setPassword} />
+        <KActs>
+          <KButton type="submit" name="keep" value="stored" label="Keep the Agents key" />
+          <KButton variant="ghost" type="submit" name="keep" value="lead" label="Keep the lead’s key" />
+        </KActs>
+      </HiddenPostForm>
+    </KSettingsSection>
+  );
+}
+
 export function LeadPageView({ data, said, problem }: { data: LeadViewData; said: string | null; problem: string | null }): React.ReactElement {
   const cur = data.current;
   const returnTo = data.facts.returnTo;
@@ -2822,6 +2839,8 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
           </KSettingsSection>
         )
       ) : null}
+
+      {data.openrouterConflict === true && !data.subagentMode ? <OpenRouterKeyChoice /> : null}
 
       {data.identity !== undefined ? (
         <KSettingsSection id="lead-identity" title="Name and persona">

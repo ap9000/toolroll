@@ -17,7 +17,7 @@
  * Every road that admits work asks here: scope approval, the tick before a
  * run starts (and build() as the last look), the lead and project chats, subagents and flow steps.
  */
-import { ACP_PROVIDER_IDS, isAcpProfile, withAcp, type KeyedProviderId } from "./acp-agents.js";
+import { ACP_PROVIDER_IDS, fullAccessProfile, withAcp, type KeyedProviderId } from "./acp-agents.js";
 import type { Database } from "./store.js";
 import type { ExecutionProfile } from "./scope.js";
 
@@ -70,7 +70,9 @@ export function readPolicy(db: Database): SavedPolicy {
 
 // ---- words -------------------------------------------------------------------------------
 
-export const PROVIDER_NAMES: Record<PolicyProvider, string> = withAcp<KeyedProviderId, string>({ claude: "Claude", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter" }, agent => agent.name);
+// Gemini runs in two CLIs here: Antigravity is the one people mean by Gemini (acp-agents.ts), Gemini CLI the older one,
+// named for its CLI so a list of both never says Gemini twice.
+export const PROVIDER_NAMES: Record<PolicyProvider, string> = withAcp<KeyedProviderId, string>({ claude: "Claude", codex: "Codex", gemini: "Gemini CLI", openrouter: "OpenRouter" }, agent => agent.name);
 export const LEVEL_NAMES: Record<PermissionLevel, string> = { safe: "Safe", standard: "Standard", escalated: "Escalated" };
 export const LEVEL_HINTS: Record<PermissionLevel, string> = {
   safe: "Edits in the project only. Codex and OpenRouter can't run this low.",
@@ -145,7 +147,7 @@ export function levelOfProfile(profile: ExecutionProfile): PermissionLevel {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "escalated" : profile.permissionArgv === "auto" ? "standard" : "safe";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "escalated" : "safe";
   // An ACP agent runs any tool it chooses inside the OS fence: full access, and nothing lower exists.
-  if (isAcpProfile(profile)) return "escalated";
+  if (fullAccessProfile(profile)) return "escalated";
   return profile.sandboxMode === "danger-full-access" ? "escalated" : "standard";
 }
 
@@ -153,7 +155,7 @@ export function levelOfProfile(profile: ExecutionProfile): PermissionLevel {
 function profileAt(profile: ExecutionProfile, level: PermissionLevel): ExecutionProfile | null {
   if (profile.provider === "claude") return { ...profile, permissionArgv: level === "escalated" ? "bypassPermissions" : level === "standard" ? "auto" : "acceptEdits" };
   if (profile.provider === "gemini") return { ...profile, approvalArgv: level === "escalated" ? "yolo" : "auto_edit" };
-  if (isAcpProfile(profile)) return level === "escalated" ? profile : null;
+  if (fullAccessProfile(profile)) return level === "escalated" ? profile : null;
   return level === "safe" ? null : { ...profile, sandboxMode: level === "escalated" ? "danger-full-access" : "workspace-write" };
 }
 
@@ -161,7 +163,7 @@ function profileAt(profile: ExecutionProfile, level: PermissionLevel): Execution
 function levelWords(profile: ExecutionProfile): string {
   if (profile.provider === "claude") return profile.permissionArgv === "bypassPermissions" ? "full access" : profile.permissionArgv === "auto" ? "auto" : "accept edits";
   if (profile.provider === "gemini") return profile.approvalArgv === "yolo" ? "full access" : "auto edit";
-  if (isAcpProfile(profile)) return "full access inside the OS fence";
+  if (fullAccessProfile(profile)) return "full access inside the OS fence";
   return profile.sandboxMode === "danger-full-access" ? "full access" : "the workspace sandbox";
 }
 

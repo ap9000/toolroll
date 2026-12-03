@@ -34,7 +34,7 @@ const INITIAL_TARGET: TaskTarget | null = (() => {
   return { task, run: Number(runRaw), program };
 })();
 
-const PROGRAM_WORDS: Record<Program, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Antigravity", shell: "Shell" };
+const PROGRAM_WORDS: Record<Program, string> = { claude: "Claude Code", codex: "Codex", antigravity: "Gemini", shell: "Shell" };
 const PROGRAM_TEXT: Record<Program, string> = { claude: "An agent you drive by hand", codex: "An agent you drive by hand", antigravity: "Gemini models via Antigravity", shell: "A plain terminal" };
 const LINK_WORDS: Record<Link, string> = {
   connecting: "Connecting…", live: "Live", ended: "Ended", behind: "Catching up…",

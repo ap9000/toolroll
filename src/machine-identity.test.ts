@@ -55,8 +55,10 @@ describe("reading the machine id", () => {
   });
 
   test("macOS's configured names: HostName when set, LocalHostName.local; anything malformed is dropped", () => {
-    const scutil = (answers: Record<string, string | Error>) => (_file: string, args: string[]) => {
-      const answer = answers[args[1]!]!;
+    // The preferences file, read by key path; never scutil, whose sandboxed reads ask for a password.
+    const scutil = (answers: Record<string, string | Error>) => (file: string, args: string[]) => {
+      expect([file, args[0], args.at(-1)]).toEqual(["/usr/bin/plutil", "-extract", "/Library/Preferences/SystemConfiguration/preferences.plist"]);
+      const answer = answers[{ "System.System.HostName": "HostName", "System.Network.HostNames.LocalHostName": "LocalHostName" }[args[1]!]!]!;
       if (answer instanceof Error) throw answer;
       return answer;
     };
