@@ -258,7 +258,12 @@ jobs:
   macos-shard:
     name: node ${{ matrix.node }} · macos shard ${{ matrix.shard }}/4
     needs: scope
-    runs-on: macos-latest
+    # Blacksmith trial (these four shards only). Official label: blacksmith-6vcpu-macos-26
+    # (Apple Silicon M4, 6 vCPU, macOS 26; list price $0.08/min). Linux jobs and other
+    # workflows stay on GitHub-hosted runners. Revert without a commit: set the repo
+    # variable CI_MACOS_RUNNER to macos-latest. Or change the next line back to
+    # `runs-on: macos-latest`.
+    runs-on: ${{ vars.CI_MACOS_RUNNER || 'blacksmith-6vcpu-macos-26' }}
     timeout-minutes: 40
     env:
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
