@@ -123,6 +123,36 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     } finally { host.close(); store.close(); }
   });
 
+  test("a Pi chat is saved as Pi (no side file), survives a restart as Pi, switches away and back, and imports as Pi", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), dbPath = join(root, "state.db"), stateRoot = join(root, "state"), custody = new FakeCustody();
+    let pidSeq = 140;
+    const spawn = () => { const pid = fakePid(pidSeq++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` }; };
+    const providerColumn = (store: ReturnType<typeof openStore>, id: string) => store.handle.prepare("SELECT provider FROM direct_chat_thread WHERE id = ?").get(id)?.["provider"];
+    const storeA = openStore(dbPath), hostA = makeHost(storeA, stateRoot, custody, spawn, { locateBinary: () => "/fake/pi" });
+    let id = "";
+    try {
+      const made = await hostA.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo, provider: "pi", prompt: "Hello Pi" });
+      expect(made.ok).toBe(true); if (!made.ok) return;
+      id = made.thread.id;
+      expect(made.thread.provider).toBe("pi");
+      expect(providerColumn(storeA, id)).toBe("pi");
+      expect(existsSync(join(stateRoot, "direct-chat", "providers.json"))).toBe(false);
+      hostA.stopThread("alex", id);
+    } finally { hostA.close(); storeA.close(); }
+    const storeB = openStore(dbPath), hostB = makeHost(storeB, stateRoot, custody, spawn, { locateBinary: () => "/fake/pi" });
+    try {
+      expect(hostB.getThread("alex", id)?.thread.provider).toBe("pi");
+      expect(hostB.switchModel({ owner: "alex", threadId: id, provider: "gemini", modelId: "gemini-4-neon-high" }).ok).toBe(true);
+      expect([providerColumn(storeB, id), hostB.getThread("alex", id)?.thread.provider]).toEqual(["gemini", "gemini"]);
+      expect(hostB.switchModel({ owner: "alex", threadId: id, provider: "pi", modelId: "default" }).ok).toBe(true);
+      expect([providerColumn(storeB, id), hostB.getThread("alex", id)?.thread.provider]).toEqual(["pi", "pi"]);
+      const legacyPath = join(root, "chat-threads.json");
+      writeFileSync(legacyPath, JSON.stringify([{ id: "F1B2C3D4-E5F6-4789-ABCD-0123456789AB", title: "Pi from the Mac app", project: repo, provider: "pi", createdAt: "2026-10-01T10:00:00.000Z", messages: [] }]));
+      expect(importLegacyDirectChatJson({ store: storeB, owner: "alex", accountGeneration: 1, jsonPath: legacyPath })).toBe(1);
+      expect(providerColumn(storeB, "f1b2c3d4e5f64789abcd0123456789ab")).toBe("pi");
+    } finally { hostB.close(); storeB.close(); }
+  });
+
   test("stream parser redaction, sanitized env allowlist, posture, turn prompt, and legacy read-only import", async () => {
     const claudeEvents = parseDirectChatLine(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "## Summary\n\n- Line one\nANTHROPIC_API_KEY=sk-ant-api03-secretvalue1234567890\n- Line two" }] } }), "claude");
     expect(claudeEvents[0]?.kind).toBe("text_replace");

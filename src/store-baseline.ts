@@ -1,18 +1,20 @@
 import { createHash } from "node:crypto";
-import { V195_ACP_PROVIDER_CHECK, V195_PROVIDER_CHECK } from "./acp-providers-schema.js";
+import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
+import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
 import type { Database } from "./store.js";
 
 /**
- * Schema v195: the baseline database shape for a new installation — every live
+ * Schema v196: the baseline database shape for a new installation — every live
  * table, index, and trigger (372 user tables) plus deterministic singleton seed
- * rows. Databases at v190..v195 upgrade in place; older databases (< v190) are
+ * rows. Databases at v190..v196 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.131 first). The provider CHECKs
- * come from acp-providers-schema.ts, the lists the v195 migration widens to.
+ * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
+ * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 195;
+export const BASELINE_SCHEMA_VERSION = 196;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "fca93e1aa01209466a8bc39f97467aee966fe0c25c000df2c13e0060f157956d";
+export const BASELINE_SHAPE_SHA256 = "2d42d10b06cacc716fcf2e8e1a96978f68b695aae1423d09b778c2986534df55";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -193,33 +195,14 @@ CREATE TABLE quality_default (
   updated_at TEXT,
   updated_by TEXT
 );
-CREATE TABLE chat_config (
-  id                      INTEGER PRIMARY KEY CHECK (id = 1),
-  provider                TEXT NOT NULL CHECK (provider IN ('anthropic-api','openrouter-api','claude-subscription','codex-subscription')),
-  model                   TEXT NOT NULL,
-  daily_turns             INTEGER NOT NULL DEFAULT 50,
-  -- The rolling 7-day spend ceiling, integer micro-dollars (change 4):
-  -- reservations count against it transactionally. Subscription-backed
-  -- chat stores zero: there is no truthful dollar meter on plan usage.
-  weekly_ceiling_microusd INTEGER NOT NULL,
-  -- The PINNED price (v13b): snapshotted from the provider's own catalog
-  -- (or the compiled table) at the authenticated save, integer
-  -- micro-dollars per token. Reservations and settlement use THESE, so an
-  -- upstream price change never silently moves the ledger math —
-  -- re-saving re-pins. NULL only on rows written before the columns
-  -- existed; readers fall back to the compiled table then.
-  price_in_microusd       INTEGER,
-  price_out_microusd      INTEGER,
-  updated_at              TEXT NOT NULL,
-  updated_by              TEXT NOT NULL
-);
+${V196_CHAT_CONFIG_DDL};
 CREATE TABLE chat_turn (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   approver          TEXT NOT NULL,
   -- Domain-separated sha256 over provider+key, full hex — a stable,
   -- non-secret accounting identity (128+ bits per change 6).
   credential_key    TEXT NOT NULL,
-  provider          TEXT NOT NULL CHECK (provider IN ('anthropic-api','openrouter-api','claude-subscription','codex-subscription')),
+  provider          TEXT NOT NULL CHECK (${V196_CHAT_CHECK}),
   model             TEXT NOT NULL,
   state             TEXT NOT NULL CHECK (state IN ('queued','running','answered','failed')),
   -- Terminal transitions are generation-checked CAS: a late response
@@ -2340,7 +2323,7 @@ CREATE TABLE "phase_tier_config" (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')),
   tier       TEXT NOT NULL CHECK (tier IN ('light','strong')),
-  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
+  provider   TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -2350,7 +2333,7 @@ CREATE TABLE phase_tier_alternate (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build')),
   tier       TEXT NOT NULL CHECK (tier IN ('light','routine','strong')),
-  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
+  provider   TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   model      TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -4537,7 +4520,7 @@ CREATE INDEX action_ledger_action ON action_ledger(action, id) WHERE action = 'c
 CREATE TABLE "phase_config" (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')),
-  provider   TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
+  provider   TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   model      TEXT,
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL,
@@ -4545,7 +4528,7 @@ CREATE TABLE "phase_config" (
 );
 CREATE TABLE "provider_readiness" (
   runner      TEXT NOT NULL REFERENCES runner(name) ON DELETE CASCADE,
-  provider    TEXT NOT NULL CHECK (${V195_PROVIDER_CHECK}),
+  provider    TEXT NOT NULL CHECK (${V196_PROVIDER_CHECK}),
   state       TEXT NOT NULL CHECK (state IN ('ready','unavailable','unknown')),
   reason      TEXT NOT NULL,
   probe       TEXT NOT NULL,
@@ -4578,7 +4561,7 @@ CREATE TABLE direct_chat_thread (
   clone_path          TEXT NOT NULL,
   branch              TEXT NOT NULL,
   base_sha            TEXT NOT NULL,
-  provider            TEXT NOT NULL CHECK (provider IN ('claude', 'codex', 'gemini')),
+  provider            TEXT NOT NULL CHECK (${V196_DIRECT_CHAT_CHECK}),
   model_id            TEXT NOT NULL,
   provider_session_id TEXT,
   main_dirty_files    TEXT,

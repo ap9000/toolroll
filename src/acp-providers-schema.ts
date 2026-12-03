@@ -38,20 +38,21 @@ export const V195_WIDENED: readonly (readonly [table: string, before: string, af
 /** The v195 migration's steps, in order (a test seam may stop after each). */
 export const V195_STEPS = Object.freeze(["acp-providers"] as const);
 
-const tableSql = (db: Database, table: string): string | null => {
+/** A table's stored DDL, or null when it is missing. */
+export const tableSql = (db: Database, table: string): string | null => {
   const row = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table);
   return row === undefined || row["sql"] === null ? null : String(row["sql"]);
 };
-const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+export const occurrences = (text: string, part: string): number => text.split(part).length - 1;
 const quoteId = (name: string): string => `"${name.replaceAll('"', '""')}"`;
 /** A table's columns and catalog (its indexes, triggers and autoindexes, with their text), for before/after equality. */
-const catalogOf = (db: Database, table: string): string => JSON.stringify([
+export const catalogOf = (db: Database, table: string): string => JSON.stringify([
   db.prepare(`PRAGMA table_xinfo(${quoteId(table)})`).all(),
   db.prepare("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = ? AND type <> 'table' ORDER BY type, name").all(table),
 ]);
 
 /** Rebuilds one table with `sql` (its own DDL, one clause widened), keeping rows, rowids, indexes and triggers. */
-function rebuild(db: Database, table: string, sql: string): void {
+function rebuild(db: Database, table: string, sql: string, version: number): void {
   const objects = db.prepare("SELECT sql FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, name").all(table)
     .map(row => String(row["sql"]));
   const columns = db.prepare(`PRAGMA table_info(${quoteId(table)})`).all();
@@ -59,7 +60,7 @@ function rebuild(db: Database, table: string, sql: string): void {
   // A table with an INTEGER PRIMARY KEY keeps its rowid through that column; any other carries rowid explicitly.
   const aliased = keys.length === 1 && String(keys[0]!["type"]).toUpperCase() === "INTEGER";
   const list = [...(aliased ? [] : ["rowid"]), ...columns.map(column => quoteId(String(column["name"])))].join(", ");
-  const held = `${table}_v195`;
+  const held = `${table}_v${version}`;
   const createHeld = sql.replace(new RegExp(`^(CREATE\\s+TABLE\\s+)(?:"${table}"|${table})(?=\\s|\\()`, "i"), `$1${quoteId(held)}`);
   if (createHeld === sql) throw new Error(`the ${table} table has an unknown shape; refusing to widen its provider check`);
   db.exec(`DROP TABLE IF EXISTS ${quoteId(held)}`);
@@ -83,12 +84,21 @@ export function adoptAcpProviders(db: Database): void {
     if (occurrences(sql, before) !== 1 || occurrences(sql, after) !== 0) throw new Error(`the ${table} table has an unknown shape; refusing to widen its provider check`);
     pending.push({ table, sql: sql.replace(before, after), before: catalogOf(db, table) });
   }
+  rebuildPreserving(db, pending, 195);
+}
+
+/**
+ * Rebuilds each pending table with its new DDL (inside an IMMEDIATE transaction with foreign_keys OFF): every row and
+ * rowid copied, AUTOINCREMENT counters kept, indexes and triggers made again. Afterwards each table's DDL must be the
+ * new text and its columns and catalog what they were (`before`), and foreign keys must still hold, or it throws.
+ */
+export function rebuildPreserving(db: Database, pending: readonly { table: string; sql: string; before: string }[], version: number): void {
   if (pending.length === 0) return;
   const hasSequence = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_sequence'").get() !== undefined;
   const sequence = hasSequence ? db.prepare("SELECT name, seq FROM sqlite_sequence ORDER BY rowid").all() : [];
   for (const one of pending) {
-    rebuild(db, one.table, one.sql);
-    if (tableSql(db, one.table) !== one.sql || catalogOf(db, one.table) !== one.before) throw new Error(`the ${one.table} table did not survive the v195 provider rebuild`);
+    rebuild(db, one.table, one.sql, version);
+    if (tableSql(db, one.table) !== one.sql || catalogOf(db, one.table) !== one.before) throw new Error(`the ${one.table} table did not survive the v${version} provider rebuild`);
   }
   if (hasSequence) {
     // The copies moved each AUTOINCREMENT counter to its highest saved id; put back the ones the table had (and their order).
@@ -96,7 +106,7 @@ export function adoptAcpProviders(db: Database): void {
     const restore = db.prepare("INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)");
     for (const row of sequence) restore.run(row["name"] as string, row["seq"] as number | bigint);
   }
-  if (db.prepare("PRAGMA foreign_key_check").all().length > 0) throw new Error("foreign keys did not survive the v195 provider rebuild");
+  if (db.prepare("PRAGMA foreign_key_check").all().length > 0) throw new Error(`foreign keys did not survive the v${version} provider rebuild`);
 }
 
 /** v195's shape, as a current or resumed file must hold it: every widened clause exactly once and none of the old ones. */

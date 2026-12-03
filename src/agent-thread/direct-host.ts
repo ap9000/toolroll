@@ -167,7 +167,6 @@ export class DirectChatHost {
   private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
   private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
-  private readonly providerOverrides = new Map<string, DirectChatProvider>();
   private readonly inFlightCreates = new Map<string, Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }>>();
   private readonly pendingCleanups = new Set<Promise<void>>(); private pollTimer: ReturnType<typeof setInterval> | null = null; private pollTicks = 0;
 
@@ -180,41 +179,6 @@ export class DirectChatHost {
     this.prepareCloneFn = seams.prepareClone ?? defaultPrepareCloneAsync;
     this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
     this.onNotify = seams.onNotify ?? (() => {});
-    this.loadProviderOverrides();
-  }
-  private dbProviderFor = (p: DirectChatProvider): "claude" | "codex" | "gemini" => (p === "pi" ? "gemini" : p);
-  private providerOverridePath = () => join(this.stateRoot, "direct-chat", "providers.json");
-  private loadProviderOverrides(): void {
-    const file = this.providerOverridePath();
-    if (!existsSync(file)) return;
-    try {
-      const parsed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        for (const [id, prov] of Object.entries(parsed)) {
-          if (HEX32.test(id) && isDirectChatProvider(prov) && prov === "pi") this.providerOverrides.set(id, prov);
-        }
-      }
-    } catch { /* ignore unreadable sidecar */ }
-  }
-  private saveProviderOverrides(): void {
-    const file = this.providerOverridePath();
-    try {
-      if (this.providerOverrides.size === 0) {
-        if (existsSync(file)) rmSync(file, { force: true });
-        return;
-      }
-      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-      const tmp = `${file}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-      writeFileSync(tmp, JSON.stringify(Object.fromEntries(this.providerOverrides.entries())) + "\n", { mode: 0o600 });
-      renameSync(tmp, file);
-    } catch { /* best-effort sidecar */ }
-  }
-  private setProviderOverride(threadId: string, provider: DirectChatProvider): void {
-    if (provider === "pi") {
-      if (this.providerOverrides.get(threadId) !== "pi") { this.providerOverrides.set(threadId, "pi"); this.saveProviderOverrides(); }
-    } else if (this.providerOverrides.delete(threadId)) {
-      this.saveProviderOverrides();
-    }
   }
   private qGet = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
   private qAll = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).all(...a) as Record<string, unknown>[];
@@ -392,8 +356,7 @@ export class DirectChatHost {
     catch (e) { for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) { try { if (existsSync(p)) rmSync(p, { recursive: true, force: true }); } catch {} } return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` }; }
     const title = sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
     const modelId = input.modelId?.trim() || defaultModelForProvider(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
-    this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, this.dbProviderFor(input.provider), modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
-    this.setProviderOverride(threadId, input.provider);
+    this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
     const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt });
     return !started.ok ? started : { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", threadId)!), turn: started.turn, created: true };
   }
@@ -539,10 +502,9 @@ export class DirectChatHost {
         this.threadRelayChains.set(thread.id, packet.relayChain);
       }
     }
-    this.setProviderOverride(thread.id, target.provider);
     this.touchAndNotify(thread.id, null, "change", {
       sql: "provider = ?, model_id = ?, effort = ?, provider_session_id = ?",
-      vals: [this.dbProviderFor(target.provider), target.modelId, target.effort ?? "", changed ? null : thread.providerSessionId],
+      vals: [target.provider, target.modelId, target.effort ?? "", changed ? null : thread.providerSessionId],
     });
     return this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!);
   }
@@ -631,7 +593,6 @@ export class DirectChatHost {
     this.setQueuedFollowUp(thread.id, null);
     this.pendingSwitchFrom.delete(thread.id);
     this.pendingHandoffPrompt.delete(thread.id);
-    this.setProviderOverride(thread.id, "claude");
     this.touchAndNotify(thread.id, null, "change", { sql: "archived_at = ?", vals: [this.now().toISOString()] });
     let removedClone = false;
     if (!input.keepClone) {
@@ -833,7 +794,7 @@ export class DirectChatHost {
   private mapThread(raw: Record<string, unknown>): DirectChatThreadRow {
     const id = String(raw["id"]);
     const repo = String(raw["repo"]);
-    const provider = this.providerOverrides.get(id) ?? (String(raw["provider"]) as DirectChatProvider);
+    const provider = String(raw["provider"]) as DirectChatProvider;
     let mainDirtyFiles: string[] = [];
     if (typeof raw["main_dirty_files"] === "string" && raw["main_dirty_files"] !== "") { try { const p = JSON.parse(raw["main_dirty_files"]); if (Array.isArray(p)) mainDirtyFiles = p.filter((x): x is string => typeof x === "string"); } catch {} }
     return {
@@ -912,13 +873,12 @@ export function importLegacyDirectChatJson(input: { store: Store; owner: string;
       const item = raw as Record<string, unknown>, rawId = typeof item["id"] === "string" ? item["id"].toLowerCase().replace(/-/g, "") : "";
       if (!HEX32.test(rawId)) continue;
       const provider = isDirectChatProvider(item["provider"]) ? item["provider"] : "claude";
-      const dbProvider = provider === "pi" ? "gemini" : provider;
       const repo = optStr(item, "projectPath", "project") ?? homedir(), title = optStr(item, "title") ? sanitizeLine(optStr(item, "title")!) : "Imported chat";
       const modelId = optStr(item, "modelId", "modelID") ?? defaultModelForProvider(provider);
       const createdAt = typeof item["createdAt"] === "string" ? item["createdAt"] : new Date().toISOString(), updatedAt = typeof item["updatedAt"] === "string" ? item["updatedAt"] : createdAt;
       const sessionId = optStr(item, "sessionId", "providerSessionID");
       const inserted = input.store.handle.prepare("INSERT OR IGNORE INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, NULL, ?, NULL, ?, ?, '', NULL, NULL, NULL, 1, ?, '', ?, ?, ?, NULL, ?, ?, ?)")
-        .run(rawId, input.owner, input.accountGeneration, title, repo, `imported/${rawId.slice(0, 8)}`, dbProvider, modelId, sessionId, updatedAt, createdAt, updatedAt);
+        .run(rawId, input.owner, input.accountGeneration, title, repo, `imported/${rawId.slice(0, 8)}`, provider, modelId, sessionId, updatedAt, createdAt, updatedAt);
       if (Number(inserted.changes) === 0) continue;
       imported += 1; let seq = 0, pendingUserPrompt: string | null = null;
       for (const rawMsg of Array.isArray(item["messages"]) ? item["messages"] : []) {

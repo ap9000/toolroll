@@ -22,6 +22,7 @@ import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAtta
 import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
 import { acpProvidersShapeProblem, adoptAcpProviders, V195_STEPS } from "./acp-providers-schema.js";
+import { adoptEveryAgent, everyAgentShapeProblem, importPiThreads, removeImportedPiSidecar, V196_STEPS } from "./every-agent-schema.js";
 import { endThreadAuthorityFor } from "./agent-thread/custody.js";
 import { relayCancel } from "./agent-thread/guards.js";
 import { endLapsedFlexible } from "./agent-thread/guards.js";
@@ -279,11 +280,11 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 195;
+export const SCHEMA_VERSION = 196;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1441,7 +1442,7 @@ export type OpenOptions = {
   /** v147: who created a NEW database. "laptop" (`up --laptop`) records installation_fact created-by=laptop in the same
    * transaction as installed-at, the one fact initLocalMode starts from. Ignored for a database that already exists. */
   createdBy?: "laptop";
-  /** Test seam only: told after each migration step (V191_STEPS..V195_STEPS); a throw stops the open there, as a crash would. */
+  /** Test seam only: told after each migration step (V191_STEPS..V196_STEPS); a throw stops the open there, as a crash would. */
   migrationStep?: (step: MigrationStep) => void;
 };
 
@@ -1588,12 +1589,13 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? acpProvidersShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+    removeImportedPiSidecar(file);
     return new Store(db);
   }
-  // Existing v190..v194 (or interrupted -190..-194): verify v187..v190 shapes, then stamp -preflight and run v191..v195.
+  // Existing v190..v195 (or interrupted -190..-195): verify v187..v190 shapes, then stamp -preflight and run v191..v196.
   const preProblem = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
   if (preProblem !== null) throw new Error(`${file}: refusing to open — ${preProblem}, though the schema says v${read}`);
   if (read > 0) {
@@ -1624,13 +1626,19 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("phone-via", adoptPhoneVia, phoneViaShapeProblem, true);
   runStep("phone-approvals", adoptPhoneApprovals, phoneApprovalsShapeProblem);
   runStep("companion-push-tokens", adoptCompanionPushTokens, companionPushTokensShapeProblem);
-  runStep("acp-providers", adoptAcpProviders, acpProvidersShapeProblem, true);
+  // A file whose v196 step already committed (an interrupted -195) is past v195: its build CHECKs carry v196's lists.
+  const pastV195 = (d: Database) => everyAgentShapeProblem(d) === null;
+  runStep("acp-providers", d => { if (!pastV195(d)) adoptAcpProviders(d); }, d => pastV195(d) ? null : acpProvidersShapeProblem(d), true);
+  runStep("every-agent", adoptEveryAgent, everyAgentShapeProblem, true);
+  runStep("pi-threads", d => importPiThreads(d, file), everyAgentShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
     throw new Error(`${file}: refusing to open — the epoch sentinel ${expectedMarker} moved under this migration (another process is migrating it); this build speaks schema v${SCHEMA_VERSION} and alters nothing it cannot name`);
   }
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  // Only now, with v196 committed, may the Pi side file go (importPiThreads read it inside the migration).
+  removeImportedPiSidecar(file);
   return new Store(db);
 }
 
@@ -1640,7 +1648,7 @@ function olderThanBaseline(file: string, version: number): string {
   return `${file}: refusing to open — ${what}, older than v${MIN_COMPAT_SCHEMA_VERSION} (Toolroll 0.9.131), and this build cannot upgrade it; update through v0.9.131 first, then open it with this build`;
 }
 
-/** A fresh file becomes the v195 baseline, its version row, installation facts, and workspace identity in one transaction. */
+/** A fresh file becomes the v196 baseline, its version row, installation facts, and workspace identity in one transaction. */
 function createBaseline(db: Database, file: string, createdBy?: "laptop"): number {
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -7742,35 +7750,9 @@ export class Store {
   }
 
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
-    const write = () => {
-      this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
-                  (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
-                  excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
-    };
-    try {
-      write();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (!/CHECK constraint failed/i.test(msg)) throw error;
-      // Upgrade an existing v195 chat_config table whose CHECK constraint pre-dates gemini-subscription / grok-subscription.
-      this.transact(() => {
-        this.db.exec(`CREATE TABLE chat_config_new (
-          id                      INTEGER PRIMARY KEY CHECK (id = 1),
-          provider                TEXT NOT NULL CHECK (provider IN ('anthropic-api','openrouter-api','claude-subscription','codex-subscription','gemini-subscription','grok-subscription')),
-          model                   TEXT NOT NULL,
-          daily_turns             INTEGER NOT NULL DEFAULT 50,
-          weekly_ceiling_microusd INTEGER NOT NULL,
-          price_in_microusd       INTEGER,
-          price_out_microusd      INTEGER,
-          updated_at              TEXT NOT NULL,
-          updated_by              TEXT NOT NULL
-        );
-        INSERT INTO chat_config_new SELECT * FROM chat_config;
-        DROP TABLE chat_config;
-        ALTER TABLE chat_config_new RENAME TO chat_config;`);
-        write();
-      });
-    }
+    this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
+                (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
+                excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
   }
 
   getChatConfig(): ChatConfig | null {
