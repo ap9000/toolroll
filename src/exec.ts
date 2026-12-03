@@ -1587,6 +1587,10 @@ export type AcpControl = {
   /** Ask the agent to stop the prompt in flight; unanswered within `deadlineMs`, the agent is stopped and the
    * conversation fails (a check's cancel must be answered in time). */
   cancel: (deadlineMs?: number) => void;
+  /** End the conversation now, for a person's stop (a Direct Chat turn, acp-turn.ts): a prompt in flight is cancelled and
+   * the agent gets `graceMs` to answer it and leave before it is killed; anything earlier (the handshake) is killed at
+   * once, so no prompt is sent after a stop. Its process group is settled as at every other ending. */
+  stop: (graceMs: number) => void;
   /** A fresh, plane-side reading, now, of what the agent itself started and is still running: the live (never zombie)
    * processes beneath the agent's own process — below any wrapper the fence put around it — with their process
    * groups. Null when it can't be read here (Windows). */
@@ -1822,6 +1826,12 @@ export function runAcpSession(
             conversation.refuse(`the agent didn't answer the cancel within ${Math.round(deadlineMs / 1000)} s`);
             forceKill();
           });
+        },
+        stop: (graceMs: number) => {
+          if (settled || exited()) return;
+          if (conversation.phase() !== "prompt") { forceKill(); return; }
+          write(conversation.cancel());
+          later(graceMs, () => { if (!settled && !exited()) forceKill(); });
         },
         liveDescendants: () => process.platform === "win32" ? null : exited() || child.pid === undefined ? [] : liveUnderAgent(child.pid, agentNames, child.spawnargs.some(arg => arg.endsWith("sandbox-launch.js"))),
       });
