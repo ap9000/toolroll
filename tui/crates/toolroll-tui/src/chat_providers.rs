@@ -92,7 +92,7 @@ fn state_tier(ready: bool, state: &str) -> u8 {
     }
 }
 
-fn display_name_for_row(id: &str, raw_name: &str) -> String {
+pub(crate) fn display_name_for_row(id: &str, raw_name: &str) -> String {
     match id.to_ascii_lowercase().as_str() {
         "gemini" | "neon" | "antigravity" => "Gemini".into(),
         "claude" => "Claude".into(),
@@ -489,6 +489,11 @@ pub struct HarnessTab {
     pub state: String,
     pub ready: bool,
     pub models: Vec<HarnessModel>,
+    /// Why it can't be used yet, from the agent inventory (`GET /engine/agents` `chat`): the short mark shown beside its
+    /// name ("not installed", "sign in"), the sentence, and the command that fixes it.
+    pub mark: Option<String>,
+    pub reason: Option<String>,
+    pub fix: Option<String>,
 }
 
 /// What the Orca-style Model & Harness Switcher applies its choice to.
@@ -758,6 +763,9 @@ pub fn harness_tabs(app: &App) -> Vec<HarnessTab> {
             state: state.to_string(),
             ready,
             models,
+            mark: None,
+            reason: None,
+            fix: None,
         });
     };
 
@@ -791,9 +799,85 @@ pub fn harness_tabs(app: &App) -> Vec<HarnessTab> {
     tabs
 }
 
+/// The models a Direct Chat tab offers: the engine's catalog for exactly that agent id, else the per-harness defaults.
+fn direct_models_for(app: &App, id: &str) -> Vec<HarnessModel> {
+    let models: Vec<HarnessModel> = app
+        .threads
+        .direct_models
+        .iter()
+        .filter(|m| m.provider == id)
+        .map(|m| HarnessModel {
+            id: m.id.clone(),
+            label: if m.label.trim().is_empty() {
+                m.id.clone()
+            } else {
+                clean(&m.label)
+            },
+            efforts: if m.efforts.is_empty() {
+                EFFORT_LEVELS.iter().map(|s| (*s).to_string()).collect()
+            } else {
+                m.efforts.clone()
+            },
+            default_effort: m.default_effort.clone(),
+        })
+        .collect();
+    if models.is_empty() {
+        default_models_for_harness(id)
+    } else {
+        models
+    }
+}
+
+/// The Direct Chat tabs as the agent inventory says (`GET /engine/agents` `chat`): every agent the console can chat
+/// with, under its exact id and in the inventory's order, ready or marked with why not. None when the inventory hasn't
+/// answered or comes from a console older than `chat` (the built-in tabs stand in).
+pub fn direct_chat_tabs(app: &App) -> Option<Vec<HarnessTab>> {
+    let read = app
+        .agents
+        .as_ref()
+        .or(app.chat.checked_providers.as_ref())?;
+    if !read.agents.iter().any(|row| row.chat.is_some()) {
+        return None;
+    }
+    let tabs = read
+        .agents
+        .iter()
+        .filter_map(|row| {
+            let chat = row.chat.as_ref().filter(|c| c.supported)?;
+            let blocked = |words: &Option<String>| {
+                if chat.ready {
+                    None
+                } else {
+                    words.as_deref().map(clean)
+                }
+            };
+            Some(HarnessTab {
+                id: row.id.clone(),
+                name: display_name_for_row(&row.id, &row.name),
+                state: row.state.clone(),
+                ready: chat.ready,
+                models: direct_models_for(app, &row.id),
+                mark: blocked(&chat.mark),
+                reason: blocked(&chat.reason),
+                fix: blocked(&chat.fix),
+            })
+        })
+        .collect();
+    Some(tabs)
+}
+
+/// The tabs a switcher shows for its target: a Direct Session's from the agent inventory when it has answered, the
+/// Coordinator's (and an older console's) from the built-in list.
+pub fn harness_tabs_for(app: &App, target: &SwitcherTarget) -> Vec<HarnessTab> {
+    match target {
+        SwitcherTarget::Coordinator => harness_tabs(app),
+        _ => direct_chat_tabs(app).unwrap_or_else(|| harness_tabs(app)),
+    }
+}
+
 /// Open the Orca-style Agent-Tabs-on-Top Model & Harness Switcher pre-focused on the active harness/model/effort.
 pub fn open_model_switcher(app: &mut App, target: SwitcherTarget) -> Vec<Effect> {
-    let tabs = harness_tabs(app);
+    let tabs = harness_tabs_for(app, &target);
     let (want_provider, want_model, want_effort): (Option<String>, Option<String>, Option<String>) =
         match &target {
             SwitcherTarget::DirectSession {
@@ -832,8 +916,12 @@ pub fn open_model_switcher(app: &mut App, target: SwitcherTarget) -> Vec<Effect>
 
     let active_tab = want_provider
         .as_deref()
-        .map(canonical_switcher_id)
-        .and_then(|want| tabs.iter().position(|t| t.id == want))
+        .and_then(|want| {
+            tabs.iter().position(|t| t.id == want).or_else(|| {
+                tabs.iter()
+                    .position(|t| t.id == canonical_switcher_id(want))
+            })
+        })
         .unwrap_or(0);
     let selected_model = want_model
         .as_deref()
@@ -881,7 +969,7 @@ pub fn on_agents_loaded(app: &mut App) {
     if let Mode::ModelSwitcher(mut modal) = app.mode.clone() {
         let active_id = modal.current_tab().map(|t| t.id.clone());
         let active_model_id = modal.current_model().map(|m| m.id.clone());
-        modal.tabs = harness_tabs(app);
+        modal.tabs = harness_tabs_for(app, &modal.target);
         if let Some(id) = active_id {
             if let Some(idx) = modal.tabs.iter().position(|t| t.id == id) {
                 modal.active_tab = idx;
@@ -1091,12 +1179,16 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
         } else {
             String::new()
         };
+        let name = match &tab.mark {
+            Some(mark) => format!("{} ({mark})", tab.name),
+            None => tab.name.clone(),
+        };
         let label = if fills {
-            format!(" {ready_prefix}{} ", tab.name)
+            format!(" {ready_prefix}{name} ")
         } else if active {
-            format!("[{ready_prefix}{}]", tab.name)
+            format!("[{ready_prefix}{name}]")
         } else {
-            format!("{ready_prefix}{}", tab.name)
+            format!("{ready_prefix}{name}")
         };
         tab_spans.push(Span::styled(
             label,
@@ -1132,6 +1224,17 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
                 running(),
             ),
         ]));
+    }
+    if let Some(tab) = modal.current_tab().filter(|t| !t.ready) {
+        let words = match (&tab.reason, &tab.fix) {
+            (Some(reason), Some(fix)) => Some(format!("{reason} Run: {fix}")),
+            (Some(reason), None) => Some(reason.clone()),
+            (None, Some(fix)) => Some(format!("Run: {fix}")),
+            (None, None) => None,
+        };
+        for piece in words.iter().flat_map(|w| wrap(w, inner_w)) {
+            rows.push(Line::from(Span::styled(piece, dim())));
+        }
     }
     if let Some(err) = &modal.error {
         for piece in wrap(&clean(err), inner_w) {

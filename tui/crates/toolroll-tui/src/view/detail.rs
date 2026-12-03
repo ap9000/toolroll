@@ -750,12 +750,16 @@ pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
                 spans.push(Span::raw(" "));
             }
             let active = i == picker.selected;
+            let name = match &opt.mark {
+                Some(mark) => format!("{} ({})", clean(&opt.name), clean(mark)),
+                None => clean(&opt.name),
+            };
             let text = if fills {
-                format!(" {} {} ", i + 1, clean(&opt.name))
+                format!(" {} {name} ", i + 1)
             } else if active {
-                format!("[{} {}]", i + 1, clean(&opt.name))
+                format!("[{} {name}]", i + 1)
             } else {
-                format!("{} {}", i + 1, clean(&opt.name))
+                format!("{} {name}", i + 1)
             };
             let style = if active {
                 crate::theme::tab_on()

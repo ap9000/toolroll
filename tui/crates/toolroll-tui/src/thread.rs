@@ -97,6 +97,8 @@ pub struct ThreadAgentOption {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub ready: bool,
+    /// Why it can't chat yet, from the agent inventory (`GET /engine/agents` `chat`): "not installed", "sign in", ….
+    pub mark: Option<String>,
 }
 
 /// A harness/model switch requested while a Direct Session turn is running; applied once the turn completes.
@@ -196,6 +198,7 @@ impl ThreadAgentPicker {
                 model,
                 effort,
                 ready: true,
+                mark: None,
             });
             self.selected = self.options.len() - 1;
         }
@@ -321,7 +324,33 @@ impl Threads {
                 _ => (None, None),
             }
         };
-        if let Some(read) = agents {
+        // The inventory says who Direct Chat can run (`chat`): every such agent, ready or marked, under its exact id.
+        // From a console older than that field, the agents ready for tasks stand in.
+        let inventory = agents.filter(|read| read.agents.iter().any(|a| a.chat.is_some()));
+        if let Some(read) = inventory {
+            for row in &read.agents {
+                let Some(chat) = row.chat.as_ref().filter(|c| c.supported) else {
+                    continue;
+                };
+                let (mut model, mut effort) = model_for(&row.id);
+                if let Some(p) = prev.as_ref().filter(|p| p.id == row.id) {
+                    model = p.model.clone().or(model);
+                    effort = p.effort.clone().or(effort);
+                }
+                options.push(ThreadAgentOption {
+                    id: row.id.clone(),
+                    name: crate::chat_providers::display_name_for_row(&row.id, &row.name),
+                    model,
+                    effort,
+                    ready: chat.ready,
+                    mark: if chat.ready {
+                        None
+                    } else {
+                        chat.mark.as_deref().map(clean)
+                    },
+                });
+            }
+        } else if let Some(read) = agents {
             let hide_legacy_gemini = read.agents.iter().any(|a| a.id == "antigravity");
             let ready_count = read
                 .agents
@@ -356,6 +385,7 @@ impl Threads {
                         model,
                         effort,
                         ready: row.ready,
+                        mark: None,
                     });
                 }
             }
@@ -371,6 +401,7 @@ impl Threads {
                     model: Some(m.id.clone()),
                     effort: m.default_effort.clone(),
                     ready: true,
+                    mark: None,
                 });
             }
         }

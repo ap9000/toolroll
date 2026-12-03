@@ -586,3 +586,92 @@ fn global_m_and_models_palette_jump_directly_to_models_setup_from_anywhere() {
         AgentsFocus::Models
     );
 }
+
+/// One agent row as a console with the inventory's `chat` field answers it.
+fn agent_row_with_chat(
+    id: &str,
+    name: &str,
+    state: &str,
+    chat: serde_json::Value,
+) -> serde_json::Value {
+    let mut row = agent_row(id, name, state, false);
+    row["chat"] = chat;
+    row
+}
+
+fn chat_use(
+    supported: bool,
+    ready: bool,
+    mark: Option<&str>,
+    reason: Option<&str>,
+    fix: Option<&str>,
+) -> serde_json::Value {
+    json!({ "supported": supported, "ready": ready, "mark": mark, "reason": reason, "fix": fix })
+}
+
+#[test]
+fn direct_session_tabs_come_from_the_inventory_with_exact_ids_and_marks_for_unready_agents() {
+    let mut app = on("t-live");
+    let read: AgentsRead = parse(json!({
+        "version": 1,
+        "checkedAt": "2026-12-02T10:00:00.000Z",
+        "agents": [
+            agent_row_with_chat("claude", "Claude Code", "signed-in", chat_use(true, true, None, None, None)),
+            agent_row_with_chat("codex", "Codex", "signed-out", chat_use(true, false, Some("sign in"), Some("Sign in to Codex first."), Some("codex login"))),
+            agent_row_with_chat("gemini", "Gemini CLI", "not-installed", chat_use(true, true, None, None, None)),
+            agent_row_with_chat("antigravity", "Gemini", "signed-in", chat_use(false, false, Some("not yet"), Some("Gemini can't chat in Toolroll yet."), None)),
+            agent_row_with_chat("opencode", "OpenCode", "signed-in", chat_use(false, false, Some("not yet"), Some("OpenCode can't chat in Toolroll yet."), None)),
+            agent_row_with_chat("pi", "Pi", "signed-in", chat_use(true, true, None, None, None)),
+            agent_row_with_chat("futura", "Futura Agent", "signed-in", chat_use(true, true, None, None, None))
+        ],
+        "firstTask": null,
+        "lines": []
+    }));
+    app.update(Msg::Agents(Ok(read)));
+    // The `T` picker offers the same agents: ready ones first, the unready one marked.
+    let picker: Vec<(&str, bool, Option<&str>)> = app
+        .threads
+        .agent_picker
+        .options
+        .iter()
+        .map(|o| (o.id.as_str(), o.ready, o.mark.as_deref()))
+        .collect();
+    assert_eq!(
+        picker,
+        [
+            ("claude", true, None),
+            ("gemini", true, None),
+            ("pi", true, None),
+            ("futura", true, None),
+            ("codex", false, Some("sign in"))
+        ]
+    );
+    app.key(key('T'));
+    app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL));
+    let Mode::ModelSwitcher(modal) = app.mode.clone() else {
+        panic!("expected the switcher, got {:?}", app.mode)
+    };
+    // Every agent the inventory can chat with, in its order, under its exact id: antigravity (no chat of its own yet)
+    // and OpenCode are left out; an agent this client has never heard of still gets a tab with the server's name.
+    let ids: Vec<&str> = modal.tabs.iter().map(|t| t.id.as_str()).collect();
+    assert_eq!(ids, ["claude", "codex", "gemini", "pi", "futura"]);
+    assert_eq!(modal.tabs[4].name, "Futura Agent");
+    let codex = &modal.tabs[1];
+    assert!(!codex.ready);
+    assert_eq!(codex.mark.as_deref(), Some("sign in"));
+    assert_eq!(codex.fix.as_deref(), Some("codex login"));
+    assert!(modal
+        .tabs
+        .iter()
+        .filter(|t| t.id != "codex")
+        .all(|t| t.ready && t.mark.is_none()));
+
+    // The unready tab shows its mark, and choosing it says why and how to fix it.
+    app.key(code(KeyCode::Right));
+    let shown = check_all_themes(&mut app, 120, 32);
+    assert!(shown.contains("Codex (sign in)"), "{shown}");
+    assert!(
+        shown.contains("Sign in to Codex first. Run: codex login"),
+        "{shown}"
+    );
+}
