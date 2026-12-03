@@ -718,9 +718,9 @@ export function RequestChangesSection({ request, className }: { request: Browser
         action={request.reviseFromComments.action}
         className="card revision-from-comments"
       >
-        <HiddenInputs fields={{ return: request.reviseFromComments.returnTo, batch: request.reviseFromComments.batch, source: request.reviseFromComments.source }} />
+        <HiddenInputs fields={{ return: request.reviseFromComments.returnTo, batch: request.reviseFromComments.batch, source: request.reviseFromComments.source, approve: request.reviseFromComments.buildNow ? "1" : "0" }} />
         <div><strong>{plural(request.comments.length, "note", "notes")} ready</strong></div>
-        <button type="submit">Send back</button>
+        <button type="submit">{request.reviseFromComments.buildNow ? "Send back and build" : "Send back"}</button>
       </PostForm>}
     </>}
     {request.pastComments.length > 0 && <details className="result-feedback-history">
@@ -780,7 +780,7 @@ export function RequestChangesSection({ request, className }: { request: Browser
                 </div>
               </details>
               {request.form.buildNowOnSendBack && <label className="meta result-build-now">
-                <input type="checkbox" name="approve" value="1" data-build-now="" /> Build again right away, on the same terms with these notes
+                <input type="checkbox" name="approve" value="1" data-build-now="" defaultChecked /> Build again right away, on the same terms with these notes
               </label>}
               <div className="result-feedback-actions">
                 <button type="submit" name="intent" value="revise" data-request-changes="">Send back</button>

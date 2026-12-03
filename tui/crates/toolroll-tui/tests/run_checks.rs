@@ -48,8 +48,7 @@ fn out_of_date_checks_run_again_through_the_task_pages_own_post() {
     assert_eq!(toolroll_tui::view::facts_of(&app).checks, Checks::Stale);
     assert!(palette::entries(&app)
         .iter()
-        .any(|e| e.pick == Pick::Action(Action::RunChecks)
-            && e.label.starts_with("Run checks again")));
+        .any(|e| e.pick == Pick::Action(Action::RunChecks) && e.label.starts_with("Run checks")));
     let fx = app.run_pick(Pick::Action(Action::RunChecks));
     assert!(
         matches!(&fx[..], [Effect::Act { path, fields, .. }]

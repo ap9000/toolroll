@@ -140,7 +140,7 @@ import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding } from "../local-landing.js";
 import { localActNow, localOwnerRefusal, withLocalAct } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
-import { sessionYesPossible } from "./send-back-build.js";
+import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { plural } from "../design/kit.js";
 
@@ -1606,17 +1606,21 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const revise = /^\/r\/([0-9]{1,15})\/revise$/.exec(url.pathname);
     if (revise === null) return noPage(who, response);
     const body = readForm(posted, CONSOLE_FORMS.revise);
-    // Seal the live comment batch into ONE unapproved revision task with
-    // an immutable brief (M6.8). Deterministic — no model reads anything
-    // here — and every revision takes its own approval: comments can
-    // semantically widen work, and no path check can prove they did not.
+    // Seal exactly the displayed notes into a revision. An eligible person may approve it in the same act;
+    // otherwise its new plan waits for approval. No model runs here.
     const id = Number(revise[1]);
     const found = store.getRun(id);
     if (found === null || !visible(taskRepoOf(found.taskRef))) {
       return refuse(response, who, 404, "no such run");
     }
     const back = resultReturnTarget(body.get("return"), id, runTasks(found.taskRef));
+    const approveNow = body.get("approve") === "1" && who.via === "cookie" && who.role === "approver" ? revisionApproval(store, who.name, now) : undefined;
     const result = createResultRevision(store, evidenceRoot, {
+      ...(approveNow === undefined ? {} : { approveNow, currentResult: () => {
+        const task = store.externalIdFor(found.taskRef);
+        const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
+        return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null : "A newer result is current. Open it before sending back.";
+      } }),
       run: id, batch: body.get("batch"), source: body.get("source"), actor: who.name,
       repos: admissionList(), includeUnplaced: visible(null), allowMode: who.via === "cookie",
       origin: who.via === "cookie" ? "person" : "machine",

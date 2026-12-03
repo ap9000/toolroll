@@ -310,7 +310,7 @@ export const CONSOLE_FORMS = {
   // `approve`: Send back and build, the local owner's yes to the revision in the same act (everyday-8 #7).
   diffComment: formContract("POST /r/<run>/comment", ["return", "tab", "intent", "batch", "source", "context", "note", "path", "line", "request", "image", "comment", "approve"]),
   editorLinks: formContract("POST /session/editor-links", ["on", "return"]),
-  revise: formContract("POST /r/<run>/revise", ["return", "batch", "source"]),
+  revise: formContract("POST /r/<run>/revise", ["return", "batch", "source", "approve"]),
   followUp: formContract("POST /r/<run>/checks|add-tests", ["return", "level"]),
   resolveIncident: formContract("POST /i/<id>/resolve", ["return"]),
   taskArchive: formContract("POST /t/<task>/archive", ["reason", "return"]),

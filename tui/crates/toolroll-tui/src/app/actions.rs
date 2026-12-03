@@ -428,6 +428,8 @@ impl App {
                 }
                 self.status = None;
                 self.accept_attach = false;
+                self.accept_reason.clear();
+                self.confirm_scroll = 0;
                 self.batch_shown = false;
                 self.mode = Mode::ConfirmAccept(pin);
                 vec![]
@@ -1100,6 +1102,7 @@ impl App {
             | Mode::ThreadReply(..)
             | Mode::ThreadSendBack(..)
             | Mode::SendBack(..)
+            | Mode::AcceptReason(..)
             | Mode::Palette(_)
             | Mode::Goto
             | Mode::Directions(_)
@@ -1126,9 +1129,10 @@ impl App {
             Mode::SendReview {
                 pin, typed, text, ..
             } => Some(format!("SendReview {pin:?} {typed:?} {text:?}")),
-            Mode::ConfirmAccept(pin) => {
-                Some(format!("ConfirmAccept {pin:?} {}", self.accept_attach))
-            }
+            Mode::ConfirmAccept(pin) => Some(format!(
+                "ConfirmAccept {pin:?} {} {:?}",
+                self.accept_attach, self.accept_reason
+            )),
             Mode::ConfirmProposal(pin) => Some(format!(
                 "ConfirmProposal {} {:?} {} {}",
                 pin.id, pin.lines, pin.irreversible, pin.armed
@@ -1685,12 +1689,18 @@ impl App {
             {
                 None
             }
-            Mode::ConfirmAccept(pin) | Mode::SendBack(pin, _) | Mode::SendReview { pin, .. }
+            Mode::ConfirmAccept(pin)
+            | Mode::AcceptReason(pin, _)
+            | Mode::SendBack(pin, _)
+            | Mode::SendReview { pin, .. }
                 if self.review_pin_stands(pin) =>
             {
                 self.diff_agrees(pin).err()
             }
-            Mode::ConfirmAccept(pin) | Mode::SendBack(pin, _) | Mode::SendReview { pin, .. } => {
+            Mode::ConfirmAccept(pin)
+            | Mode::AcceptReason(pin, _)
+            | Mode::SendBack(pin, _)
+            | Mode::SendReview { pin, .. } => {
                 (!self.review_pin_stands(pin)).then_some(RESULT_CHANGED)
             }
             Mode::ConfirmAnswer(pin) => self
@@ -1756,9 +1766,7 @@ impl App {
         }
     }
 
-    /// Accept: the plain completion of the receipt read (POST /t/<task>/complete with `receipt` and `run`). Never
-    /// `accept=1`: a result that still owes the person's acceptance (its checks, a caveat, a reason) is refused by the
-    /// engine in words, and accepted in the browser where those terms are shown whole.
+    /// Accept the pinned result and record the person's check or exception reason in the same request.
     pub(super) fn accept(&mut self, pin: ReviewPin) -> Vec<Effect> {
         if !self.review_pin_stands(&pin) {
             self.say(Tone::Refused, RESULT_CHANGED);
@@ -1771,7 +1779,12 @@ impl App {
         self.accept_sent = true;
         self.act(
             self.complete_path(&pin),
-            vec![("receipt", pin.receipt), ("run", pin.run.to_string())],
+            vec![
+                ("receipt", pin.receipt),
+                ("run", pin.run.to_string()),
+                ("accept", "1".into()),
+                ("note", self.accept_reason.clone()),
+            ],
             "Accepted. The task is complete.".into(),
         )
     }
@@ -1851,6 +1864,8 @@ impl App {
             fields: vec![
                 ("receipt".into(), pin.receipt),
                 ("run".into(), pin.run.to_string()),
+                ("accept".into(), "1".into()),
+                ("note".into(), self.accept_reason.clone()),
             ],
             done: "Accepted with your notes. The task is complete.".into(),
         });
@@ -1881,6 +1896,14 @@ impl App {
             return vec![];
         }
         self.status = None;
+        if self.notes_of(&pin.task, pin.run).is_empty()
+            && self
+                .steps_here()
+                .and_then(|s| s.review.as_ref())
+                .is_some_and(|r| r.build_now == Some(true))
+        {
+            return self.send_back_with_notes(pin, general, text);
+        }
         self.mode = Mode::SendReview {
             pin,
             typed: general,
@@ -1927,6 +1950,19 @@ impl App {
             acts: vec![SendAct {
                 path: format!("/r/{}/comment", pin.run),
                 fields: vec![
+                    (
+                        "approve".into(),
+                        if self
+                            .steps_here()
+                            .and_then(|s| s.review.as_ref())
+                            .is_some_and(|r| r.build_now == Some(true))
+                        {
+                            "1"
+                        } else {
+                            "0"
+                        }
+                        .into(),
+                    ),
                     ("intent".into(), "revise".into()),
                     ("note".into(), text),
                     ("request".into(), pending.request),

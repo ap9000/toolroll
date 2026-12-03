@@ -575,6 +575,8 @@ pub struct ReviewAccept {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Review {
+    #[serde(default, rename = "buildNow", skip_serializing_if = "Option::is_none")]
+    pub build_now: Option<bool>,
     pub run: i64,
     pub receipt: String,
     pub source: String,

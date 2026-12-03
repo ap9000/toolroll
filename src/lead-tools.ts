@@ -1,3 +1,7 @@
+import { localOwnerBinding } from "./store.js";
+import { sessionStandsIn } from "./install-mode.js";
+import { currentLocalOwner } from "./local-owner.js";
+import { sessionYesPossible } from "./server/send-back-build.js";
 import { attachmentByHandle, attachmentTextOf, textPiece, type AttachmentFiles } from "./companion/attachments.js";
 import { rulesOf, ruleWords as earnedRuleWords, suggestionsFor, suggestionWords, trialOffersFor, trialOfferWords, trialsOf, trialWords } from "./route-rules.js";
 import { type FeedbackImage, sameFeedbackImage } from "./result-review.js";
@@ -1118,7 +1122,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_review: {
-    description: "Read get_result first. revise uses selected saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stays untouched. To comment on a screenshot, use its image id from get_result_images. If this channel cannot select one, link to the result Comment control and say feedback still needs submitting there.",
+    description: "Read get_result first. For an eligible solo owner, revise builds again immediately on the same terms by default; build_now false asks for a new plan and approval. revise uses selected saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stays untouched. To comment on a screenshot, use its image id from get_result_images. If this channel cannot select one, link to the result Comment control and say feedback still needs submitting there.",
     handle: (ctx, args) => {
       const read = ctx.readResults?.get(Number(args["run"]));
       if (read === undefined || read.step >= ctx.step) return { ok: false, message: "Read this result with get_result in an earlier step first." };
@@ -1144,7 +1148,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (problem !== null) return { ok: false, message: problem };
       }
       return draftProposal(ctx, "review", { task: read.snapshot.task, taskTitle: read.snapshot.title, run: read.snapshot.run,
-        snapshot: read.snapshot, operation, note, path, line, notes, image }, { awaiting: "confirmation", operation });
+        snapshot: read.snapshot, operation, note, path, line, notes, image,
+        approveNow: operation === "revise" && args["build_now"] !== false && (currentLocalOwner() !== null || (localOwnerBinding(ctx.store)?.account === ctx.who.name && ctx.store.accountOf(ctx.who.name)?.passwordSet === false) || sessionStandsIn(ctx.store) || sessionYesPossible(ctx.store, ctx.who.name, true)) }, { awaiting: "confirmation", operation });
     },
   },
   recap: {

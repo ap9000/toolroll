@@ -592,13 +592,19 @@ async fn click_approval_to_review_then_explicitly_start_the_build() {
 async fn a_changed_or_unread_approval_is_never_sent() {
     let (engine, client, mut app) = sent_back().await;
     let acts = engine.acts().len();
-    // Any other key: nothing approved, nothing sent.
+    // Any other key: nothing approved, nothing sent, and the card stays open (a stray key never loses the review).
     let fx = app.key(key('a'));
     pump(&mut app, &client, fx).await;
     screen(&mut app, 160, 50);
     assert!(app.key(key('x')).is_empty());
+    assert!(matches!(app.mode, Mode::Approve { .. }));
+    assert_eq!(engine.acts().len(), acts);
+    // Esc closes it, still approving nothing.
+    assert!(app
+        .key(KeyEvent::from(KeyCode::Esc))
+        .iter()
+        .all(|e| !matches!(e, Effect::Act { .. })));
     assert_eq!(app.mode, Mode::Normal);
-    assert_eq!(said(&app), "Nothing approved.");
     // Not read to the end (a window too small to show the terms): Enter is refused, nothing sent.
     let fx = app.key(key('a'));
     pump(&mut app, &client, fx).await;

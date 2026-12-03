@@ -122,6 +122,10 @@ pub struct App {
     pub batch_shown: bool,
     /// Accept carries the notes shown (t in the Accept dialog).
     pub accept_attach: bool,
+    pub accept_reason: String,
+    pub confirm_scroll: usize,
+    pub result: Option<toolroll_api::TaskResult>,
+    pub result_problem: Option<String>,
     /// A plain Accept is on its way: once the console says it's done, the Diff tab gives way (leave_diff).
     pub accept_sent: bool,
     /// Every batch submitted for a draft and not yet done, by (task, build, exact text): its request identity, reused
@@ -303,6 +307,10 @@ impl App {
             syntax_on: true,
             batch_shown: false,
             accept_attach: false,
+            accept_reason: String::new(),
+            confirm_scroll: 0,
+            result: None,
+            result_problem: None,
             accept_sent: false,
             pending: HashMap::new(),
             diff_wanted: None,

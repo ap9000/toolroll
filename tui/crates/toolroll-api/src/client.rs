@@ -1570,6 +1570,14 @@ impl Client {
         })
     }
 
+    pub async fn task_result(&self, task: &str) -> Result<TaskResult, ApiError> {
+        versioned(
+            self.get::<TaskResult>(&format!("/t/{}/result", encode(task)), "the task's result")
+                .await?,
+            |r| r.version,
+        )
+    }
+
     pub async fn steps(&self, task: &str) -> Result<StepCards, ApiError> {
         versioned(
             self.get::<StepCards>(&format!("/t/{}/steps", encode(task)), "the task's steps")

@@ -1,3 +1,4 @@
+import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
 import { flexibleAdoption } from "./agent-thread/guards.js";
@@ -1383,9 +1384,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   try {
     let manifest;
     ({ text: projectSkillContext, manifest } = skillsContext(store, root, request.runId));
-    projectSkills = { root, manifest };
+    const revision = builderRevisionContext(store, root, taskRef, request.runId, planDocument === null);
+    projectSkillContext += revision.text;
+    projectSkills = { root, manifest, attachments: revision.attachments };
   } catch (error) {
-    return { ok: false, reason: "skills-unavailable", message: `Project skills could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
+    return { ok: false, reason: "skills-unavailable", message: `Build context could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
   }
 
   const pulseMs = request.pulseMs ?? DEFAULT_PULSE_MS;

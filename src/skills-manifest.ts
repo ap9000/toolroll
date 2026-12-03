@@ -47,7 +47,7 @@ export function checkSkillsManifest(manifest: SkillsManifest): { ok: true; files
 
 
 /** A launch's skills as its caller hands them over: the folder every run's skills are written in, and this launch's. */
-export type LaunchSkills = { root: string; manifest: SkillsManifest | null };
+export type LaunchSkills = { root: string; manifest: SkillsManifest | null; attachments?: SkillsManifest | null };
 
 /**
  * What a launch's fence gets for its skills, decided right before the fence is made: the folder they are written in
@@ -56,6 +56,13 @@ export type LaunchSkills = { root: string; manifest: SkillsManifest | null };
  */
 export function skillsGrant(skills: LaunchSkills | null): { deny: string[]; files: string[]; digests: Record<string, string>; folders: string[]; problem: string | null } {
   if (skills === null) return { deny: [], files: [], digests: {}, folders: [], problem: null };
+  if (skills.attachments != null) {
+    const base = skillsGrant({ root: skills.root, manifest: skills.manifest });
+    const attached = skillsGrant({ root: dirname(skills.attachments.directory), manifest: skills.attachments });
+    if (attached.problem !== null) throw new Error(`Feedback attachments changed before launch: ${attached.problem}`);
+    return { deny: [...new Set([...base.deny, ...attached.deny])], files: [...base.files, ...attached.files],
+      digests: { ...base.digests, ...attached.digests }, folders: [...base.folders, ...attached.folders], problem: base.problem ?? attached.problem };
+  }
   const canonical = (path: string) => { try { return realpathSync(path); } catch { return path; } };
   const deny = [...new Set([skills.root, ...(skills.manifest === null ? [] : [dirname(skills.manifest.directory)])].flatMap(path => [path, canonical(path)]))].sort();
   if (skills.manifest === null) return { deny, files: [], digests: {}, folders: [], problem: null };

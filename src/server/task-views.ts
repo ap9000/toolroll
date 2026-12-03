@@ -949,7 +949,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       (firstView.approve != null && !firstView.approve.facts.passwordless) ||
       firstView.lead.some(b =>
         (b.key === "plan-revisions" && b.ledger.pending?.requiresPassword === true) ||
-        (b.key === "pull-request" && b.pr.view?.canMerge === true) ||
         (b.key === "mirror" && b.reopenAction !== null),
       );
     const builtView = sensitive ? buildTaskView({ ...presentedData, degraded: "sensitive" }) : firstView;

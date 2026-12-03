@@ -30,6 +30,24 @@ impl App {
                 self.fetching_work = false;
                 self.failed(e)
             }
+            Msg::Result(task, read) => {
+                if self.selected_id().as_deref() == Some(task.as_str()) {
+                    match read {
+                        Ok(result) => {
+                            self.result = Some(result);
+                            self.result_problem = None;
+                        }
+                        Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),
+                        Err(e) => {
+                            self.result = None;
+                            self.result_problem = Some(format!(
+                                "Report unavailable: {e}. Press w to open the result."
+                            ));
+                        }
+                    }
+                }
+                vec![]
+            }
             Msg::Steps(task, Ok(mut steps)) => {
                 // A cancelled or finished task waits on nothing: no hold to resume, no next try (whatever a read says).
                 if matches!(steps.task.state.as_str(), "cancelled" | "done") {
@@ -1551,6 +1569,8 @@ impl App {
         let detached = self.drop_term();
         self.take_over_wanted = None;
         self.steps = None;
+        self.result = None;
+        self.result_problem = None;
         self.steps_unreadable = None;
         self.overview = None;
         self.expanded_folds.clear();
@@ -1568,6 +1588,7 @@ impl App {
         if matches!(
             self.mode,
             Mode::ConfirmAccept(_)
+                | Mode::AcceptReason(..)
                 | Mode::ConfirmAnswer(_)
                 | Mode::Note(..)
                 | Mode::SendBack(..)
@@ -1587,6 +1608,7 @@ impl App {
                 | Mode::ConfirmThread(_)
                 | Mode::Approve { .. }
                 | Mode::ConfirmAccept(_)
+                | Mode::AcceptReason(..)
                 | Mode::ConfirmTakeOver { .. }
                 | Mode::ConfirmStop(_)
                 | Mode::Note(..)

@@ -191,7 +191,7 @@ export const LOCAL_OWNER_PROPOSALS: Readonly<Record<LeadProposalKind, "allow" | 
   scope: "refuse",
   repair: "refuse",
   agents: "refuse",
-  review: "refuse",
+  review: "allow",
   control: "refuse",
 });
 /** Kinds whose allow also needs the operation itself to be a local-owner act. */
@@ -299,7 +299,7 @@ export const PROPOSAL_LOCAL_ACTS: Readonly<Record<LeadProposalKind, LocalOwnerAc
   scope: null,
   repair: null,
   agents: null,
-  review: null,
+  review: "request-revision",
   control: null,
 });
 

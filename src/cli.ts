@@ -1839,7 +1839,7 @@ async function runRemoteTuiCommand(argv: readonly string[], write: Write, connec
     project: null,
     session: {
       owned: () => false,
-      openBrowser: async (page?: string) => openUrl(page === "projects" ? "/projects" : page === "lead-providers" ? "/settings/lead#lead-config" : "/"),
+      openBrowser: async (page?: string) => openUrl(page?.startsWith("/t/") === true && /^\/t\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(page) ? page : page === "projects" ? "/projects" : page === "lead-providers" ? "/settings/lead#lead-config" : "/"),
       list: async () => [],
       detail: async () => null,
       decide: async () => ({ ok: false, words: "Approvals open in your browser." }),

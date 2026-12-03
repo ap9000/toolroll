@@ -796,6 +796,46 @@ pub(super) fn layout_steps(
         }
         ranges.push((start..lines.len() - usize::from(fills), link));
     }
+    if let Some(result) = app.result.as_ref().filter(|r| {
+        r.task == steps.task.root
+            && r.run
+                == steps.review.as_ref().map(|r| r.run).or_else(|| {
+                    steps
+                        .cards
+                        .iter()
+                        .flatten()
+                        .find(|c| c.key == "build")
+                        .and_then(|c| c.runs.last().copied())
+                })
+    }) {
+        if let Some(handoff) = &result.handoff {
+            for (label, items) in [
+                ("Decisions", &handoff.decisions),
+                ("Assumptions", &handoff.assumptions),
+                ("Not done", &handoff.not_done),
+                ("Risks", &handoff.risks),
+            ] {
+                if !items.is_empty() {
+                    lines.push(Line::raw(""));
+                    lines.push(Line::from(Span::styled(label, ink())));
+                    for item in items {
+                        lines.extend(
+                            wrap(&clean(item), w.saturating_sub(2))
+                                .into_iter()
+                                .map(|l| Line::raw(format!("  {l}"))),
+                        );
+                    }
+                }
+            }
+        }
+        if !result.screenshots.is_empty() {
+            lines.push(Line::raw(
+                "Screenshots saved · press w to view in the browser.",
+            ));
+        }
+    } else if let Some(problem) = &app.result_problem {
+        lines.extend(wrap(problem, w).into_iter().map(Line::raw));
+    }
     if steps.chain == "just-code" {
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(just_code_words(steps), dim())));

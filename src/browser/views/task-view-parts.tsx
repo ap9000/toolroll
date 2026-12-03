@@ -195,7 +195,7 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
           <p className="meta">
             {view.mergeMethod === "squash" ? "Squash-merges" : view.mergeMethod === "rebase" ? "Rebase-merges" : "Merges"} PR #{view.prNumber} into {view.targetBranch} and deletes its branch.
           </p>
-          <ReauthProof kind="step-up" field="token">
+          <ReauthProof kind="typed-password" field="token">
             <label>Password<input type="password" name="token" autoComplete="current-password" required /></label>
           </ReauthProof>
           {view.needsAnyway ? <>

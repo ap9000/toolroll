@@ -112,7 +112,7 @@ export const LEAD_TOOL_INPUTS = {
   get_acceptance_evidence: z.strictObject({ task: taskRef, run: id.optional(), offset: offset.optional() }),
   get_result_images: z.strictObject({ task: taskRef, run: id.optional(), offset: offset.optional(), images: z.array(id).min(1).max(RESULT_IMAGES_PER_TURN_CAP).optional() }),
   propose_review: z.strictObject({
-    run: id, operation: z.enum(["note", "revise"]),
+    run: id, operation: z.enum(["note", "revise"]), build_now: z.boolean().optional(),
     // A note, path or line left as null reads as left out, as it always has.
     note: z.string().max(LIMITS.note).nullable().optional(), path: text("diffPath").nullable().optional(),
     line: z.int().min(1).max(1_000_000).nullable().optional(),

@@ -9,7 +9,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { agentFence, checkoutPool, codexPool, trustedWorktreeBinding, HARDENED_GIT_ARGS, checkoutGitEnv, claudeFenceSettings, codexFenceArgv, fenceGrants, fencedGitEnv, flattened, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, srtTermsOf, taskBoundary, type FenceGrants } from "./agent-fence.js";
+import { fenceFor, agentFence, checkoutPool, codexPool, trustedWorktreeBinding, HARDENED_GIT_ARGS, checkoutGitEnv, claudeFenceSettings, codexFenceArgv, fenceGrants, fencedGitEnv, flattened, installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, srtTermsOf, taskBoundary, type FenceGrants } from "./agent-fence.js";
 
 /** The spawn a fenced launch makes (the sandbox runtime's, agent-fence.ts sandboxedSpawn), for the macOS-only checks
  * here: on a Mac it needs no environment of its own. */
@@ -655,6 +655,29 @@ describe("what the fence gives back", () => {
     const foreign = await run("/bin/bash", ["-c", `${JSON.stringify(process.execPath)} -e 'console.log(require("pkg").value)' 2>/dev/null || echo foreign-refused`],
       { cwd: worktree, processGroup: true, confinement: "required", fence, fenceGrants: fenceGrants({ databaseFile: join(state, "orders.db"), worktree, linked: LINKED }) });
     expect(foreign.stdout.trim()).toBe("foreign-refused");
+  });
+
+  // macOS cannot nest Seatbelt inside the check fence; this case runs on the native macOS lane.
+  test.skipIf(INSIDE_FENCE || !macosFenceAvailable())("feedback attachments grant only the pinned file, outside evidence, and cannot be rewritten", () => {
+    const folder = join(state, "revision-attachments", "run-12");
+    mkdirSync(folder, { recursive: true });
+    mkdirSync(join(dir, "home"));
+    mkdirSync(join(state, "evidence"), { recursive: true });
+    writeFileSync(join(state, "evidence", "private.png"), "private evidence");
+    const file = join(folder, "feedback.png"), other = join(folder, "other.png");
+    writeFileSync(file, "image");
+    writeFileSync(other, "private");
+    const launch = fenceFor("build", { databaseFile: join(state, "orders.db"), worktree, home: join(dir, "home"), boundary: null, binding: null,
+      runFolders: runFolders(null), poolRoots: [], extra: [join(state, "revision-attachments")], exactFiles: [file],
+      exactDigests: { [file]: createHash("sha256").update("image").digest("hex") }, exactFolders: [folder] });
+    const script = `const fs=require("fs"); const [file,other,evidence]=process.argv.slice(1);const out=[fs.readFileSync(file,"utf8")];
+      for(const act of [()=>fs.writeFileSync(file,"changed"),()=>fs.chmodSync(file,0o600),()=>fs.readFileSync(other),()=>fs.readdirSync(evidence)]){
+        try {act();out.push("escaped")}catch{out.push("denied")}}
+      process.stdout.write(out.join(" "));`;
+    const wrapped = macosFenced(process.execPath, ["-e", script, file, other, join(state, "evidence")], launch.fence, launch.fenceGrants, worktree);
+    const result = spawnSync(wrapped.file, wrapped.args, { cwd: worktree, encoding: "utf8" });
+    expect(result.stdout, result.stderr).toBe("image denied denied denied denied");
+    expect(readFileSync(file, "utf8")).toBe("image");
   });
 
   test("Codex: a read-only grant equal to or inside a denied path is dropped", () => {

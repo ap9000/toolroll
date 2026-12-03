@@ -285,9 +285,20 @@ impl Loop {
                 let c_client = client.clone();
                 let c_tx = tx.clone();
                 let c_task = task.clone();
+                // Scoped remote tokens do not admit task.result (REMOTE_TUI_READ_ROUTES). A report read must not
+                // end an otherwise valid session or broaden that token's authority.
+                let result_allowed = remote.is_none();
                 drop(tokio::spawn(async move {
                     let r = client.steps(&task).await;
-                    let _ = tx.send(Msg::Steps(task, r));
+                    let _ = tx.send(Msg::Steps(task.clone(), r));
+                    let result = if result_allowed {
+                        client.task_result(&task).await
+                    } else {
+                        Err(toolroll_api::ApiError::Contract(
+                            "This connection does not allow the builder report".into(),
+                        ))
+                    };
+                    let _ = tx.send(Msg::Result(task, result));
                 }));
                 drop(tokio::spawn(async move {
                     if let Ok(list) = c_client.list_candidates(&c_task).await {
@@ -489,8 +500,15 @@ impl Loop {
             }
             Effect::OpenBrowser => match opts.control.as_mut() {
                 Some(control) => {
+                    let page = app
+                        .selected_id()
+                        .map(|task| format!("/t/{}", toolroll_api::client::encode(&task)));
+                    let ask = format!(
+                        "{}\n",
+                        serde_json::json!({ "want": "browser", "page": page })
+                    );
                     if control
-                        .write_all(b"{\"want\":\"browser\"}\n")
+                        .write_all(ask.as_bytes())
                         .and_then(|_| control.flush())
                         .is_err()
                     {
@@ -500,7 +518,11 @@ impl Loop {
                     }
                 }
                 None => {
-                    let words = format!("Open {} in your browser.", self.client.origin());
+                    let path = app
+                        .selected_id()
+                        .map(|task| format!("/t/{}", toolroll_api::client::encode(&task)))
+                        .unwrap_or_else(|| "/".into());
+                    let words = format!("Open {}{} in your browser.", self.client.origin(), path);
                     app.status = Some((crate::app::Tone::Said, words));
                 }
             },

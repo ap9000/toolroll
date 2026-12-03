@@ -1095,7 +1095,7 @@ export type BrowserResultRequestComment = {
 export type BrowserResultRequest = {
   runId: number;
   comments: BrowserResultRequestComment[];
-  reviseFromComments: { action: string; batch: string; source: string; returnTo: string } | null;
+  reviseFromComments: { action: string; batch: string; source: string; returnTo: string; buildNow?: boolean } | null;
   pastComments: BrowserResultRequestComment[];
   revisions: { id: string; title: string; approved: boolean; standing: string; tone: string }[];
   availability: 'ok' | 'signed-out' | 'no-diff' | 'unverified-diff';
@@ -1204,7 +1204,7 @@ export type BrowserResultPanel = {
   /** Send back, as data (the request form's own fields): the run's comment route, the saved notes it seals (`batch`),
    * the diff it is about (`source`) and this read's request token. Work's panel posts it in place. Null when the form
    * isn't offered. */
-  sendBack?: { action: string; batch: string; source: string; request: string } | null;
+  sendBack?: { action: string; batch: string; source: string; request: string; buildNow?: boolean } | null;
   /** Needs you: the one action that resolves it, first and filled; `confirm` posts behind the password. */
   need: BrowserNeedAction | null;
   /** The feedback section holds only the closed form (no notes, revisions or history). */
@@ -1922,7 +1922,7 @@ export function browserNavigationOf(path: string, needsYou = 0, needsYouLabel?: 
 export type MergeReadyAct =
   | { kind: "run-checks"; action: string; level: "quick" | "full"; returnTo: string }
   | { kind: "retry" }
-  | { kind: "fix"; action: string; note: string; batch: string; source: string; request: string; returnTo: string };
+  | { kind: "fix"; action: string; note: string; batch: string; source: string; request: string; returnTo: string; buildNow?: boolean };
 /** The task page's "Can I merge?" panel. */
 export type MergeReadyView = {
   answer: "yes" | "no" | "not-yet" | "merged"; sentence: string;

@@ -1,3 +1,4 @@
+import { sessionYesPossible } from "./send-back-build.js";
 /**
  * The engine API's handlers (solo-workbench plan v2, A0; contracts/engine-api.ts): the reads a terminal client and the
  * web share, and the one-time link redemption that gives a terminal client the local owner's session.
@@ -452,6 +453,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const family = familyAt(url, "steps");
     if (family === null) return refusal(response, 404, "task");
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices });
+    if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
   }
 

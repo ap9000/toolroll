@@ -424,6 +424,7 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
         {row.act?.kind === "fix" && <KDisclose summary="Ask the agent to fix">
           <PostForm action={row.act.action} className="k-field" data-merge-act="fix">
             <input type="hidden" name="intent" value="revise" />
+            <input type="hidden" name="approve" value={row.act.buildNow ? "1" : "0"} />
             <input type="hidden" name="batch" value={row.act.batch} />
             <input type="hidden" name="source" value={row.act.source} />
             <input type="hidden" name="request" value={row.act.request} />
@@ -431,7 +432,7 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
             {/* What failed rides along as its own field, shown as Toolroll's; the person's own note starts empty. */}
             {row.act.note.trim() !== "" && <><input type="hidden" name="context" value={row.act.note} /><p className="k-note" data-fix-context="">Sent with it: {row.act.note}</p></>}
             <KTextarea name="note" rows={3} maxLength={TEXT_LIMITS.note} placeholder="Your note (optional)" aria-label="Your note for the agent" />
-            <div className="k-acts"><KButton type="submit" label="Ask the agent to fix" title="Sends it back with this note, as Send back does" /></div>
+            <div className="k-acts"><KButton type="submit" label={row.act.buildNow ? "Send back and build" : "Ask the agent to fix"} title="Uses the same terms with this feedback" /></div>
           </PostForm>
         </KDisclose>}
       </li>)}

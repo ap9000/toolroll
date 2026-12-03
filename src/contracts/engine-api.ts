@@ -313,7 +313,7 @@ export const stepCardsSchema = z.object({
    * `receipt` digest it was read at (POST /t/<task>/complete), and the `source` its revision is bound to
    * (POST /r/<run>/comment intent=revise). Null when no result waits to be checked. Read facts only, never permission:
    * every act re-proves them. */
-  review: z.object({ run: z.number().int(), receipt: z.string().regex(/^[0-9a-f]{64}$/), source: z.string(),
+  review: z.object({ buildNow: z.boolean().optional(), run: z.number().int(), receipt: z.string().regex(/^[0-9a-f]{64}$/), source: z.string(),
     /** What accepting this result means for the person reading it, said before they press Accept (T2's owed facts), in
      * the words the completion itself would use. `owed`: an acceptance Accept records besides completing (the person's
      * own check, or an exception that needs a reason); `blockers`: why completing is refused now (a failed required

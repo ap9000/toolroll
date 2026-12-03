@@ -3583,7 +3583,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
       expect(read.ok && JSON.parse(read.content.toString("utf8"))).toMatchObject({ base: "orig-sha", head: "final-sha" });
     });
 
-    test("a revision task is frozen the same way: the sealed brief rides the build and a dropped extra finding is refused", async () => {
+    test.each(["feedback", "criterion-repair"] as const)("a %s revision task is frozen the same way: the sealed brief rides the build and a dropped extra finding is refused", async kind => {
       arrange();
       const verify: Runner = async () => ({ ...OK });
       const source = request({ leaseId: "test-lease", verify, agent: agentWithProof(metProof) });
@@ -3593,7 +3593,7 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
       store.handle.prepare("UPDATE run SET base_revision = 'family-start' WHERE id = ?").run(source.runId as number);
       const sourceRun = store.getRun(source.runId as number)!;
       const evidenceRoot = join2(wt, ".evidence");
-      const briefBytes = Buffer.from(JSON.stringify({ schema: 1, sourceTask: "t-1", sourceRun: sourceRun.id, sourceScopeDigest: store.getScope("t-1")!.digest, head: sourceRun.headRevision, comments: [] }), "utf8");
+      const briefBytes = Buffer.from(JSON.stringify({ schema: 1, sourceTask: "t-1", sourceRun: sourceRun.id, sourceScopeDigest: store.getScope("t-1")!.digest, head: sourceRun.headRevision, ...(kind === "feedback" ? { comments: [] } : { kind }) }), "utf8");
       const key = writeEvidenceFile(evidenceRoot, sourceRun.id, "revision-brief.json", briefBytes);
       const sealed = store.sealRevision({
         source: { task: "t-1", run: sourceRun.id, scopeDigest: store.getScope("t-1")!.digest },

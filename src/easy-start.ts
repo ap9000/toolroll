@@ -337,10 +337,10 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
     openBrowser: async page => {
       // An already-running console may predate this terminal's named sign-in landing.
       // Open the existing settings form on the proven console with the browser's normal sign-in.
-      if (page === "projects" || page === "lead-providers") {
-        const href = new URL(page === "projects" ? "/projects" : "/settings/lead#lead-config", url).href;
+      if (page === "projects" || page === "lead-providers" || page?.startsWith("/t/") === true) {
+        const href = new URL(page.startsWith("/t/") ? page : page === "projects" ? "/projects" : "/settings/lead#lead-config", url).href;
         const opened = await seams.openBrowser(href);
-        return opened === false ? `Open ${href} in a browser.` : `Opened ${page === "projects" ? "Projects" : "Lead settings"} in your browser.`;
+        return opened === false ? `Open ${href} in a browser.` : `Opened ${page.startsWith("/t/") ? "Task" : page === "projects" ? "Projects" : "Lead settings"} in your browser.`;
       }
       const opened = await seams.openSignedIn(page);
       return opened.ok ? "Opened in your browser." : `The browser couldn't be opened: ${opened.message}.`;

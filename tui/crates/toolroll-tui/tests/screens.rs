@@ -338,9 +338,7 @@ fn terminal_tab_and_help_and_quit() {
 #[test]
 fn accept_and_send_back_post_the_review_facts() {
     let mut app = scenario_app("t-done");
-    // a shows the changes first, then asks; Enter posts the plain completion of the receipt read: never an acceptance
-    // (accept=1) of terms the terminal didn't show (a result that owes one is refused in words and accepted in the
-    // browser).
+    // The completion records acceptance of the displayed result.
     open_accept(&mut app);
     assert!(
         matches!(&app.mode, Mode::ConfirmAccept(pin) if pin.run == 2 && pin.receipt == "a".repeat(64))
@@ -353,13 +351,15 @@ fn accept_and_send_back_post_the_review_facts() {
             path: "/t/t-done/complete".into(),
             fields: vec![
                 ("receipt".into(), "a".repeat(64)),
-                ("run".into(), "2".into())
+                ("run".into(), "2".into()),
+                ("accept".into(), "1".into()),
+                ("note".into(), String::new())
             ],
             done: "Accepted. The task is complete.".into()
         }]
     );
     app.key(key('a'));
-    assert_eq!(app.key(key('x')), vec![]);
+    assert_eq!(app.key(code(KeyCode::Esc)), vec![]);
     assert_eq!(app.status.as_ref().unwrap().1, "Not accepted.");
     // Send back needs words, then shows the whole text to read to its end; Enter there sends exactly it.
     app.key(key('r'));
@@ -755,7 +755,7 @@ fn an_answer_is_sent_only_after_it_was_shown_whole() {
     // Too small to hold it: still nothing.
     app.key(key('1'));
     let small = screen(&mut app, 60, 9);
-    assert!(small.contains("too long to show here"), "{small}");
+    assert!(small.contains("too small to show here"), "{small}");
     assert_eq!(app.key(code(KeyCode::Enter)), vec![]);
     // Drawn whole: Enter sends exactly the option shown.
     app.key(key('1'));
@@ -802,7 +802,9 @@ fn dialogs_post_the_facts_they_showed_and_close_when_those_change() {
             path: "/t/t-done/complete".into(),
             fields: vec![
                 ("receipt".into(), "a".repeat(64)),
-                ("run".into(), "2".into())
+                ("run".into(), "2".into()),
+                ("accept".into(), "1".into()),
+                ("note".into(), String::new())
             ],
             done: "Accepted. The task is complete.".into()
         }]
@@ -922,7 +924,9 @@ fn accept_never_approves_a_diff_other_than_the_one_shown() {
             path: "/t/t-done/complete".into(),
             fields: vec![
                 ("receipt".into(), "c".repeat(64)),
-                ("run".into(), "3".into())
+                ("run".into(), "3".into()),
+                ("accept".into(), "1".into()),
+                ("note".into(), String::new())
             ],
             done: "Accepted. The task is complete.".into()
         }]
@@ -974,4 +978,32 @@ fn accept_never_approves_a_diff_other_than_the_one_shown() {
     screen(&mut app, 120, 30);
     assert!(no_act(app.key(code(KeyCode::Enter))));
     assert_eq!(app.status.as_ref().unwrap().1, DIFF_DISAGREES);
+}
+
+#[test]
+fn builder_report_on_the_result() {
+    let mut app = scenario_app("t-done");
+    let result = parse(
+        serde_json::json!({ "version": 1, "task": "t-done", "deliverable": "branch", "run": 2,
+        "role": "builder", "outcome": "built", "verdict": "verified", "summary": "Kept result feedback with the task.", "report": null,
+        "handoff": { "conclusion": "Kept result feedback with the task.", "changes": [], "verification": [], "followUps": [],
+            "decisions": ["Reused the existing Send back action and saved result identity."],
+            "assumptions": ["The owner wants to keep the approved scope."], "notDone": ["Image viewing stays in the browser."],
+            "risks": ["Long feedback and small terminal windows need scrolling so the complete note remains readable before the owner confirms it."] },
+        "screenshots": [{ "caption": "Phone result", "path": "evidence/phone.png", "url": "/r/2/evidence/7" }] }),
+    );
+    app.update(Msg::Result("t-done".into(), Ok(result)));
+    app.tab = Tab::Steps;
+    app.focus = toolroll_tui::app::Focus::Detail;
+    app.step_nav.reveal = false;
+    insta::assert_snapshot!("builder_report_desktop", screen(&mut app, 120, 44));
+    app.narrow_list = false;
+    app.step_nav.offset = usize::MAX;
+    insta::assert_snapshot!("builder_report_narrow", screen(&mut app, 80, 24));
+    app.update(Msg::Result(
+        "t-done".into(),
+        Err(ApiError::Contract("saved report could not be read".into())),
+    ));
+    app.step_nav.offset = usize::MAX;
+    insta::assert_snapshot!("builder_report_unavailable", screen(&mut app, 80, 24));
 }

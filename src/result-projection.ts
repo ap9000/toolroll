@@ -1411,6 +1411,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     comments: detail.comments.map(commentData),
     reviseFromComments: detail.comments.length > 0 && o.csrf !== "" && !detail.canAnnotate ? {
       action: `/r/${runId}/revise`,
+      buildNow: detail.buildNowOnSendBack === true,
       batch: revisionBatchOf(detail.comments),
       source: revisionSourceOf(detail.sourceDigest),
       returnTo: o.returnTo,
@@ -1460,7 +1461,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
     request: requestData,
     canRequest: detail.canAnnotate && o.csrf !== "" && detail.landed !== true,
     sendBack: detail.skillTest || !detail.canAnnotate || o.csrf === "" || detail.landed === true ? null
-      : { action: `/r/${runId}/comment`, batch: revisionBatchOf(detail.comments), source: revisionSourceOf(detail.sourceDigest), request: o.requestToken },
+      : { action: `/r/${runId}/comment`, batch: revisionBatchOf(detail.comments), source: revisionSourceOf(detail.sourceDigest), request: o.requestToken, buildNow: detail.buildNowOnSendBack === true },
     need,
     requestQuiet: detail.canAnnotate && o.csrf !== "" && detail.comments.length === 0 && (detail.pastComments?.length ?? 0) === 0 && detail.revisions.length === 0,
   };

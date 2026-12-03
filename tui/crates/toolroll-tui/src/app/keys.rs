@@ -184,7 +184,7 @@ impl App {
             Mode::ConfirmStop(run) => {
                 self.mode = Mode::Normal;
                 match key.code {
-                    KeyCode::Char('y') | KeyCode::Char('Y') => self.stop(run),
+                    KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => self.stop(run),
                     _ => {
                         self.say(Tone::Said, "Not stopped.");
                         vec![]
@@ -624,34 +624,72 @@ impl App {
                             "Approved. It builds next.".into(),
                         )
                     }
-                    _ => {
+                    KeyCode::Esc => {
                         self.mode = Mode::Normal;
                         self.say(Tone::Said, "Nothing approved.");
                         vec![]
                     }
+                    _ => vec![],
                 }
             }
             Mode::ConfirmAccept(pin) => {
-                self.mode = Mode::Normal;
+                if key.code == KeyCode::Char('w') {
+                    return vec![Effect::OpenBrowser];
+                }
+                if scroll_modal_key(&mut self.confirm_scroll, key.code, 10) {
+                    return vec![];
+                }
                 match key.code {
-                    // Attach the notes (or not): the dialog stays open, showing what goes with it.
                     KeyCode::Char('t') if !self.notes_of(&pin.task, pin.run).is_empty() => {
                         self.accept_attach = !self.accept_attach;
                         self.batch_shown = false;
-                        self.mode = Mode::ConfirmAccept(pin);
+                        self.confirm_scroll = 0;
                         vec![]
                     }
-                    KeyCode::Enter if self.accept_attach && !self.batch_shown => {
-                        self.say(Tone::Refused, NOTES_TOO_LONG);
+                    KeyCode::Enter if !self.batch_shown => {
+                        self.say(Tone::Refused, "Read to the end first (j or Space).");
                         vec![]
                     }
-                    KeyCode::Enter if self.accept_attach => self.accept_with_notes(pin),
-                    KeyCode::Enter => self.accept(pin),
-                    _ => {
+                    KeyCode::Enter
+                        if self
+                            .steps_here()
+                            .and_then(|s| s.review.as_ref())
+                            .is_some_and(|r| r.accept.owed.as_deref() == Some("exception"))
+                            && self.accept_reason.trim().is_empty() =>
+                    {
+                        self.mode = Mode::AcceptReason(pin, String::new());
+                        vec![]
+                    }
+                    KeyCode::Enter => {
+                        self.mode = Mode::Normal;
+                        if self.accept_attach {
+                            self.accept_with_notes(pin)
+                        } else {
+                            self.accept(pin)
+                        }
+                    }
+                    KeyCode::Esc => {
+                        self.mode = Mode::Normal;
                         self.say(Tone::Said, "Not accepted.");
                         vec![]
                     }
+                    _ => vec![],
                 }
+            }
+            Mode::AcceptReason(pin, text) => {
+                let p2 = pin.clone();
+                self.typing(
+                    key,
+                    text,
+                    move |app, text| app.mode = Mode::AcceptReason(p2.clone(), text),
+                    move |app, text| {
+                        app.accept_reason = text.trim().to_string();
+                        app.confirm_scroll = 0;
+                        app.batch_shown = false;
+                        app.mode = Mode::ConfirmAccept(pin.clone());
+                        vec![]
+                    },
+                )
             }
             Mode::SendBack(pin, text) => {
                 let p2 = pin.clone();
@@ -707,18 +745,27 @@ impl App {
                 }
             }
             Mode::ConfirmAnswer(pin) => {
-                self.mode = Mode::Normal;
+                if key.code == KeyCode::Char('w') {
+                    return vec![Effect::OpenBrowser];
+                }
+                if scroll_modal_key(&mut self.confirm_scroll, key.code, 10) {
+                    return vec![];
+                }
                 match key.code {
-                    // Only an answer whose question and consequence were drawn whole (view.rs sets it).
                     KeyCode::Enter if !self.answer_shown => {
-                        self.say(Tone::Refused, ANSWER_TOO_LONG);
+                        self.say(Tone::Refused, "Read to the end first (j or Space).");
                         vec![]
                     }
-                    KeyCode::Enter => self.answer(pin),
-                    _ => {
+                    KeyCode::Enter => {
+                        self.mode = Mode::Normal;
+                        self.answer(pin)
+                    }
+                    KeyCode::Esc => {
+                        self.mode = Mode::Normal;
                         self.say(Tone::Said, "Not answered.");
                         vec![]
                     }
+                    _ => vec![],
                 }
             }
             Mode::ConfirmThread(pin) => {
@@ -1025,7 +1072,8 @@ impl App {
             | Mode::ThreadReply(_, t)
             | Mode::ThreadSendBack(_, t)
             | Mode::Note(_, t)
-            | Mode::SendBack(_, t) => grow(t),
+            | Mode::SendBack(_, t)
+            | Mode::AcceptReason(_, t) => grow(t),
             _ => {}
         }
         vec![]
@@ -1464,6 +1512,8 @@ impl App {
         match item.as_ref().and_then(|i| i.question()) {
             Some(q) if n < q.options.len() => {
                 let o = &q.options[n];
+                self.confirm_scroll = 0;
+                self.answer_shown = false;
                 self.mode = Mode::ConfirmAnswer(AnswerPin {
                     task: item.as_ref().unwrap().id.clone(),
                     index: n,

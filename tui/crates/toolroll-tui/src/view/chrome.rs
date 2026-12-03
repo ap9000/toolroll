@@ -719,6 +719,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
         if review {
             v.push((&[Accept], "accept"));
             v.push((&[SendBack], "send back"));
+            v.push((&[RunChecks], "run checks"));
         } else if approval {
             v.push((&[Accept], "review plan"));
             v.push((&[Browser], "browser"));
@@ -737,6 +738,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
             // Accepted but behind main: send back is the way on (its next attempt starts with main merged in).
             if app.behind_main_here() {
                 v.push((&[SendBack], "send back"));
+                v.push((&[RunChecks], "run checks"));
             }
             v.push((&[Land], "land"));
         }
@@ -754,6 +756,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
         if crate::thread::shipping(app) {
             v.push((&[Stop], "stop ship"));
             v.push((&[SendBack], "send back"));
+            v.push((&[RunChecks], "run checks"));
             return;
         }
         if crate::thread::turn_working(app, &id) {
@@ -834,6 +837,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                 if review {
                     v.push((&[Accept], "accept"));
                     v.push((&[SendBack], "send back"));
+                    v.push((&[RunChecks], "run checks"));
                 } else if approval {
                     v.push((&[Accept], "review plan"));
                 }
@@ -893,6 +897,7 @@ pub(super) fn bar_keys(app: &App) -> Vec<(String, &'static str)> {
                 if crate::thread::shipping(app) {
                     v.push((&[Stop], "stop ship"));
                     v.push((&[SendBack], "send back"));
+                    v.push((&[RunChecks], "run checks"));
                 } else if crate::thread::turn_working(app, &id) {
                     v.push((&[Stop], "stop"));
                 } else if !ended {

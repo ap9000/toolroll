@@ -502,7 +502,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = [
       { kind: "heading", parts: [text("taskTitle") || task] },
       { kind: "review-notes", items: notes.map(one => ({ ...(one.image == null ? {} : { image: { run: one.image.run, artifact: one.image.artifact } }), ...(one.path === null ? {} : { path: one.path, line: one.line }), note: one.note })) },
-      { kind: "p", parts: [text("operation") === "revise" ? "Updates this task. Your approval settings apply." : "No work starts."], className: "meta" },
+      { kind: "p", parts: [text("operation") === "revise" ? (payload["approveNow"] === true ? "Builds again on the same terms with these notes." : "Updates this task. Your approval settings apply.") : "No work starts."], className: "meta" },
     ];
   } else if (view.kind === "next") {
     const position = `${String(payload["position"] ?? "?")} of ${String(payload["of"] ?? "?")}`;

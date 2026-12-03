@@ -9,6 +9,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { PASSWORDLESS_ACTION } from "./passwordless.js";
+import { freshFacts } from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
@@ -246,6 +248,11 @@ describe("pull requests from Complete", () => {
     const gh = scripted([["gh pr view", { stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS") }) }]]);
     expect(await mergeAsPerson(store, { runId, name: "alex", password: "", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password", message: "Enter your password to merge." });
     expect(await mergeAsPerson(store, { runId, name: "alex", password: "not-the-password", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password" });
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
+    await freshFacts.run({ actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
+      ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} }, async () => {
+      expect(await mergeAsPerson(store, { runId, name: "alex", password: "", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password" });
+    });
     expect(gh.calls).toEqual([]);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = ?").get(MERGED_ACTION)).toEqual({ n: 0 });
   });

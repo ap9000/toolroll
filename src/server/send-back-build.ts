@@ -6,10 +6,36 @@
  * still decides at the press, inside the revision's transaction (freshlyApprovable keeps a remembered password to
  * everyday work); this only says whether to offer it, and whether to try.
  */
-import { freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
+import { currentLocalOwner, withLocalAct } from "../local-owner.js";
+import { approve, approvalOf, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
 import type { Store } from "../store.js";
 
 /** `preview`: asked from a page (a GET) about the act its form posts to: for whether to show the box, never to authorise. */
 export function sessionYesPossible(store: Store, by: string, preview: boolean): boolean {
   return passwordlessSessionFor(store, by) || ssoNowAvailable(by) || withFreshness("approve-standard", () => freshnessFor(by, Date.now(), preview)) !== null;
 }
+
+/** The same Send back approval on every surface. Call inside the revision's transaction; a refused yes rolls back whole. */
+export function revisionApproval(store: Store, by: string, now: Date): ((child: string) => boolean) | undefined {
+  const local = currentLocalOwner();
+  if (local !== null && local.account !== by) return undefined;
+  if (local === null && !sessionYesPossible(store, by, false)) return undefined;
+  return child => {
+    const seal = () => {
+      try {
+        return store.savepoint(() => {
+          const scope = store.getScope(child);
+          if (scope === null || approvalOf(scope).approved) throw REVISION_NOT_SEALED;
+          const yes = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => approve(store, child, by, now, scope.digest, "")), result => !result.ok);
+          if (!yes.ok) throw REVISION_NOT_SEALED;
+          return true;
+        });
+      } catch (error) {
+        if (error === REVISION_NOT_SEALED) return false;
+        throw error;
+      }
+    };
+    return local === null ? seal() : withLocalAct("approve-plan", seal);
+  };
+}
+const REVISION_NOT_SEALED = new Error("Revision not sealed");
