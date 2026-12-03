@@ -22,6 +22,7 @@ import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import { withChatTools } from "./fence.js";
+import type { DirectChatProvider } from "./providers.js";
 
 /** How long a stopped agent has to answer its cancel and leave before it is killed (the host's own grace is longer). */
 const STOP_GRACE_MS = 2_500;
@@ -99,12 +100,12 @@ export function acpTurnFailure(spec: Pick<AcpTurnSpec, "provider" | "model">, re
 }
 
 /**
- * The turn's project tools (docs/every-agent-plan.md step 4), prepared here, by the process that holds them for as long
- * as the turn lives: the builders' path (chat-tools.ts) for the chat's project and person, as Toolroll's store says now,
+ * A turn's project tools (docs/every-agent-plan.md step 4), prepared by the turn's own process (this one, or chat-turn.ts
+ * for Claude, Codex, OpenRouter, Pi and Gemini), which holds them for as long as the turn lives: the builders' path (chat-tools.ts) for the chat's project and person, as Toolroll's store says now,
  * recorded there. Null: none (a turn with nothing to hand, or a store this process can't open); `refused`: its sign-ins
  * couldn't be kept, and it doesn't start.
  */
-async function acpTurnTools(turn: AcpTurnSpec): Promise<ToolLaunchArgs | { refused: string } | null> {
+export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted">, agent: DirectChatProvider, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
   if (turn.tools === null) return null;
   const opened = openStoreNoMigrate(turn.databaseFile);
   if (!opened.ok) return null;
@@ -116,7 +117,7 @@ async function acpTurnTools(turn: AcpTurnSpec): Promise<ToolLaunchArgs | { refus
     if (thread === undefined || thread.owner !== turn.tools.person || thread.repo !== turn.tools.repo) return null;
     // Toolroll's folder for tool secrets, as the database recorded it: read only if a tool needs one.
     try { startToolSecrets(store, turn.databaseFile, () => new Date(), { eager: false }); } catch { /* a tool with secrets is left out, saying why */ }
-    const prepared = await chatTurnTools(store, { ...turn.tools, agent: turn.provider }, { untrusted: turn.untrusted, containment: chatContainment(true), now: new Date() });
+    const prepared = await chatTurnTools(store, { ...turn.tools, agent }, { untrusted: turn.untrusted, containment: chatContainment(fenced), now: new Date() });
     if (prepared === null || "refused" in prepared) return prepared;
     if (prepared.brokerPort === undefined) { prepared.cleanup(); return null; }
     return prepared;
@@ -155,7 +156,7 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   try { proxy = await startEgressProxy(turn.network.open ? { hosts: [], open: true } : { hosts: turn.network.hosts }); }
   catch { return end({ kind: "failed", message: "The chat's network proxy couldn't be started, so nothing was started." }, 1); }
   if (stopping) return end(null, 0);
-  const prepared = await acpTurnTools(turn);
+  const prepared = await turnToolsOf(turn, turn.provider, true);
   if (prepared !== null && "refused" in prepared) return end({ kind: "failed", message: prepared.refused }, 1);
   tools = prepared;
   // Noted beside what the host already knows it owns, so a turn killed from here on leaves nothing behind it.

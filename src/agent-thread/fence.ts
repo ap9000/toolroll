@@ -40,12 +40,19 @@ function makeRetryableCloser(proxy: EgressProxy, onClosed?: () => void): () => P
 
 // Direct Chat Fence
 export type DirectChatTurnFence = { launch: LaunchFence; temp: string; env: Record<string, string>; close: () => Promise<void> };
-/** `tools`: the turn's project tools (chat-tools.ts), when it has a broker: its port and launch folder join the fence. */
-export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null; tools?: ToolLaunchArgs | null };
+/** `tools`: the turn's project tools (chat-tools.ts), when it has a broker: its port and launch folder join the fence.
+ * `home`: the chat's own provider folder (a Codex home, a Pi agent folder: direct-host.ts chatHomeOf), read and written as
+ * its clone is; `model`: the model the turn runs, which decides Pi's hosts. */
+export type DirectChatFenceInput = { stateRoot: string; repo: string; clone: string; gitDir: string; skills?: SkillsManifest | null; tools?: ToolLaunchArgs | null; home?: string | null; model?: string | null };
 export type DirectChatFenceFn = (input: DirectChatFenceInput) => Promise<DirectChatTurnFence | { problem: string } | { unfenced: true }>;
 /** An ACP chat turn's fence, made by the host, less its network: the turn (acp-turn.ts) starts the proxy it owns. */
 export type DirectChatAcpFencePlan = { launch: LaunchFence; temp: string; policy: NetworkProfile; socketRoots: string[] };
 export type DirectChatAcpFenceFn = (input: DirectChatFenceInput & { provider: AcpProviderId }) => Promise<{ plan: DirectChatAcpFencePlan } | { problem: string }>;
+/** The Direct Chat agents whose turns run as `toolroll internal chat-turn` (chat-turn.ts) inside their builders' fence. */
+export type DirectChatCliProvider = "claude" | "codex" | "openrouter" | "pi";
+/** A Claude, Codex, OpenRouter or Pi chat turn's fence plan, less its network (the turn starts the proxy it owns);
+ * `unfenced` only where no OS fence exists here and an instance operator allowed unconfined agents (never for Pi). */
+export type DirectChatCliFenceFn = (input: DirectChatFenceInput & { provider: DirectChatCliProvider }) => Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }>;
 
 /**
  * One Direct Chat turn's fence, for the agent that runs it, as a builder of that agent is fenced (invoke.ts runFence):
@@ -55,31 +62,34 @@ export type DirectChatAcpFenceFn = (input: DirectChatFenceInput & { provider: Ac
  */
 async function planDirectChatFence(store: Store, evidenceRoot: string | null, input: DirectChatFenceInput, provider: string): Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }> {
   const acp = Object.hasOwn(ACP_AGENTS, provider);
-  // An ACP agent runs only inside the OS fence, whatever else is allowed here (invoke.ts): it may run commands without asking.
-  if (!macosFenceAvailable() && !linuxFenceAvailable()) return !acp && store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
+  // An ACP agent and Pi run only inside the OS fence, whatever else is allowed here (invoke.ts): they run commands without asking.
+  if (!macosFenceAvailable() && !linuxFenceAvailable()) return !acp && provider !== "pi" && store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
   const databaseFile = store.databaseFile();
   if (!databaseFile || databaseFile === ":memory:") return { problem: "Direct Chat has no state folder to fence, so nothing was started." };
-  let clone: string, gitDir: string, repo: string;
-  try { clone = realpathSync(input.clone); gitDir = realpathSync(input.gitDir); repo = realpathSync(input.repo); }
+  let clone: string, gitDir: string, repo: string, home: string | null;
+  try { clone = realpathSync(input.clone); gitDir = realpathSync(input.gitDir); repo = realpathSync(input.repo); home = input.home == null ? null : realpathSync(input.home); }
   catch { return { problem: "The chat's workspace couldn't be found, so nothing was started." }; }
   const storageRes = await resolveProtectedStorage();
   if (!storageRes.ok) return { problem: storageRes.message ?? "Toolroll couldn't finish checking other apps' data, so nothing was started." };
-  const storage = storageRes.storage, chats = real(join(input.stateRoot, "direct-chat")), policy = resolveNetwork(provider, store.projectNetwork(input.repo), repositoryEcosystems(input.repo));
+  const storage = storageRes.storage, chats = real(join(input.stateRoot, "direct-chat")), policy = resolveNetwork(provider, store.projectNetwork(input.repo), repositoryEcosystems(input.repo), input.model ?? null);
   // An agent that needs this Mac's local services runs only where the project's network admits them, never widened.
   const local = acp && macosFenceAvailable() ? localServicesRefusal(provider, policy.mode === "open" ? { mode: "open" } : { mode: "allowlist", loopback: policy.loopback }, "darwin") : null;
   if (local !== null) return { problem: local };
   let temp: string | null = null;
   try {
     temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
-    const home = homedir(), poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees")]), boundary = taskBoundary({ worktree: clone, provider, binding: null, policy: FENCE_POLICY_CURRENT, storage }), allowed = writeAllowlist({ provider, home, worktree: clone, binding: null, launchFolder: temp, cache: null }), skills = skillsGrant({ root: join(input.stateRoot, "direct-chat", "skills"), manifest: input.skills ?? null });
+    const userHome = homedir(), poolRoots = poolRootsOf(store, [join(dirname(databaseFile), "worktrees")]), boundary = taskBoundary({ worktree: clone, provider, binding: null, policy: FENCE_POLICY_CURRENT, storage }), allowed = writeAllowlist({ provider, home: userHome, worktree: clone, binding: null, launchFolder: temp, cache: null }), skills = skillsGrant({ root: join(input.stateRoot, "direct-chat", "skills"), manifest: input.skills ?? null });
     const made = fenceFor("build", {
       databaseFile, worktree: clone, boundary, binding: null, runFolders: runFolders(temp), poolRoots, storage, policy: FENCE_POLICY_CURRENT, provider, evidenceRoot,
-      extra: [repo, ...allowed.deny, ...skills.deny], exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders, readDeny: store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, home)),
-      writes: { writes: { subpaths: [...allowed.writes.subpaths, gitDir], prefixes: allowed.writes.prefixes }, readOnly: [...allowed.readOnly, ...["config", "hooks", "info"].map(n => join(gitDir, n))] },
+      extra: [repo, ...allowed.deny, ...skills.deny], exactFiles: skills.files, exactDigests: skills.digests, exactFolders: skills.folders, readDeny: store.projectSandbox(input.repo).readDeny.map(one => readDenyPath(one, userHome)),
+      writes: { writes: { subpaths: [...allowed.writes.subpaths, gitDir, ...(home === null ? [] : [home])], prefixes: allowed.writes.prefixes }, readOnly: [...allowed.readOnly, ...["config", "hooks", "info"].map(n => join(gitDir, n))] },
     });
-    // Gemini's agent checks TLS through trustd on a Mac (measured for its builds, invoke.ts).
-    const trustd = provider === "antigravity" && process.platform === "darwin" ? { machLookup: [...new Set([...made.fenceGrants.machLookup ?? [], "com.apple.trustd.agent"])] } : {};
-    return { plan: { launch: { ...made, fenceGrants: { ...made.fenceGrants, ...trustd, readDenyOnly: [...made.fenceGrants.readDenyOnly ?? [], chats], readable: [...made.fenceGrants.readable, clone, gitDir, ...skills.files], exactFiles: [...made.fenceGrants.exactFiles ?? [], clone, gitDir, ...skills.files] } }, temp, policy, socketRoots: [clone, temp] } };
+    // Gemini's agent and Codex check TLS through trustd on a Mac (measured for their builds, invoke.ts).
+    const trustd = (provider === "antigravity" || provider === "codex" || provider === "openrouter") && process.platform === "darwin" ? { machLookup: [...new Set([...made.fenceGrants.machLookup ?? [], "com.apple.trustd.agent"])] } : {};
+    // The chat's own provider folder is given back inside the denied Direct Chat folder as its clone is: another chat's
+    // stays denied with the rest of it.
+    const own = home === null ? [] : [home];
+    return { plan: { launch: { ...made, fenceGrants: { ...made.fenceGrants, ...trustd, readDenyOnly: [...made.fenceGrants.readDenyOnly ?? [], chats], readable: [...made.fenceGrants.readable, clone, gitDir, ...own, ...skills.files], exactFiles: [...made.fenceGrants.exactFiles ?? [], clone, gitDir, ...own, ...skills.files] } }, temp, policy, socketRoots: [clone, temp] } };
   } catch (error) {
     if (temp !== null) { try { rmSync(temp, { recursive: true, force: true }); } catch {} }
     return { problem: `The chat's fence couldn't be made, so nothing was started: ${msgOf(error)}` };
@@ -120,6 +130,12 @@ export function directChatFence(store: Store, evidenceRoot: string | null = null
     const network = { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback: policy.loopback, socketRoots, token: proxy.secret };
     return { launch: { ...launch, fenceGrants: withChatTools({ ...launch.fenceGrants, network }, input.tools ?? null) }, temp, env: { ...proxyEnv(proxy, policy.loopback), TMPDIR: temp, TMP: temp, TEMP: temp, CLAUDE_CODE_TMPDIR: temp }, close };
   };
+}
+
+/** A Claude, Codex, OpenRouter or Pi Direct Chat turn's fence (its builders' policy, in chat posture: Codex inside the OS
+ * fence with its own sandbox off, as a Mac build runs it), without the network the turn owns (chat-turn.ts). */
+export function directChatCliFence(store: Store, evidenceRoot: string | null = null): DirectChatCliFenceFn {
+  return input => planDirectChatFence(store, evidenceRoot, input, input.provider);
 }
 
 /** An ACP agent's Direct Chat turn fence (its builders' policy, in chat posture), without the network the turn owns. */

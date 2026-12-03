@@ -218,6 +218,9 @@ export async function main(
 ): Promise<number> {
   // A Direct Chat turn with an ACP agent, started detached by the console (agent-thread/acp-turn.ts); not for people.
   if (argv[0] === "internal" && argv[1] === "acp-turn") return (await import("./agent-thread/acp-turn.js")).runAcpTurnCommand(argv.slice(2));
+  // A Direct Chat turn with Claude, Codex, OpenRouter, Pi or Gemini (agy), started detached by the console
+  // (agent-thread/chat-turn.ts): it owns the turn's sandbox, network, tools and sign-in copy; not for people.
+  if (argv[0] === "internal" && argv[1] === "chat-turn") return (await import("./agent-thread/chat-turn.js")).runChatTurnCommand(argv.slice(2));
   const quick = quickAnswer(argv);
   if (quick !== null) {
     write(quick);

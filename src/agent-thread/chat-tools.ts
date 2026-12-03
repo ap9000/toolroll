@@ -2,8 +2,8 @@
  * Direct Chat's project tools (docs/every-agent-plan.md step 4): every chat agent that can take them is handed the same
  * servers a build of that agent is, through the builders' own preparation (project-tools.ts prepareChatTools) and
  * delivery (deliverTools). The broker alone holds a tool's secrets; the agent gets its address and a token for this
- * turn. Who prepares them owns them: the host for Claude, Codex and Pi (as it owns Claude's network proxy), the turn's own
- * process for an ACP agent (acp-turn.ts), so a console restart doesn't take them from a live turn.
+ * turn. Who prepares them owns them: the turn's own process (chat-turn.ts, acp-turn.ts), so a console restart doesn't
+ * take them from a live turn.
  */
 import { homedir } from "node:os";
 import type { LaunchFence } from "../agent-fence.js";
@@ -22,9 +22,10 @@ export type ChatToolRoute = { via: ProviderId } | { notYet: string };
  * Chat parity: each Direct Chat agent and how its turns take the project's tools. An agent missing here fails the type
  * check. Gemini's own chat runs `agy -p`, which isn't the Gemini CLI builds are handed tools through, and Toolroll has
  * no way yet to give it servers; Gemini over ACP (`agy acp`) takes them at session/new. Pi's chat takes them as its builds
- * do (step 6): Toolroll's own extension named with `--extension`, reading the turn's tools file (TOOLROLL_PI_TOOLS). Pi
- * chat runs outside the OS fence (it resumes the person's own Pi sessions), so, as for Codex chat, a local tool with
- * sign-in details is left out (project-tools.ts secretToolRefusal) and web tools go through the broker.
+ * do (step 6): Toolroll's own extension named with `--extension`, reading the turn's tools file (TOOLROLL_PI_TOOLS). Claude,
+ * Codex, OpenRouter and Pi chats run inside the OS fence (chat-turn.ts); where one runs unconfined (an operator allowed it
+ * where no fence exists), a local tool with sign-in details is left out (project-tools.ts secretToolRefusal) and web
+ * tools go through the broker.
  */
 export function chatToolRoute(provider: DirectChatProvider): ChatToolRoute {
   // OpenRouter chat is Codex on OpenRouter, handed its tools exactly as an OpenRouter build is (project-tools.ts).

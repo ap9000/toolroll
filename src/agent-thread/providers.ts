@@ -413,16 +413,18 @@ export const directChatHistoryOf = (p: DirectChatProvider): "resume" | "replay" 
 export type DirectChatPosture = { summary: string; detail: string; sandboxed: boolean };
 export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture => isAcpProvider(p)
   ? { summary: "Runs commands without asking", detail: `Runs ${ACP_AGENTS[p].name} inside Toolroll's sandbox in this chat's isolated clone; each permission it asks for is allowed once.`, sandboxed: true }
+  // Each runs inside Toolroll's sandbox (chat-turn.ts, fence.ts directChatCliFence), with its sign-in and sessions in the
+  // chat's own folder for Codex and Pi (chat-home.ts).
   : p === "claude"
-  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
-  : p === "codex" ? { summary: "Runs commands without asking", detail: "Uses Codex workspace-write sandbox inside this chat's isolated clone.", sandboxed: true }
+  ? { summary: "Runs commands without asking", detail: "Uses Claude auto mode inside Toolroll's sandbox, in this chat's isolated clone.", sandboxed: true }
+  : p === "codex" ? { summary: "Runs commands without asking", detail: "Runs Codex inside Toolroll's sandbox, in this chat's isolated clone, with a Codex folder of this chat's own.", sandboxed: true }
   // The disclosed limit builders share (provider.ts openRouterCodexArgs): Codex holds the OpenRouter key in its own
   // environment, and its commands can read it.
-  : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key, with Codex's workspace-write sandbox, inside this chat's isolated clone. Commands Codex runs can read that key.", sandboxed: true }
-  : p === "pi" ? { summary: "Runs commands without asking", detail: "Uses Pi coding agent in JSON/RPC mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
+  : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key inside Toolroll's sandbox, in this chat's isolated clone. Commands Codex runs can read that key.", sandboxed: true }
+  : p === "pi" ? { summary: "Runs commands without asking", detail: "Runs Pi inside Toolroll's sandbox, in this chat's isolated clone, signed in with a copy of the one sign-in its model uses.", sandboxed: true }
   // Gemini outside Toolroll's sandbox: the Antigravity CLI's own (macOS can't nest one sandbox in another), no project
   // tools (chat-tools.ts). A Gemini chat inside Toolroll's sandbox is `antigravity` above (gemini-chat.ts).
-  : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, inside this chat's isolated clone. Project tools aren't available in this chat.", sandboxed: true };
+  : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, in this chat's isolated clone, without project tools. Check Gemini once to run its new chats inside Toolroll's sandbox with them.", sandboxed: false };
 /** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel); an
  * OpenRouter chat's is one from OpenRouter's catalogue (openrouter-chat.ts). */
 export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";
@@ -485,6 +487,11 @@ export function parseUsageJson(raw: unknown): DirectChatUsage | null {
 export function parseDirectChatLine(line: string, provider: DirectChatProvider): DirectChatStreamEvent[] {
   const trimmed = line.trim();
   if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) return [];
+  // The turn's own process (chat-turn.ts) says a note before the agent's answer, or why the agent didn't start, in the
+  // ACP turn's line shape: only those two kinds for an agent that writes its own lines.
+  if (!isAcpProvider(provider) && trimmed.startsWith('{"acpTurn":1')) {
+    try { const own = JSON.parse(trimmed) as Record<string, unknown>; return own["kind"] === "notice" || own["kind"] === "failed" ? parseAcpTurnJson(own) : []; } catch { return []; }
+  }
   if (provider === "pi") return parsePiJson(trimmed);
   let json: Record<string, unknown>;
   try { const p = JSON.parse(trimmed); if (p === null || typeof p !== "object" || Array.isArray(p)) return []; json = p as Record<string, unknown>; } catch { return []; }
@@ -675,8 +682,10 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
 }
 
 /** `toolArgv`: the project's tools for this turn, as its agent takes them on its command line (chat-tools.ts): Claude's
- * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env). */
-export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[] }): string[] {
+ * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env).
+ * `fenced`: the turn runs inside Toolroll's OS fence (chat-turn.ts), so Codex's own sandbox is off, as a Mac build's is
+ * (macOS can't run one sandbox inside another); unfenced, Codex keeps its workspace-write sandbox. */
+export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
   if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
@@ -686,7 +695,8 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
   // OpenRouter is Codex with the builders' own OpenRouter settings (provider.ts openRouterCodexArgs), before the tools so
   // their shell_environment_policy stays the last word, as in a build. Its key rides the environment, never this line.
   if (provider === "codex" || provider === "openrouter") {
-    return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "openrouter" ? openRouterCodexArgs() : []), ...tools, "--", prompt];
+    const sandbox = input.fenced === true ? ["--dangerously-bypass-approvals-and-sandbox"] : sessionId ? ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"'];
+    return ["exec", ...(sessionId ? ["resume", sessionId] : []), ...sandbox, "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "openrouter" ? openRouterCodexArgs() : []), ...tools, "--", prompt];
   }
   if (provider === "pi") {
     return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];

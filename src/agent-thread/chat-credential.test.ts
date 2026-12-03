@@ -263,7 +263,7 @@ describe("an API-key mode chat runs on exactly the managed key, priced on its id
     } finally { host.close(); store.close(); }
   });
 
-  test("Claude: the environment's key when none is stored; Codex isn't handed a key while its chat runs outside the sandbox", async () => {
+  test("Claude: the environment's key when none is stored; Codex isn't handed a key where it would run outside the sandbox", async () => {
     const { root, repo, store } = world();
     setAuthMode("claude", "api-key", home);
     setAuthMode("codex", "api-key", home);
@@ -275,7 +275,9 @@ describe("an API-key mode chat runs on exactly the managed key, priced on its id
       if (!made.ok) throw new Error(made.error);
       expect(spawned[0]!.env["ANTHROPIC_API_KEY"]).toBe(ANTHROPIC_KEY);
       expect(store.handle.prepare("SELECT source, ledger_provider FROM direct_chat_spend WHERE turn_id = ?").get(made.turn.id)).toEqual({ source: "api-key", ledger_provider: "claude" });
-      expect(await start(host, repo, "codex", "c")).toMatchObject({ ok: false, error: expect.stringMatching(/Direct Chat doesn't hand that key to Codex yet: its chats don't run inside Toolroll's sandbox/) });
+      // Handed its own command (this spawnTurn seam), Codex would run without Toolroll's fence: no key (chat-turn.test.ts
+      // has its fenced turn, which gets one).
+      expect(await start(host, repo, "codex", "c")).toMatchObject({ ok: false, error: expect.stringMatching(/Codex would run outside Toolroll's sandbox here, where its API key isn't handed to it/) });
       expect(spawned).toHaveLength(1);
     } finally { host.close(); store.close(); }
   });

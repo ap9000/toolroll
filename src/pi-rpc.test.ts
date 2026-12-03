@@ -286,7 +286,7 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     expect(isDirectChatProvider("openrouter")).toBe(true);
     expect(isDirectChatProvider("pi")).toBe(true);
     expect(defaultModelForProvider("pi")).toBe("default");
-    expect(directChatPostureOf("pi")).toMatchObject({ summary: "Runs commands without asking", sandboxed: false });
+    expect(directChatPostureOf("pi")).toMatchObject({ summary: "Runs commands without asking", sandboxed: true });
 
     expect(buildProviderCommand({ provider: "pi", modelId: "default", effort: "high", prompt: "Fix bug", sessionId: null })).toEqual([
       "--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "-p", "Fix bug", "--thinking", "high",

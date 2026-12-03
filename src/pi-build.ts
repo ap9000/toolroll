@@ -183,7 +183,6 @@ export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = ho
   const provider = snapshot.provider;
   if (provider === null) throw new Error("a Pi build needs a provider/model");
   if (snapshot.login.kind === "unreadable") throw new Error("Pi's sign-ins couldn't be read");
-  const source = piAgentDir(home);
   const copied = snapshot.entry;
   if (copied === null) throw new Error(`Pi isn't signed in to ${provider}`);
   const dir = mkdtempSync(join(root, "so-pi-"));
@@ -195,25 +194,43 @@ export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = ho
   let done = false;
   return {
     dir,
-    keep: provenGone => {
-      if (!provenGone || done || oauthEntry(copied) === null) return;
-      const renewed = oauthEntry(readJsonFile(join(dir, "auth.json"))?.[provider]);
-      if (renewed === null || sameJson(renewed, copied) || !renewalOf(copied, renewed)) return;
-      const target = join(source, "auth.json");
-      // Pi's own lock (proper-lockfile: a folder beside the file): another Pi writing now wins, and nothing is carried.
-      const lock = `${target}.lock`;
-      try { mkdirSync(lock); } catch { return; }
-      try {
-        const now = readJsonFile(target);
-        // The operator signed in again (or out) meanwhile: theirs stands.
-        if (now === null || !sameJson(now[provider], copied)) return;
-        const temp = `${target}.toolroll-${randomBytes(6).toString("hex")}`;
-        writeFileSync(temp, JSON.stringify({ ...now, [provider]: renewed }, null, 2), { mode: 0o600, flag: "wx" });
-        renameSync(temp, target);
-      } catch { /* not carried: the operator's sign-in stays as it was */ } finally { try { rmdirSync(lock); } catch { /* gone */ } }
-    },
+    keep: provenGone => { if (provenGone && !done) carryBackPiRenewal(provider, copied, dir, home); },
     cleanup: () => { done = true; rmSync(dir, { recursive: true, force: true }); },
   };
+}
+
+/**
+ * A renewed OAuth sign-in carried back from a launch's own Pi folder (`dir`) into the operator's file, after its processes
+ * are proven gone (the caller's to prove): only a renewal of exactly the entry `copied` into that folder (renewalOf: the
+ * same fields, only the tokens and expiry changed, the expiry later), under Pi's own lock, and only when the operator's
+ * entry is still the one copied out. Anything else stays where it is. Pi builds (isolatedPiHome) and Pi chats
+ * (agent-thread/chat-turn.ts) carry back the same way.
+ */
+export function carryBackPiRenewal(provider: string, copied: unknown, dir: string, home: string = homedir()): void {
+  if (oauthEntry(copied) === null) return;
+  const renewed = oauthEntry(readJsonFile(join(dir, "auth.json"))?.[provider]);
+  if (renewed === null || sameJson(renewed, copied) || !renewalOf(copied, renewed)) return;
+  const target = join(piAgentDir(home), "auth.json");
+  // Pi's own lock (proper-lockfile: a folder beside the file): another Pi writing now wins, and nothing is carried.
+  const lock = `${target}.lock`;
+  try { mkdirSync(lock); } catch { return; }
+  try {
+    const now = readJsonFile(target);
+    // The operator signed in again (or out) meanwhile: theirs stands.
+    if (now === null || !sameJson(now[provider], copied)) return;
+    const temp = `${target}.toolroll-${randomBytes(6).toString("hex")}`;
+    writeFileSync(temp, JSON.stringify({ ...now, [provider]: renewed }, null, 2), { mode: 0o600, flag: "wx" });
+    renameSync(temp, target);
+  } catch { /* not carried: the operator's sign-in stays as it was */ } finally { try { rmdirSync(lock); } catch { /* gone */ } }
+}
+
+/** A Pi folder's sign-in files, written from a pin's snapshot (piCredentialSnapshot): the one entry for its provider and
+ * that provider's own model settings, nothing else. Used for a Pi chat's own folder, written right before each turn. */
+export function piHomeFiles(snapshot: PiCredentialSnapshot): { provider: string; auth: string; models: string | null } | { problem: string } {
+  if (snapshot.provider === null) return { problem: "Pi chats need a model written provider/model (for example anthropic/claude-sonnet-4-5)" };
+  if (snapshot.login.kind === "unreadable") return { problem: "Pi's sign-ins couldn't be read" };
+  if (snapshot.entry === null) return { problem: `Pi isn't signed in to ${snapshot.provider}: run \`pi\`, then /login` };
+  return { provider: snapshot.provider, auth: JSON.stringify({ [snapshot.provider]: snapshot.entry }), models: snapshot.custom === null ? null : JSON.stringify({ providers: { [snapshot.provider]: snapshot.custom } }) };
 }
 
 /** How a Pi build on `model` bills: its plan only when its sign-in proves one, else metered. */

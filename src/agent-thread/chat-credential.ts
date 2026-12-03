@@ -18,8 +18,8 @@
  * - **API key**: the managed key (stored, then the environment, as builders read it) is handed to exactly this turn's
  *   process under its provider's one variable, and the turn is admitted as priced on that key's identity (the lead's
  *   for the same key). No key, or configuration that would swap in another credential, refuses. A key goes only into a
- *   chat that runs inside Toolroll's sandbox (KEY_CHAT_AGENTS: Claude's), as a build's does: Codex's chat isn't fenced
- *   yet and its shell can read its own environment, so a Codex chat in API-key mode is refused until it is.
+ *   chat that runs inside Toolroll's sandbox (KEY_CHAT_AGENTS: Claude's and Codex's, chat-turn.ts), as a build's does;
+ *   a turn that would run unconfined is refused its key by the host (direct-host.ts sendOwnedMessage).
  *
  * Gemini's Direct Chat (agy) signs in with its own Google login and takes no key; OpenRouter is its shared key; Pi and
  * the ACP agents sign in their own way (chat-spend.ts classes each).
@@ -42,8 +42,8 @@ export type DirectChatCredential = { source: "subscription" } | { source: "api-k
 export type PlanLoginProof = ((provider: string, binary: string, omitEnv: readonly string[], env: Record<string, string | undefined>, cwd?: string) => Promise<Billing | null>) | null;
 
 const NAME: Record<"claude" | "codex", string> = { claude: "Claude", codex: "Codex" };
-/** The agents whose Direct Chat runs inside Toolroll's sandbox (fence.ts directChatFence), the only ones a key is handed to. */
-const KEY_CHAT_AGENTS: ReadonlySet<string> = new Set(["claude"]);
+/** The agents whose Direct Chat runs inside Toolroll's sandbox (fence.ts directChatCliFence), the only ones a key is handed to. */
+const KEY_CHAT_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
 const SIGN_IN: Record<"claude" | "codex", string> = { claude: "run `claude`, then /login", codex: "run `codex login`" };
 
 /** A key's accounting identity: the lead's own for an Anthropic key (converse.ts), a separate domain for an OpenAI one. */

@@ -29,7 +29,11 @@ import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCrede
 import { OPENROUTER_ENV_KEY } from "../provider.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
-import { directChatAcpFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
+import { directChatAcpFence, directChatCliFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatCliFenceFn, type DirectChatCliProvider, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
+import { chatHomeKindOf, chatHomesOf, ensureChatHome, seedCodexHome, seedPiHome } from "./chat-home.js";
+import type { ChatTurnProvider, ChatTurnSpec } from "./chat-turn.js";
+import { codexHomeDir } from "../provider-home.js";
+import { PROVIDER_KEY_ENV } from "../keys.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
 import { directChatTargetOf } from "./gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
@@ -113,6 +117,11 @@ export type DirectChatHostSeams = {
   evidenceRoot?: string | null; fenceTurn?: DirectChatFenceFn;
   /** An ACP agent's turn fence (fence.ts directChatAcpFence), and the command that runs the turn (`toolroll internal acp-turn`). */
   acpFence?: DirectChatAcpFenceFn; acpTurnCommand?: (specPath: string) => { file: string; args: string[] };
+  /** A Claude, Codex, OpenRouter or Pi turn's fence plan (fence.ts directChatCliFence), and the command that runs a turn of
+   * theirs or Gemini's (`toolroll internal chat-turn`). The host starts its turns that way whenever it launches them itself
+   * (no spawnTurn seam), or when a test names this command; a spawnTurn seam alone is handed the agent's own command,
+   * with the tools and fence the host made for it. */
+  cliFence?: DirectChatCliFenceFn; chatTurnCommand?: (specPath: string) => { file: string; args: string[] };
   prepareClone?: (input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) => Promise<{ baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] }> | { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
   readDiff?: (input: { binding: TrustedCloneBinding; baseSha: string }) => DirectChatDiffSummary;
   onNotify?: (note: DirectChatNotification) => void;
@@ -185,10 +194,19 @@ function readTreeRangeDiff(binding: TrustedCloneBinding, fromTreeSha: string, to
 }
 /** `toolroll internal acp-turn --spec <file>` from this build: its own CLI entry (the sources under a test). */
 function defaultAcpTurnCommand(specPath: string): { file: string; args: string[] } {
+  return internalTurnCommand("acp-turn", specPath);
+}
+/** `toolroll internal chat-turn --spec <file>` from this build (chat-turn.ts). */
+function defaultChatTurnCommand(specPath: string): { file: string; args: string[] } {
+  return internalTurnCommand("chat-turn", specPath);
+}
+function internalTurnCommand(which: "acp-turn" | "chat-turn", specPath: string): { file: string; args: string[] } {
   const source = import.meta.url.endsWith(".ts");
   const entry = fileURLToPath(new URL(source ? "../cli.ts" : "../cli.js", import.meta.url));
-  return { file: process.execPath, args: [...(source ? ["--import", import.meta.resolve("tsx")] : []), entry, "internal", "acp-turn", "--spec", specPath] };
+  return { file: process.execPath, args: [...(source ? ["--import", import.meta.resolve("tsx")] : []), entry, "internal", which, "--spec", specPath] };
 }
+/** The agents whose turns run as `toolroll internal chat-turn` (chat-turn.ts). */
+const isChatTurnProvider = (p: DirectChatProvider): p is ChatTurnProvider => p === "claude" || p === "codex" || p === "openrouter" || p === "pi" || p === "gemini";
 /** The turn process's own environment: enough to start this build's Node, nothing of a person's shell beside it. Its
  * agent's environment is the spec's. TMPDIR is kept so the turn finds the temp folder the host made for it. */
 function acpTurnRunnerEnv(): NodeJS.ProcessEnv {
@@ -214,6 +232,7 @@ export class DirectChatHost {
   private readonly bootId: () => string | null; private readonly stopGraceMs: number; private readonly locateBinary: (provider: DirectChatProvider) => string | null;
   private readonly spawnTurnFn: NonNullable<DirectChatHostSeams["spawnTurn"]>; private readonly fenceTurnFn: DirectChatFenceFn | null;
   private readonly acpFenceFn: DirectChatAcpFenceFn; private readonly acpTurnCommand: (specPath: string) => { file: string; args: string[] };
+  private readonly cliFenceFn: DirectChatCliFenceFn; private readonly chatTurnCommand: ((specPath: string) => { file: string; args: string[] }) | null;
   private readonly turnFences = new Map<string, () => Promise<void>>(); private readonly turnSkillDirs = new Map<string, string>();
   private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
   private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
@@ -232,6 +251,8 @@ export class DirectChatHost {
     this.spawnTurnFn = seams.spawnTurn ?? (i => defaultSpawnTurn(this.custody, i));
     this.fenceTurnFn = seams.fenceTurn ?? (seams.spawnTurn === undefined ? directChatFence(store, seams.evidenceRoot ?? null) : null);
     this.acpFenceFn = seams.acpFence ?? directChatAcpFence(store, seams.evidenceRoot ?? null); this.acpTurnCommand = seams.acpTurnCommand ?? defaultAcpTurnCommand;
+    this.cliFenceFn = seams.cliFence ?? directChatCliFence(store, seams.evidenceRoot ?? null);
+    this.chatTurnCommand = seams.chatTurnCommand ?? (seams.spawnTurn === undefined ? defaultChatTurnCommand : null);
     this.prepareCloneFn = seams.prepareClone ?? defaultPrepareCloneAsync;
     this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
     this.onNotify = seams.onNotify ?? (() => {});
@@ -476,6 +497,7 @@ export class DirectChatHost {
       return this.sendMessage({ ...input, prompt: alreadyHeld ? held.prompt : `${held.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false, carry: held });
     }
     if (thread !== null && !thread.isLegacy && isAcpChatProvider(thread.provider)) return this.sendAcpMessage(input, thread, thread.provider);
+    if (thread !== null && !thread.isLegacy && this.chatTurnCommand !== null && isChatTurnProvider(thread.provider)) return this.sendOwnedMessage(input, thread, thread.provider);
     if (thread === null || thread.isLegacy || this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
     const fenced = thread.provider === "claude" && this.fenceTurnFn !== null;
@@ -483,6 +505,8 @@ export class DirectChatHost {
     // How a Claude or Codex turn signs in, established (on its plan, proved live) before anything is made for it.
     const credential = await this.credentialOf(thread);
     if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
+    // Handed the agent's own command (a spawnTurn seam), Codex runs without Toolroll's fence: never on a key it could read.
+    if (thread.provider === "codex" && credential?.ok === true && credential.credential.source === "api-key") return { ok: false, status: 409, error: "Codex would run outside Toolroll's sandbox here, where its API key isn't handed to it. Nothing was started." };
     // The project's tools for this turn (chat-tools.ts), held by the host as Claude's network proxy is, and closed with it.
     const turnId = randomBytes(16).toString("hex");
     const tools = await this.turnToolsOf(thread, turnId, fenced);
@@ -548,9 +572,60 @@ export class DirectChatHost {
       return started;
     } catch (e) { drop(made.plan.temp); throw e; }
   }
+  /**
+   * A turn with Claude, Codex, OpenRouter, Pi or Gemini (`agy -p`), run as its own process (`toolroll internal
+   * chat-turn`, chat-turn.ts), which owns the turn's network, tools, temp and skills folders from its start, so a console
+   * restart takes nothing from a live turn. Claude, Codex, OpenRouter and Pi run inside their builders' fence (fence.ts
+   * directChatCliFence); Codex, OpenRouter and Pi keep their sign-in and sessions in the chat's own folder (chat-home.ts),
+   * never the person's. A chat whose session was saved in the person's own folder before starts a fresh one there, with
+   * this chat's recent messages, and says so once. `agy -p` keeps the Antigravity CLI's own sandbox (macOS can't nest
+   * one in another): it is the one agent here that runs without Toolroll's. Nothing is left behind by a refusal.
+   */
+  private async sendOwnedMessage(input: { owner: string; threadId: string; requestId: string; prompt: string; carry?: DirectChatQueuedFollowUp }, thread: DirectChatThreadRow, provider: ChatTurnProvider): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+    if (this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
+    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
+    const fenceable: DirectChatCliProvider | null = provider === "gemini" ? null : provider;
+    if (fenceable !== null && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
+    // How a Claude or Codex turn signs in, established (on its plan, proved live) before anything is made for it.
+    const credential = await this.credentialOf(thread);
+    if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
+    const label = directChatProviderLabel(provider), kind = chatHomeKindOf(provider);
+    let home: string | null = null, notice: string | null = null;
+    if (kind !== null) {
+      try {
+        const made = ensureChatHome(this.stateRoot, thread.id, kind);
+        home = made.dir;
+        // Its earlier session is in the person's own folder, which the fence keeps the agent out of: a fresh session here.
+        if (made.fresh && thread.providerSessionId !== null) {
+          this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
+          notice = `${label} now keeps this chat's session in a folder of its own inside Toolroll's sandbox. Its earlier session stayed in your own ${label} folder, so it starts a new one here with this chat's recent messages.`;
+        }
+      } catch { return { ok: false, status: 409, error: `This chat's own ${label} folder couldn't be made, so nothing was started.` }; }
+    }
+    const skills = this.prepareTurnSkills(thread.repo, `dc-${randomBytes(6).toString("hex")}`);
+    const drop = (temp: string) => removeAcpTurnOwned({ temp, skills: skills.dir }, this.stateRoot);
+    let plan: DirectChatAcpFencePlan | null = null;
+    if (fenceable !== null && thread.gitDir !== null) {
+      const model = fenceable === "pi" ? directChatLaunchModel("pi", thread.modelId) : null;
+      const made = await this.cliFenceFn({ stateRoot: this.stateRoot, repo: thread.repo, clone: thread.clonePath, gitDir: thread.gitDir, skills: skills.manifest, provider: fenceable, home, model });
+      if ("problem" in made) { drop(""); return { ok: false, status: 409, error: made.problem }; }
+      if ("plan" in made) plan = made.plan;
+      // Unconfined (an instance operator allowed it where no OS fence exists): never with a key it could read.
+      else if (credential?.ok === true && credential.credential.source === "api-key") { drop(""); return { ok: false, status: 409, error: `${label} would run outside Toolroll's sandbox on this computer, where its API key isn't handed to it. Switch ${label} to its plan in Settings → Agents. Nothing was started.` }; }
+    }
+    const temp = plan?.temp ?? "";
+    try {
+      const started = this.sendMessageNow(input, null, skills, null, { turnId: randomBytes(16).toString("hex"), tools: null, credential: credential?.ok === true ? credential.credential : null }, { plan, home, notice });
+      if (!started.ok || !started.created) drop(temp);
+      return started;
+    } catch (e) { drop(temp); throw e; }
+  }
   private sendMessageNow(input: { owner: string; threadId: string; requestId: string; prompt: string; carry?: DirectChatQueuedFollowUp }, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, acpPlan: DirectChatAcpFencePlan | null = null,
     /** The turn's id and its project tools, when they were prepared for it first (turnToolsOf). */
-    preset: { turnId: string; tools: ToolLaunchArgs | null; credential?: DirectChatCredential | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
+    preset: { turnId: string; tools: ToolLaunchArgs | null; credential?: DirectChatCredential | null } | null = null,
+    /** A turn run as its own process (sendOwnedMessage): its fence plan (null: none of Toolroll's), its own provider folder,
+     * and a note for the chat. */
+    owned: { plan: DirectChatAcpFencePlan | null; home: string | null; notice: string | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
     if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
     const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
@@ -579,16 +654,17 @@ export class DirectChatHost {
     const replay = directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== "");
     const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: replay || !thread.providerSessionId, priorTurns: spoken, ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}) });
     const left = replay && handoffPrompt === undefined ? replayWindow(spoken).left : 0;
-    const notice = left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
-    const specPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.acp.json`), ownedPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.owned.json`);
-    const turnCommand = acp === null ? null : this.acpTurnCommand(specPath);
+    const notice = owned !== null ? owned.notice : left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
+    const cli = owned !== null && isChatTurnProvider(thread.provider) && this.chatTurnCommand !== null ? thread.provider : null;
+    const specPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.${cli !== null ? "chat" : "acp"}.json`), ownedPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.owned.json`);
+    const turnCommand = acp !== null ? this.acpTurnCommand(specPath) : cli !== null ? this.chatTurnCommand!(specPath) : null;
     // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first, with
     // its sign-in for that model read once (directChatPiPin), which is what bills and what must still hold at the spawn.
     const piPin = thread.provider === "pi" ? directChatPiPin(thread.modelId) : null;
     const launchModel = piPin?.model ?? directChatLaunchModel(thread.provider, thread.modelId);
-    const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
+    const uncapped = acp !== null && turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
     const dropTurnSkills = () => {
-      if (acp !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
+      if (acp !== null || cli !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
       if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }
     };
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
@@ -625,7 +701,22 @@ export class DirectChatHost {
         if (changed !== null) throw new Error(changed);
         if (credential.source === "api-key") childEnv[credential.envName] = credential.key;
       }
-      if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
+      if (cli !== null && owned !== null && turnCommand !== null) {
+        // The chat's own provider folder, written now, while none of its agent runs (chat-home.ts): Codex's sign-in as the
+        // person's is, checked again exactly where Codex will read it; OpenRouter's none; Pi's from the pin it bills by.
+        if (owned.home !== null && (cli === "codex" || cli === "openrouter")) {
+          seedCodexHome(owned.home, cli === "codex" && credential?.source === "subscription" ? codexHomeDir(buildSanitizedChildEnv("codex")) : null);
+          if (keyed !== null && credential !== null) {
+            const there = directChatCredentialHolds(keyed, credential, { env: { ...buildSanitizedChildEnv(keyed), CODEX_HOME: owned.home }, cwd: thread.clonePath });
+            if (there !== null) throw new Error(there);
+          }
+        }
+        if (owned.home !== null && cli === "pi") {
+          const problem = piPin === null ? "Pi's sign-in wasn't read" : seedPiHome(owned.home, piPin.snapshot);
+          if (problem !== null) throw new Error(`${problem}, so it didn't start`);
+        }
+        launched = this.spawnChatTurn({ specPath, ownedPath, thread, turnId, provider: cli, binary, model: launchModel, prompt, cwd: managed.realClone, env: childEnv, capMicrousd: charged.charge?.capMicrousd ?? null, plan: owned.plan, home: owned.home, skills: turnSkills.dir, notice, logPath, stderrPath, turnCommand });
+      } else if (acp !== null && acpPlan !== null && admitted !== null && admitted.ok && turnCommand !== null) {
         this.writeAcpTurnSpec(specPath, ownedPath, { thread, turnId, provider: acp, prompt, cwd: managed.realClone, plan: acpPlan, attestation: admitted.attestation, env: childEnv, skills: turnSkills.dir, notice });
         launched = this.spawnTurnFn({ binary: turnCommand.file, args, cwd: managed.realClone, env: acpTurnRunnerEnv(), logPath, stderrPath });
       } else launched = this.spawnTurnFn({ binary, args, cwd: managed.realClone, env: childEnv, logPath, stderrPath, ...(fence === null ? {} : { fence }) });
@@ -646,11 +737,42 @@ export class DirectChatHost {
     if (beforeTree !== null) this.preTurnTreeSha.set(turnId, beforeTree);
     // The turn's tools close with it (and with its fence, which reaches them): the broker first, then the sandbox.
     if (fence !== null || tools !== null) this.turnFences.set(turnId, async () => { tools?.cleanup(); await fence?.close(); });
-    // An ACP turn owns its skills folder (acp-turn.ts): the host never removes it from under a live turn.
-    if (turnSkills.dir !== null && acp === null) this.turnSkillDirs.set(turnId, turnSkills.dir);
+    // A turn run as its own process owns its skills folder (acp-turn.ts, chat-turn.ts): the host never removes it from
+    // under a live turn.
+    if (turnSkills.dir !== null && acp === null && cli === null) this.turnSkillDirs.set(turnId, turnSkills.dir);
     this.qRun("UPDATE direct_chat_turn SET pid = ?, start_identity = ?, pgid = ? WHERE id = ?", launched.pid, launched.startIdentity, launched.pgid, turnId);
     this.touchAndNotify(thread.id, turnId);
     return { ok: true, turn: this.reloadTurn(turnId)!, created: true };
+  }
+  /**
+   * Writes one chat turn's spec (0600, beside its log, read once and removed by the turn) and the note of what it owns,
+   * then starts `toolroll internal chat-turn` on it. A key the turn runs on (OpenRouter's, or an API key its credential
+   * named) never goes into the spec: it rides the turn process's own environment, which moves it to the agent's alone.
+   */
+  private spawnChatTurn(input: { specPath: string; ownedPath: string; thread: DirectChatThreadRow; turnId: string; provider: ChatTurnProvider; binary: string; model: string; prompt: string; cwd: string; env: NodeJS.ProcessEnv; capMicrousd: number | null; plan: DirectChatAcpFencePlan | null; home: string | null; skills: string | null; notice: string | null; logPath: string; stderrPath: string; turnCommand: { file: string; args: string[] } }): { pid: number; pgid: number; startIdentity: string | null } {
+    const databaseFile = this.store.databaseFile();
+    if (databaseFile === null || databaseFile === ":memory:") throw new Error("Direct Chat has no database file for the turn to read its project's tools from");
+    const env: Record<string, string> = {}, secrets: Record<string, string> = {};
+    const secretNames = new Set([OPENROUTER_ENV_KEY, ...Object.values(PROVIDER_KEY_ENV)]);
+    for (const [name, value] of Object.entries(input.env)) if (typeof value === "string") (secretNames.has(name) ? secrets : env)[name] = value;
+    const kind = chatHomeKindOf(input.provider);
+    const owned = { temp: input.plan?.temp ?? "", skills: input.skills };
+    const spec: ChatTurnSpec = {
+      version: 1, provider: input.provider, binary: input.binary, model: input.model, effort: input.thread.effort, prompt: input.prompt, sessionId: input.thread.providerSessionId,
+      capMicrousd: input.capMicrousd, cwd: input.cwd, env, secretEnv: Object.keys(secrets),
+      fence: input.plan === null ? null : { fence: input.plan.launch.fence, fenceGrants: input.plan.launch.fenceGrants },
+      network: input.plan === null ? null : { open: input.plan.policy.mode === "open", hosts: [...input.plan.policy.hosts], loopback: input.plan.policy.loopback },
+      socketRoots: input.plan?.socketRoots ?? [], temp: input.plan?.temp ?? null,
+      home: input.home === null || kind === null ? null : { kind, dir: input.home, personHome: homedir() },
+      // The turn prepares its own tools (chat-turn.ts) for this chat's project and person, from Toolroll's records.
+      tools: { turnId: input.turnId, threadId: input.thread.id, person: input.thread.owner, repo: input.thread.repo },
+      untrusted: [input.cwd, ...(input.thread.gitDir === null ? [] : [input.thread.gitDir]), ...(input.home === null ? [] : [input.home])],
+      databaseFile, stateRoot: this.stateRoot, owned, notice: input.notice,
+    };
+    mkdirSync(dirname(input.specPath), { recursive: true, mode: 0o700 });
+    writeFileSync(input.ownedPath, JSON.stringify(owned), { mode: 0o600, flag: "wx" });
+    writeFileSync(input.specPath, JSON.stringify(spec), { mode: 0o600, flag: "wx" });
+    return this.spawnTurnFn({ binary: input.turnCommand.file, args: input.turnCommand.args, cwd: input.cwd, env: { ...acpTurnRunnerEnv(), ...secrets }, logPath: input.logPath, stderrPath: input.stderrPath });
   }
   /** The spec one ACP turn reads (0600, beside its log, removed by the turn), and the note of what it owns (removed last by the
    * turn; what a killed turn left is removed by sweepAcpTurn once its process is gone). */
@@ -684,7 +806,7 @@ export class DirectChatHost {
       const owned = JSON.parse(readFileSync(`${base}.owned.json`, "utf8")) as { temp?: unknown; skills?: unknown; tools?: unknown };
       removeAcpTurnOwned({ temp: typeof owned.temp === "string" ? owned.temp : "", skills: typeof owned.skills === "string" ? owned.skills : null, tools: typeof owned.tools === "string" ? owned.tools : null }, this.stateRoot);
     } catch { /* nothing left, or nothing readable to remove */ }
-    for (const path of [`${base}.owned.json`, `${base}.acp.json`]) { try { rmSync(path, { force: true }); } catch {} }
+    for (const path of [`${base}.owned.json`, `${base}.acp.json`, `${base}.chat.json`]) { try { rmSync(path, { force: true }); } catch {} }
   }
   private buildSwitchHandoffPacket(
     thread: DirectChatThreadRow,
@@ -823,7 +945,8 @@ export class DirectChatHost {
     const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp }, before = this.assessTurnCustody(updated, this.custody.table());
     // An ACP turn's own process takes the stop (acp-turn.ts cancels the prompt, then settles the agent's processes); the
     // grace below still ends everything left of it.
-    const leader = isAcpChatProvider(found.thread.provider) ? before.members.filter(m => m.pid === updated.pid) : [];
+    const ownProcess = isAcpChatProvider(found.thread.provider) || existsSync(join(this.stateRoot, "direct-chat", "turns", found.thread.id, `${updated.id}.owned.json`));
+    const leader = ownProcess ? before.members.filter(m => m.pid === updated.pid) : [];
     if (before.state === "alive" && before.members.length > 0) this.custody.signal(leader.length > 0 ? leader : before.members, "SIGTERM");
     this.reconcileSingleTurn(found.thread, updated, this.custody.table());
     const finished = (this.reloadTurn(turn.id)?.status ?? "running") !== "running";
@@ -842,6 +965,8 @@ export class DirectChatHost {
     let removedClone = false;
     if (!input.keepClone) {
       const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (managed.ok) { this.scheduleAsyncDelete(managed.realClone); removedClone = true; }
+      // The chat's own provider folders (chat-home.ts): its sign-in copies and sessions go with it.
+      this.scheduleAsyncDelete(chatHomesOf(this.stateRoot, thread.id));
       const gitDirsRoot = join(this.stateRoot, "direct-chat", "gitdirs");
       if (thread.gitDir && existsSync(thread.gitDir) && existsSync(gitDirsRoot)) {
         try { const realRoot = realpathSync(gitDirsRoot), realGd = realpathSync(thread.gitDir), rel = relative(realRoot, realGd); if (rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel)) { this.scheduleAsyncDelete(realGd); const backup = pinnedConfigBackupPath(realGd); if (existsSync(backup)) this.scheduleAsyncDelete(backup); } } catch {}
@@ -955,7 +1080,8 @@ export class DirectChatHost {
       this.finalizeSettledTurn(thread, turn, settledLatest, false, settledLatest.status !== "running"); return;
     }
     this.drainTurnLog(thread, this.reloadTurn(turn.id) ?? turn, true);
-    if (isAcpChatProvider(thread.provider)) this.sweepAcpTurn(thread.id, turn.id);
+    // What a turn run as its own process (ACP, or chat-turn.ts) left once it is gone: nothing when it ended cleanly.
+    this.sweepAcpTurn(thread.id, turn.id);
     const latest = this.reloadTurn(turn.id) ?? turn;
     if (latest.status !== "running") { this.finalizeSettledTurn(thread, turn, latest, true, true); return; }
     const stamp = this.now().toISOString(), wasStop = latest.stopRequestedAt !== null;

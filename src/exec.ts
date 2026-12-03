@@ -1665,7 +1665,7 @@ export const ACP_SHUTDOWN_MS = { close: 2_000, eof: 5_000, term: 5_000 } as cons
 /** How long each handshake step (initialize, session/new, choosing the model) may take before the agent is stopped. */
 export const ACP_HANDSHAKE_MS = 30_000;
 /** After the agent itself has exited, how long its pipes may stay open (a descendant holding them) before they are closed. */
-const ACP_PIPES_AFTER_EXIT_MS = 5_000;
+export const ACP_PIPES_AFTER_EXIT_MS = 5_000;
 
 /** SIGTERM the child's process group (POSIX) or the child alone; a container's own stop is the forced one, later. */
 function termGroup(child: import("node:child_process").ChildProcess): void {

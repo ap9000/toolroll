@@ -140,7 +140,7 @@ export function isolatedCodexHome(source: string, root: string = tmpdir(), optio
 
 /** The operator's sign-in as it is now: its bytes, or null when there is none. A sign-in that isn't a plain file
  * (a folder, a pipe) refuses: the build would otherwise start signed out, or hang reading it. */
-function signInBytes(path: string): Buffer | null {
+export function signInBytes(path: string): Buffer | null {
   let real: string;
   try { real = realpathSync(path); } catch { return null; }
   const fd = openSync(real, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);

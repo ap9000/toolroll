@@ -69,7 +69,7 @@ process.stdin.on("data", chunk => {
           if (!existsSync(join(cwd, "mcp.servers.json"))) { answer(); return; }
           const launchFile = JSON.parse(readFileSync(join(cwd, "mcp.servers.json"), "utf8"))[0].args[1];
           const url = JSON.parse(readFileSync(launchFile, "utf8")).spec.url;
-          fetch(url, { method: "POST" }).then(r => String(r.status), e => `failed: ${e?.cause?.code ?? e}`)
+          void fetch(url, { method: "POST" }).then(r => String(r.status), e => `failed: ${e?.cause?.code ?? e}`)
             .then(status => { writeFileSync(join(cwd, "broker.status"), status); answer(); });
         }, 50);
         continue;
