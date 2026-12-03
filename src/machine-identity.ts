@@ -18,7 +18,7 @@
  * THE RULE (isThisMachine): a witness with an id is this machine's exactly when the id equals ours, and never when ours
  * is unknown. A witness without one (written before v150, or by a process that couldn't read its id) is this
  * machine's when its host string is one of this machine's own names: os.hostname() as it reads now, the names macOS
- * configures for it (scutil HostName, LocalHostName + ".local"), and the hostnames recorded beside this machine's own
+ * configures for it (HostName, LocalHostName + ".local"), and the hostnames recorded beside this machine's own
  * id (machine_host_alias, written only by a process that read that id here, with the hostname it read here at the
  * same moment). No name ever enters the set from a witness, a note, a runner record or anything another computer
  * wrote, so another computer can only match by holding one of this machine's own names: the same coincidence the
@@ -84,21 +84,27 @@ export function readMachineIdentity(readers: MachineIdentityReaders = {}): Machi
   }
 }
 
+/** Where macOS keeps the names it configures for this machine. World-readable. */
+const SYSTEM_CONFIGURATION_PREFERENCES = "/Library/Preferences/SystemConfiguration/preferences.plist";
 /** The names macOS configures for this machine (not the network's): HostName when set, and LocalHostName.local
- * (Bonjour keeps it unique on its network). Empty elsewhere or when scutil can't answer. */
+ * (Bonjour keeps it unique on its network). Empty elsewhere or when they can't be read.
+ *
+ * Read from the preferences file itself, never through `scutil --get`: inside a sandbox (a fenced agent's tools, a
+ * test run in one) scutil asks SCHelper, which pops a "scutil is trying to modify the system network configuration"
+ * password dialog per call. A sandbox that can't read the file just gets no name. */
 export function readConfiguredHostNames(readers: MachineIdentityReaders = {}): string[] {
   if ((readers.platform ?? process.platform) !== "darwin") return [];
   const run = readers.run ?? defaultRun;
   const names: string[] = [];
   const one = (key: string): string | null => {
     try {
-      const value = run("/usr/sbin/scutil", ["--get", key]).trim();
+      const value = run("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", SYSTEM_CONFIGURATION_PREFERENCES]).trim();
       return /^[A-Za-z0-9][A-Za-z0-9.-]{0,252}$/.test(value) ? value : null;
     } catch { return null; }
   };
-  const host = one("HostName");
+  const host = one("System.System.HostName");
   if (host !== null) names.push(host);
-  const local = one("LocalHostName");
+  const local = one("System.Network.HostNames.LocalHostName");
   if (local !== null && !local.includes(".")) names.push(`${local}.local`);
   return names;
 }
