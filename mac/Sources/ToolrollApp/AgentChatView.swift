@@ -1301,14 +1301,15 @@ public struct AgentChatView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
-                ForEach(AgentChatProvider.allCases) { provider in
+                ForEach(store.agentsRead.chatOffers) { offer in
+                    let provider = offer.provider
                     let isSelected = switcherTab == provider
                     Button {
                         switcherTab = provider
                     } label: {
                         HStack(spacing: 5) {
                             ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
-                            Text(provider.displayName)
+                            Text(offer.title)
                                 .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                         }
                         .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
@@ -1328,6 +1329,14 @@ public struct AgentChatView: View {
             }
             .padding(3)
             .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+
+            if let offer = store.agentsRead.chatOffer(for: switcherTab), !offer.ready, let reason = offer.reason {
+                Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if isRunning {
                 Text("Mid-turn switch: finishes the current turn, then hands off with full context.")

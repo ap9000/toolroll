@@ -349,8 +349,9 @@ public struct MainWorkbenchView: View {
                 .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
 
             Menu {
-                ForEach(AgentChatProvider.allCases) { provider in
-                    Section(provider.displayName) {
+                ForEach(store.agentsRead.chatOffers) { offer in
+                    let provider = offer.provider
+                    Section(offer.title) {
                         ForEach(store.directChatModels(for: provider)) { option in
                             Button {
                                 store.updateChatThreadModel(threadId: thread.id, provider: provider, modelId: option.modelId)

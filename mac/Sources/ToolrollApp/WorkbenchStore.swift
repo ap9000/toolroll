@@ -312,7 +312,7 @@ public final class WorkbenchStore {
     public var preferredOrchestrationMode: String = UserDefaults.standard.string(forKey: "toolroll.orchestrationMode") ?? "lead" {
         didSet { UserDefaults.standard.set(preferredOrchestrationMode, forKey: "toolroll.orchestrationMode") }
     }
-    public var defaultChatProvider: AgentChatProvider = AgentChatProvider(rawValue: UserDefaults.standard.string(forKey: "toolroll.chatProvider") ?? "claude") ?? .claude {
+    public var defaultChatProvider: AgentChatProvider = AgentChatProvider(rawValue: UserDefaults.standard.string(forKey: "toolroll.chatProvider") ?? "claude") {
         didSet { UserDefaults.standard.set(defaultChatProvider.rawValue, forKey: "toolroll.chatProvider") }
     }
     public var defaultChatModelId: String = UserDefaults.standard.string(forKey: "toolroll.chatModelId") ?? AgentChatProvider.claude.defaultModelId {
@@ -1301,6 +1301,7 @@ public final class WorkbenchStore {
         case .codex: return ["low", "medium", "high", "xhigh", "max", "ultra"]
         case .gemini: return ["low", "medium", "high", "xhigh"]
         case .pi: return ["low", "medium", "high", "xhigh"]
+        default: return ["low", "medium", "high"]
         }
     }
 

@@ -1608,6 +1608,10 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
     public let ready: Bool
     public let next: String?
     public let setup: AgentSetup
+    /// Direct Chat with it, as the server works it out (nil from a console older than this field).
+    public let chat: AgentUse?
+    /// Building tasks with it, and the roles it may fill (nil from a console older than this field).
+    public let build: AgentBuildUse?
 
     public init(
         id: String,
@@ -1617,7 +1621,9 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
         signIn: String? = nil,
         ready: Bool = false,
         next: String? = nil,
-        setup: AgentSetup = AgentSetup()
+        setup: AgentSetup = AgentSetup(),
+        chat: AgentUse? = nil,
+        build: AgentBuildUse? = nil
     ) {
         self.id = id
         self.name = name
@@ -1627,6 +1633,8 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
         self.ready = ready
         self.next = next
         self.setup = setup
+        self.chat = chat
+        self.build = build
     }
 
     public init(from decoder: Decoder) throws {
@@ -1639,6 +1647,69 @@ public struct AgentRow: Codable, Sendable, Equatable, Identifiable {
         ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
         next = try c.decodeIfPresent(String.self, forKey: .next)
         setup = (try? c.decodeIfPresent(AgentSetup.self, forKey: .setup)) ?? AgentSetup()
+        chat = try? c.decodeIfPresent(AgentUse.self, forKey: .chat)
+        build = try? c.decodeIfPresent(AgentBuildUse.self, forKey: .build)
+    }
+}
+
+/// One agent a Direct Chat picker offers, from the server's agent inventory: ready, or marked with why not and the fix.
+public struct AgentChatOffer: Identifiable, Equatable, Sendable {
+    public let provider: AgentChatProvider
+    public let label: String
+    public let ready: Bool
+    public let mark: String?
+    public let reason: String?
+    public let fix: String?
+
+    public var id: String { provider.rawValue }
+
+    /// The label, with its mark when it can't chat yet: "Pi (sign in)".
+    public var title: String {
+        guard !ready, let mark, !mark.isEmpty else { return label }
+        return "\(label) (\(mark))"
+    }
+}
+
+public extension AgentsReadResponse {
+    /// The agents Direct Chat can run, as the inventory says, in its order and under their exact ids. Before the
+    /// inventory answers, or from a console older than its `chat` field, the four this app knows, unmarked.
+    var chatOffers: [AgentChatOffer] {
+        guard agents.contains(where: { $0.chat != nil }) else {
+            return AgentChatProvider.allCases.map {
+                AgentChatOffer(provider: $0, label: $0.displayName, ready: true, mark: nil, reason: nil, fix: nil)
+            }
+        }
+        return agents.compactMap { row in
+            guard let chat = row.chat, chat.supported else { return nil }
+            let provider = AgentChatProvider(rawValue: row.id)
+            return AgentChatOffer(
+                provider: provider,
+                label: provider.displayName(serverLabel: row.name),
+                ready: chat.ready,
+                mark: chat.ready ? nil : chat.mark,
+                reason: chat.ready ? nil : chat.reason,
+                fix: chat.ready ? nil : chat.fix
+            )
+        }
+    }
+
+    /// The offer for an agent, when the inventory lists it.
+    func chatOffer(for provider: AgentChatProvider) -> AgentChatOffer? {
+        chatOffers.first { $0.provider == provider }
+    }
+
+    /// Whether a model picker may offer this agent for a role ("plan", "review", "build", the build sizes, or "all",
+    /// which is the builder), as the inventory's `build` says: not when it can't build tasks at all (Pi, for now) or
+    /// can't fill that role (an ACP agent only builds and repairs). An agent the inventory doesn't describe stays.
+    func offersBuild(provider: String, roleKey: String) -> Bool {
+        guard let row = agents.first(where: { $0.id == provider }), let build = row.build else { return true }
+        guard build.supported else { return false }
+        let role: String
+        switch roleKey {
+        case "plan", "review", "repair": role = roleKey
+        default: role = "build"
+        }
+        return build.roles.contains(role)
     }
 }
 

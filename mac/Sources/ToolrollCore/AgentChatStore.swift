@@ -1,13 +1,34 @@
 import Foundation
 import ToolrollShared
 
-public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case claude
-    case codex
-    case gemini
-    case pi
+/// A Direct Chat's agent, as the server names it. The four Direct Chat runs today are named here; any other id the
+/// server sends (a new agent) is kept as its raw string, sent back unchanged, and shown with the server's own label.
+public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiable, Sendable {
+    public let rawValue: String
+
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public init(from decoder: Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+
+    public static let claude = AgentChatProvider(rawValue: "claude")
+    public static let codex = AgentChatProvider(rawValue: "codex")
+    public static let gemini = AgentChatProvider(rawValue: "gemini")
+    public static let pi = AgentChatProvider(rawValue: "pi")
+
+    /// The agents this app knows how to show without the server's inventory (an older console, or before it answers).
+    public static let allCases: [AgentChatProvider] = [.claude, .codex, .gemini, .pi]
 
     public var id: String { rawValue }
+
+    /// Whether this app has its own words for it; otherwise the server's label is shown.
+    public var isBuiltIn: Bool { Self.allCases.contains(self) }
 
     public var displayName: String {
         switch self {
@@ -15,7 +36,15 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .codex: return "Codex"
         case .gemini: return "Gemini"
         case .pi: return "Pi"
+        default: return rawValue.prefix(1).uppercased() + rawValue.dropFirst()
         }
+    }
+
+    /// The name to show: this app's own for the built-in four, else the server's label from the agent inventory.
+    public func displayName(serverLabel: String?) -> String {
+        if isBuiltIn { return displayName }
+        if let serverLabel, !serverLabel.isEmpty { return serverLabel }
+        return displayName
     }
 
     public var shortBadge: String {
@@ -24,15 +53,18 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
         case .codex: return "CX"
         case .gemini: return "GM"
         case .pi: return "PI"
+        default: return String(rawValue.prefix(2)).uppercased()
         }
     }
 
+    /// An empty id lets the server choose the agent's default model.
     public var defaultModelId: String {
         switch self {
         case .claude: return "opus"
         case .codex: return "gpt-6-astra"
         case .gemini: return "gemini-4-neon-high"
         case .pi: return "default"
+        default: return ""
         }
     }
 
@@ -60,6 +92,8 @@ public enum AgentChatProvider: String, Codable, CaseIterable, Identifiable, Send
             return [
                 ("default", "Pi Default"),
             ]
+        default:
+            return []
         }
     }
 
@@ -221,6 +255,12 @@ public extension DirectChatPosture {
             return DirectChatPosture(
                 summary: "Runs commands without asking",
                 detail: "Uses Pi headless RPC/JSON harness inside this chat's isolated clone.",
+                sandboxed: false
+            )
+        default:
+            return DirectChatPosture(
+                summary: "Runs commands without asking",
+                detail: "Runs inside this chat's isolated clone.",
                 sandboxed: false
             )
         }

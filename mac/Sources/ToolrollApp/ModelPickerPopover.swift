@@ -110,18 +110,6 @@ public struct ModelPickerPopover: View {
             }
         }
 
-        if targetRoleKey != "review", !list.contains(where: { $0.provider == "pi" }) {
-            if installedIds.contains("pi") || Self.hasExecutable("pi") {
-                list.append(ModelChoice(
-                    provider: "pi",
-                    label: "Pi",
-                    models: [
-                        ModelOption(value: "default", label: "Pi Default"),
-                    ]
-                ))
-            }
-        }
-
         let hasAntigravity = list.contains(where: { $0.provider == "antigravity" })
             || installedIds.contains("antigravity")
             || Self.hasExecutable("agy")
@@ -129,7 +117,8 @@ public struct ModelPickerPopover: View {
             list.removeAll(where: { $0.provider == "gemini" })
         }
 
-        return list
+        // Which agents can build tasks, and in which roles, is the server's to say (GET /engine/agents `build`).
+        return list.filter { store.agentsRead.offersBuild(provider: $0.provider, roleKey: targetRoleKey) }
     }
 
     private static func providerDisplayName(_ provider: String) -> String {
