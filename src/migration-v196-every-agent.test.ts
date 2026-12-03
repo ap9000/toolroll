@@ -381,6 +381,63 @@ describe("v196: Pi Direct Chats come back from the side file", () => {
     expect(existsSync(piSidecarPath(file))).toBe(false);
   });
 
+  test("a file damaged at the upgrade and repaired later is imported once, for the chats still untouched since, then removed", () => {
+    const file = v195File();
+    const raw = new DatabaseSync(file);
+    seed(raw);
+    const OTHER = "e".repeat(32), USED = "f".repeat(32);
+    thread(raw, OTHER, "gemini");
+    thread(raw, USED, "gemini");
+    raw.close();
+    writeSidecar(file, "{ damaged");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    openStore(file).close();
+    expect(readFileSync(piSidecarPath(file), "utf8")).toBe("{ damaged");
+    const receipts = () => { const db = new DatabaseSync(file, { readOnly: true }); try { return db.prepare("SELECT outcome, file_sha256, threads FROM direct_chat_pi_import ORDER BY id").all(); } finally { db.close(); } };
+    expect(receipts()).toEqual([{ outcome: "migrated", file_sha256: null, threads: 0 }]);
+    // Since the upgrade: one chat was used as Gemini (a turn after the migration's time), another switched to Claude.
+    const db = new DatabaseSync(file);
+    db.prepare("UPDATE direct_chat_thread SET updated_at = '2999-01-01T00:00:00.000Z' WHERE id = ?").run(USED);
+    db.prepare(`INSERT INTO direct_chat_turn (id, thread_id, seq, user_prompt, log_path, stderr_path, status, created_at) VALUES (?, ?, 1, 'hi', '', '', 'completed', '2999-01-01T00:00:00.000Z')`).run("1".repeat(32), USED);
+    db.prepare("UPDATE direct_chat_thread SET provider = 'claude' WHERE id = ?").run(GEMINI);
+    db.close();
+    // The person repairs the file: it names the untouched Pi chats, the used one and the switched one.
+    const repaired = JSON.stringify({ [PI]: "pi", [OTHER]: "pi", [USED]: "pi", [GEMINI]: "pi" });
+    writeSidecar(file, repaired);
+    warn.mockClear();
+    openStore(file).close();
+    expect([providerOf(file, PI), providerOf(file, OTHER), providerOf(file, USED), providerOf(file, GEMINI)]).toEqual(["pi", "pi", "gemini", "claude"]);
+    expect(existsSync(piSidecarPath(file))).toBe(false);
+    expect(receipts()).toMatchObject([{ outcome: "migrated" }, { outcome: "imported", threads: 2 }]);
+    expect(String(warn.mock.calls[0]?.[0])).toMatch(/restored 2 of them as Pi; 2 were left as they are/);
+    // The same file again (restored from a backup, say): proven imported, removed, never applied over later changes.
+    const later = new DatabaseSync(file);
+    later.prepare("UPDATE direct_chat_thread SET provider = 'gemini' WHERE id = ?").run(OTHER);
+    later.close();
+    writeSidecar(file, repaired);
+    openStore(file).close();
+    expect(existsSync(piSidecarPath(file))).toBe(false);
+    expect(providerOf(file, OTHER)).toBe("gemini");
+    expect(receipts()).toHaveLength(2);
+  });
+
+  test("a damaged file is never removed, on the upgrade or any later open; a database made new keeps a stray file and says so", () => {
+    const file = v195File();
+    const raw = new DatabaseSync(file);
+    seed(raw);
+    raw.close();
+    writeSidecar(file, "[1]");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (let i = 0; i < 3; i += 1) { openStore(file).close(); expect(readFileSync(piSidecarPath(file), "utf8")).toBe("[1]"); }
+    const fresh = fileIn("fresh.db");
+    openStore(fresh).close();
+    writeSidecar(fresh, JSON.stringify({ [PI]: "pi" }));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    openStore(fresh).close();
+    expect(existsSync(piSidecarPath(fresh))).toBe(true);
+    expect(String(warn.mock.calls.at(-1)?.[0])).toMatch(/from before this database was made\. Nothing was changed/);
+  });
+
   test("a crash between the commit and the removal is safe: the next open removes the file and never applies it again", () => {
     const file = v195File();
     const raw = new DatabaseSync(file);

@@ -7,23 +7,30 @@
  * - direct_chat_thread admits every Direct Chat agent (PROVIDER_ID_VALUES), kept as a CHECK.
  * - The four build-provider CHECKs v195 widened (phase and tier agents, alternates, a runner's readiness) admit Pi.
  * - Pi Direct Chat threads were saved as 'gemini' with a side file, direct-chat/providers.json, naming the Pi ones.
- *   The migration restores 'pi' from it in the same transaction as its own step; the file is removed only after the
- *   new version is committed. A missing file changes nothing; a damaged one changes nothing, stays where it is and is
- *   reported. The import runs here, not in the Direct Chat host, because it must run exactly once: the store knows
- *   the file's folder (the host's state folder is the database's folder), and once v196 is committed nothing writes
- *   the side file again, so a leftover file (a crash between the commit and the removal) is only removed, never
- *   applied a second time over a later switch to Gemini.
+ *   The migration restores 'pi' from it in the same transaction as its own step, and records a receipt there
+ *   (direct_chat_pi_import: when it ran, and the sha256 of the file it imported). A file is removed only once it is
+ *   proven imported (its bytes hash to a receipt), after the commit. A missing file changes nothing; a damaged one
+ *   changes nothing, stays where it is and is reported. The import runs here, not in the Direct Chat host, because the
+ *   store knows the file's folder (the host's state folder is the database's folder). A leftover of the imported file
+ *   (a crash between the commit and the removal) is only removed, never applied again over a later switch to Gemini.
+ *   A file that differs from every receipt (one damaged at the upgrade and repaired since) is imported once, on a later
+ *   open, only for the chats it still applies to: still Gemini, and untouched since the upgrade (no turn and no change
+ *   after the migration's time), so a switch or a conversation since then is never undone. Its receipt is recorded
+ *   with that import, the chats it no longer applies to are reported, and then it is removed. With no migration
+ *   receipt at all (a database made new at v196) a file is left in place and reported.
  * - direct_chat_spend (new): one row per Direct Chat turn on a paid or untrusted model source, written in the same
  *   transaction as the turn (agent-thread/chat-spend.ts): who and what it counts toward, the pinned prices, the
  *   reservation, and how it settled. A subscription turn has none.
  * - direct_chat_tool_delivery (new): what each Direct Chat turn was handed of its project's tools, and what was left
  *   out with why, as a build's run_tool records it.
+ * - direct_chat_pi_import (new): the Pi side file's import receipts (above).
  *
  * The lists are fixed facts of v196 (BASELINE_SCHEMA is built from them; tests hold them equal to the code's lists),
  * so the next agent added fails a test until a migration widens the CHECKs again. Tables are rebuilt with v195's
  * preserving rebuild: every row, rowid, counter, index and trigger kept, the catalog compared before and after.
  */
-import { existsSync, lstatSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { catalogOf, occurrences, rebuildPreserving, tableSql, V195_PROVIDER_CHECK, V195_PROVIDERS, V195_WIDENED } from "./acp-providers-schema.js";
 import type { Database } from "./store.js";
@@ -90,6 +97,9 @@ export const V196_STEPS = Object.freeze(["direct-chat-spend", "every-agent", "pi
  * part since that session's previous turn: `resumed_session` (pinned) is the session the turn resumed; at settlement
  * `session_id` is the session it ran in and `session_in`/`session_out` the running total it reported, which the next turn
  * of that session subtracts. Unsure of the previous total, a turn is charged its whole total: never fewer tokens.
+ * `credential_key` is the accounting identity of the key a priced turn ran on (the one the lead's chat_turn rows use for
+ * the same key, converse.ts credentialKeyOf): an unknown charge holds that key for the lead and Direct Chat alike. It is
+ * pinned, except that a hold not yet accepted moves with its key when the key's identity changes (openrouter-key.ts).
  * Kept apart from direct_chat_turn (no foreign key) so deleting a chat never deletes what it cost.
  */
 export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (
@@ -121,6 +131,7 @@ export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (
   session_id        TEXT CHECK (session_id IS NULL OR length(session_id) BETWEEN 1 AND 256),
   session_in        INTEGER CHECK (session_in IS NULL OR session_in >= 0),
   session_out       INTEGER CHECK (session_out IS NULL OR session_out >= 0),
+  credential_key    TEXT CHECK (credential_key IS NULL OR (length(credential_key) = 64 AND credential_key NOT GLOB '*[^0-9a-f]*')),
   CHECK ((session_in IS NULL) = (session_out IS NULL)),
   CHECK (session_in IS NULL OR state = 'settled'),
   CHECK ((source = 'agent-login') = (trust = 'untrusted')),
@@ -135,13 +146,14 @@ export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (
   CHECK (state <> 'unknown' OR acknowledged_at IS NOT NULL OR settled_microusd IS NULL)
 );
 CREATE INDEX direct_chat_spend_admitted ON direct_chat_spend (admitted_at);
-CREATE INDEX direct_chat_spend_held ON direct_chat_spend (source, ledger_provider) WHERE state = 'unknown' AND acknowledged_at IS NULL;
+CREATE INDEX direct_chat_spend_held ON direct_chat_spend (credential_key) WHERE state = 'unknown' AND acknowledged_at IS NULL;
 CREATE TRIGGER direct_chat_spend_settles_once BEFORE UPDATE ON direct_chat_spend
 WHEN NEW.turn_id IS NOT OLD.turn_id OR NEW.thread_id IS NOT OLD.thread_id OR NEW.person IS NOT OLD.person OR NEW.repo IS NOT OLD.repo
   OR NEW.agent IS NOT OLD.agent OR NEW.source IS NOT OLD.source OR NEW.trust IS NOT OLD.trust OR NEW.ledger_provider IS NOT OLD.ledger_provider
   OR NEW.model IS NOT OLD.model OR NEW.price_basis IS NOT OLD.price_basis OR NEW.price_in_usd IS NOT OLD.price_in_usd OR NEW.price_out_usd IS NOT OLD.price_out_usd
   OR NEW.cap_microusd IS NOT OLD.cap_microusd OR NEW.reserved_microusd IS NOT OLD.reserved_microusd OR NEW.admitted_at IS NOT OLD.admitted_at
   OR NEW.resumed_session IS NOT OLD.resumed_session
+  OR (NEW.credential_key IS NOT OLD.credential_key AND NOT (OLD.state = 'unknown' AND OLD.acknowledged_at IS NULL AND NEW.credential_key IS NOT NULL))
   OR OLD.state IN ('settled', 'released')
   OR (OLD.state = 'unknown' AND (NEW.state IS NOT 'unknown' OR NEW.ended_at IS NOT OLD.ended_at OR NEW.end_detail IS NOT OLD.end_detail
     OR NEW.tokens_in IS NOT OLD.tokens_in OR NEW.tokens_out IS NOT OLD.tokens_out OR NEW.session_id IS NOT OLD.session_id
@@ -166,11 +178,27 @@ export const V196_DIRECT_CHAT_TOOLS_DDL = `CREATE TABLE direct_chat_tool_deliver
   created_at TEXT NOT NULL
 )`;
 
+/**
+ * The Pi side file's import receipts (this file's header). One 'migrated' row, written by the migration's Pi step: when
+ * it ran, the sha256 of the file it imported (none when there was no file or it was damaged) and how many chats it
+ * restored. One 'imported' row per later import of a file that differed from every receipt. A file is removed only when
+ * its bytes hash to a receipt here.
+ */
+export const V196_PI_IMPORT_DDL = `CREATE TABLE direct_chat_pi_import (
+  id          INTEGER PRIMARY KEY,
+  outcome     TEXT NOT NULL CHECK (outcome IN ('migrated', 'imported')),
+  file_sha256 TEXT CHECK (file_sha256 IS NULL OR (length(file_sha256) = 64 AND file_sha256 NOT GLOB '*[^0-9a-f]*')),
+  threads     INTEGER NOT NULL DEFAULT 0 CHECK (threads >= 0),
+  at          TEXT NOT NULL,
+  CHECK (outcome = 'migrated' OR file_sha256 IS NOT NULL)
+);
+CREATE UNIQUE INDEX direct_chat_pi_import_migrated ON direct_chat_pi_import (outcome) WHERE outcome = 'migrated'`;
+
 /** Each schema object v196's Direct Chat step declares (its spend and its tool deliveries), by name, in the text SQLite
  * keeps, with what can't be recorded when it is missing. */
 const DIRECT_CHAT_SPEND_OBJECTS: readonly (readonly [type: string, name: string, sql: string, what: string])[] = Object.freeze(
-  ([[V196_DIRECT_CHAT_SPEND_DDL, "Direct Chat spend"], [V196_DIRECT_CHAT_TOOLS_DDL, "Direct Chat tool deliveries"]] as const).flatMap(([ddl, what]) => ddl.split(/\n(?=CREATE )/).map(sql => {
-    const found = /^CREATE (TABLE|INDEX|TRIGGER) (\w+)/.exec(sql);
+  ([[V196_DIRECT_CHAT_SPEND_DDL, "Direct Chat spend"], [V196_DIRECT_CHAT_TOOLS_DDL, "Direct Chat tool deliveries"], [V196_PI_IMPORT_DDL, "Pi chat import receipts"]] as const).flatMap(([ddl, what]) => ddl.split(/\n(?=CREATE )/).map(sql => {
+    const found = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)/.exec(sql);
     if (found === null) throw new Error("direct chat DDL: unnamed statement");
     return [found[1]!.toLowerCase(), found[2]!, sql.replace(/;\s*$/, ""), what] as const;
   })),
@@ -193,7 +221,7 @@ export function directChatSpendShapeProblem(db: Database): string | null {
     if (found === undefined) return `the ${name} ${type} is missing (${what} can't be recorded)`;
     if (found["type"] !== type || canonical(String(found["sql"] ?? "")) !== canonical(sql)) return `the ${name} ${type} has an unknown shape (${what} can't be recorded)`;
   }
-  for (const [table, what] of [["direct_chat_spend", "Direct Chat spend"], ["direct_chat_tool_delivery", "Direct Chat tool deliveries"]] as const) {
+  for (const [table, what] of [["direct_chat_spend", "Direct Chat spend"], ["direct_chat_tool_delivery", "Direct Chat tool deliveries"], ["direct_chat_pi_import", "Pi chat import receipts"]] as const) {
     const extra = db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL").all(table)
       .map(row => String(row["name"])).filter(name => !DIRECT_CHAT_SPEND_OBJECTS.some(([, known]) => known === name));
     if (extra.length > 0) return `the ${table} table has an unknown ${extra[0]} (${what} can't be recorded)`;
@@ -244,46 +272,86 @@ export const piSidecarPath = (databaseFile: string): string => join(dirname(data
 const HEX32 = /^[0-9a-f]{32}$/;
 const MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
 
-/** The Pi thread ids the side file names; null when it is missing; a problem in words when it can't be trusted. */
-function readPiSidecar(file: string): { ids: string[] } | { problem: string } | null {
-  if (!existsSync(file)) return null;
+/** The Pi thread ids the side file names and the sha256 of the very bytes they were read from; null when it is missing;
+ * a problem in words when it can't be trusted. Read once, from one open file that is never followed through a link. */
+function readPiSidecar(file: string): { ids: string[]; sha256: string } | { problem: string } | null {
+  let fd: number;
+  try { fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" ? null : { problem: code === "ELOOP" ? "it is not a plain file" : "it could not be read" };
+  }
   try {
-    const info = lstatSync(file);
+    const info = fstatSync(fd);
     if (!info.isFile()) return { problem: "it is not a plain file" };
     if (info.size > MAX_SIDECAR_BYTES) return { problem: "it is too large" };
-    const parsed = JSON.parse(readFileSync(file, "utf8")) as unknown;
+    const bytes = readFileSync(fd);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const parsed = JSON.parse(bytes.toString("utf8")) as unknown;
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { problem: "it is not a list of chats" };
     const entries = Object.entries(parsed);
     if (!entries.every(([id, agent]) => HEX32.test(id) && agent === "pi")) return { problem: "it names something other than Pi chats" };
-    return { ids: entries.map(([id]) => id) };
+    return { ids: entries.map(([id]) => id), sha256 };
   } catch (error) {
     return { problem: error instanceof SyntaxError ? "it is damaged" : "it could not be read" };
-  }
+  } finally { closeSync(fd); }
 }
+
+const damagedWords = (problem: string): string =>
+  `Toolroll couldn't read its list of Pi chats (direct-chat/providers.json: ${problem}). Those chats still show as Gemini; the file was left in place.`;
 
 /** v196's Pi step (inside the migration's transaction): the threads the side file names, saved as 'gemini', become
- * 'pi'. A missing file changes nothing; a damaged one changes nothing and is reported. The file stays until
- * removeImportedPiSidecar runs after the new version is committed, so a crash here repeats the step harmlessly. */
-export function importPiThreads(db: Database, databaseFile: string): void {
-  if (databaseFile === ":memory:") return;
-  const read = readPiSidecar(piSidecarPath(databaseFile));
-  if (read === null) return;
-  if ("problem" in read) {
-    console.warn(`Toolroll couldn't read its list of Pi chats (direct-chat/providers.json: ${read.problem}). Those chats still show as Gemini; the file was left in place.`);
-    return;
+ * 'pi', and the receipt is written (its time, and the file's sha256 when it was imported). A missing file changes
+ * nothing; a damaged one changes nothing and is reported. The file stays until removeImportedPiSidecar runs after the
+ * new version is committed, so a crash here repeats the step harmlessly. */
+export function importPiThreads(db: Database, databaseFile: string, now: Date = new Date()): void {
+  const read = databaseFile === ":memory:" ? null : readPiSidecar(piSidecarPath(databaseFile));
+  if (read !== null && "problem" in read) console.warn(damagedWords(read.problem));
+  const imported = read !== null && !("problem" in read) ? read : null;
+  let threads = 0;
+  if (imported !== null) {
+    const relabel = db.prepare("UPDATE direct_chat_thread SET provider = 'pi' WHERE id = ? AND provider = 'gemini'");
+    for (const id of imported.ids) threads += Number(relabel.run(id).changes);
   }
-  const relabel = db.prepare("UPDATE direct_chat_thread SET provider = 'pi' WHERE id = ? AND provider = 'gemini'");
-  for (const id of read.ids) relabel.run(id);
+  // An interrupted migration that already wrote its receipt (a crash after this step, before the version stamp) keeps it.
+  db.prepare("INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('migrated', ?, ?, ?) ON CONFLICT DO NOTHING")
+    .run(imported?.sha256 ?? null, threads, now.toISOString());
 }
 
-/** After v196 is committed (and on every later open, to finish one a crash interrupted): removes a side file the
- * database already holds. A damaged file is left for a person to look at. Never throws: a file that can't be removed
- * now is tried again on the next open, and it is never applied again. */
-export function removeImportedPiSidecar(databaseFile: string): void {
+/**
+ * After v196 is committed (and on every later open): a side file proven imported (its bytes hash to a receipt) is
+ * removed. One that differs from every receipt is imported once, for the chats it still applies to (still Gemini, and
+ * untouched since the migration's time), with its receipt in the same transaction, and removed after that commits; the
+ * chats it no longer applies to are reported. A damaged file is left for a person to look at (the migration reported
+ * it); with no migration receipt a file is left and reported. Never throws: a file that can't be handled now is tried
+ * again on the next open, and a file is never applied twice.
+ */
+export function removeImportedPiSidecar(db: Database, databaseFile: string, now: Date = new Date()): void {
   if (databaseFile === ":memory:") return;
   const file = piSidecarPath(databaseFile);
   try {
     const read = readPiSidecar(file);
-    if (read !== null && !("problem" in read)) rmSync(file, { force: true });
+    if (read === null || "problem" in read) return;
+    const proven = db.prepare("SELECT 1 AS hit FROM direct_chat_pi_import WHERE file_sha256 = ?").get(read.sha256) !== undefined;
+    if (!proven) {
+      const migrated = db.prepare("SELECT at FROM direct_chat_pi_import WHERE outcome = 'migrated'").get();
+      if (migrated === undefined) {
+        console.warn("Toolroll found a list of Pi chats (direct-chat/providers.json) from before this database was made. Nothing was changed; the file was left in place.");
+        return;
+      }
+      const since = String(migrated["at"]);
+      let restored = 0;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const relabel = db.prepare(`UPDATE direct_chat_thread SET provider = 'pi' WHERE id = ? AND provider = 'gemini' AND updated_at <= ?
+          AND NOT EXISTS (SELECT 1 FROM direct_chat_turn t WHERE t.thread_id = direct_chat_thread.id AND t.created_at > ?)`);
+        for (const id of read.ids) restored += Number(relabel.run(id, since, since).changes);
+        db.prepare("INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('imported', ?, ?, ?)").run(read.sha256, restored, now.toISOString());
+        db.exec("COMMIT");
+      } catch (error) { db.exec("ROLLBACK"); throw error; }
+      const left = read.ids.length - restored;
+      if (left > 0) console.warn(`Toolroll read its repaired list of Pi chats and restored ${restored} of them as Pi; ${left} ${left === 1 ? "was" : "were"} left as ${left === 1 ? "it is" : "they are"}, because ${left === 1 ? "it was" : "they were"} changed or used since the upgrade (or no longer exist).`);
+    }
+    rmSync(file, { force: true });
   } catch { /* tried again on the next open */ }
 }

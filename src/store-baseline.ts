@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
-import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
+import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
 import type { Database } from "./store.js";
 
 /**
  * Schema v196: the baseline database shape for a new installation — every live
- * table, index, and trigger (373 user tables) plus deterministic singleton seed
+ * table, index, and trigger (374 user tables) plus deterministic singleton seed
  * rows. Databases at v190..v196 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.131 first). The provider CHECKs
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
@@ -14,7 +14,7 @@ import type { Database } from "./store.js";
 export const BASELINE_SCHEMA_VERSION = 196;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "5ccb4c3fdb6a5074b388284331ab9ddbcd73c14c82a7e30675b1570af64aa010";
+export const BASELINE_SHAPE_SHA256 = "acd5fe4b0a9c3396c340bbb793a14a9bcf341ecb893ebb64c07da3aa8693670c";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4951,6 +4951,7 @@ CREATE TABLE companion_push_token (
 CREATE INDEX idx_companion_push_token_hex ON companion_push_token (token_hex);
 ${V196_DIRECT_CHAT_SPEND_DDL};
 ${V196_DIRECT_CHAT_TOOLS_DDL};
+${V196_PI_IMPORT_DDL};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

@@ -1593,7 +1593,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
     const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    removeImportedPiSidecar(file);
+    removeImportedPiSidecar(db, file);
     return new Store(db);
   }
   // Existing v190..v195 (or interrupted -190..-195): verify v187..v190 shapes, then stamp -preflight and run v191..v196.
@@ -1640,7 +1640,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   }
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // Only now, with v196 committed, may the Pi side file go (importPiThreads read it inside the migration).
-  removeImportedPiSidecar(file);
+  removeImportedPiSidecar(db, file);
   return new Store(db);
 }
 

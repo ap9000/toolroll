@@ -121,7 +121,7 @@ describe("schema v196 baseline & v190..v196 live compatibility", () => {
       );
       expect(tables).not.toContain("eval_baseline_pin");
       expect(tables).not.toContain("eval_debt");
-      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(374);
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(375);
     } finally {
       db.close();
     }
@@ -221,6 +221,7 @@ describe("schema v196 baseline & v190..v196 live compatibility", () => {
       // Narrow v196's and then v195's CHECKs back: the file is then the v194 baseline's shape, byte for byte in its catalog.
       raw.exec("DROP TABLE direct_chat_spend");
       raw.exec("DROP TABLE direct_chat_tool_delivery");
+      raw.exec("DROP TABLE direct_chat_pi_import");
       narrowFile(raw as never, V196_WIDENED);
       narrowFile(raw as never, V195_WIDENED);
       raw.prepare("UPDATE schema_version SET version = 194").run();
