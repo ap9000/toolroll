@@ -46,6 +46,9 @@ export type DirectChatBilling =
     reportsCost: boolean;
     /** The agent can hold a per-run dollar cap (Claude's --max-budget-usd). */
     nativeCap: boolean;
+    /** The accounting identity of the key the turn launches with (the lead's for the same key, converse.ts
+     * credentialKeyOf): an unknown charge on it holds the lead and Direct Chat alike. Null when the key isn't known here. */
+    credentialKey: string | null;
   }
   | { kind: "untrusted"; agent: string; model: string };
 
@@ -57,7 +60,7 @@ const KEYED_CHAT_AGENTS = new Set(["claude", "codex", "gemini"]);
  * (`declared`, from Toolroll's own records, never the agent); an API key is priced only on a keyed agent, and anything
  * else is untrusted (fail closed: never read as free).
  */
-export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string }): DirectChatBilling {
+export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string; credentialKey?: string | null }): DirectChatBilling {
   const { agent, model, source } = input;
   if (source === "subscription") return KEYED_CHAT_AGENTS.has(agent) ? { kind: "subscription" } : { kind: "untrusted", agent, model };
   // Pi's own sign-in, read as its builds read it (never its own word): a plan's OAuth login is its plan.
@@ -75,7 +78,7 @@ export function directChatBillingOf(store: Store, input: { agent: string; model:
     : ceiling !== null ? { inputUsd: ceiling.inputUsd, outputUsd: ceiling.outputUsd, basis: "ceiling" as const } : null;
   // OpenRouter runs on the Codex harness (provider.ts openrouter adapter): Codex can't hold a dollar cap.
   const nativeCap = source === "api-key" && isProviderId(agent) && MONEY_CAPABILITIES[agent].nativeDollarCapFlag !== null;
-  return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap };
+  return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap, credentialKey: input.credentialKey ?? null };
 }
 
 /** The model a chat turn launches with and is billed as — one value for both. Pi's "default" becomes the model Pi's
@@ -161,7 +164,12 @@ export function admitDirectChatTurn(store: Store, input: { turnId: string; threa
       write();
       return { ok: true, charge: { turnId: input.turnId, trust: "untrusted", capMicrousd: null, reservedMicrousd: 0 } };
     }
-    const held = store.handle.prepare("SELECT 1 AS hit FROM direct_chat_spend WHERE source = ? AND ledger_provider = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1").get(billing.source, billing.ledgerProvider);
+    // One hold per key, shared with the lead (store.ts openChatTurn/openLeadTurn read Direct Chat's too): an unknown
+    // charge on this key, the lead's or a chat's, holds it. A charge whose key wasn't known holds its whole source.
+    const held = store.handle.prepare(`SELECT 1 AS hit FROM direct_chat_spend WHERE state = 'unknown' AND acknowledged_at IS NULL
+        AND (credential_key = ? OR (credential_key IS NULL AND source = ? AND ledger_provider = ?) OR (? IS NULL AND source = ? AND ledger_provider = ?))
+      UNION ALL SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1`)
+      .get(billing.credentialKey, billing.source, billing.ledgerProvider, billing.credentialKey, billing.source, billing.ledgerProvider, billing.credentialKey);
     if (held !== undefined) return { ok: false, reason: "held-unknown", message: `An earlier chat on ${sourceWords(billing)} ended before Toolroll could see what it cost. Accept that charge in Settings → Spend, then chat again.` };
     const hold = store.budgetGate(now)({ project: input.repo, person: input.person, subagent: null, agents: [{ provider: billing.ledgerProvider, billing: "api-key" }] });
     if (hold.over !== null && hold.why === "unpriced") return { ok: false, reason: "budget-unpriced", message: `This chat would spend money on ${sourceWords(billing)}, and Toolroll has no prices for ${agentWords(billing.ledgerProvider)} yet, so the budget holds it. Load prices in Settings → Models.` };
@@ -182,10 +190,10 @@ function insertCharge(store: Store, input: { turnId: string; threadId: string; p
   const priced = billing.kind === "priced" ? billing : null;
   const basis = priced === null ? "none" : priced.price !== null ? priced.price.basis : priced.reportsCost ? "reported" : "none";
   store.handle.prepare(`INSERT INTO direct_chat_spend (turn_id, thread_id, person, repo, agent, source, trust, ledger_provider, model, price_basis, price_in_usd, price_out_usd,
-      cap_microusd, reserved_microusd, admitted_at, state, resumed_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`)
+      cap_microusd, reserved_microusd, admitted_at, state, resumed_session, credential_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`)
     .run(input.turnId, input.threadId, input.person, input.repo, billing.agent, priced === null ? "agent-login" : priced.source, charge.trust, priced === null ? billing.agent : priced.ledgerProvider,
       billing.model.slice(0, 200) || "default", basis, priced?.price?.inputUsd ?? null, priced?.price?.outputUsd ?? null, charge.cap, charge.reserved, input.now.toISOString(),
-      priced === null ? null : sessionId(input.resumedSession ?? null));
+      priced === null ? null : sessionId(input.resumedSession ?? null), priced?.credentialKey ?? null);
   forgetSpendCache(store);
 }
 

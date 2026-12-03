@@ -8,6 +8,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { adapterFor, ALL_CREDENTIAL_ENV, openRouterCodexArgs, OPENROUTER_ENV_KEY } from "../provider.js";
 import { openStore, type Store } from "../store.js";
+import { adoptLeadOpenRouterKey, openRouterCredentialKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { DirectChatHost } from "./direct-host.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel, openRouterChatModelOptions, openRouterChatModels } from "./openrouter-chat.js";
@@ -195,5 +196,50 @@ describe("billing", () => {
       // The same total again: nothing new reported, so unknown spend (it holds the key), never $0.
       expect(await next("9", 3_000, 100)).toMatchObject({ state: "unknown" });
     } finally { host.close(); store.close(); }
+  });
+
+  test("one hold per key, shared with the lead: a chat's unknown charge holds the lead, a lead's holds the chat, and holds follow the key when it's adopted", async () => {
+    const { root, repo, store } = world();
+    const OTHER = "sk-or-v1-chat-other-111111111111111111111";
+    let key = KEY;
+    const { host, spawned } = hostOf(store, root, () => key);
+    const lead = (k: string) => store.openChatTurn({ approver: "alex", credentialKey: openRouterCredentialKey(k), provider: "openrouter-api", model: "deepseek/deepseek-v4", reservedMicrousd: 1, dailyTurns: 50, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+    const leadHold = (k: string) => Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
+      VALUES ('bea', ?, 'openrouter-api', 'openai/gpt-6', 'failed', ?, 500000, 1, 'unknown-spend')`).run(openRouterCredentialKey(k), T0.toISOString()).lastInsertRowid);
+    try {
+      // A chat on KEY stops without usage: unknown spend, on KEY's identity.
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("a"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "One" });
+      expect(made.ok).toBe(true); if (!made.ok) return;
+      appendFileSync(spawned[0]!.logPath, `${JSON.stringify({ type: "turn.completed" })}\n`);
+      host.drainRunningTurnLogs();
+      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", credential_key: openRouterCredentialKey(KEY) });
+      // The lead on the same key is held; on another key it isn't.
+      expect(lead(KEY)).toEqual({ ok: false, reason: "latched" });
+      const free = lead(OTHER);
+      expect(free.ok).toBe(true);
+      if (free.ok) store.handle.prepare("UPDATE chat_turn SET state = 'answered' WHERE id = ?").run(free.id);
+      // The other way: a lead turn's unknown cost on OTHER holds a chat on OTHER, and Direct Chat on KEY is held by its own.
+      leadHold(OTHER);
+      key = OTHER;
+      const held = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("b"), prompt: "Two" });
+      expect(held).toMatchObject({ ok: false, error: expect.stringMatching(/ended before Toolroll could see what it cost/) });
+      key = KEY;
+      expect(await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("c"), prompt: "Three" })).toMatchObject({ ok: false });
+    } finally { host.close(); }
+
+    // The lead's old key file holds a different key: the fold keeps the stored one and moves holds there, both kinds.
+    const home = mkTempDir(dirs, "dc-or-home-"), configDir = mkTempDir(dirs, "dc-or-config-");
+    const STORED = "sk-or-v1-chat-stored-22222222222222222222";
+    saveOpenRouterKey(STORED, home);
+    writeFileSync(join(configDir, "chat-key-openrouter-api"), `${KEY}\n`, { mode: 0o600 });
+    adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
+    const moved = store.handle.prepare("SELECT credential_key FROM direct_chat_spend WHERE state = 'unknown'").all().map(row => row["credential_key"]);
+    expect(moved).toEqual([openRouterCredentialKey(STORED)]);
+    expect(lead(STORED)).toEqual({ ok: false, reason: "latched" });
+    const after = hostOf(store, root, () => STORED);
+    try {
+      const chat = await after.host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("d"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "Four" });
+      expect(chat).toMatchObject({ ok: false, error: expect.stringMatching(/ended before Toolroll could see what it cost/) });
+    } finally { after.host.close(); store.close(); }
   });
 });

@@ -15,8 +15,9 @@
  * - both, the same key: the lead's file is removed;
  * - both, different keys: nothing is overwritten or removed. The stored key is used, and Settings says so in one line
  *   until a person with authority picks which to keep (keepOpenRouterKey).
- * The lead's unknown-spend holds are on its key's identity (converse.ts credentialKeyOf). When the fold changes which key
- * the lead uses, its holds move to the identity it uses now (store.ts carryLeadChatHolds), so a held charge still holds.
+ * Unknown-spend holds are on the key's identity (converse.ts credentialKeyOf), one hold for the lead and Direct Chat: a
+ * lead turn's (chat_turn) and a Direct Chat turn's (direct_chat_spend) each hold both. When the fold changes which key
+ * is used, the holds of both move to the identity used now (store.ts carryLeadChatHolds), so a held charge still holds.
  *
  * Caches that depend on the key (the lead's catalogue, Settings → Models' list) are keyed by its identity, so a key
  * written by another process (the CLI) is noticed on the next read.

@@ -7791,7 +7791,7 @@ export class Store {
     now: Date,
   ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
     return this.transact(() => {
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       // v105: a monthly budget this person's spend counts toward, used up (a subscription chat costs nothing extra).
       if (this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) }).over !== null) return { ok: false as const, reason: "monthly-budget" as const };
@@ -12004,7 +12004,7 @@ export class Store {
       if (this.budgetGate(now)({ project: threadScope?.["project"] == null ? null : String(threadScope["project"]), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) }).over !== null) {
         return { ok: false as const, reason: "monthly-budget" as const };
       }
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const live = teamBinding
         ? this.getOne("SELECT 1 FROM mate_turn WHERE thread=? AND state IN ('queued','running') LIMIT 1", args.thread)
@@ -12047,7 +12047,7 @@ export class Store {
       // The latch is re-checked before EVERY dispatch (finding 11): another
       // approver's unknown-cost turn on the shared credential stops this
       // loop between steps, exactly as it would stop a fresh turn.
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", args.credentialKey);
+      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
       if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const parent = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE id = ? AND generation = ? AND state = 'running'", args.leadTurn, args.generation);
       if (parent === undefined) return { ok: false as const, reason: "gone" as const };
@@ -17017,11 +17017,14 @@ export function directChatTools(store: Pick<Store, "handle">, turnId: string): {
   }
 }
 
-/** Moves the lead's unknown-spend holds (chat turns whose cost wasn't seen, not yet accepted) from one key identity to
- * another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared one), so a held charge keeps holding the
- * key the lead uses now. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
+/** Moves the unknown-spend holds on a key (the lead's chat turns and Direct Chat's charges whose cost wasn't seen, not
+ * yet accepted) from one key identity to another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared
+ * one, or a person keeps the other), in one transaction, so a held charge keeps holding the key in use now for the lead
+ * and Direct Chat alike. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
 export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCredentialKey: string): number {
   if (fromCredentialKey === toCredentialKey) return 0;
-  return Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
-    .run(toCredentialKey, fromCredentialKey).changes);
+  return store.transact(() => Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
+    .run(toCredentialKey, fromCredentialKey).changes)
+    + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
+      .run(toCredentialKey, fromCredentialKey).changes));
 }

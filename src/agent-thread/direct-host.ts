@@ -23,7 +23,7 @@ import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type Custod
 import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
-import { readOpenRouterKey } from "../openrouter-key.js";
+import { openRouterCredentialKey, readOpenRouterKey } from "../openrouter-key.js";
 import { OPENROUTER_ENV_KEY } from "../provider.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
@@ -571,7 +571,8 @@ export class DirectChatHost {
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
-    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source: this.billingSourceFn(thread) });
+    // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both.
+    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source: this.billingSourceFn(thread), credentialKey: openRouterKey === null ? null : openRouterCredentialKey(openRouterKey) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession }, () =>
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp));

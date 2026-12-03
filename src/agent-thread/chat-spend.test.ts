@@ -69,7 +69,7 @@ describe("the billing decision for one turn", () => {
       expect(directChatBillingOf(store, { agent: "opencode", model: "m", source: "subscription" }).kind).toBe("untrusted");
       expect(directChatBillingOf(store, { agent: "pi", model: "m", source: "api-key" }).kind).toBe("untrusted");
       expect(directChatBillingOf(store, { agent: "claude", model: "sonnet", source: "api-key" })).toEqual({
-        kind: "priced", source: "api-key", agent: "claude", model: "sonnet", ledgerProvider: "claude", price: { inputUsd: 3, outputUsd: 15, basis: "catalog" }, reportsCost: true, nativeCap: true,
+        kind: "priced", source: "api-key", agent: "claude", model: "sonnet", ledgerProvider: "claude", price: { inputUsd: 3, outputUsd: 15, basis: "catalog" }, reportsCost: true, nativeCap: true, credentialKey: null,
       });
       // A model the catalogue doesn't list is priced at the provider's highest listed price, never as free.
       expect(directChatBillingOf(store, { agent: "codex", model: "gpt-unknown", source: "api-key" })).toMatchObject({ ledgerProvider: "codex", price: { inputUsd: 10, outputUsd: 50, basis: "ceiling" }, reportsCost: false, nativeCap: false });
