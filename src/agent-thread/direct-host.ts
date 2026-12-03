@@ -596,7 +596,7 @@ export class DirectChatHost {
         const made = ensureChatHome(this.stateRoot, thread.id, kind);
         home = made.dir;
         // Its earlier session is in the person's own folder, which the fence keeps the agent out of: a fresh session here.
-        if (made.fresh && thread.providerSessionId !== null) {
+        if (made.created && thread.providerSessionId !== null) {
           this.qRun("UPDATE direct_chat_thread SET provider_session_id = NULL WHERE id = ?", thread.id);
           notice = `${label} now keeps this chat's session in a folder of its own inside Toolroll's sandbox. Its earlier session stayed in your own ${label} folder, so it starts a new one here with this chat's recent messages.`;
         }

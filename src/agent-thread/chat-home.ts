@@ -40,19 +40,19 @@ function realFolder(path: string, expected: string): boolean {
 }
 
 /**
- * A chat's provider folder, made if it isn't there (0700). `fresh`: this chat had no provider folders before, so a
+ * A chat's provider folder, made if it isn't there (0700). `created`: this chat had no provider folders before, so a
  * session it saved earlier lives in the person's own folder, out of this one's reach.
  */
-export function ensureChatHome(stateRoot: string, threadId: string, kind: ChatHomeKind): { dir: string; fresh: boolean } {
+export function ensureChatHome(stateRoot: string, threadId: string, kind: ChatHomeKind): { dir: string; created: boolean } {
   if (!/^[0-9a-f]{32}$/.test(threadId)) throw new Error("not a chat id");
   const root = homesRoot(stateRoot);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const realRoot = realpathSync(root), chat = join(realRoot, threadId), dir = join(chat, kind);
-  let fresh = false;
-  try { mkdirSync(chat, { mode: 0o700 }); fresh = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  let created = false;
+  try { mkdirSync(chat, { mode: 0o700 }); created = true; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   try { mkdirSync(dir, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   if (!realFolder(chat, chat) || !realFolder(dir, dir)) throw new Error("the chat's provider folder isn't the one Toolroll made");
-  return { dir, fresh };
+  return { dir, created };
 }
 
 /** Everything in a chat's provider folder but its sessions (a real folder, never a link), removed before a turn. */
