@@ -30,7 +30,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
-import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
 import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -44,7 +44,7 @@ import { createConnectionChecker, type ConnectionChecker, type ProviderConnectio
 export const DETECT_TIMEOUT_MS = STATUS_TIMEOUT_MS;
 
 export type DetectedState = "signed-in" | "signed-out" | "unknown" | "not-installed";
-export type DetectedAgentId = ProviderId | "pi";
+export type DetectedAgentId = ProviderId;
 
 export type DetectedAgent = {
   id: DetectedAgentId;
@@ -485,11 +485,11 @@ export type AgentUseFacts = {
  */
 export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", gemini: "antigravity", pi: "pi" });
 
-/** The task roles each agent may fill: an ACP agent builds and repairs only (invoke.ts, model-choices.ts rowProblem),
- * Gemini doesn't review (rowProblem), and Pi doesn't build tasks yet (provider.ts refuses it). */
+/** The task roles each agent may fill: an ACP agent and Pi build and repair only (they ask nothing before they act, so
+ * neither can be held to a planner's read-only work or a reviewer's isolation: invoke.ts, model-choices.ts rowProblem),
+ * and Gemini doesn't review (rowProblem). */
 function buildRolesOf(id: DetectedAgentId): string[] {
-  if (id === "pi") return [];
-  if (isAcpProvider(id)) return ["build", "repair"];
+  if (buildsOnly(id)) return ["build", "repair"];
   if (id === "gemini") return ["plan", "build", "repair"];
   return ["plan", "build", "repair", "review"];
 }
@@ -542,6 +542,10 @@ function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
     if (models === null) return { ...blocked("check it first", `Check ${name} once before it builds tasks.`, check), roles };
     if (models.length === 0) return { ...blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check), roles };
     return { ...READY, roles };
+  }
+  // A Pi build signs in from Pi's own folder only: a key in Toolroll's environment never reaches it (pi-build.ts).
+  if (agent.id === "pi" && agent.state === "signed-in" && agent.how === "API key") {
+    return { ...blocked("sign in", "Pi builds use the sign-ins saved in Pi, not keys in the environment. Sign in to Pi once.", AGENT_SETUP.pi.signIn), roles };
   }
   if (agent.state === "signed-in") return { ...READY, roles };
   if (agent.state === "unknown") return { ...signInUse(agent, name, agent.next ?? `Toolroll couldn't check ${name}'s sign-in.`), roles };

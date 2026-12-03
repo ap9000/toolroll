@@ -201,8 +201,8 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       // The run lets the task go.
       store.handle.prepare("DELETE FROM claim WHERE task_ref = ?").run(ref.id);
 
-      // Pi and an agent that isn't set up are refused in words, and nothing changes.
-      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "pi", by: "operator", now })).toMatchObject({ ok: false, reason: "invalid-agent" });
+      // An agent that isn't set up to build here (Pi, Grok) is refused in words, and nothing changes.
+      expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "pi", by: "operator", now })).toMatchObject({ ok: false, reason: "not-configured" });
       const unset = executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "grok", by: "operator", now });
       expect(unset).toMatchObject({ ok: false, reason: "not-configured" });
       if (!unset.ok) expect(unset.error).toContain("Settings → Models");
@@ -271,6 +271,39 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(tiles).toHaveLength(1);
       expect(tiles[0]!.coordinator).toBe("gemini");
       expect(tiles[0]!.relayChain).toEqual(["claude", "codex", "gemini"]);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("Pi builds tasks: a handoff target once it is set up to build", () => {
+  test("Pi configured as a builder is offered with its exact model, and a handoff to it is judged like any builder's", () => {
+    const repoDir = makeTempDir("so-handoff-pi-");
+    const { branch, sha } = initGitRepo(repoDir);
+    const store = openStore(":memory:");
+    try {
+      const now = new Date("2026-12-02T10:00:00.000Z");
+      store.createTask({ id: "t-pi", title: "Hand a task to Pi" }, now);
+      const ref = store.refFor("built-in", "t-pi");
+      store.placeTask(ref.id, repoDir, {}, now);
+      for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "claude-opus-5-5", "test", now);
+      // The database takes Pi in a build role's configuration (v196).
+      store.setPhaseTierConfig("installation", "build", "light", "pi", "anthropic/claude-sonnet-4-5", "test", now);
+      store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 1, ?, ?, ?, ?)")
+        .run("lease-pi", ref.id, "local-mac", now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());
+      store.handle.prepare("INSERT INTO run (task_ref, lease_id, runner, role, provider, model, branch, base_revision, worktree, started_at) VALUES (?, ?, ?, 'builder', 'claude', 'opus', ?, ?, ?, ?)")
+        .run(ref.id, "lease-pi", "local-mac", branch, sha, repoDir, now.toISOString());
+      expect(previewTaskHandoff(store, "t-pi", { now })!.readyAgents).toEqual(expect.arrayContaining([expect.objectContaining({ id: "pi", name: "Pi", model: "anthropic/claude-sonnet-4-5" })]));
+      // Accepted as a target: refused only for what any builder would be (the task is running off this computer).
+      expect(executeTaskHandoff(store, { taskId: "t-pi", toAgent: "pi", by: "operator", now })).toMatchObject({ ok: false, reason: "running" });
+      // The chat card takes Pi as an agent it can hand a task to (it named Pi as one it can't, before).
+      const op = addApprover(store, "operator", now);
+      if (!op.ok) throw new Error("approver");
+      const verified = verifyApproverStanding(store, "operator", 1, [repoDir]);
+      if (!verified.ok) throw new Error("verified approver failed");
+      const card = prepareSharedAction(store, verified.who, "task_handoff", { task: "t-pi", toAgent: "pi" }, undefined, now);
+      expect(card.title).toBe("Hand off t-pi to pi");
     } finally {
       store.close();
     }

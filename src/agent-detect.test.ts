@@ -605,7 +605,9 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["claude signed in", row("claude", "signed-in"), [], {}, [true, true, null, null], [true, true, null, null]],
     ["claude not installed", row("claude", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"], [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"]],
     ["codex signed out", row("codex", "signed-out", "codex login"), [], {}, [true, false, "sign in", "codex login"], [true, false, "sign in", "codex login"]],
-    ["pi signed in: chats, doesn't build yet", row("pi", "signed-in"), [], {}, [true, true, null, null], [false, false, "not yet", null]],
+    ["pi signed in: chats and builds", row("pi", "signed-in"), [], {}, [true, true, null, null], [true, true, null, null]],
+    // A Pi build signs in from Pi's own folder only: a key in the environment lets it chat, never build.
+    ["pi on an environment key: chats, signs in to build", { ...row("pi", "signed-in"), how: "API key" }, [], {}, [true, true, null, null], [true, false, "sign in", AGENT_SETUP.pi.signIn]],
     // An ACP agent chats as it builds: once checked here, with models it offered (acp-chat.ts admits it at every turn).
     ["an ACP agent not checked", row("opencode", "signed-in"), [], {}, [true, false, "check it first", AGENT_SETUP.opencode.check], [true, false, "check it first", AGENT_SETUP.opencode.check]],
     ["an ACP agent checked with no models", row("opencode", "signed-in"), [], { opencode: [] }, [true, false, "check it first", AGENT_SETUP.opencode.check], [true, false, "check it first", AGENT_SETUP.opencode.check]],
@@ -626,14 +628,14 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     for (const use of [got.chat, got.build]) expect(use.ready ? use.reason : use.reason !== null).toBe(use.ready ? null : true);
   });
 
-  test("the roles each may fill: an ACP agent builds and repairs only, Gemini doesn't review, Pi has none yet", () => {
+  test("the roles each may fill: an ACP agent and Pi build and repair only, Gemini doesn't review", () => {
     const roles = (id: DetectedAgentId) => uses(row(id, "signed-in")).build.roles;
     expect(roles("claude")).toEqual(["plan", "build", "repair", "review"]);
     expect(roles("openrouter")).toEqual(["plan", "build", "repair", "review"]);
     expect(roles("gemini")).toEqual(["plan", "build", "repair"]);
     expect(roles("antigravity")).toEqual(["build", "repair"]);
     expect(roles("droid")).toEqual(["build", "repair"]);
-    expect(roles("pi")).toEqual([]);
+    expect(roles("pi")).toEqual(["build", "repair"]);
   });
 
   test("chat is offered exactly for the agents Direct Chat runs, and the read keeps every agent under its exact id", () => {
@@ -643,6 +645,7 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     // Checked for builds on some runner, but not on this computer: antigravity doesn't chat yet.
     const read = agentsReadSchema.parse(agentsReadOf(detection, "full", null, null, { acpModels: () => ["gemini-4-neon"], acpChatModels: () => null }));
     expect(read.agents.map(one => [one.id, one.chat?.ready, one.build?.ready])).toEqual([["gemini", true, true], ["antigravity", false, true], ["pi", false, false]]);
+    expect(read.agents.find(one => one.id === "pi")?.build).toMatchObject({ supported: true, mark: "sign in", roles: ["build", "repair"] });
     expect(read.agents.find(one => one.id === "pi")?.chat).toMatchObject({ mark: "sign in", fix: "pi /login" });
     // The summary view still names no agent.
     expect(agentsReadOf(detection, "summary").agents).toEqual([]);

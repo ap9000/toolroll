@@ -358,8 +358,8 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     expect(viaFile.agents.find(a => a.id === "pi")).toMatchObject({ state: "signed-in", how: "login file" });
     expect(JSON.stringify(viaFile)).not.toContain("sk-ant-never-read");
 
-    // Tasks can't be built by Pi yet (it isn't a task provider): a task handoff to Pi says so and changes nothing,
-    // and Pi isn't offered as a task's handoff target. Direct Chat still hands off to Pi.
+    // Pi builds tasks once it is set up to build in the project: here it isn't, so a handoff to it says so and
+    // changes nothing, and Pi isn't offered as this task's handoff target. Direct Chat still hands off to Pi.
     const store = openStore(":memory:");
     try {
       const now = new Date("2026-12-02T12:00:00.000Z");
@@ -367,8 +367,8 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
       const preview = previewTaskHandoff(store, "t-pi-handoff", { now });
       expect(preview?.readyAgents.map(one => one.id)).not.toContain("pi");
       const res = executeTaskHandoff(store, { taskId: "t-pi-handoff", toAgent: "pi", toModel: "default", note: "Continue with Pi.", by: "alex", now });
-      expect(res).toMatchObject({ ok: false, reason: "invalid-agent" });
-      if (!res.ok) expect(res.error).toContain("Direct Chat");
+      expect(res).toMatchObject({ ok: false, reason: "not-configured" });
+      if (!res.ok) expect(res.error).toContain("Settings → Models");
       expect(store.lookupRef("t-pi-handoff")?.agentProvider).toBeNull();
     } finally {
       store.close();

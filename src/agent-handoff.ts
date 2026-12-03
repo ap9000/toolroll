@@ -656,7 +656,7 @@ function readTaskContextForHandoff(
 
 /** A provider's everyday name, for the words a handoff says. */
 function agentLabel(id: string): string {
-  const names: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini", openrouter: "OpenRouter", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot" };
+  const names: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini", openrouter: "OpenRouter", grok: "Grok", opencode: "OpenCode", cursor: "Cursor", copilot: "Copilot", pi: "Pi" };
   return names[id] ?? (id.charAt(0).toUpperCase() + id.slice(1));
 }
 
@@ -746,7 +746,6 @@ const refuse = (status: number, reason: HandoffRefusal["reason"], error: string)
 export function executeTaskHandoff(store: Store, input: ExecuteTaskHandoffInput): ExecuteTaskHandoffResult {
   const now = input.now ?? new Date();
   const toAgent = input.toAgent.trim().toLowerCase();
-  if (toAgent === "pi") return refuse(400, "invalid-agent", "Pi works in Direct Chat. Tasks can't be built by Pi yet — pick another agent.");
   if (!isProviderId(toAgent)) return refuse(400, "invalid-agent", `"${input.toAgent}" isn't an agent Toolroll can hand a task to.`);
   const askedModel = input.toModel === undefined || input.toModel === null || input.toModel.trim() === "" ? null : input.toModel.trim();
   if (askedModel !== null && !validModelId(askedModel)) return refuse(400, "invalid-model", "That model name isn't valid.");
