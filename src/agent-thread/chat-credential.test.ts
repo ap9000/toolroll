@@ -141,6 +141,11 @@ describe("what Toolroll can't read exactly refuses: never counted as no settings
     ["a multi-line string beside a provider", 'notes = """\nmodel_provider = "azure"\n"""\n', /a multi-line string/],
     ["an escaped login method", 'forced_login_method = "\\u0061pi"\n', /an escaped string/],
     ["a provider address for OpenAI's own", 'openai_base_url = "http://proxy.example"\n', /\(openai_base_url\)/],
+    // Codex compares provider ids exactly: "OpenAI" isn't the built-in "openai".
+    ["a provider spelled with other capitals", 'model_provider = "OpenAI"\n[model_providers.OpenAI]\nbase_url = "http://proxy.example"\n', /model_provider/],
+    // An escaped quoted key spells a sign-in setting the plain reader can't see: never skipped.
+    ["an escaped quoted key", '"model\\u005fprovider" = "azure"\n', /a line it can't read/],
+    ["an escaped quoted table name", '["model\\u005fproviders".openai]\nenv_key = "MY_KEY"\n', /a table name/],
   ])("Codex config with %s", async (_name, toml, words) => {
     write(join(home, ".codex", "config.toml"), toml);
     await refused("codex", words, "1");

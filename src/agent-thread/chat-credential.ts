@@ -136,14 +136,17 @@ function readCodexConfig(text: string): { tables: Map<string, Record<string, str
     }
     if (line.startsWith("[")) {
       const inner = /^\[(.*)\]$/.exec(line), segments = inner === null ? null : keySegments(inner[1]!);
-      if (segments === null) { if (CODEX_SIGN_IN_TEXT.test(line)) return { unclear: "a table name" }; table = null; continue; }
+      // A table name it can't split (an escaped quoted key among them) could spell a sign-in table: never skipped.
+      if (segments === null) return { unclear: "a table name" };
       table = segments;
       if (!tables.has(segments.join("."))) tables.set(segments.join("."), {});
       continue;
     }
     const at = equalsAt(line);
     const segments = at < 0 ? null : keySegments(line.slice(0, at));
-    if (segments === null) { if (CODEX_SIGN_IN_TEXT.test(line)) return { unclear: "a line it can't read" }; continue; }
+    // A key it can't split (an escaped quoted key among them) could spell a sign-in setting: never skipped. A line with no
+    // `=` sets no key (a multi-line array's items, its closing bracket); it's skipped unless it names a sign-in setting.
+    if (segments === null) { if (at >= 0 || CODEX_SIGN_IN_TEXT.test(line)) return { unclear: "a line it can't read" }; continue; }
     const value = line.slice(at + 1).trim();
     const inSignIn = table !== null && signInTable(table), named = signInTable(segments);
     if (segments.length > 1) { if (named || inSignIn) return { unclear: "a dotted key" }; continue; }
@@ -197,7 +200,8 @@ function codexConfigProblem(env: NodeJS.ProcessEnv, home: string, cwd: string, p
     const pick = (name: string): string | undefined => profile[name] ?? top[name];
     const named: string[] = [];
     // The provider it runs on must be OpenAI's own, with no token or key variable of a config's own for it.
-    const provider = (pick("model_provider") ?? "openai").toLowerCase();
+    // Exactly as Codex compares it: any provider but the literal built-in "openai" (an "OpenAI" too) is another one.
+    const provider = pick("model_provider") ?? "openai";
     if (provider !== "openai") named.push("model_provider");
     const own = tables.get("model_providers.openai") ?? {};
     for (const field of ["experimental_bearer_token", "env_key", "base_url", "http_headers", "env_http_headers", "query_params"]) if (own[field] !== undefined) named.push(`model_providers.openai.${field}`);
