@@ -394,10 +394,11 @@ export function defaultContextWindowFor(provider: DirectChatProvider, modelId: s
 /** The agents Direct Chat runs: its own five (a per-turn CLI; OpenRouter is Codex pointed at an OpenRouter model) and every
  * ACP agent (a per-turn `toolroll internal acp-turn`). */
 export type DirectChatProvider = "claude" | "codex" | "gemini" | "pi" | "openrouter" | AcpProviderId;
-/** Direct Chat's own agents, each a per-turn CLI (buildProviderCommand). */
-export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "openrouter", "gemini", "pi"]);
-/** Every agent a Direct Chat may hold: its own, then every ACP agent (admitted by its check, acp-chat.ts). */
-const DIRECT_CHAT_AGENTS: readonly string[] = Object.freeze([...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS]);
+/** Direct Chat's own agents that sign in with their own CLI login, each a per-turn CLI (buildProviderCommand). */
+export const DIRECT_CHAT_PROVIDERS: readonly DirectChatProvider[] = Object.freeze(["claude", "codex", "gemini", "pi"]);
+/** Every agent a Direct Chat may hold: its own, OpenRouter (Codex on the stored OpenRouter key and catalogue, refused
+ * until both exist), then every ACP agent (admitted by its check, acp-chat.ts). */
+const DIRECT_CHAT_AGENTS: readonly string[] = Object.freeze([...DIRECT_CHAT_PROVIDERS, "openrouter", ...ACP_PROVIDER_IDS]);
 export type DirectChatTurnStatus = "running" | "completed" | "stopped" | "failed" | "interrupted";
 export type DirectChatToolStatus = "running" | "done" | "error";
 export const isDirectChatProvider = (v: unknown): v is DirectChatProvider => typeof v === "string" && DIRECT_CHAT_AGENTS.includes(v);
@@ -699,7 +700,7 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
  * named with --extension, which Pi loads under --no-extensions. A test holds the two lists together. */
 export const PI_CHAT_ISOLATION_ARGV: readonly string[] = ["--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates"];
 export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(isAcpProvider(p) ? ACP_AGENTS[p].binary : ({ claude: "claude", codex: "codex", openrouter: "codex", gemini: "agy", pi: "pi" } as const)[p]);
-const SIGN_IN_LOCATION_ENV: Readonly<Partial<Record<DirectChatProvider, readonly string[]>>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], openrouter: ["CODEX_HOME"], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
+const SIGN_IN_LOCATION_ENV: Readonly<Partial<Record<DirectChatProvider, readonly string[]>>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], openrouter: [], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
 export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...plainAgentEnv(baseEnv), HOME: baseEnv["HOME"] ?? homeDir };
   for (const name of ["TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", ...SIGN_IN_LOCATION_ENV[provider] ?? []]) { const v = baseEnv[name]; if (v) out[name] = v; }
