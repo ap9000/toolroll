@@ -234,8 +234,8 @@ describe("the other agents: looked at, never run", () => {
     expect(ran()).toEqual([]);
     // Signed in but not checked: it can't take the first task yet, and its line says what to do.
     expect(detection.firstTask).toBeNull();
-    expect(detectionLines(detection)).toContain("OpenCode is signed in. To give it tasks, check it once with one of its models: run `toolroll agents check opencode --model` followed by the model's name.");
-    expect(detectionLines(detection)).toContain("Grok Build is signed in. To give it tasks, check it once with one of its models: run `toolroll agents check grok --model` followed by the model's name.");
+    expect(detectionLines(detection)).toContain("OpenCode is signed in. To give it tasks, check it once: run `toolroll agents check opencode --model <model>`. Pick one of its models.");
+    expect(detectionLines(detection)).toContain("Grok Build is signed in. To give it tasks, check it once: run `toolroll agents check grok --model <model>`. Pick one of its models.");
     // An empty login file isn't a sign-in.
     writeFileSync(join(home, ".qwen", "oauth_creds.json"), "");
     writeFileSync(join(home, ".grok", "auth.json"), "");
@@ -574,15 +574,19 @@ describe("the registry an install's confirm names (npmRegistryOf mirrors npm's o
   });
 });
 
-test("no setup text shows a placeholder: a check names a real model where Toolroll knows one, and says what to add where it doesn't", () => {
+test("setup text names a real model where Toolroll knows one; the only placeholder is a check's <model>, and the words beside it say what goes there", () => {
   for (const [id, setup] of Object.entries(AGENT_SETUP)) {
-    for (const words of [setup.install, setup.signIn, setup.key, setup.check, setup.note]) expect(words ?? "", id).not.toMatch(/<[a-z]+>/);
+    for (const words of [setup.install, setup.signIn, setup.key, setup.note]) expect(words ?? "", id).not.toMatch(/<[a-z]+>/);
+    expect((setup.check ?? "").replace(/ --model <model>$/, ""), id).not.toMatch(/<[a-z]+>/);
   }
+  const opencode: DetectedAgent = { id: "opencode", name: "OpenCode", state: "signed-in", how: null, signIn: null, ready: false, next: null };
+  const unchecked = agentUsesOf(opencode, [opencode], { acpChatModels: () => null }).chat;
+  expect([unchecked.fix, unchecked.reason]).toEqual(["toolroll agents check opencode --model <model>", "Check OpenCode once on this computer before you chat with it. Pick one of its models."]);
   expect(AGENT_SETUP.antigravity.check).toBe("toolroll agents check antigravity --model gemini-4-neon");
-  expect(AGENT_SETUP.opencode.check).toBe("toolroll agents check opencode --model, then one of its models");
+  expect(AGENT_SETUP.opencode.check).toBe("toolroll agents check opencode --model <model>");
   const next = (id: "antigravity" | "grok") => withNext({ id, name: id, state: "signed-in", how: "login file", signIn: null, ready: false, next: null }, null, () => false).next;
   expect(next("antigravity")).toBe("To give it tasks, check it once: run `toolroll agents check antigravity --model gemini-4-neon`.");
-  expect(next("grok")).toBe("To give it tasks, check it once with one of its models: run `toolroll agents check grok --model` followed by the model's name.");
+  expect(next("grok")).toBe("To give it tasks, check it once: run `toolroll agents check grok --model <model>`. Pick one of its models.");
 });
 
 test("a task waiting for a missing agent names it as people know it, with its exact install command", () => {
@@ -615,7 +619,8 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["an ACP agent signed out, checked", row("grok", "signed-out", "grok login"), [], { grok: ["grok-5"] }, [true, false, "sign in", "grok login"], [true, false, "sign in", "grok login"]],
     ["an ACP agent not installed", row("kiro", "not-installed"), [], { kiro: ["k"] }, [true, false, "not installed", AGENT_SETUP.kiro.install], [true, false, "not installed", AGENT_SETUP.kiro.install]],
     // Gemini chat runs on agy (the antigravity install); Gemini builds on the Gemini CLI: each judged on its own install.
-    ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, null, null], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
+    // Before its check here it chats in agy's own sandbox: ready, with the way to Toolroll's sandbox and project tools.
+    ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, "check it first", AGENT_SETUP.antigravity.check], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
     ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy acp --login")], {}, [true, false, "sign in", "agy acp --login"], [true, true, null, null]],
     ["gemini: agy missing", row("gemini", "signed-in"), [row("antigravity", "not-installed")], {}, [true, false, "not installed", null], [true, true, null, null]],
     // One Gemini in a chat picker: agy over ACP is how a Gemini chat runs once checked, never a second entry; it builds.
@@ -630,8 +635,8 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     const got = uses(agent, [...others], acp);
     expect(short(got.chat)).toEqual(chat);
     expect(short(got.build)).toEqual(build);
-    // Never ready without a reason when not; never a reason when ready.
-    for (const use of [got.chat, got.build]) expect(use.ready ? use.reason : use.reason !== null).toBe(use.ready ? null : true);
+    // Never unready without a reason; a ready one has a reason only beside its mark (a better way to run it).
+    for (const use of [got.chat, got.build]) expect(use.reason !== null).toBe(!use.ready || use.mark !== null);
   });
 
   test("the roles each may fill: an ACP agent and Pi build and repair only, Gemini doesn't review", () => {
@@ -646,7 +651,7 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
 
   test("chat is offered exactly for the agents Direct Chat runs, and the read keeps every agent under its exact id", () => {
     // Direct Chat's own agents each run on a detected install; every ACP agent chats through its check instead.
-    expect(Object.keys(DIRECT_CHAT_RUNS_ON).sort()).toEqual([...DIRECT_CHAT_PROVIDERS].sort());
+    expect(Object.keys(DIRECT_CHAT_RUNS_ON).sort()).toEqual([...DIRECT_CHAT_PROVIDERS, "openrouter"].sort());
     const detection: AgentDetection = { agents: [row("gemini", "signed-in"), row("antigravity", "signed-in"), row("pi", "signed-out", "pi /login")], firstTask: null, routed: null, checkedAt: new Date(0).toISOString(), tookMs: 1 };
     // Checked for builds on some runner, but not on this computer: antigravity doesn't chat yet.
     const read = agentsReadSchema.parse(agentsReadOf(detection, "full", null, null, { acpModels: () => ["gemini-4-neon"], acpChatModels: () => null }));

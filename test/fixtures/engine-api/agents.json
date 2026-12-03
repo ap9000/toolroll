@@ -89,14 +89,14 @@
       "how": "login file",
       "signIn": null,
       "ready": false,
-      "next": "To give it tasks, check it once with one of its models: run `toolroll agents check opencode --model` followed by the model's name.",
+      "next": "To give it tasks, check it once: run `toolroll agents check opencode --model <model>`. Pick one of its models.",
       "setup": {
         "install": "npm install -g opencode-ai",
         "canInstall": true,
         "signIn": "opencode auth login",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check opencode --model, then one of its models",
+        "check": "toolroll agents check opencode --model <model>",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -116,7 +116,7 @@
         "signIn": "cursor-agent login",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check cursor --model, then one of its models",
+        "check": "toolroll agents check cursor --model <model>",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -136,7 +136,7 @@
         "signIn": "cline auth",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check cline --model, then one of its models",
+        "check": "toolroll agents check cline --model <model>",
         "note": null,
         "registry": null,
         "registryUnsure": false
@@ -156,7 +156,7 @@
         "signIn": "qwen (then /auth)",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check qwen --model, then one of its models",
+        "check": "toolroll agents check qwen --model <model>",
         "note": "Its sign-in starts Qwen Code: type /auth and finish in the browser, then /quit.",
         "registry": null,
         "registryUnsure": false
@@ -176,7 +176,7 @@
         "signIn": "goose configure",
         "canSignIn": true,
         "key": null,
-        "check": "toolroll agents check goose --model, then one of its models",
+        "check": "toolroll agents check goose --model <model>",
         "note": null,
         "registry": null,
         "registryUnsure": false

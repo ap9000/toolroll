@@ -341,10 +341,13 @@ const npm = (pkg: string): { install: string; installRun: AgentCommand } => ({ i
 /** A model each ACP agent is known to offer, for its one-time check's example: only where Toolroll knows the agent's own
  * model ids (Antigravity runs Gemini; acp-check.ts checks the model given against the agent's own list). */
 const ACP_EXAMPLE_MODEL: Readonly<Partial<Record<AcpProviderId, string>>> = { antigravity: "gemini-4-neon" };
-/** An ACP agent's one-time check, as a command a person can run (a real model where one is known), never a placeholder. */
-const ACP_CHECK = (id: AcpProviderId): string => ACP_EXAMPLE_MODEL[id] === undefined
-  ? `toolroll agents check ${id} --model, then one of its models`
-  : `toolroll agents check ${id} --model ${ACP_EXAMPLE_MODEL[id]}`;
+/** An ACP agent's one-time check, as a command: with a real model where Toolroll knows one, else with `<model>` for the
+ * person to fill in with one of its models (the sentence beside it says so: PICK_A_MODEL). */
+const ACP_CHECK = (id: AcpProviderId): string => `toolroll agents check ${id} --model ${ACP_EXAMPLE_MODEL[id] ?? "<model>"}`;
+/** Said after a reason whose fix has `<model>` in it. */
+const PICK_A_MODEL = "Pick one of its models.";
+/** A check-needed reason, with the sentence that tells a person what to put for `<model>` when its fix has one. */
+const withModelWords = (reason: string, fix: string | null): string => fix !== null && fix.includes("<model>") ? `${reason} ${PICK_A_MODEL}` : reason;
 
 export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object.freeze({
   claude: { ...npm("@anthropic-ai/claude-code"), signIn: "claude auth login", signInRun: { binary: "claude", args: ["auth", "login"] }, key: null, check: null,
@@ -456,9 +459,7 @@ export function notInstalledWords(provider: string): { title: string; sentence: 
 /** What an ACP agent still needs before it takes tasks, in one sentence: its one-time check, with a real model. */
 function checkOnceWords(id: AcpProviderId): string {
   const example = ACP_EXAMPLE_MODEL[id];
-  return example === undefined
-    ? `To give it tasks, check it once with one of its models: run \`toolroll agents check ${id} --model\` followed by the model's name.`
-    : `To give it tasks, check it once: run \`toolroll agents check ${id} --model ${example}\`.`;
+  return `To give it tasks, check it once: run \`toolroll agents check ${id} --model ${example ?? "<model>"}\`.${example === undefined ? ` ${PICK_A_MODEL}` : ""}`;
 }
 
 // ---- What each agent can be used for (GET /engine/agents `chat` and `build`) ----------------------------------------
@@ -521,8 +522,8 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
     if (agent.state === "signed-out") return signInUse(agent, name);
     const models = facts.acpChatModels?.(agent.id) ?? null;
     const check = AGENT_SETUP[agent.id].check;
-    if (models === null) return blocked("check it first", `Check ${name} once on this computer before you chat with it.`, check);
-    if (models.length === 0) return blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check);
+    if (models === null) return blocked("check it first", withModelWords(`Check ${name} once on this computer before you chat with it.`, check), check);
+    if (models.length === 0) return blocked("check it first", withModelWords(`${name} offered no models when it was checked. Check it again.`, check), check);
     return READY;
   }
   // OpenRouter chats are Codex on the one OpenRouter key (agent-thread/openrouter-chat.ts): ready with both.
@@ -537,6 +538,11 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
   const host = runsOn === agent.id ? agent : all.find(one => one.id === runsOn) ?? { ...agent, id: runsOn, state: "not-installed" as const, signIn: null };
   if (host.state === "not-installed") return notInstalledUse(host.id);
   if (host.state === "signed-out") return signInUse(host, name);
+  // Gemini before its check here chats in the Antigravity CLI's own sandbox (`agy -p`: macOS can't put it inside
+  // Toolroll's), without project tools. It can chat, and the picker says how to run it inside Toolroll's sandbox.
+  if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
+    return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };
+  }
   return READY;
 }
 
@@ -551,8 +557,8 @@ function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
     if (agent.state === "signed-out") return { ...signInUse(agent, name), roles };
     const models = facts.acpModels?.(agent.id) ?? null;
     const check = AGENT_SETUP[agent.id].check;
-    if (models === null) return { ...blocked("check it first", `Check ${name} once before it builds tasks.`, check), roles };
-    if (models.length === 0) return { ...blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check), roles };
+    if (models === null) return { ...blocked("check it first", withModelWords(`Check ${name} once before it builds tasks.`, check), check), roles };
+    if (models.length === 0) return { ...blocked("check it first", withModelWords(`${name} offered no models when it was checked. Check it again.`, check), check), roles };
     return { ...READY, roles };
   }
   // A Pi build signs in from Pi's own folder only: a key in Toolroll's environment never reaches it (pi-build.ts).

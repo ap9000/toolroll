@@ -31,7 +31,7 @@ export function chatToolRoute(provider: DirectChatProvider): ChatToolRoute {
   if (provider === "claude" || provider === "codex" || provider === "pi" || provider === "openrouter") return { via: provider };
   if (isAcpChatProvider(provider)) return { via: provider };
   // A Gemini chat gets them inside Toolroll's sandbox once Gemini is checked here (agent-thread/gemini-chat.ts).
-  if (provider === "gemini") return { notYet: "This Gemini chat runs in the Antigravity CLI's own sandbox, where Toolroll can't hand it project tools. Check Gemini once with `toolroll agents check antigravity --model` followed by one of its models, then start a new Gemini chat to use them" };
+  if (provider === "gemini") return { notYet: "This Gemini chat runs in the Antigravity CLI's own sandbox, where Toolroll can't hand it project tools. Check Gemini once with `toolroll agents check antigravity --model gemini-4-neon`, then start a new Gemini chat to use them" };
   const unknown: never = provider;
   throw new Error(`No tool route for ${String(unknown)}.`);
 }

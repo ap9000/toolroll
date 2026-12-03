@@ -371,7 +371,7 @@ fn y_copies_every_command_to_the_scrollback() {
     assert!(lines.iter().any(|l| l == "Sign in:  opencode auth login"));
     assert!(lines
         .iter()
-        .any(|l| l == "Check:    toolroll agents check opencode --model, then one of its models"));
+        .any(|l| l == "Check:    toolroll agents check opencode --model <model>"));
     assert_eq!(app.mode, Mode::Copied);
 }
 

@@ -471,9 +471,10 @@ export const resultDiffContextSchema = z.object({
 
 /** What an agent can be used for now (agent-detect.ts agentUsesOf), worked out per agent on the server: `supported`,
  * Toolroll can use it for this at all (a picker lists it; false reads "not yet"); `ready`, it can now; `mark`, the short
- * words a picker shows beside one that isn't ready ("not installed", "sign in", "check it first", "not yet"); `reason`,
- * one plain sentence why; `fix`, the command that fixes it, when there is one. A client shows these as given, so a new
- * agent or reason needs no client change. */
+ * words a picker shows beside one that isn't ready ("not installed", "sign in", "check it first", "not yet"), or beside a
+ * ready one that would run better another way (Gemini before its check: "check it first"); `reason`, one plain sentence
+ * why; `fix`, the command that fixes it, when there is one. A client shows these as given, so a new agent or reason
+ * needs no client change. */
 const agentUseSchema = z.object({
   supported: z.boolean(),
   ready: z.boolean(),

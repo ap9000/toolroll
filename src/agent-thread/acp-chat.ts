@@ -47,10 +47,10 @@ export type AcpChatAdmission = { ok: true; attestation: AcpAttestation } | { ok:
  */
 export function admitAcpChat(store: Pick<Store, "listRunners" | "acpAttestationFor">, provider: AcpProviderId, model: string): AcpChatAdmission {
   const name = ACP_AGENTS[provider].name;
-  // The fix, as a command a person can run: with the model they chose, or in words when none was.
+  // The fix, as a command a person can run: with the model they chose, or with `<model>` and a sentence saying what goes there.
   const check = (again: boolean) => model !== "" && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/.test(model)
     ? `Check it ${again ? "again" : "first"}: run \`toolroll agents check ${provider} --model ${model}\`.`
-    : `Check it ${again ? "again" : "first"}: run \`toolroll agents check ${provider} --model\` followed by one of its models.`;
+    : `Check it ${again ? "again" : "first"}: run \`toolroll agents check ${provider} --model <model>\`. Pick one of its models.`;
   const attestation = localAcpAttestation(store, provider);
   if (attestation === null) return { ok: false, error: `${name} hasn't passed its one-time check on this computer, so it can't chat yet. ${check(false)}` };
   if (attestation.provider !== provider) return { ok: false, error: `${name}'s check is for another agent, so nothing was started. ${check(true)}` };

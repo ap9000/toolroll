@@ -411,8 +411,8 @@ function chatAgentsOf(agents: readonly BrowserDirectChatAgent[] | undefined, mod
   return [...new Set(models.map(m => m.provider))].map(id => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1), ready: true, mark: null, reason: null, fix: null }));
 }
 
-/** An agent's fix on a line of its own: the command to run, and any words after it ("…, then one of its models",
- * "… (then /auth)") outside the code. */
+/** An agent's fix on a line of its own: the command to run, and any words after it ("pi, then /login",
+ * "qwen (then /auth)") outside the code. */
 function FixCommand({ fix }: { fix: string }) {
   const found = [fix.indexOf(", "), fix.indexOf(" (")].filter(at => at > 0);
   const at = found.length === 0 ? -1 : Math.min(...found);
@@ -448,8 +448,10 @@ function DirectChatHarnessPicker({
 }) {
   const providerModels = models.filter(m => m.provider === provider);
   const chosen = agents.find(a => a.id === provider);
-  // An agent that can't chat yet shows why and its fix; its models wait until it can.
+  // An agent that can't chat yet shows why and its fix; its models wait until it can. A ready one may say how to run it
+  // better (Gemini before its check: "check it first", for Toolroll's sandbox and project tools).
   const unready = chosen !== undefined && !chosen.ready;
+  const said = chosen !== undefined && chosen.reason !== null ? chosen : null;
   const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
   const efforts = currentModel?.efforts ?? ["low", "medium", "high"];
   return (
@@ -463,7 +465,7 @@ function DirectChatHarnessPicker({
             data-direct-chat-agents=""
             value={provider}
             disabled={disabled}
-            aria-describedby={unready ? "dc-agent-fix" : undefined}
+            aria-describedby={said !== null ? "dc-agent-fix" : undefined}
             onChange={e => {
               const next = e.target.value;
               const firstForAgent = models.find(m => m.provider === next);
@@ -472,14 +474,14 @@ function DirectChatHarnessPicker({
           >
             {agents.map(agent => (
               <option key={agent.id} value={agent.id} data-direct-chat-agent={agent.id} data-direct-chat-agent-ready={agent.ready ? "yes" : "no"}>
-                {agent.ready || agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
+                {agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
               </option>
             ))}
           </select>
         </span>
-        {unready && chosen.reason !== null && (
+        {said !== null && (
           <p className="k-note" id="dc-agent-fix" data-direct-chat-provider-fix="">
-            {chosen.reason}{chosen.fix !== null && <FixCommand fix={chosen.fix} />}
+            {said.reason}{said.fix !== null && <FixCommand fix={said.fix} />}
           </p>
         )}
       </div>

@@ -111,7 +111,7 @@ describe("agent ids cross the contract exactly: every agent Toolroll knows, as i
   test("an agents read without the uses (an older console) still parses; with them, they are kept", () => {
     const agents = fixture("agents.json") as { agents: Record<string, unknown>[] };
     expect(agentsReadSchema.parse(agents)).toEqual(agents);
-    const use = { supported: true, ready: false, mark: "check it first", reason: "Check OpenCode once before it builds tasks.", fix: "toolroll agents check opencode --model, then one of its models" };
+    const use = { supported: true, ready: false, mark: "check it first", reason: "Check OpenCode once before it builds tasks. Pick one of its models.", fix: "toolroll agents check opencode --model <model>" };
     const extended = { ...agents, agents: agents.agents.map(one => ({ ...one, chat: { ...use, supported: false, mark: "not yet" }, build: { ...use, roles: ["build", "repair"] } })) };
     expect(agentsReadSchema.parse(extended)).toEqual(extended);
   });

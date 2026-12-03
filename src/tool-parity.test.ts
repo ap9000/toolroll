@@ -256,7 +256,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
   /** Every chat agent, and the ones that can't be handed tools yet with why (anything else here fails the test). */
   const CHAT_AGENTS: readonly DirectChatProvider[] = [...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS];
   const NOT_YET: Readonly<Partial<Record<DirectChatProvider, RegExp>>> = {
-    gemini: /^This Gemini chat runs in the Antigravity CLI's own sandbox, where Toolroll can't hand it project tools\. Check Gemini once with `toolroll agents check antigravity --model` followed by one of its models, then start a new Gemini chat to use them$/,
+    gemini: /^This Gemini chat runs in the Antigravity CLI's own sandbox, where Toolroll can't hand it project tools\. Check Gemini once with `toolroll agents check antigravity --model gemini-4-neon`, then start a new Gemini chat to use them$/,
   };
   /** Chat agents that run outside the OS fence, and why each withholds a local tool with sign-in details (Codex's and
    * Pi's chats resume the person's own sessions, so they aren't fenced): the same rule their unfenced builds would take. */
