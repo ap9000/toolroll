@@ -186,6 +186,29 @@ describe("Direct Chat through the host", () => {
     } finally { host.close(); store.close(); }
   });
 
+  test("Pi chat is classed as Pi builds are: on its plan's OAuth sign-in it chats under a budget; on an API key it is refused", () => {
+    const { repo, store } = world();
+    const home = mkTempDir(dirs, "dc-pi-home-");
+    const signIn = (entry: Record<string, unknown>) => { mkdirSync(join(home, ".pi", "agent"), { recursive: true }); writeFileSync(join(home, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: entry })); };
+    try {
+      store.setBudget({ scope: "person", key: "alex", limitMicrousd: 50_000_000, hardStop: true }, "alex", T0);
+      const admit = (model: string, id: string) => admitDirectChatTurn(store, { turnId: hex(id), threadId: hex("f"), person: "alex", repo, now: T0,
+        billing: directChatBillingOf(store, { agent: "pi", model, source: "agent-login", home }) }, () => undefined);
+      signIn({ type: "oauth", access: "a", refresh: "r", expires: 1 });
+      expect(directChatBillingOf(store, { agent: "pi", model: "anthropic/claude-sonnet-4-5", source: "agent-login", home })).toEqual({ kind: "subscription" });
+      expect(admit("anthropic/claude-sonnet-4-5", "1")).toEqual({ ok: true, charge: null });
+      // Its "default" is the model its own settings name; one with no provider it can't tell is untrusted.
+      writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5" }));
+      expect(directChatBillingOf(store, { agent: "pi", model: "default", source: "agent-login", home }).kind).toBe("subscription");
+      expect(directChatBillingOf(store, { agent: "pi", model: "sonnet", source: "agent-login", home }).kind).toBe("untrusted");
+      // A plan sign-in for another provider pays for nothing here.
+      expect(directChatBillingOf(store, { agent: "pi", model: "openai/gpt-5", source: "agent-login", home }).kind).toBe("untrusted");
+      signIn({ type: "api_key", key: "k" });
+      expect(directChatBillingOf(store, { agent: "pi", model: "anthropic/claude-sonnet-4-5", source: "agent-login", home }).kind).toBe("untrusted");
+      expect(admit("anthropic/claude-sonnet-4-5", "2")).toMatchObject({ ok: false, reason: "untrusted-budget" });
+    } finally { store.close(); }
+  });
+
   test("an untrusted agent with no budget or cap runs, and its usage is never priced", async () => {
     const { root, repo, store } = world();
     const { host, spawned } = hostOf(store, root, provider => directChatLaunchSource(provider));

@@ -14,12 +14,20 @@
  *   holds that key until a person accepts it, as the lead does); released when the agent never started.
  * - **untrusted**: an agent signed in its own way (Pi, an ACP agent). Its usage report is never priced. It runs only
  *   where an ACP builder would (invoke.ts): no hard budget covers it and no per-run cap is set.
+ *
+ * Pi is classed as its builds are (pi-build.ts piLoginOf): a model whose provider Pi is signed in to with a plan's
+ * OAuth login is a subscription; anything else of Pi's (an API key, no sign-in, a model with no provider part) is
+ * untrusted. Its "default" model is the provider its own settings name as default.
  */
 import { isProviderId, MONEY_CAPABILITIES } from "../provider.js";
 import { readAuthModeStrict } from "../keys.js";
 import { budgetLabel, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
 import { forgetSpendCache, type Store } from "../store.js";
 import type { DirectChatUsage } from "./providers.js";
+import { piLoginOf } from "../pi-build.js";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 /** Where a Direct Chat turn's model and bill come from. */
 export type DirectChatSource = "subscription" | "api-key" | "openrouter" | "agent-login";
@@ -48,9 +56,15 @@ const KEYED_CHAT_AGENTS = new Set(["claude", "codex", "gemini"]);
  * (`declared`, from Toolroll's own records, never the agent); an API key is priced only on a keyed agent, and anything
  * else is untrusted (fail closed: never read as free).
  */
-export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null }): DirectChatBilling {
+export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string }): DirectChatBilling {
   const { agent, model, source } = input;
   if (source === "subscription") return KEYED_CHAT_AGENTS.has(agent) ? { kind: "subscription" } : { kind: "untrusted", agent, model };
+  // Pi's own sign-in, read as its builds read it (never its own word): a plan's OAuth login is its plan.
+  if (source === "agent-login" && agent === "pi" && input.declared == null) {
+    // A chat's Pi signs in from PI_CODING_AGENT_DIR when one is set (providers.ts keeps it): not the folder read here.
+    if ((process.env["PI_CODING_AGENT_DIR"] ?? "") !== "") return { kind: "untrusted", agent, model };
+    return piLoginOf(piChatModel(model, input.home ?? homedir()), input.home ?? homedir()).kind === "plan" ? { kind: "subscription" } : { kind: "untrusted", agent, model };
+  }
   if (source === "agent-login") return input.declared === "plan" ? { kind: "subscription" } : { kind: "untrusted", agent, model };
   if (source === "api-key" && !KEYED_CHAT_AGENTS.has(agent)) return { kind: "untrusted", agent, model };
   const ledgerProvider = source === "openrouter" ? "openrouter" : agent;
@@ -61,6 +75,21 @@ export function directChatBillingOf(store: Store, input: { agent: string; model:
   // OpenRouter runs on the Codex harness (provider.ts openrouter adapter): Codex can't hold a dollar cap.
   const nativeCap = source === "api-key" && isProviderId(agent) && MONEY_CAPABILITIES[agent].nativeDollarCapFlag !== null;
   return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap };
+}
+
+/** A Pi chat's model as `provider/model`: "default" is the provider and model Pi's own settings name as its default
+ * (what `pi` runs with no --model), and anything else is taken as written. */
+function piChatModel(model: string, home: string): string | null {
+  if (model !== "default") return model;
+  const path = join(home, ".pi", "agent", "settings.json");
+  try {
+    if (!existsSync(path) || lstatSync(path).size > 2_000_000) return null;
+    const settings = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown> | null;
+    const provider = typeof settings?.["defaultProvider"] === "string" ? settings["defaultProvider"].trim() : "";
+    const id = typeof settings?.["defaultModel"] === "string" ? settings["defaultModel"].trim() : "";
+    if (id === "") return null;
+    return id.includes("/") ? id : provider === "" ? null : `${provider}/${id}`;
+  } catch { return null; }
 }
 
 /**
