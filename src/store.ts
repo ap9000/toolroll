@@ -16998,3 +16998,21 @@ function dbMapAll<T>(db: Database, sql: string, map: (row: Record<string, unknow
  * calls it, and so does an admission that must read the month as it is now, not as it was a few seconds ago. A
  * top-level function, appended, so the reviewed functions above keep their ordinals (password-freshness.test.ts). */
 export function forgetSpendCache(store: Store): void { store["spendCache"] = null; }
+
+/** What one Direct Chat turn was handed of its project's tools (project-tools.ts prepareChatTools): one record per turn. */
+export function recordDirectChatTools(store: Pick<Store, "handle">, input: { turnId: string; threadId: string; person: string; repo: string; agent: string }, toolsJson: string, now: Date): void {
+  store.handle.prepare("INSERT INTO direct_chat_tool_delivery (turn_id, thread_id, person, repo, agent, tools_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (turn_id) DO UPDATE SET tools_json = excluded.tools_json, agent = excluded.agent")
+    .run(input.turnId, input.threadId, input.person, input.repo, input.agent, toolsJson, now.toISOString());
+}
+
+/** A Direct Chat turn's tool record: what it was handed and what was left out with why; null when none was kept. */
+export function directChatTools(store: Pick<Store, "handle">, turnId: string): { agent: string; tools: { name: string; digest: string }[]; skipped: { name: string; reason: string }[] } | null {
+  const row = store.handle.prepare("SELECT agent, tools_json FROM direct_chat_tool_delivery WHERE turn_id = ?").get(turnId) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  try {
+    const parsed = JSON.parse(String(row["tools_json"])) as { tools?: unknown; skipped?: unknown };
+    return { agent: String(row["agent"]), tools: Array.isArray(parsed.tools) ? parsed.tools as { name: string; digest: string }[] : [], skipped: Array.isArray(parsed.skipped) ? parsed.skipped as { name: string; reason: string }[] : [] };
+  } catch {
+    return null;
+  }
+}

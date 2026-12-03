@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openStore, readSchemaVersion, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, type ChatProviderId, type SubscriptionChatProviderId } from "./store.js";
+import { directChatTools, openStore, readSchemaVersion, recordDirectChatTools, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, type ChatProviderId, type SubscriptionChatProviderId } from "./store.js";
 import { BASELINE_SCHEMA, BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
 import { directChatSpendShapeProblem, everyAgentShapeProblem, LAZY_CHAT_CONFIG, piSidecarPath, V196_CHAT_PROVIDERS, V196_DIRECT_CHAT_AGENTS, V196_PROVIDERS, V196_STEPS, V196_WIDENED } from "./every-agent-schema.js";
 import { V195_ACP_PROVIDERS } from "./acp-providers-schema.js";
@@ -297,6 +297,24 @@ describe("v196: Direct Chat spend is recorded in its own table", () => {
     raw.exec("DROP TRIGGER direct_chat_spend_settles_once");
     raw.close();
     expect(() => openStore(file)).toThrow(/refusing to open — the direct_chat_spend_settles_once trigger is missing/);
+  });
+
+  test("the same step records Direct Chat tool deliveries: made with it, and a v196 file without it refuses", () => {
+    const file = v195File();
+    expect(() => openStore(file, { migrationStep: step => { if (step === "direct-chat-spend") throw new Error("crash-spend"); } })).toThrow(/crash-spend/);
+    const half = new DatabaseSync(file, { readOnly: true });
+    try { expect(half.prepare("SELECT name FROM sqlite_master WHERE name = 'direct_chat_tool_delivery'").all()).toEqual([]); } finally { half.close(); }
+    const store = openStore(file);
+    try {
+      expect(directChatSpendShapeProblem(store.handle)).toBeNull();
+      recordDirectChatTools(store, { turnId: "d".repeat(32), threadId: "e".repeat(32), person: "alex", repo: "/work/shop", agent: "opencode" }, JSON.stringify({ provider: "opencode", tools: [{ name: "notes", digest: "f".repeat(32) }], skipped: [] }), NOW);
+      expect(directChatTools(store, "d".repeat(32))).toEqual({ agent: "opencode", tools: [{ name: "notes", digest: "f".repeat(32) }], skipped: [] });
+      expect(() => recordDirectChatTools(store, { turnId: "not-a-turn", threadId: "e".repeat(32), person: "alex", repo: "/work/shop", agent: "opencode" }, "{}", NOW)).toThrow(/CHECK/);
+    } finally { store.close(); }
+    const raw = new DatabaseSync(file);
+    raw.exec("DROP TABLE direct_chat_tool_delivery");
+    raw.close();
+    expect(() => openStore(file)).toThrow(/refusing to open — the direct_chat_tool_delivery table is missing \(Direct Chat tool deliveries can't be recorded\)/);
   });
 });
 

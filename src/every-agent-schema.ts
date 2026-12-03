@@ -16,6 +16,8 @@
  * - direct_chat_spend (new): one row per Direct Chat turn on a paid or untrusted model source, written in the same
  *   transaction as the turn (agent-thread/chat-spend.ts): who and what it counts toward, the pinned prices, the
  *   reservation, and how it settled. A subscription turn has none.
+ * - direct_chat_tool_delivery (new): what each Direct Chat turn was handed of its project's tools, and what was left
+ *   out with why, as a build's run_tool records it.
  *
  * The lists are fixed facts of v196 (BASELINE_SCHEMA is built from them; tests hold them equal to the code's lists),
  * so the next agent added fails a test until a migration widens the CHECKs again. Tables are rebuilt with v195's
@@ -136,17 +138,34 @@ BEGIN
   SELECT RAISE(ABORT, 'a Direct Chat charge is pinned when it is admitted and settles once');
 END`;
 
-/** Each schema object V196_DIRECT_CHAT_SPEND_DDL declares, by name, in the text SQLite keeps. */
-const DIRECT_CHAT_SPEND_OBJECTS: readonly (readonly [type: string, name: string, sql: string])[] = Object.freeze(
-  V196_DIRECT_CHAT_SPEND_DDL.split(/\n(?=CREATE )/).map(sql => {
+/**
+ * What each Direct Chat turn was handed of its project's tools (docs/every-agent-plan.md step 4), as a build's run_tool
+ * records its own: the agent, the tools by name and digest, and those left out with why — never a secret. Written
+ * once by whoever prepared the turn's tools (the host for Claude and Codex, the turn's own process for an ACP agent).
+ * Kept apart from direct_chat_turn (no foreign key), as its spend is, so the record outlives a deleted chat.
+ */
+export const V196_DIRECT_CHAT_TOOLS_DDL = `CREATE TABLE direct_chat_tool_delivery (
+  turn_id    TEXT PRIMARY KEY CHECK (length(turn_id) = 32 AND turn_id NOT GLOB '*[^0-9a-f]*'),
+  thread_id  TEXT NOT NULL CHECK (length(thread_id) = 32 AND thread_id NOT GLOB '*[^0-9a-f]*'),
+  person     TEXT NOT NULL CHECK (length(person) BETWEEN 1 AND 200),
+  repo       TEXT NOT NULL CHECK (length(repo) BETWEEN 1 AND 4096),
+  agent      TEXT NOT NULL CHECK (length(agent) BETWEEN 1 AND 64),
+  tools_json TEXT NOT NULL CHECK (json_valid(tools_json) AND length(tools_json) <= 65536),
+  created_at TEXT NOT NULL
+)`;
+
+/** Each schema object v196's Direct Chat step declares (its spend and its tool deliveries), by name, in the text SQLite
+ * keeps, with what can't be recorded when it is missing. */
+const DIRECT_CHAT_SPEND_OBJECTS: readonly (readonly [type: string, name: string, sql: string, what: string])[] = Object.freeze(
+  ([[V196_DIRECT_CHAT_SPEND_DDL, "Direct Chat spend"], [V196_DIRECT_CHAT_TOOLS_DDL, "Direct Chat tool deliveries"]] as const).flatMap(([ddl, what]) => ddl.split(/\n(?=CREATE )/).map(sql => {
     const found = /^CREATE (TABLE|INDEX|TRIGGER) (\w+)/.exec(sql);
-    if (found === null) throw new Error("direct_chat_spend DDL: unnamed statement");
-    return [found[1]!.toLowerCase(), found[2]!, sql.replace(/;\s*$/, "")] as const;
-  }),
+    if (found === null) throw new Error("direct chat DDL: unnamed statement");
+    return [found[1]!.toLowerCase(), found[2]!, sql.replace(/;\s*$/, ""), what] as const;
+  })),
 );
 
-/** v196's Direct Chat spend step: creates direct_chat_spend, its indexes and its trigger. Idempotent: objects already
- * there in exactly this shape are kept; any other shape is refused with nothing changed. */
+/** v196's Direct Chat spend step: creates direct_chat_spend, its indexes and its trigger, and direct_chat_tool_delivery.
+ * Idempotent: objects already there in exactly this shape are kept; any other shape is refused with nothing changed. */
 export function adoptDirectChatSpend(db: Database): void {
   for (const [type, name, sql] of DIRECT_CHAT_SPEND_OBJECTS) {
     const found = db.prepare("SELECT type, sql FROM sqlite_master WHERE name = ?").get(name);
@@ -157,14 +176,17 @@ export function adoptDirectChatSpend(db: Database): void {
 
 /** Whether direct_chat_spend, its indexes and its trigger are exactly v196's. Null when they are; else in words. */
 export function directChatSpendShapeProblem(db: Database): string | null {
-  for (const [type, name, sql] of DIRECT_CHAT_SPEND_OBJECTS) {
+  for (const [type, name, sql, what] of DIRECT_CHAT_SPEND_OBJECTS) {
     const found = db.prepare("SELECT type, sql FROM sqlite_master WHERE name = ?").get(name);
-    if (found === undefined) return `the ${name} ${type} is missing (Direct Chat spend can't be recorded)`;
-    if (found["type"] !== type || canonical(String(found["sql"] ?? "")) !== canonical(sql)) return `the ${name} ${type} has an unknown shape (Direct Chat spend can't be recorded)`;
+    if (found === undefined) return `the ${name} ${type} is missing (${what} can't be recorded)`;
+    if (found["type"] !== type || canonical(String(found["sql"] ?? "")) !== canonical(sql)) return `the ${name} ${type} has an unknown shape (${what} can't be recorded)`;
   }
-  const extra = db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'direct_chat_spend' AND type IN ('index', 'trigger') AND sql IS NOT NULL").all()
-    .map(row => String(row["name"])).filter(name => !DIRECT_CHAT_SPEND_OBJECTS.some(([, known]) => known === name));
-  return extra.length === 0 ? null : `the direct_chat_spend table has an unknown ${extra[0]} (Direct Chat spend can't be recorded)`;
+  for (const [table, what] of [["direct_chat_spend", "Direct Chat spend"], ["direct_chat_tool_delivery", "Direct Chat tool deliveries"]] as const) {
+    const extra = db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL").all(table)
+      .map(row => String(row["name"])).filter(name => !DIRECT_CHAT_SPEND_OBJECTS.some(([, known]) => known === name));
+    if (extra.length > 0) return `the ${table} table has an unknown ${extra[0]} (${what} can't be recorded)`;
+  }
+  return null;
 }
 
 const canonical = (sql: string): string => sql.replace(/\s+/g, " ").trim();

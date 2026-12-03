@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
-import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_SPEND_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
+import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
 import type { Database } from "./store.js";
 
 /**
@@ -14,7 +14,7 @@ import type { Database } from "./store.js";
 export const BASELINE_SCHEMA_VERSION = 196;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "66796e9e8be89d5224852cbd1aa2e116831e13d1976fda0319ec6a2a0906e791";
+export const BASELINE_SHAPE_SHA256 = "dc8d37fe082ca6d3b908a83689cd23cb50f80e500f2acae315d3823bd9ef26d2";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4950,6 +4950,7 @@ CREATE TABLE companion_push_token (
 );
 CREATE INDEX idx_companion_push_token_hex ON companion_push_token (token_hex);
 ${V196_DIRECT_CHAT_SPEND_DDL};
+${V196_DIRECT_CHAT_TOOLS_DDL};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);
