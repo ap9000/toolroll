@@ -903,12 +903,12 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       const page = await sendHttp(port, "/tasks/new", "GET", { cookie });
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page.body)![1]!;
 
-      // Direct Chats list page renders all 4 agent tabs before starting!
+      // Direct Chats list page offers all 4 agents before starting!
       const listHtml = await sendHttp(port, "/direct-chats", "GET", { cookie });
       expect(listHtml.status).toBe(200);
-      expect(listHtml.body).toContain("data-direct-chat-provider-tabs");
-      for (const tab of ["claude", "codex", "gemini", "pi"]) {
-        expect(listHtml.body).toContain(`data-direct-chat-provider-tab="${tab}"`);
+      expect(listHtml.body).toContain("data-direct-chat-agents");
+      for (const agent of ["claude", "codex", "gemini", "pi"]) {
+        expect(listHtml.body).toContain(`data-direct-chat-agent="${agent}"`);
       }
 
       // Start Claude Direct Chat
@@ -942,7 +942,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       const detailHtml = await sendHttp(port, `/direct-chats/${threadId}`, "GET", { cookie });
       expect(detailHtml.status).toBe(200);
       expect(detailHtml.body).toContain("Switching to Pi after this turn…");
-      expect(detailHtml.body).toContain(`data-direct-chat-provider-tab="pi"`);
+      expect(detailHtml.body).toContain(`data-direct-chat-agent="pi"`);
 
       // Stop turn -> queued switch to Pi applies -> send next message -> inline divider renders!
       await sendHttp(port, `/engine/direct-chats/${threadId}/stop`, "POST", { cookie, form: new URLSearchParams({ csrf }) });

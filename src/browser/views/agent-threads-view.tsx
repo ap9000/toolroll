@@ -411,6 +411,20 @@ function chatAgentsOf(agents: readonly BrowserDirectChatAgent[] | undefined, mod
   return [...new Set(models.map(m => m.provider))].map(id => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1), ready: true, mark: null, reason: null, fix: null }));
 }
 
+/** An agent's fix on a line of its own: the command to run, and any words after it ("…, then one of its models",
+ * "… (then /auth)") outside the code. */
+function FixCommand({ fix }: { fix: string }) {
+  const found = [fix.indexOf(", "), fix.indexOf(" (")].filter(at => at > 0);
+  const at = found.length === 0 ? -1 : Math.min(...found);
+  const command = at === -1 ? fix : fix.slice(0, at);
+  return <span className="block">Run <code className="k-mono wrap-anywhere">{command}</code>{at === -1 ? "" : `${fix.slice(at)}.`}</span>;
+}
+
+/** An effort level as a person reads it: "Extra high", never "xhigh". */
+function effortWords(effort: string): string {
+  return effort === "xhigh" ? "Extra high" : effort.charAt(0).toUpperCase() + effort.slice(1);
+}
+
 function agentLabel(agents: readonly BrowserDirectChatAgent[], id: string): string {
   return agents.find(a => a.id === id)?.label ?? id;
 }
@@ -434,72 +448,81 @@ function DirectChatHarnessPicker({
 }) {
   const providerModels = models.filter(m => m.provider === provider);
   const chosen = agents.find(a => a.id === provider);
+  // An agent that can't chat yet shows why and its fix; its models wait until it can.
+  const unready = chosen !== undefined && !chosen.ready;
   const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
   const efforts = currentModel?.efforts ?? ["low", "medium", "high"];
   return (
-    <div className="k-field" data-direct-chat-harness-picker="">
-      <div role="tablist" aria-label="Agent harness" className="k-acts" data-direct-chat-provider-tabs="">
-        {agents.map(tab => {
-          const active = tab.id === provider;
-          return (
-            <KButton
-              key={tab.id}
-              role="tab"
-              aria-selected={active}
-              variant={active ? "primary" : "ghost"}
-              label={tab.ready || tab.mark === null ? tab.label : `${tab.label} (${tab.mark})`}
-              data-direct-chat-provider-tab={tab.id}
-              data-direct-chat-provider-ready={tab.ready ? "yes" : "no"}
-              disabled={disabled}
-              onClick={() => {
-                const firstForTab = models.find(m => m.provider === tab.id);
-                onSelect({ provider: tab.id, modelId: firstForTab?.id ?? "", effort: firstForTab?.defaultEffort ?? "high" });
-              }}
-            />
-          );
-        })}
-      </div>
-      {chosen !== undefined && !chosen.ready && chosen.reason !== null && (
-        <p className="k-note" data-direct-chat-provider-fix="">
-          {chosen.reason}{chosen.fix !== null && <> Run <code className="k-mono">{chosen.fix}</code></>}
-        </p>
-      )}
-      <div className="k-acts" style={{ marginTop: "0.5rem" }}>
-        <label className="k-label" htmlFor="dc-model-select">
-          Model{" "}
+    <div className="k-form max-w-2xl" data-direct-chat-harness-picker="">
+      <div className="k-field">
+        <label className="k-label" htmlFor="dc-agent-select">Agent</label>
+        <span className="k-selw wide">
           <select
-            id="dc-model-select"
-            className="k-select"
-            data-direct-chat-model-select=""
-            value={currentModel?.id ?? modelId}
+            id="dc-agent-select"
+            className="k-sel"
+            data-direct-chat-agents=""
+            value={provider}
             disabled={disabled}
+            aria-describedby={unready ? "dc-agent-fix" : undefined}
             onChange={e => {
-              const nextId = e.target.value;
-              const opt = providerModels.find(m => m.id === nextId);
-              onSelect({ provider, modelId: nextId, effort: opt?.defaultEffort ?? effort });
+              const next = e.target.value;
+              const firstForAgent = models.find(m => m.provider === next);
+              onSelect({ provider: next, modelId: firstForAgent?.id ?? "", effort: firstForAgent?.defaultEffort ?? "high" });
             }}
           >
-            {providerModels.length > 0 ? (
-              providerModels.map(m => <option key={m.id} value={m.id}>{m.label}</option>)
-            ) : (
-              <option value={modelId || "default"}>{modelId || "Default"}</option>
-            )}
+            {agents.map(agent => (
+              <option key={agent.id} value={agent.id} data-direct-chat-agent={agent.id} data-direct-chat-agent-ready={agent.ready ? "yes" : "no"}>
+                {agent.ready || agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
+              </option>
+            ))}
           </select>
-        </label>
-        {efforts.length > 0 && (
-          <label className="k-label" htmlFor="dc-effort-select">
-            Effort{" "}
+        </span>
+        {unready && chosen.reason !== null && (
+          <p className="k-note" id="dc-agent-fix" data-direct-chat-provider-fix="">
+            {chosen.reason}{chosen.fix !== null && <FixCommand fix={chosen.fix} />}
+          </p>
+        )}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div className="k-field">
+          <label className="k-label" htmlFor="dc-model-select">Model</label>
+          <span className="k-selw wide">
             <select
-              id="dc-effort-select"
-              className="k-select"
-              data-direct-chat-effort-select=""
-              value={efforts.includes(effort) ? effort : (currentModel?.defaultEffort ?? efforts[0] ?? "")}
-              disabled={disabled}
-              onChange={e => onSelect({ provider, modelId: currentModel?.id ?? modelId, effort: e.target.value })}
+              id="dc-model-select"
+              className="k-sel"
+              data-direct-chat-model-select=""
+              value={currentModel?.id ?? modelId}
+              disabled={disabled || unready}
+              onChange={e => {
+                const nextId = e.target.value;
+                const opt = providerModels.find(m => m.id === nextId);
+                onSelect({ provider, modelId: nextId, effort: opt?.defaultEffort ?? effort });
+              }}
             >
-              {efforts.map(eff => <option key={eff} value={eff}>{eff}</option>)}
+              {providerModels.length > 0 ? (
+                providerModels.map(m => <option key={m.id} value={m.id}>{m.label}</option>)
+              ) : (
+                <option value={modelId || "default"}>{modelId || "Default"}</option>
+              )}
             </select>
-          </label>
+          </span>
+        </div>
+        {efforts.length > 0 && (
+          <div className="k-field">
+            <label className="k-label" htmlFor="dc-effort-select">Effort</label>
+            <span className="k-selw wide">
+              <select
+                id="dc-effort-select"
+                className="k-sel"
+                data-direct-chat-effort-select=""
+                value={efforts.includes(effort) ? effort : (currentModel?.defaultEffort ?? efforts[0] ?? "")}
+                disabled={disabled || unready}
+                onChange={e => onSelect({ provider, modelId: currentModel?.id ?? modelId, effort: e.target.value })}
+              >
+                {efforts.map(eff => <option key={eff} value={eff}>{effortWords(eff)}</option>)}
+              </select>
+            </span>
+          </div>
         )}
       </div>
     </div>
@@ -520,9 +543,11 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const chosenUnready = agents.find(a => a.id === provider)?.ready === false;
+
   async function startChat(e: React.FormEvent) {
     e.preventDefault();
-    if (!prompt.trim() || !project || busy) return;
+    if (!prompt.trim() || !project || busy || chosenUnready) return;
     setBusy(true);
     setError(null);
     try {
@@ -564,7 +589,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
       ) : (
         <>
           {projects.length > 0 && (
-            <form className="card" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
+            <form className="card k-form max-w-2xl" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
               <DirectChatHarnessPicker
                 agents={agents}
                 models={models}
@@ -576,16 +601,20 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
               />
               <div className="k-field">
                 <label className="k-label" htmlFor="dc-new-project">Project</label>
-                <select id="dc-new-project" className="k-select" value={project} onChange={e => setProject(e.target.value)} disabled={busy}>
-                  {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
-                </select>
+                <span className="k-selw wide">
+                  <select id="dc-new-project" className="k-sel" value={project} onChange={e => setProject(e.target.value)} disabled={busy}>
+                    {projects.map(p => <option key={p.path} value={p.path}>{p.name}</option>)}
+                  </select>
+                </span>
               </div>
               <div className="k-field">
                 <label className="k-label" htmlFor="dc-new-prompt">Message</label>
-                <KTextarea id="dc-new-prompt" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Start a Direct Chat in an isolated clone…" />
+                <KTextarea id="dc-new-prompt" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Ask about the project or describe a change…" />
               </div>
               {error !== null && <KNotice>{error}</KNotice>}
-              <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy} />
+              <KActs>
+                <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || chosenUnready} />
+              </KActs>
             </form>
           )}
           {view.threads.length === 0 ? (
@@ -629,6 +658,8 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
     setSelectedProvider(next.provider);
     setSelectedModel(next.modelId);
     setSelectedEffort(next.effort);
+    // An agent that can't chat yet is shown with its fix (the picker), never switched to.
+    if (agents.find(a => a.id === next.provider)?.ready === false) { setSwitchError(null); setSwitchStatus(null); return; }
     setSwitching(true);
     setSwitchError(null);
     setSwitchStatus(null);
@@ -700,7 +731,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       {view.isLegacy ? (
         <p className="k-note" data-direct-chat-read-only="">Imported from an earlier version: read only. Start a new Direct Chat to go on.</p>
       ) : (
-        <section className="card" data-direct-chat-composer="">
+        <section className="card k-form" data-direct-chat-composer="">
           <DirectChatHarnessPicker
             agents={agents}
             models={models}
@@ -723,14 +754,16 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (
-            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`}>
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form">
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
                 <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
               </div>
-              <KButton variant="primary" type="submit" label="Send" />
+              <KActs>
+                <KButton variant="primary" type="submit" label="Send" />
+              </KActs>
             </PostForm>
           )}
         </section>
