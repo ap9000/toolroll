@@ -26,7 +26,7 @@ import {
   isDirectChatProvider,
   parseDirectChatLine,
 } from "./agent-thread/direct-host.js";
-import { listDirectChatSubscriptionModels, readPiConfiguredModels } from "./agent-thread/providers.js";
+import { PI_CHAT_ISOLATION_ARGV, listDirectChatSubscriptionModels, readPiConfiguredModels } from "./agent-thread/providers.js";
 import { declareNewInstallSolo } from "./install-mode.js";
 import {
   MAX_PI_RPC_COMMAND_BYTES,
@@ -287,10 +287,10 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     expect(directChatPostureOf("pi")).toMatchObject({ summary: "Runs commands without asking", sandboxed: false });
 
     expect(buildProviderCommand({ provider: "pi", modelId: "default", effort: "high", prompt: "Fix bug", sessionId: null })).toEqual([
-      "--mode", "json", "-p", "Fix bug", "--thinking", "high",
+      "--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "-p", "Fix bug", "--thinking", "high",
     ]);
     expect(buildProviderCommand({ provider: "pi", modelId: "anthropic/claude-sonnet-4", effort: "xhigh", prompt: "Continue", sessionId: "pi-s1" })).toEqual([
-      "--mode", "json", "-p", "Continue", "--model", "anthropic/claude-sonnet-4", "--thinking", "xhigh", "--session", "pi-s1",
+      "--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "-p", "Continue", "--model", "anthropic/claude-sonnet-4", "--thinking", "xhigh", "--session", "pi-s1",
     ]);
 
     const env = buildSanitizedChildEnv("pi", { PATH: "/usr/bin", HOME: "/h", PI_CODING_AGENT_DIR: "/h/.pi-custom", CLAUDE_CONFIG_DIR: "/h/.claude", GH_TOKEN: "ghp_drop" }, "/h");
@@ -427,7 +427,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
     expect(created.ok).toBe(true);
     if (!created.ok) return;
     expect(created.thread.provider).toBe("pi");
-    expect(capturedArgs.slice(0, 3)).toEqual(["--mode", "json", "-p"]);
+    expect(capturedArgs.slice(0, 2 + PI_CHAT_ISOLATION_ARGV.length + 1)).toEqual(["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "-p"]);
     expect(capturedArgs).toEqual(expect.arrayContaining(["--model", "anthropic/claude-sonnet-4", "--thinking", "high"]));
     hostA.close();
     storeA.close();
@@ -630,9 +630,10 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       expect(after.turns[1]?.userPrompt).toBe("Now polish with Pi");
       expect(spawned[1]?.binary).toBe("/fake/pi");
       expect(spawned[1]?.args.slice(0, 2)).toEqual(["--mode", "json"]);
-      expect(spawned[1]?.args[3]).toContain("[Agent Handoff Packet v1]");
-      expect(spawned[1]?.args[3]).toContain("Relay: claude -> pi");
-      expect(spawned[1]?.args[3]).toContain("Now polish with Pi");
+      const piPrompt = spawned[1]?.args[spawned[1].args.indexOf("-p") + 1];
+      expect(piPrompt).toContain("[Agent Handoff Packet v1]");
+      expect(piPrompt).toContain("Relay: claude -> pi");
+      expect(piPrompt).toContain("Now polish with Pi");
     } finally {
       host.close();
       store.close();

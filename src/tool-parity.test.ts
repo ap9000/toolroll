@@ -18,7 +18,7 @@ import { withChatTools } from "./agent-thread/fence.js";
 import { FakeCustody, makeGitRepo } from "./agent-thread/_test-kit.js";
 import { DirectChatHost } from "./agent-thread/direct-host.js";
 import { fakePid } from "../test/fake-pid.js";
-import { DIRECT_CHAT_PROVIDERS, type DirectChatProvider } from "./agent-thread/providers.js";
+import { DIRECT_CHAT_PROVIDERS, PI_CHAT_ISOLATION_ARGV, type DirectChatProvider } from "./agent-thread/providers.js";
 import { addApprover } from "./scope.js";
 import { createAcpConversation, sessionMcpServers, type AcpMcpOffer } from "./acp-client.js";
 import { acquire } from "./claim.js";
@@ -422,7 +422,7 @@ describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launch
           folder = join(file, "..");
         } else if (provider === "pi") {
           // Toolroll's extension on the command line; the tools file it reads named in the env Pi is launched with.
-          expect(before).toEqual(["--mode", "json", "--extension", piToolsExtensionPath()]);
+          expect(before).toEqual(["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, "--extension", piToolsExtensionPath()]);
           const file = spawned.at(-1)!.env[PI_TOOLS_ENV]!;
           expect(statSync(file).mode & 0o777).toBe(0o600);
           expect(readPiToolsFile(readFileSync(file, "utf8")).map(one => one.name)).toEqual(["linear"]);

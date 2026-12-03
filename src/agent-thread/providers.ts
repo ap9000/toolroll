@@ -688,11 +688,16 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
     return ["exec", ...(sessionId ? ["resume", sessionId, "-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"']), "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "openrouter" ? openRouterCodexArgs() : []), ...tools, "--", prompt];
   }
   if (provider === "pi") {
-    return ["--mode", "json", ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
+    return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
   }
   const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
+/** What a Pi chat turns off, as a Pi build does (pi-build.ts PI_BUILD_ISOLATION_ARGV) less `--no-session`, since a chat
+ * resumes its session: a repository's own Pi extensions, MCP servers, approvals, skills and prompt templates never load,
+ * so the sign-in billing judged (chat-spend.ts) is the one Pi uses. Toolroll's own tools extension still loads: it is
+ * named with --extension, which Pi loads under --no-extensions. A test holds the two lists together. */
+export const PI_CHAT_ISOLATION_ARGV: readonly string[] = ["--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates"];
 export const locateDirectChatBinary = (p: DirectChatProvider): string | null => resolveExecutable(isAcpProvider(p) ? ACP_AGENTS[p].binary : ({ claude: "claude", codex: "codex", openrouter: "codex", gemini: "agy", pi: "pi" } as const)[p]);
 const SIGN_IN_LOCATION_ENV: Readonly<Partial<Record<DirectChatProvider, readonly string[]>>> = { claude: ["CLAUDE_CONFIG_DIR"], codex: ["CODEX_HOME"], openrouter: ["CODEX_HOME"], gemini: [], pi: ["PI_CODING_AGENT_DIR"] };
 export function buildSanitizedChildEnv(provider: DirectChatProvider, baseEnv: NodeJS.ProcessEnv = process.env, homeDir = homedir()): NodeJS.ProcessEnv {

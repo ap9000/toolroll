@@ -15,8 +15,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { fenceFor, homeWriteDenies, installDenied, linuxFenceAvailable, macosFenceAvailable, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants } from "./agent-fence.js";
 import { notInstalledWords } from "./agent-detect.js";
 import { providerOnlyNetwork, resolveNetwork } from "./egress.js";
-import { isolatedPiHome, piBillingOf, piBuildModels, piLoginOf, piModelProblem, piSignIns, runPiStreamJsonl } from "./pi-build.js";
+import { isolatedPiHome, PI_BUILD_ISOLATION_ARGV, piBillingOf, piBuildModels, piLoginOf, piModelProblem, piSignIns, runPiStreamJsonl } from "./pi-build.js";
 import { adapterFor, auditOf, MONEY_CAPABILITIES, validateSpec } from "./provider.js";
+import { PI_CHAT_ISOLATION_ARGV, buildProviderCommand } from "./agent-thread/providers.js";
 
 const dirs: string[] = [];
 const scratch = (label: string) => { const dir = realpathSync(mkdtempSync(join(tmpdir(), `so-pibuild-${label}-`))); dirs.push(dir); return dir; };
@@ -384,5 +385,15 @@ describe("the fence around Pi's own folder", () => {
     expect(providerOnlyNetwork("pi").hosts).toEqual([]);
     expect(resolveNetwork("pi", { mode: "allowlist", hosts: [], loopback: "proxy-only" }, [], "openrouter/x/y").hosts).toEqual(["openrouter.ai"]);
     expect(providerOnlyNetwork("claude", "anthropic/claude-sonnet-4-5").hosts).toEqual(providerOnlyNetwork("claude").hosts);
+  });
+});
+
+describe("a Pi chat launches as isolated as a Pi build", () => {
+  test("it turns off everything a build does but its session, which a chat resumes", () => {
+    expect([...PI_CHAT_ISOLATION_ARGV].sort()).toEqual(PI_BUILD_ISOLATION_ARGV.filter(flag => flag !== "--no-session").sort());
+    const argv = buildProviderCommand({ provider: "pi", modelId: "anthropic/claude-sonnet-4-5", effort: null, prompt: "hi", sessionId: "s1" });
+    for (const flag of PI_CHAT_ISOLATION_ARGV) expect(argv).toContain(flag);
+    expect(argv).not.toContain("--no-session");
+    expect(argv.slice(argv.indexOf("--session"), argv.indexOf("--session") + 2)).toEqual(["--session", "s1"]);
   });
 });
