@@ -483,8 +483,8 @@ export class DirectChatHost {
     } catch (e) { tools?.cleanup(); if (fence !== null) await fence.close(); dropSkills(); throw e; }
   }
   /**
-   * One Claude or Codex turn's project tools, prepared and recorded through the builders' path (chat-tools.ts), for the
-   * thread's own project and person; Gemini's and Pi's turns get none yet, recorded with why. A launch with no broker
+   * One Claude, Codex or Pi turn's project tools, prepared and recorded through the builders' path (chat-tools.ts), for
+   * the thread's own project and person; Gemini's (agy) turns get none yet, recorded with why. A launch with no broker
    * (no tools to hand) is handed nothing, so the agent keeps its own configuration as before.
    */
   private async turnToolsOf(thread: DirectChatThreadRow, turnId: string, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {

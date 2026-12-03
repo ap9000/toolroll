@@ -660,7 +660,7 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
 }
 
 /** `toolArgv`: the project's tools for this turn, as its agent takes them on its command line (chat-tools.ts): Claude's
- * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's once its delivery exists (chat-tools.ts chatToolRoute). */
+ * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env). */
 export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[] }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.

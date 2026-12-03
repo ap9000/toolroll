@@ -105,6 +105,9 @@ shape validation, interrupted-upgrade recovery and fresh-install coverage (`stor
   chat fence opens only the broker ports (`fence.ts:75`).
 - agy (Direct Chat Gemini) is not the Gemini CLI: spike how agy takes MCP servers; if it can't, Gemini chat runs through
   the Antigravity ACP path from step 3. Parity isn't claimed for an agent until a test shows its launch carries the tools.
+- Pi chat (after step 6): the same extension and per-turn tools file as a Pi build. Pi chat is unfenced (it resumes the
+  person's own Pi sessions), so it takes unfenced Codex chat's rule: local tools with sign-in details are withheld, web
+  tools go through the broker.
 
 ### 5. OpenRouter everywhere
 - One key, conflict-safe: shared read / write / forget, 0600, configured home, cache invalidation, credential

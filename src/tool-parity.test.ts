@@ -257,7 +257,12 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
   const CHAT_AGENTS: readonly DirectChatProvider[] = [...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS];
   const NOT_YET: Readonly<Partial<Record<DirectChatProvider, RegExp>>> = {
     gemini: /^Gemini chat runs on agy, which Toolroll can't hand project tools to yet; chat with Gemini \(ACP\) to use them$/,
-    pi: /^Pi chat can't be handed project tools yet$/,
+  };
+  /** Chat agents that run outside the OS fence, and why each withholds a local tool with sign-in details (Codex's and
+   * Pi's chats resume the person's own sessions, so they aren't fenced): the same rule their unfenced builds would take. */
+  const UNFENCED: Readonly<Partial<Record<DirectChatProvider, string>>> = {
+    codex: "This tool needs a Claude build to protect its sign-in details.",
+    pi: "This build has no macOS sandbox, so it could read this tool's sign-in details. Toolroll didn't start it.",
   };
   let seq = 0;
   const turnOf = (agent: DirectChatProvider, person = "alex") => ({ turnId: (++seq).toString(16).padStart(32, "0"), threadId: "a".repeat(32), person, repo, agent });
@@ -298,15 +303,15 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
       return;
     }
     expect(expected).toBeUndefined();
-    // Codex chat runs outside the OS fence: its local tool with sign-in details is left out, as a Codex build's would be.
-    const fenced = agent !== "codex";
+    // Codex and Pi chat run outside the OS fence: a local tool with sign-in details is left out, as their unfenced builds' would be.
+    const withheld = UNFENCED[agent], fenced = withheld === undefined;
     const { turn, got } = await prepare(agent, fenced ? "macos-sandbox" : "none");
     if (got === null || "refused" in got) throw new Error("no tools prepared");
     try {
       const names = fenced ? ["linear", "notes"] : ["linear"];
       expect(offeredNames(route.via, got)).toEqual(names);
       expect(directChatTools(store, turn.turnId)).toEqual({ agent: route.via, tools: names.map(name => ({ name, digest: expect.any(String) })),
-        skipped: fenced ? [] : [{ name: "notes", reason: "This tool needs a Claude build to protect its sign-in details." }] });
+        skipped: fenced ? [] : [{ name: "notes", reason: withheld }] });
       // The broker alone holds the secret: nothing the agent is handed names it.
       expect(handedOf(got)).not.toContain(SECRET);
       expect(got.brokerPort).toEqual(expect.any(Number));
@@ -334,6 +339,28 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
     const theirs = await prepare("claude", "macos-sandbox", "sam");
     expect(theirs.got).toMatchObject({ argv: ["--mcp-config", '{"mcpServers":{}}'] });
     expect(directChatTools(store, theirs.turn.turnId)!.skipped).toEqual([{ name: "notes", reason: "this chat's person has no access to this project any more" }]);
+  });
+
+  test("Pi chat: its tools file is 0600 in the turn's own launch folder, holds the broker's address and this turn's token only, and goes with the turn", async () => {
+    const { turn, got } = await prepare("pi", "none");
+    if (got === null || "refused" in got) throw new Error("no tools prepared");
+    let file: string;
+    try {
+      file = got.env[PI_TOOLS_ENV]!;
+      expect(got.argv).toEqual(["--extension", piToolsExtensionPath()]);
+      expect(Object.keys(got.env)).toEqual([PI_TOOLS_ENV]);
+      expect(file).toBe(join(got.privateDir!, PI_TOOLS_FILE));
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(got.privateDir!).mode & 0o777).toBe(0o700);
+      const servers = readPiToolsFile(readFileSync(file, "utf8"));
+      expect(servers).toEqual([{ name: "linear", url: `http://127.0.0.1:${got.brokerPort}/mcp/linear`, token: expect.any(String) }]);
+      // Nothing but the address and the token: the withheld tool's secret appears nowhere it is handed.
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ version: 1, servers });
+      expect(handedOf(got)).not.toContain(SECRET);
+      expect(directChatTools(store, turn.turnId)!.skipped.map(one => one.name)).toEqual(["notes"]);
+    } finally { got.cleanup(); }
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(got.privateDir!)).toBe(false);
   });
 
   test("a chat's tool server never runs what its agent writes: one started from the clone is refused", async () => {
@@ -365,7 +392,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
   });
 });
 
-describe("Direct Chat parity through the host: Claude's and Codex's launches carry the project's tools", () => {
+describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launches carry the project's tools", () => {
   let root: string;
   beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "so-chat-host-parity-"))); });
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
@@ -377,12 +404,14 @@ describe("Direct Chat parity through the host: Claude's and Codex's launches car
     const spawned: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
     let next = 400;
     const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/agent",
+      // A plan's sign-in, and Pi's model named: nothing here reads the person's own Pi folder.
+      billingSource: () => "subscription",
       spawnTurn: i => { spawned.push({ args: i.args, env: i.env }); const pid = fakePid(next++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` }; } });
     try {
-      for (const [n, provider] of [[1, "claude"], [2, "codex"]] as const) {
-        const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: String(n).repeat(32), repo, provider, prompt: "Look at the open issues" });
+      for (const [n, provider] of [[1, "claude"], [2, "codex"], [3, "pi"]] as const) {
+        const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: String(n).repeat(32), repo, provider, ...(provider === "pi" ? { modelId: "anthropic/claude-test" } : {}), prompt: "Look at the open issues" });
         if (!made.ok) throw new Error(made.error);
-        const args = spawned.at(-1)!.args, end = args.indexOf("--");
+        const args = spawned.at(-1)!.args, end = provider === "pi" ? args.indexOf("-p") : args.indexOf("--");
         const before = args.slice(0, end);
         expect(directChatTools(store, made.turn.id)).toEqual({ agent: provider, tools: [{ name: "linear", digest: expect.any(String) }], skipped: [] });
         let folder: string;
@@ -390,6 +419,13 @@ describe("Direct Chat parity through the host: Claude's and Codex's launches car
           const file = before[before.indexOf("--mcp-config") + 1]!;
           expect(Object.keys((JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> }).mcpServers)).toEqual(["linear"]);
           expect(spawned.at(-1)!.env["MCP_TIMEOUT"]).toBe("60000");
+          folder = join(file, "..");
+        } else if (provider === "pi") {
+          // Toolroll's extension on the command line; the tools file it reads named in the env Pi is launched with.
+          expect(before).toEqual(["--mode", "json", "--extension", piToolsExtensionPath()]);
+          const file = spawned.at(-1)!.env[PI_TOOLS_ENV]!;
+          expect(statSync(file).mode & 0o777).toBe(0o600);
+          expect(readPiToolsFile(readFileSync(file, "utf8")).map(one => one.name)).toEqual(["linear"]);
           folder = join(file, "..");
         } else {
           expect(before.filter(one => one.startsWith("mcp_servers.linear.command="))).toHaveLength(1);
@@ -403,6 +439,32 @@ describe("Direct Chat parity through the host: Claude's and Codex's launches car
         await host.drainPendingCleanups();
         expect(existsSync(folder)).toBe(false);
       }
+    } finally { host.close(); store.close(); }
+  });
+
+  test("Pi: a tool removed mid-chat isn't handed to its next turn", async () => {
+    const repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody();
+    expect(addApprover(store, "alex", T0)).toMatchObject({ ok: true });
+    expect(addToolTo(store, repo, web("linear"), "catalog", "alex", T0)).toMatchObject({ ok: true });
+    const spawned: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
+    let next = 500;
+    const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/pi", billingSource: () => "subscription",
+      spawnTurn: i => { spawned.push({ args: i.args, env: i.env }); const pid = fakePid(next++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` }; } });
+    const endTurn = async () => { custody.kill([...custody.rows.keys()].at(-1)!); host.reconcileRunningTurns(); await host.drainPendingCleanups(); };
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "7".repeat(32), repo, provider: "pi", modelId: "anthropic/claude-test", prompt: "Look at the open issues" });
+      if (!made.ok) throw new Error(made.error);
+      expect(spawned.at(-1)!.args).toContain("--extension");
+      expect(spawned.at(-1)!.env[PI_TOOLS_ENV]).toEqual(expect.any(String));
+      await endTurn();
+      expect(store.removeProjectTool(repo, "linear", "alex", T0)).toBe(true);
+      const again = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "8".repeat(32), prompt: "And now?" });
+      if (!again.ok) throw new Error(again.error);
+      expect(spawned).toHaveLength(2);
+      expect(spawned[1]!.args).not.toContain("--extension");
+      expect(spawned[1]!.env[PI_TOOLS_ENV]).toBeUndefined();
+      expect(directChatTools(store, again.turn.id)).toEqual({ agent: "pi", tools: [], skipped: [] });
+      await endTurn();
     } finally { host.close(); store.close(); }
   });
 });
