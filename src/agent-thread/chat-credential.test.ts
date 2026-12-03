@@ -4,6 +4,7 @@
  * admits it priced on that key's identity; and configuration changed before the spawn stops it. Stand-in CLIs only. */
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -120,6 +121,75 @@ describe("a plan chat refuses saved keys and sign-in helpers the launch would lo
   });
 });
 
+describe("what Toolroll can't read exactly refuses: never counted as no settings", () => {
+  const refused = async (provider: "claude" | "codex", words: RegExp, id: string) => {
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root);
+    try {
+      expect(await start(host, repo, provider, id)).toMatchObject({ ok: false, status: 409, error: expect.stringMatching(words) });
+      expect(spawned).toEqual([]);
+      expect(counts(store)).toEqual({ threads: 0, turns: 0, charges: 0 });
+    } finally { host.close(); store.close(); }
+  };
+
+  test.each([
+    ["a dotted key naming OpenAI's provider", 'model_providers.openai = { env_key = "MY_KEY" }\n', /a dotted key/],
+    ["a dotted provider address under a profile", 'profile = "x"\n[profiles.x]\nmodel_providers.y.base_url = "http://proxy.example"\n', /a dotted key/],
+    ["an inline table for OpenAI's provider", '[model_providers]\nopenai = { base_url = "http://proxy.example" }\n', /an inline table/],
+    ["a dotted table name with spaces", '[ model_providers . openai ]\nenv_key = "MY_KEY"\n', /model_providers\.openai\.env_key/],
+    ["an array of provider tables", '[[model_providers]]\nname = "x"\n', /an array of tables/],
+    ["a multi-line string beside a provider", 'notes = """\nmodel_provider = "azure"\n"""\n', /a multi-line string/],
+    ["an escaped login method", 'forced_login_method = "\\u0061pi"\n', /an escaped string/],
+    ["a provider address for OpenAI's own", 'openai_base_url = "http://proxy.example"\n', /\(openai_base_url\)/],
+  ])("Codex config with %s", async (_name, toml, words) => {
+    write(join(home, ".codex", "config.toml"), toml);
+    await refused("codex", words, "1");
+  });
+
+  test("an unreadable settings or config file refuses, Claude's and Codex's", async () => {
+    if (userInfo().uid === 0) return; // root reads a mode-000 file
+    write(join(home, ".claude", "settings.json"), "{}");
+    chmodSync(join(home, ".claude", "settings.json"), 0o000);
+    await refused("claude", /couldn't read your Claude settings/, "2");
+    write(join(home, ".codex", "config.toml"), 'model = "gpt-6-astra"\n');
+    chmodSync(join(home, ".codex", "config.toml"), 0o000);
+    await refused("codex", /couldn't check your Codex settings \(Toolroll can't read it\)/, "3");
+  });
+
+  test("a file over the limit refuses, never checked in part", async () => {
+    write(join(home, ".codex", "config.toml"), `${"# padding\n".repeat(220_000)}model_provider = "azure"\n`);
+    await refused("codex", /couldn't check your Codex settings \(it is larger than Toolroll will check\)/, "4");
+    write(join(home, ".codex", "config.toml"), "");
+    write(join(home, ".codex", "auth.json"), JSON.stringify({ tokens: { id_token: "x".repeat(2_100_000) }, OPENAI_API_KEY: "sk-proj-at-the-end" }));
+    await refused("codex", /couldn't check Codex's saved sign-in \(it is larger than Toolroll will check\)/, "5");
+  });
+
+  const NEW_ENV = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_SKIP_FOUNDRY_AUTH", "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_BASE_URL",
+    "ANTHROPIC_FOUNDRY_RESOURCE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN", "GOOGLE_CLOUD_QUOTA_PROJECT", "CLOUDSDK_CONFIG", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX"];
+  test.each(NEW_ENV)("Claude settings whose env block sets %s refuse a plan chat", async name => {
+    write(join(home, ".claude", "settings.json"), JSON.stringify({ env: { [name]: "x", EDITOR: "vim" } }));
+    await refused("claude", new RegExp(`\\(env\\.${name}\\)`), "6");
+  });
+
+  test.each(["awsAuthRefresh", "awsCredentialExport"])("Claude settings with %s refuse a plan chat", async name => {
+    write(join(home, ".claude", "settings.json"), JSON.stringify({ [name]: "aws sso login" }));
+    await refused("claude", new RegExp(`\\(${name}\\)`), "7");
+  });
+
+  test("an env block of the person's own variables is no reason to refuse", async () => {
+    write(join(home, ".claude", "settings.json"), JSON.stringify({ env: { EDITOR: "vim", NODE_OPTIONS: "--max-old-space-size=4096", DISABLE_TELEMETRY: "1", MY_PROJECT_ROOT: "/work" } }));
+    write(join(home, ".codex", "config.toml"), 'model = "gpt-6-astra"\n[shell_environment_policy]\ninherit = "core"\nexclude = [\n  "AWS_*",\n]\n[mcp_servers.docs]\ncommand = "docs-mcp"\nenv = { DOCS_HOME = "/docs" }\n');
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root);
+    try {
+      expect((await start(host, repo, "claude", "8")).ok).toBe(true);
+      expect((await start(host, repo, "codex", "9")).ok).toBe(true);
+      expect(spawned).toHaveLength(2);
+    } finally { host.close(); store.close(); }
+  });
+});
+
 describe("a plan chat runs only on a plan its CLI proves, live", () => {
   test.each([
     ["Claude on a console key", "claude", JSON.stringify({ loggedIn: true, authMethod: "console", apiProvider: "firstParty" }), / \(it's signed in another way\), so this chat wasn't started\. Sign in with your plan \(run `claude`, then \/login\)/],
@@ -132,6 +202,23 @@ describe("a plan chat runs only on a plan its CLI proves, live", () => {
       expect(await start(host, repo, provider, "3")).toMatchObject({ ok: false, error: expect.stringMatching(words) });
       expect(spawned).toEqual([]);
       expect(counts(store)).toEqual({ threads: 0, turns: 0, charges: 0 });
+    } finally { host.close(); store.close(); }
+  });
+
+  test("the live proof runs in the turn's own clone, so it sees the project's Claude settings as the turn will", async () => {
+    const { root, repo, store } = world();
+    write(join(repo, ".claude", "settings.json"), JSON.stringify({ model: "opus" }));
+    execFileSync("git", ["-C", repo, "add", "-f", ".claude/settings.json"], { env: GIT_TEST_ENV });
+    execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "settings"], { env: GIT_TEST_ENV });
+    // A stand-in that is on a plan only where it finds the project's settings, and signed out anywhere else.
+    const bin = join(mkTempDir(dirs, "dc-cred-bin-"), "claude");
+    writeFileSync(bin, `#!/bin/sh\nif [ -f .claude/settings.json ]; then printf '%s\\n' '${JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" })}'; else printf '%s\\n' '{"loggedIn":false}'; fi\n`);
+    chmodSync(bin, 0o755);
+    const { host, spawned } = hostOf(store, root, { binary: bin, planLogin: livePlanLogin });
+    try {
+      const made = await start(host, repo, "claude", "f");
+      if (!made.ok) throw new Error(made.error);
+      expect(spawned).toHaveLength(1);
     } finally { host.close(); store.close(); }
   });
 
