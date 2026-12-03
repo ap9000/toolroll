@@ -77,6 +77,13 @@ export function directChatBillingOf(store: Store, input: { agent: string; model:
   return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap };
 }
 
+/** The model a chat turn launches with and is billed as — one value for both. Pi's "default" becomes the model Pi's
+ * own settings name, so a project's .pi settings can't swap in another provider after billing has judged it;
+ * unresolved, it stays "default" and bills as untrusted. Every other agent's model is taken as written. */
+export function directChatLaunchModel(agent: string, model: string, home: string = homedir()): string {
+  return agent === "pi" && model === "default" ? piChatModel(model, home) ?? model : model;
+}
+
 /** A Pi chat's model as `provider/model`: "default" is the provider and model Pi's own settings name as its default
  * (what `pi` runs with no --model), and anything else is taken as written. */
 function piChatModel(model: string, home: string): string | null {

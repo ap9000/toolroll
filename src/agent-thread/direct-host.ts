@@ -20,7 +20,7 @@ import type { Store } from "../store.js";
 import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
-import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { directChatAcpFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
@@ -514,7 +514,9 @@ export class DirectChatHost {
     const notice = left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
     const specPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.acp.json`), ownedPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.owned.json`);
     const turnCommand = acp === null ? null : this.acpTurnCommand(specPath);
-    const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
+    // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first.
+    const launchModel = directChatLaunchModel(thread.provider, thread.modelId);
+    const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
     const dropTurnSkills = () => {
       if (acp !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
       if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }
@@ -522,7 +524,7 @@ export class DirectChatHost {
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
-    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: thread.modelId, source: this.billingSourceFn(thread) });
+    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source: this.billingSourceFn(thread) });
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now }, () =>
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp));
     if (!charged.ok) { dropTurnSkills(); return { ok: false, status: 409, error: charged.message }; }

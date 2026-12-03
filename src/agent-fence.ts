@@ -288,10 +288,11 @@ const HOME_CONFIGURATION = [
   ...PI_AGENT.home,
 ];
 /** What a provider's own CLI reads to sign in and keep its sessions. The OS fence around Claude and Gemini holds
- * their whole process, so those stay reachable there. Codex keeps none by name: it signs in and keeps its sessions in a
- * home of the launch's own (provider-home.ts isolatedCodexHome), never the operator's Codex folder. */
+ * their whole process, so those stay reachable there. Codex and Pi keep none by name: each signs in and keeps its
+ * sessions in a folder of the launch's own (provider-home.ts isolatedCodexHome, pi-build.ts isolatedPiHome), never the
+ * operator's — so a Pi build can't read the operator's other Pi sign-ins either. */
 const PROVIDER_HOME: Record<string, readonly string[]> = {
-  claude: [".claude", ".claude.json"], gemini: [".gemini"], codex: [], openrouter: [], pi: PI_AGENT.home,
+  claude: [".claude", ".claude.json"], gemini: [".gemini"], codex: [], openrouter: [], pi: [],
   // Each ACP agent keeps its own configuration and sign-in where its row says (acp-agents.ts).
   ...Object.fromEntries(ACP_PROVIDER_IDS.map(id => [id, ACP_AGENTS[id].home])),
 };

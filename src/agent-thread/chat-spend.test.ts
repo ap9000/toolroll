@@ -12,7 +12,7 @@ import { spendItems, monthOf } from "../spend.js";
 import { spendRows } from "../spend-report.js";
 import { openStore, type Store } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
-import { acknowledgeDirectChatCharge, admitDirectChatTurn, directChatAuthModeOf, directChatBillingOf, directChatCapArgs, directChatLaunchSource, heldDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
+import { acknowledgeDirectChatCharge, admitDirectChatTurn, directChatAuthModeOf, directChatBillingOf, directChatCapArgs, directChatLaunchModel, directChatLaunchSource, heldDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { DirectChatHost } from "./direct-host.js";
 
 const T0 = new Date("2026-12-02T12:00:00.000Z");
@@ -200,9 +200,16 @@ describe("Direct Chat through the host", () => {
       // Its "default" is the model its own settings name; one with no provider it can't tell is untrusted.
       writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5" }));
       expect(directChatBillingOf(store, { agent: "pi", model: "default", source: "agent-login", home }).kind).toBe("subscription");
+      // …and the launch is pinned to that same model, so a project's .pi settings can't run another provider than the
+      // one billing judged (the host launches and bills with directChatLaunchModel's one value).
+      expect(directChatLaunchModel("pi", "default", home)).toBe("anthropic/claude-sonnet-4-5");
+      expect(directChatLaunchModel("claude", "default", home)).toBe("default");
       expect(directChatBillingOf(store, { agent: "pi", model: "sonnet", source: "agent-login", home }).kind).toBe("untrusted");
       // A plan sign-in for another provider pays for nothing here.
       expect(directChatBillingOf(store, { agent: "pi", model: "openai/gpt-5", source: "agent-login", home }).kind).toBe("untrusted");
+      writeFileSync(join(home, ".pi", "agent", "settings.json"), "{}");
+      expect(directChatLaunchModel("pi", "default", home)).toBe("default");
+      expect(directChatBillingOf(store, { agent: "pi", model: "default", source: "agent-login", home }).kind).toBe("untrusted");
       signIn({ type: "api_key", key: "k" });
       expect(directChatBillingOf(store, { agent: "pi", model: "anthropic/claude-sonnet-4-5", source: "agent-login", home }).kind).toBe("untrusted");
       expect(admit("anthropic/claude-sonnet-4-5", "2")).toMatchObject({ ok: false, reason: "untrusted-budget" });

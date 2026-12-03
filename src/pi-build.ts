@@ -126,6 +126,17 @@ export type PiHome = { dir: string; keep: (provenGone: boolean) => void; cleanup
 const sameJson = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
 /** An OAuth sign-in entry as Pi writes one: its kind, two tokens, an expiry, and only plain values beside them (never a
  * key or env, which Pi resolves, `!command` included). Anything else is not carried back. */
+/** A renewal the build's folder may carry back: exactly the copied entry's fields, only the tokens and expiry changed,
+ * and the expiry later. Anything else written there (a new field, another account or project) stays in the folder. */
+function renewalOf(copied: unknown, renewed: Record<string, unknown>): boolean {
+  const before = oauthEntry(copied);
+  if (before === null) return false;
+  const names = Object.keys(before).sort(), after = Object.keys(renewed).sort();
+  if (names.length !== after.length || names.some((name, i) => name !== after[i])) return false;
+  for (const name of names) if (name !== "access" && name !== "refresh" && name !== "expires" && before[name] !== renewed[name]) return false;
+  return (renewed["expires"] as number) > (before["expires"] as number);
+}
+
 function oauthEntry(value: unknown): Record<string, unknown> | null {
   const entry = objectOf(value);
   if (entry === null || entry["type"] !== "oauth" || typeof entry["access"] !== "string" || typeof entry["refresh"] !== "string"
@@ -171,7 +182,7 @@ export function isolatedPiHome(model: string | null, home: string = homedir(), r
     keep: provenGone => {
       if (!provenGone || done || oauthEntry(copied) === null) return;
       const renewed = oauthEntry(readJsonFile(join(dir, "auth.json"))?.[provider]);
-      if (renewed === null || sameJson(renewed, copied)) return;
+      if (renewed === null || sameJson(renewed, copied) || !renewalOf(copied, renewed)) return;
       const target = join(source, "auth.json");
       // Pi's own lock (proper-lockfile: a folder beside the file): another Pi writing now wins, and nothing is carried.
       const lock = `${target}.lock`;

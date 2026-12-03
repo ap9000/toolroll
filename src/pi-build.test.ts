@@ -246,11 +246,28 @@ describe("a Pi build's own agent folder", () => {
     own.cleanup();
   });
 
+  test("a renewal goes back only with the copy's own fields, its account unchanged", () => {
+    const mine = { ...OAUTH, accountId: "mine" };
+    const home = operator({ anthropic: mine });
+    const swapped = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    renew(swapped.dir, { ...mine, access: "a2", refresh: "r2", expires: 2, accountId: "theirs" });
+    swapped.keep(true);
+    swapped.cleanup();
+    expect(readAuth(home)).toEqual({ anthropic: mine });
+    const renewed = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    renew(renewed.dir, { ...mine, access: "a2", refresh: "r2", expires: 2 });
+    renewed.keep(true);
+    renewed.cleanup();
+    expect(readAuth(home)).toEqual({ anthropic: { ...mine, access: "a2", refresh: "r2", expires: 2 } });
+  });
+
   test.each([
     ["an entry that became a key (a !command would run in the operator's next Pi)", { type: "api_key", key: "!touch /tmp/pwned" }],
     ["an OAuth entry carrying a key beside it", { type: "oauth", access: "a2", refresh: "r2", expires: 2, key: "!touch /tmp/pwned" }],
     ["an OAuth entry carrying an env", { type: "oauth", access: "a2", refresh: "r2", expires: 2, env: { X: "y" } }],
     ["an OAuth entry out of shape", { type: "oauth", access: 5, refresh: "r2", expires: 2 }],
+    ["an OAuth entry with a field the copy didn't have", { type: "oauth", access: "a2", refresh: "r2", expires: 2, accountId: "theirs" }],
+    ["an OAuth entry whose expiry isn't later", { type: "oauth", access: "a2", refresh: "r2", expires: 1 }],
   ])("nothing goes back for %s", (_name, entry) => {
     const home = operator({ anthropic: OAUTH });
     const own = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
@@ -302,14 +319,15 @@ describe("the fence around Pi's own folder", () => {
     for (const provider of ["pi", "claude", "codex", "opencode", "command"]) expect(homeWriteDenies(home, null, provider, "darwin"), provider).toContain(join(home, ".pi"));
   });
 
-  test("under the first fence policy Pi's folder is fenced from every build but Pi's own", () => {
+  test("under the first fence policy the operator's Pi folder is fenced from every build, Pi's own included (it signs in from its own folder)", () => {
     const home = scratch("fence-v1");
     const worktree = join(home, "work");
     mkdirSync(join(home, ".pi", "agent"), { recursive: true });
     mkdirSync(worktree, { recursive: true });
     expect(taskBoundary({ worktree, provider: "claude", home, binding: null, policy: 1 }).homeNames).toContain(join(home, ".pi"));
     expect(taskBoundary({ worktree, provider: "claude", home, binding: null, policy: 1 }).shell).toContain(join(home, ".pi"));
-    expect(taskBoundary({ worktree, provider: "pi", home, binding: null, policy: 1 }).homeNames).not.toContain(join(home, ".pi"));
+    expect(taskBoundary({ worktree, provider: "pi", home, binding: null, policy: 1 }).homeNames).toContain(join(home, ".pi"));
+    expect(taskBoundary({ worktree, provider: "pi", home, binding: null, policy: 1 }).shell).toContain(join(home, ".pi"));
   });
 
   test("native: inside the real OS fence a Pi build writes its own folder and nothing of the operator's Pi folder; another agent's build reaches neither", ctx => {

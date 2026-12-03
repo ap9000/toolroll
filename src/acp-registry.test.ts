@@ -71,7 +71,7 @@ describe("an ACP agent's sign-in is fenced from every other build", () => {
   test("each agent's home is denied to every build but that agent's own", () => {
     dir = mkdtempSync(join(tmpdir(), "so-acp-home-"));
     const home = join(dir, "home");
-    for (const folder of [".local/share/opencode", ".config/opencode", ".cursor", ".claude", ".grok", ".copilot", ".kiro", ".config/amp", ".factory"]) mkdirSync(join(home, folder), { recursive: true });
+    for (const folder of [".local/share/opencode", ".config/opencode", ".cursor", ".claude", ".grok", ".copilot", ".kiro", ".config/amp", ".factory", ".pi/agent"]) mkdirSync(join(home, folder), { recursive: true });
     writeFileSync(join(home, ".local/share/opencode/auth.json"), "{}");
     writeFileSync(join(home, ".grok/auth.json"), "{}");
     const worktree = join(dir, "work", "task");
@@ -90,6 +90,10 @@ describe("an ACP agent's sign-in is fenced from every other build", () => {
     expect(shell("droid")).not.toContain(at(".factory"));
     expect(shell("opencode")).not.toContain(at(".local/share/opencode"));
     expect(shell("opencode")).not.toContain(at(".config/opencode"));
+    // Pi builds sign in from a folder of their own (pi-build.ts isolatedPiHome): the operator's Pi folder is denied to
+    // every build, Pi's included, so a build can't read the operator's other Pi sign-ins.
+    expect(shell("pi")).toContain(at(".pi"));
+    expect(shell("claude")).toContain(at(".pi"));
     expect(shell("opencode")).toEqual(expect.arrayContaining([at(".cursor"), at(".claude"), at(".grok"), at(".copilot"), at(".kiro"), at(".config/amp"), at(".factory")]));
   });
 });
