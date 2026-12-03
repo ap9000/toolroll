@@ -907,10 +907,10 @@ describe("direct assessment of captured evidence", () => {
   });
   const judge = (base: AdjudicateResult, judgement: CriterionJudgement["judgement"] = "upholds") => foldReview(base, [{ id: "c1", judgement, author: "reviewer", note: "src/save.ts and its reload test show the outcome" }]);
 
-  test("green checks await goal assessment even under default quality; only the independent assessment completes it", () => {
+  test("green captured checks settle without a separate model review; a later judgement can still refute them", () => {
     const before = adjudicate(captured());
-    expect(before).toMatchObject({ verdict: "short", machineVerdict: "verified", matrix: [{ state: "missing", assessment: { evidenceState: "pass" }, review: null }] });
-    expect(passFraction(before.matrix)).toEqual({ passed: 0, total: 1 });
+    expect(before).toMatchObject({ verdict: "verified", machineVerdict: "verified", matrix: [{ state: "pass", assessment: { evidenceState: "pass" }, review: null }] });
+    expect(passFraction(before.matrix)).toEqual({ passed: 1, total: 1 });
     expect(semanticCoverage(before.matrix, "default")).toMatchObject({ required: true, satisfied: null });
     const after = judge(before);
     expect(after).toMatchObject({ verdict: "verified", machineVerdict: "verified", matrix: [{ state: "pass" }] });

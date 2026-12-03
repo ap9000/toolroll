@@ -1,3 +1,4 @@
+import { TEXT_LIMITS } from "./text-limits.js";
 /**
  * One automatic review for a finished build. When a build's approved check
  * passes (or it finishes with checks Off) in a project whose review switch is on, the project's review phase
@@ -47,7 +48,7 @@ const AUTOMATIC_REVIEWER = "automatic review";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_TIMEOUT_MS = 30 * 60_000;
 const INLINE_DIFF_BYTES = 256 * 1024;
-const NOTE_LIMIT = 500;
+const NOTE_LIMIT = TEXT_LIMITS.note;
 
 /** The build's approved check passed, or the build used checks Off (check-levels.ts) and finished. */
 function checkPassed(store: Store, root: string, runId: number): boolean {

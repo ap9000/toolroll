@@ -1290,7 +1290,7 @@ export type BrowserResultView = {
       question?: string | null }[];
   } | null;
 };
-type BrowserFailure = { line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
+type BrowserFailure = { kind?: "requirement" | "check" | "reason"; line: string; evidence: string | null; suggestion: string; link: { label: string; href: string } | null };
 type BrowserRunChecks = { action: string; level: "quick" | "full"; returnTo: string };
 /** One zone on a flow's canvas: its step, where it leads, and where it sits. */
 export type BrowserFlowStage = {

@@ -737,8 +737,8 @@ function criterionMatrix(
   });
 }
 
-/** Evidence readiness only. The signed criteria are copied from the scope,
- * never restated by the builder; an independent assessment must settle them. */
+/** Assess the captured evidence against the signed requirements. A person's
+ * inspection stays separate; missing observations and failing checks stay visible. */
 function assessCapturedEvidence(input: AdjudicateInput): AdjudicateResult {
   const completeDiff = input.diffStat !== null && input.diffStat.captured && !input.diffStat.truncated;
   const check = input.verifyCommand;
@@ -767,7 +767,7 @@ function assessCapturedEvidence(input: AdjudicateInput): AdjudicateResult {
           detail.push(`criterion "${criterion.id}" needs a passing approved project check`);
         }
       } else if (kind === "changed-path") {
-        if (completeDiff) {
+        if (completeDiff && input.diffStat!.paths.size > 0) {
           for (const path of input.diffStat!.paths) answered.push({ kind, ref: path });
         } else { missing = true; detail.push(`criterion "${criterion.id}" needs the complete saved source inventory`); }
       } else if (kind === "screenshot") {
@@ -786,13 +786,14 @@ function assessCapturedEvidence(input: AdjudicateInput): AdjudicateResult {
     const coverage = input.reviewContext?.find(one => one.id === criterion.id);
     return {
       id: criterion.id, statement: criterion.statement, requiredEvidence: criterion.evidence,
-      assessment: { evidenceState, detail }, state: evidenceState === "pass" ? "missing" : evidenceState,
-      detail: [...detail, `criterion "${criterion.id}" awaits independent goal assessment`], answered, review: null,
+      assessment: { evidenceState, detail }, state: evidenceState,
+      detail, answered, review: null,
       ...(coverage === undefined ? {} : { coverage: { state: coverage.state, inherited: coverage.inherited, items: [...coverage.items], gaps: [...coverage.gaps], priorSupport: coverage.priorSupport, ...(coverage.assets === undefined ? {} : { assets: coverage.assets }) } }),
     };
   });
-  return { machineVerdict, verdict: machineVerdict === "refuted" ? "refuted" : "short", matrix,
-    reasons: problems.length > 0 ? problems : [GOAL_ASSESSMENT_PENDING] };
+  const gaps = matrix.filter(row => row.state !== "pass").flatMap(row => row.detail);
+  return { machineVerdict, verdict: machineVerdict === "refuted" ? "refuted" : problems.length || gaps.length ? "short" : machineVerdict, matrix,
+    reasons: [...problems, ...gaps] };
 }
 
 /** Only direct assessments can settle a pending goal. Machine failures and

@@ -9,7 +9,6 @@ import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraf
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
 import { FormToken, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
-import { TaskOverviewCard, type WebOverviewNextStep } from "../ui/task-overview-card.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { approvalAsk, termsOf, type StepItem } from "../../design/kit.js";
@@ -441,7 +440,7 @@ function MergeReadyBox({ ready, retry }: { ready: NonNullable<BrowserTaskView["m
 }
 
 /** The status box's heading: the specific thing it is about, the chip already saying its status. */
-function headingOf(card: AssignmentCard): string {
+function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): string {
   const need = card.status.need?.key ?? null;
   switch (card.status.headline) {
     case "Needs you":
@@ -451,7 +450,8 @@ function headingOf(card: AssignmentCard): string {
         : need === "plan-again" ? "Plan didn't pass" : need === "planning-stopped" ? "Planning stopped"
         : need === "review-result" ? "Ready" : "Waiting on you";
     case "Ready": return "Ready";
-    case "Failed": return "A requirement was missed";
+    case "Failed": return card.status.check === "failed" || failure?.kind === "check" ? "Checks failed"
+      : failure?.kind === "requirement" ? "A requirement was missed" : failure?.line ?? "The build stopped";
     case "Complete": return "Complete";
     // The chip already says Queued: the heading says why it waits, never Queued again. A task that has run already
     // waits to try again; one that hasn't, to start.
@@ -516,7 +516,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
     : approved != null ? approvedWords(approved) : "";
   const why = statusWhyLines(card.status, [...card.reasons, ...card.diagnostics.map(one => `${one.label} · ${one.detail}`), ...(card.notices?.lines ?? [])]);
   return <div className="k-sec" data-task-status data-work-status={card.token} data-headline={card.status.headline} aria-label="Task status">
-    <KSlots wait={waits} status={<>{lead && waits ? <KChip word="Needs you" tone="needs" /> : headingOf(card) !== card.status.headline && <KHeadlineChip headline={card.status.headline} />}<h2>{headingOf(card)}</h2></>}
+    <KSlots wait={waits} status={<>{lead && waits ? <KChip word="Needs you" tone="needs" /> : headingOf(card, failure) !== card.status.headline && <KHeadlineChip headline={card.status.headline} />}<h2>{headingOf(card, failure)}</h2></>}
       text={<>
         <span {...(failed ? { "data-failure-reason": "" } : {})} {...(view.progress != null ? { "data-build-progress": "" } : {})} {...(stuck !== null ? { "data-build-stuck": stuck.step } : {})}>
           {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : <WithCode text={card.status.sentence} />}
@@ -1064,81 +1064,6 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const terminalHref = terminalRunId === null
     ? null
     : `/term?task=${encodeURIComponent(view.id)}&run=${terminalRunId}&program=${terminalProgram}`;
-  const handleOverviewAction = (step: WebOverviewNextStep) => {
-    const prefill = step.prefill?.trim() ?? "";
-    const focusAndFill = (selector: string): boolean => {
-      const el = document.querySelector<HTMLElement>(selector);
-      if (el === null) return false;
-      el.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-      if ((el instanceof HTMLTextAreaElement || el instanceof HTMLInputElement) && prefill !== "") {
-        // The prototype's own value setter, run on the element, so React's controlled input hears the change.
-        if (!Reflect.set(Object.getPrototypeOf(el) as object, "value", prefill, el)) el.value = prefill;
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-      }
-      el.focus({ preventScroll: true });
-      return true;
-    };
-    switch (step.kind) {
-      case "diff": {
-        if (!outcomeFirst) show({ row: "ready" });
-        requestAnimationFrame(() => {
-          const target = document.querySelector<HTMLElement>(".diff-review, [data-task-outcome], [data-step-row=\"ready\"]");
-          if (target !== null) {
-            target.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-          } else {
-            window.location.href = `/t/${encodeURIComponent(view.id)}?tab=result`;
-          }
-        });
-        break;
-      }
-      case "terminal": {
-        window.location.href = terminalHref ?? `/term?task=${encodeURIComponent(view.id)}`;
-        break;
-      }
-      case "send-back": {
-        if (!outcomeFirst) show({ row: "ready" });
-        requestAnimationFrame(() => {
-          if (focusAndFill('[data-send-back] textarea, #send-back textarea, form[action*="/changes"] textarea')) return;
-          openActivity();
-          requestAnimationFrame(() => {
-            focusAndFill('[data-task-panel="activity"] textarea[name="note"], #steering textarea');
-          });
-        });
-        break;
-      }
-      case "ask-lead": {
-        if (view.chatHref != null) {
-          window.location.href = view.chatHref;
-        } else {
-          openActivity();
-        }
-        break;
-      }
-      case "accept": {
-        if (!outcomeFirst) show({ row: "ready" });
-        requestAnimationFrame(() => {
-          if (!focusAndFill('[data-result-status-act] button, form[action*="/accept"] button[type="submit"], [data-primary-action]')) {
-            scrollTo("[data-task-outcome], [data-step-row=\"ready\"]");
-          }
-        });
-        break;
-      }
-      case "settings-agents": {
-        window.location.href = "/settings/agents";
-        break;
-      }
-      case "retry": {
-        requestAnimationFrame(() => {
-          if (!focusAndFill("[data-retry-note], [data-retry] button[type=\"submit\"], [data-rebuild] button[type=\"submit\"]")) {
-            scrollTo("[data-task-status]");
-          }
-        });
-        break;
-      }
-      default:
-        break;
-    }
-  };
   return <ResultStatusAct.Provider value={statusAct}><ResultStatusWarnings.Provider value={outcomeFirst ? statusWarnings : null}><div data-kit-page data-task-page={view.id} data-archived={view.archived != null ? "" : undefined} className={cn("so-task-page", activity && "so-task-page--work")}>
     <div className="k-doc" onClick={inPage}>
       <KDocHeader back={["/", "Work"]} title={view.title} meta={meta}
@@ -1152,7 +1077,6 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         </nav>} />
       <TaskVitals details={view.details} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
-      <TaskOverviewCard taskId={view.id} onAction={handleOverviewAction} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
       {view.archived != null && <KSlots status={<><KChip word="Archived" /><h2>Put away</h2></>}
         text={<>{view.archived.words} · <time dateTime={view.archived.at} title={fullWhen(view.archived.at, renderZone())}>{shortWhen(view.archived.at, renderNow(), renderZone())}</time></>}

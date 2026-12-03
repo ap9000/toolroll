@@ -3,7 +3,7 @@ import type { Artifact, Run, Store } from './store.js';
 import { assignmentChecksForRun, assignmentOf, type AssignmentAccess } from './assignment.js';
 import { assignmentPresentationOf } from './assignment-presentation.js';
 import { readVerifiedArtifact, readVerifiedProofForRun, reportShotsOf, scanForSecrets } from './evidence.js';
-import { SCREENSHOT_CAPTURE, structuredHandoffView, terminalDiffView } from './result-evidence-readers.js';
+import { SCREENSHOT_CAPTURE, structuredHandoffView, terminalDiffView, type AgentReport } from './result-evidence-readers.js';
 import { FINDING_SEVERITIES, type BuildFinding as Finding, type FindingSeverity } from './contracts/review-findings.js';
 import { buildReviewOf } from './review-switch.js';
 import { parseReport } from './scout-report.js';
@@ -16,6 +16,7 @@ type Missing = typeof MISSING;
 export type ReviewBrief = {
   header: { task: string; run: number | Missing; provider: string; model: string; minutes: number | Missing; outcome: string; base: string; head: string; state: string };
   conclusion: string;
+  report: AgentReport | Missing;
   changedFiles: { files: { path: string; additions: number | Missing; deletions: number | Missing }[]; total: number; omitted: number } | Missing;
   check: { status: string; exit: number | Missing; failed: string[] | Missing };
   review: { state: string; reason: string; findings: Finding[]; counts: Record<FindingSeverity, number>; omitted: Record<FindingSeverity, number> } | Missing;
@@ -117,6 +118,7 @@ export function taskReviewBrief(store: Store, task: string, root: string, now: D
       provider: safe(run?.provider), model: safe(run?.model), minutes: Number.isFinite(duration) && duration >= 0 ? Math.round(duration * 10) / 10 : MISSING,
       outcome: safe(run?.outcome), base: sha(run?.baseRevision), head: sha(run?.headRevision), state: run !== null && !current ? 'Earlier result' : assignment === null ? MISSING : assignmentPresentationOf(assignment).status.label },
     conclusion: safe(conclusion, 600),
+    report: handoff?.report ?? MISSING,
     changedFiles: stat === null ? MISSING : { files: [...stat.files].sort((a, b) => ((b.additions ?? 0) + (b.deletions ?? 0)) - ((a.additions ?? 0) + (a.deletions ?? 0)))
       .slice(0, 15).map(one => ({ path: safe(one.path), additions: one.additions ?? MISSING, deletions: one.deletions ?? MISSING })), total: stat.fileCount, omitted: Math.max(0, stat.fileCount - Math.min(15, stat.files.length)) },
     check: { status: status === 'unavailable' ? MISSING : status, exit: exit ?? MISSING, failed: status !== 'failed' ? [] : failed.length ? failed : MISSING },
@@ -148,6 +150,9 @@ export function renderReviewBrief(brief: ReviewBrief): string[] {
     lines.push(...brief.changedFiles.files.map(one => `  ${one.path} +${one.additions} / -${one.deletions}`));
     if (brief.changedFiles.total === 0) lines.push('  none');
     if (brief.changedFiles.omitted) lines.push(`  and ${brief.changedFiles.omitted} more`);
+  }
+  if (brief.report !== MISSING) for (const [key, label] of [["decisions", "Decisions"], ["assumptions", "Assumptions"], ["notDone", "Not done"], ["risks", "Risks"]] as const) {
+    if (brief.report[key].length) lines.push(`Builder ${label.toLowerCase()}:`, ...brief.report[key].map(line => `  ${line}`));
   }
   const check = brief.check;
   lines.push(`Check: ${check.status} · exit ${check.exit}${check.failed === MISSING ? ` · failed parts: ${MISSING}` : check.failed.length ? ` · failed: ${check.failed.join('; ')}` : ''}`);

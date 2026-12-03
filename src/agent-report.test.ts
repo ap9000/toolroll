@@ -18,6 +18,17 @@ import { handoffBytes, handoffFixture } from "../test/handoff-fixture.js";
 const done = (extra: Record<string, unknown>) => JSON.stringify({ version: 2, status: "completed", conclusion: "Rounded at cent precision.", ...extra });
 
 describe("the agent's report in the handoff it writes", () => {
+  test.each([
+    (json: string) => json,
+    (json: string) => "\ufeff \n" + json + "\n ",
+    (json: string) => "```json\n" + json + "\n```",
+    (json: string) => JSON.stringify(json),
+  ])("handoffs accept syntax-only wrappers without repairing their meaning", wrap => {
+    expect(parseHandoff(wrap(done({ risks: ["Review the migration."] })))).toMatchObject({ ok: true });
+    expect(parseHandoff(wrap('{"version":2,"status":"completed","conclusion":""}')).ok).toBe(false);
+    expect(parseHandoff("Here is the result: " + done({})).ok).toBe(false);
+  });
+
   test("each list is optional, capped in count and length, one line, and never disguised", () => {
     const none = parseHandoff(done({}));
     expect(none.ok && none.handoff).toMatchObject({ decisions: [], assumptions: [], notDone: [], risks: [] });

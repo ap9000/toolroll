@@ -1633,7 +1633,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       : progress !== null || record !== null ? { ...statusCard, action: statusCard.action?.href === record?.href ? null : statusCard.action, status: { ...statusCard.status, sentence: progress?.line ?? statusCard.status.sentence } }
       : statusCard.action !== null && rebuild === null && bareSelfLink(statusCard.action.href) ? { ...statusCard, action: null } : statusCard),
     statusCard: statusCardFallback,
-    failure: failedCard && data.failure != null ? { line: data.failure.line, evidence: data.failure.evidence, suggestion: data.failure.suggestion, link: data.failure.link } : null,
+    failure: failedCard && data.failure != null ? { kind: data.failure.kind, line: data.failure.line, evidence: data.failure.evidence, suggestion: data.failure.suggestion, link: data.failure.link } : null,
     planning: data.planBackoff ?? null,
     retry,
     runChecks,

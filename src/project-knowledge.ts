@@ -174,8 +174,8 @@ function select(store:Store,repo:string,accepted:ReadonlySet<string>,query:strin
     if (!reason && Buffer.byteLength(JSON.stringify({instructions:knowledge.instructions,references:[...references,ref]})) > TEXT_LIMITS.knowledgeContextBytes) reason='Context size limit';
     if (reason) omitted.push({title:ref.title,reason}); else references.push(ref);
   }
-  // Settled decisions ride the same frozen record, one line each; the why
-  // loads on demand by id, so nothing is repeated between brief and store.
+  // Settled decisions carry a short reason in the same frozen byte budget.
+  // The full reason remains available on demand by id.
   const decisions = decisionLines(store,repo,query,{limit:KNOWLEDGE_COUNTS.decisions,bytes:Math.max(0,Math.min(TEXT_LIMITS.knowledgeDecisionsBytes,TEXT_LIMITS.knowledgeContextBytes-Buffer.byteLength(JSON.stringify({instructions:knowledge.instructions,references}))-200))});
   return {version:KNOWLEDGE_SELECTION_VERSION,capturedAt:new Date().toISOString(),revision,instructions:knowledge.instructions,references,omitted,inheritedFrom:null,...(decisions.length?{decisions}:{})};
 }
@@ -248,6 +248,7 @@ export function knowledgeContext(store:Store,runId:number,cacheRoot?:string,vali
     const scoped = store.getScope(ref.externalId);
     const reviewer = run.role==='reviewer' ? run.parentRun : null;
     const map = codeMapAdmission(store,{run:runId,taskRef:run.taskRef,repo,parent:reviewer,firstAdmission,touches:scoped?.touches??[],words:`${store.getTask(ref.externalId)?.title ?? ''} ${scoped?.goal ?? ''}`,base:contextBase||null},now);
-    return KNOWLEDGE_GUIDANCE + JSON.stringify(selection).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029') + '\n' + map;
+    const hasContext = selection.instructions.trim() !== '' || selection.references.length > 0 || (selection.decisions?.length ?? 0) > 0 || selection.omitted.length > 0 || (Array.isArray(selection.repository?.['excerpts']) && selection.repository['excerpts'].length > 0);
+    return (!hasContext ? '' : KNOWLEDGE_GUIDANCE + JSON.stringify(selection).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029') + '\n') + map;
   });
 }

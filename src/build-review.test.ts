@@ -1,3 +1,5 @@
+import { TEXT_LIMITS } from "./text-limits.js";
+import { validateNote } from "./decision.js";
 /**
  * One automatic review per finished build: queued only when the project's
  * switch is on and the approved check passed, run once by the project's
@@ -292,10 +294,11 @@ describe("HIGH findings (c2)", () => {
     expect(current.attention).toContain(`Review: HIGH src/payouts.ts:1 — ${high.scenario}`);
   });
 
-  test("the revision note stays within the revise path's 500-character limit", () => {
-    const many = Array.from({ length: 6 }, (_, index) => ({ ...high, line: index + 1, scenario: `${"x".repeat(150)} ${index}.` }));
+  test("the revision note keeps detail within the shared revise-note limit", () => {
+    const many = Array.from({ length: 40 }, (_, index) => ({ ...high, line: index + 1, scenario: `${"x".repeat(150)} ${index}.` }));
     const note = revisionNoteOf(many);
-    expect(note.length).toBeLessThanOrEqual(500);
+    expect(note.length).toBeLessThanOrEqual(TEXT_LIMITS.note);
+    expect(validateNote(note).ok).toBe(true);
     expect(note.endsWith("…")).toBe(true);
   });
 });

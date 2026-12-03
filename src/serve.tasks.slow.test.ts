@@ -1647,7 +1647,7 @@ describe("the task detail (portfolio arc, slice 1c): the attempt panel, the rail
     // No check log and no saved report: the stop reason, one suggestion of what to change, and the build's own result
     // on this task's Result tab (never the run record, which would bring the person back here).
     const suggestion = "Before handing off, check each approved requirement against the changes.";
-    expect(view.failure).toEqual({ line: said, evidence: null, suggestion, link: { label: `See build #${failedRun}`, href: `/t/t-broke?tab=result&run=${failedRun}` } });
+    expect(view.failure).toEqual({ kind: "reason", line: said, evidence: null, suggestion, link: { label: `See build #${failedRun}`, href: `/t/t-broke?tab=result&run=${failedRun}` } });
     expect(renderedHtmlOf(html)).not.toMatch(/“acceptance”|recorded reason “/);
     // Retry stays the one ink act, its note already holding the suggestion.
     // The build and plan it was read against ride along (a local owner's Retry binds to them).

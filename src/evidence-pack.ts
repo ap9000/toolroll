@@ -1,3 +1,5 @@
+import { structuredHandoffView, type AgentReport } from "./result-evidence-readers.js";
+import { sanitizeTranscriptLine } from "./live.js";
 /**
  * v103: a change's evidence pack. It is everything an auditor asks about one
  * piece of work, in one place: who asked for it, the exact terms and who
@@ -51,6 +53,7 @@ export type EvidencePack = {
       tokensIn: number | null; tokensOut: number | null; costUsd: number | null;
       /** The files a build changed (renames on both sides); null when its record can't be read whole. */
       changedFiles: string[] | null;
+      report: AgentReport | null;
       diff: { sha256: string; bytes: number; complete: boolean } | null;
       proof: { verdict: string; decidedAt: string; reasons: string[] } | null;
       publication: { repo: string; branch: string; commit: string; state: string; pr: number | null; url: string | null; remoteState: string | null; checks: string | null } | null;
@@ -96,6 +99,8 @@ export function evidencePack(store: Store, taskId: string, access: AssignmentAcc
         base: run.baseRevision, head: run.headRevision, startedAt: run.startedAt, finishedAt: run.finishedAt,
         tokensIn: run.tokensIn, tokensOut: run.tokensOut, costUsd: run.costUsd,
         changedFiles: builds && artifacts.some(one => one.kind === "diff-stat") ? changedFilesOf(store, run.id, evidenceRoot) : builds ? null : [],
+        report: structuredHandoffView(artifacts, evidenceRoot, line => /\blt_[a-f0-9]{12}_[A-Za-z0-9_-]{43}\b|\bBearer\s+\S+/i.test(line)
+          ? "[redacted]" : sanitizeTranscriptLine(line))?.report ?? null,
         diff: diff === undefined ? null : { sha256: diff.sha256, bytes: diff.bytesOriginal, complete: !diff.truncated && !diff.redacted },
         proof: proof === null ? null : { verdict: proof.verdict, decidedAt: proof.decidedAt, reasons: proof.reasons },
         publication: publication === null ? null : { repo: publication.githubRepo, branch: publication.head, commit: publication.headSha, state: publication.state,
@@ -269,10 +274,11 @@ function evidencePackHtml(pack: EvidencePack): Html {
       html`<div class="evidence-table"><table><thead><tr><th>Run</th><th>Role</th><th>Agent</th><th>Outcome</th><th>Cost</th><th>Finished</th><th>Commit</th></tr></thead><tbody>${
       version.runs.map(run => html`<tr><td><a href="/r/${run.id}">#${run.id}</a></td><td>${run.role}</td><td>${run.agent}${run.model ? html` · ${run.model}` : ""}</td><td>${run.outcome ?? "running"}</td><td>${usd(run.costUsd)}</td><td>${when(run.finishedAt)}</td><td>${short(run.head)}</td></tr>`)
       }</tbody></table></div>`;
+    const reports = version.runs.filter(run => run.report !== null && Object.values(run.report).some(items => items.length > 0)).map(run => html`<div><h3>Builder report · #${run.id}</h3>${([['decisions', 'Decisions'], ['assumptions', 'Assumptions'], ['notDone', 'Not done'], ['risks', 'Risks']] as const).filter(([key]) => run.report![key].length).map(([key, label]) => html`<h4>${label}</h4><ul>${run.report![key].map(line => html`<li>${line}</li>`)}</ul>`)}</div>`);
     const changes = version.runs.filter(run => run.role === "builder" || run.role === "repair").map(run =>
       html`<p class="meta">Run #${run.id}${run.diff === null ? "" : html` · diff ${short(run.diff.sha256)}${run.diff.complete ? "" : " (partial)"}`}</p>${
       run.changedFiles === null ? html`<p class="meta">Its changed files couldn't be read.</p>` : run.changedFiles.length === 0 ? html`<p class="meta">No files changed.</p>` : html`<ul class="files">${run.changedFiles.map(file => html`<li>${file}</li>`)}</ul>`}`);
-    return html`<section data-evidence-version="${version.id}"><h2>${pack.versions.length > 1 ? `${index === 0 ? "Request" : `Revision ${index}`} · ` : "Request and approval · "}${version.id}</h2><dl>${rows.map(([label, value]) => html`<dt>${label}</dt><dd>${value}</dd>`)}</dl><h3>Agents</h3>${runs}${changes.length === 0 ? "" : html`<h3>Changes</h3>${changes}`}</section>`;
+    return html`<section data-evidence-version="${version.id}"><h2>${pack.versions.length > 1 ? `${index === 0 ? "Request" : `Revision ${index}`} · ` : "Request and approval · "}${version.id}</h2><dl>${rows.map(([label, value]) => html`<dt>${label}</dt><dd>${value}</dd>`)}</dl><h3>Agents</h3>${runs}${reports}${changes.length === 0 ? "" : html`<h3>Changes</h3>${changes}`}</section>`;
   });
   const result = pack.result;
   const outcome = result === null ? html`<section><h2>Result</h2><p class="meta">No finished result yet.</p></section>` :

@@ -157,11 +157,11 @@ function environmentFingerprint(store: Store, repo: string): string {
     verify: store.liveVerifyCommand(repo), setup: store.liveWorktreeSetup(repo) }));
 }
 const configPath = (p: string): boolean => /(^|\/)(AGENTS\.md|package(-lock)?\.json|[^/]*lock[^/]*|[^/]*config[^/]*|Cargo\.toml|go\.mod|pyproject\.toml|\.tool-versions|\.nvmrc)$/.test(p);
-/** Compare the applicable code and configuration, not model confidence or a claimed passing command. */
-export function learningFingerprint(repo: string, head: string, paths: readonly string[], seen?: Map<string, string>): string {
+/** Compare the lesson's own declared paths, not unrelated repository configuration. */
+export function learningFingerprint(repo: string, head: string, paths: readonly string[], seen?: Map<string, string>, legacyConfig = false): string {
   if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error('No exact source revision.');
   const entries = git(repo, ['ls-tree', '-r', head], seen).split('\n').filter(line => {
-    const p = line.slice(line.indexOf('\t') + 1); return paths.includes(p) || configPath(p);
+    const p = line.slice(line.indexOf('\t') + 1); return paths.includes(p) || (legacyConfig && configPath(p));
   });
   if (entries.some(line => !/^100(644|755) /.test(line))) throw new Error('Applicable source file is not a regular file.');
   if (paths.some(p => !entries.some(line => line.endsWith('\t' + p)))) throw new Error('Applicable source file is unavailable.');
@@ -353,7 +353,9 @@ function supported(store: Store, root: string, lesson: Lesson, seen?: Map<string
   if (!capture || reviewedSource(store, lesson.reviewer) !== lesson.source) throw new Error('Learning source is unavailable.');
   verifyEvidence(store, root, lesson.source, lesson.payload.evidence, JSON.parse(String(capture['catalog'])));
   const run = store.getRun(lesson.source);
-  if ((run?.headRevision ?? run?.baseRevision) !== lesson.payload.head || learningFingerprint(lesson.repo, lesson.payload.head, lesson.payload.paths, seen) !== lesson.payload.fingerprint) throw new Error('Learning source changed.');
+  // Old payloads included global config. Verify their original fingerprint at
+  // their original head; reuse below compares declared paths across the two heads.
+  if ((run?.headRevision ?? run?.baseRevision) !== lesson.payload.head || ![false, true].some(legacy => learningFingerprint(lesson.repo, lesson.payload.head, lesson.payload.paths, seen, legacy) === lesson.payload.fingerprint)) throw new Error('Learning source changed.');
 }
 export function learningView(store: Store, root: string, repo: string, actor: string, before = 0) {
   admission(store, repo, actor);
@@ -414,7 +416,8 @@ export function learningContext(store: Store, root: string, runId: number, phase
       const existing = store.handle.prepare('SELECT * FROM learning_snapshot WHERE run=?').get(runId);
       if (existing) {
         if (existing['repo'] !== repo || !accepted.has(String(existing['identity'])) || learningSha(String(existing['payload'])) !== existing['sha']) throw new Error('Learning snapshot no longer verifies.');
-        return String(existing['payload']);
+        const payload = String(existing['payload']);
+        return JSON.parse(payload.trim().split('\n').at(-1)!).lessons.length ? payload : '';
       }
       const policy = store.handle.prepare('SELECT * FROM learning_policy WHERE repo=? AND identity IN (SELECT value FROM json_each(?)) AND enabled=1').get(repo, carried);
       const scope = ref && store.getScope(ref.externalId);
@@ -446,9 +449,9 @@ export function learningContext(store: Store, root: string, runId: number, phase
             const l = lessonOf(row);
             if (!store.handle.prepare("SELECT 1 FROM learning_event WHERE lesson=? AND action IN ('adopt','readopt') AND actor=?").get(l.id, l.adoptedBy ?? '') || l.source === source?.id || l.payload.kind !== 'project' || !l.adoptedBy || !store.accountCanAccess(l.adoptedBy, repo) || store.accountOf(l.adoptedBy)?.role !== 'approver' || !l.payload.phases.includes(phase) || l.payload.platform !== process.platform || (!unscopedPlan && !l.payload.paths.some(p => paths.some(t => p === t || p.startsWith(t.replace(/\/$/, '') + '/'))))) continue;
             supported(store, root, l, seen);
-            if (l.payload.environment !== environmentFingerprint(store, repo) || learningFingerprint(repo, head, l.payload.paths, seen) !== l.payload.fingerprint) continue;
+            if (l.payload.environment !== environmentFingerprint(store, repo) || learningFingerprint(repo, head, l.payload.paths, seen) !== learningFingerprint(repo, l.payload.head, l.payload.paths, seen)) continue;
             const cwd = run.worktree ?? repo;
-            const dirty = statusLines(cwd).some(line => { const p = line.slice(3); return configPath(p) || l.payload.paths.includes(p); });
+            const dirty = statusLines(cwd).some(line => { const p = line.slice(3); return l.payload.paths.includes(p); });
             if (!dirty) eligible.push(l);
           } catch { /* stale, conflicting source or tampered advice is ineligible */ }
         }
@@ -461,7 +464,7 @@ export function learningContext(store: Store, root: string, runId: number, phase
       store.handle.prepare('INSERT INTO learning_snapshot VALUES (?,?,?,?,?,?)').run(runId, repo, identity, payload, learningSha(payload), now.toISOString());
       recordLessonUse(store, { run: runId, repo, payload, at: now.toISOString() });
       event(store, repo, `${run.role}:${run.provider}`, 'reuse', 'unselected', `${selected.length} lesson${selected.length === 1 ? '' : 's'} selected`, 'Advisory context frozen for this run; usage is not a quality claim.', null, runId, selected.flatMap(l => l.payload.evidence), now, `usage:${runId}`);
-      return payload;
+      return selected.length ? payload : '';
     });
   } catch { learningFailure(store, repo, runId, now); return ''; }
 }

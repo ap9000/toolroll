@@ -173,11 +173,13 @@ export function suggestQuickCommand(repo: string): string | null {
   if (has("check:quick")) return run("check:quick");
   const exec = runner === "npm" ? "npx" : `${runner} exec`;
   const typecheck = ["typecheck", "type-check", "check-types", "tsc"].find(has) ?? null;
-  const changed = "$(git diff --name-only HEAD~1)";
+  // Toolroll supplies this from its run record. Refuse an absent base rather
+  // than quietly checking only the last commit of a multi-commit revision.
+  const changed = '$(git diff --name-only "${TOOLROLL_TASK_BASE}" --)';
   const tests = "vitest" in deps ? `${exec} vitest related --run ${changed}`
     : "jest" in deps ? `${exec} jest --findRelatedTests --passWithNoTests ${changed}` : null;
   const parts = [typecheck === null ? null : run(typecheck), tests].filter((one): one is string => one !== null);
-  if (parts.length > 0) return parts.join(" && ");
+  if (parts.length > 0) return (tests === null ? "" : ': "${TOOLROLL_TASK_BASE:?Toolroll task base is required}" && ') + parts.join(" && ");
   return has("lint") ? run("lint") : null;
 }
 

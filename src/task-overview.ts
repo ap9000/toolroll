@@ -449,7 +449,7 @@ export function taskOverviewOf(
       nextSteps.push({
         id: "fix-auth-and-rerun",
         label: "Connect API key / auth & retry",
-        description: "Configure the missing CLI key in Agents settings, then send back for the artwork pass.",
+        description: "Connect the coding agent in Settings, then retry.",
         kind: "settings-agents",
         primary: false,
         prefill: null,
@@ -463,7 +463,7 @@ export function taskOverviewOf(
         description: `Ask the builder to remove the ${metrics.hiddenBloatCount} temp/cache files before merging.`,
         kind: "send-back",
         primary: true,
-        prefill: "Remove the temporary cache files under evidence/tmp and evidence/npm-cache from the commit while keeping the source polish changes intact.",
+        prefill: "Remove the temporary and cache files from the commit while keeping the intended changes.",
       });
     } else if (snags.length > 0 && isReadyToReview) {
       nextSteps.push({
