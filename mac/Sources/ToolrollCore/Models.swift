@@ -1665,7 +1665,7 @@ public struct AgentChatOffer: Identifiable, Equatable, Sendable {
 
     /// The label, with its mark when it can't chat yet: "Pi (sign in)".
     public var title: String {
-        guard !ready, let mark, !mark.isEmpty else { return label }
+        guard let mark, !mark.isEmpty else { return label }
         return "\(label) (\(mark))"
     }
 }
@@ -1686,9 +1686,9 @@ public extension AgentsReadResponse {
                 provider: provider,
                 label: provider.displayName(serverLabel: row.name),
                 ready: chat.ready,
-                mark: chat.ready ? nil : chat.mark,
-                reason: chat.ready ? nil : chat.reason,
-                fix: chat.ready ? nil : chat.fix
+                mark: chat.mark,
+                reason: chat.reason,
+                fix: chat.fix
             )
         }
     }

@@ -660,6 +660,7 @@ const LOCAL_ALLOW: Readonly<Record<string, LocalOwnerAct>> = {
   "task continue": "resume-run",
   "task unhold": "resume-run",
   "task complete": "complete-task",
+  "task accept": "complete-task",
   // Everyday-8 #1: landing accepted work, the same authority as Accept (local-landing.ts checks this exact act).
   "task land": "land-task",
   // Local-owner slice 2: its own road (operate.ts localPlanCommand); the writer checks this exact act.

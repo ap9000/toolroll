@@ -187,8 +187,8 @@ export async function proveTaskBuildsStopped(store: Store, task: string, clock: 
  * `task complete` for the laptop's local owner (local-owner slice 1; the terminal UI's Accept): the exact result the
  * screen read, accepted and completed with no password. Its own road: it never reaches a password check (so it never
  * moves the sign-in guard), and is chosen only inside the local owner's chain; there, an owner who no longer stands is
- * refused, never handed to another road. Everything is pinned: `--run` and `--digest` are required (never defaulted
- * to the current result), `--checked` is the person's explicit yes to a check they made, and `--reason` (trimmed, not
+ * refused, never handed to another road. Everything is pinned: without `--run` and `--digest`, the shell prints the exact command
+ * for the current result, `--checked` is the person's explicit yes to a check they made, and `--reason` (trimmed, not
  * empty) is an exception's why. No pull request: that needs a password.
  */
 export async function runLocalCompletion(positional: readonly string[], flags: Map<string, string | true>, context: {
@@ -207,6 +207,19 @@ export async function runLocalCompletion(positional: readonly string[], flags: M
   const task = positional[0];
   if (positional.length !== 1 || !task || task.length > 64 || /[\x00-\x1f]/.test(task)) return fail('usage', usage);
   const run = flags.get('run'), digest = flags.get('digest'), checked = flags.get('checked'), reason = flags.get('reason');
+  if (!context.json && (run === undefined || digest === undefined)) {
+    const owner = currentLocalOwner();
+    if (owner === null || localActNow(context.store, 'complete-task') === null) return fail('local-owner', LOCAL_OWNER_LAPSED);
+    const repos = context.store.knownRepos().filter(repo => context.store.accountCanAccess(owner.account, repo));
+    const current = assignmentOf(context.store, task, context.now, { principal: 'operator', repos }, context.evidenceRoot);
+    if (current?.receipt == null) return fail('not-ready', 'This task has no finished result to accept.');
+    const receipt = current.receipt;
+    const word = (value: string) => /^[A-Za-z0-9_./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
+    const taskArg = word(task), database = flags.get('db');
+    const databaseArg = typeof database === 'string' ? ` --db ${word(database)}` : '';
+    context.write(`${current.rootId} · build #${receipt.runId} · ${receipt.head?.slice(0, 7) ?? 'no commit'}\n${receipt.checks.detail}\nReview: toolroll task show ${taskArg}${databaseArg}\nAccept: toolroll task complete ${taskArg} --run ${receipt.runId} --digest ${receipt.digest}${databaseArg}`);
+    return 0;
+  }
   if (typeof run !== 'string' || !/^[1-9]\d{0,14}$/.test(run)) return fail('usage', `--run needs the exact build number of the result you read. ${usage}`);
   if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return fail('usage', `--digest needs the exact result you read. ${usage}`);
   if (checked !== undefined && checked !== true) return fail('usage', '--checked takes no value.');

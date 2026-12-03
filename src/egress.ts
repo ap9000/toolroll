@@ -114,6 +114,13 @@ export const PROVIDER_HOSTS: Readonly<Record<string, readonly string[]>> = {
   // Goose talks to whatever model service it is set up with: a project using it adds that service's host.
   goose: [],
   antigravity: ["daily-cloudcode-pa.googleapis.com", "cloudcode-pa.googleapis.com", "generativelanguage.googleapis.com", "oauth2.googleapis.com", "accounts.google.com"],
+  grok: ["api.x.ai"],
+  copilot: ["api.github.com", "github.com", "*.githubcopilot.com"],
+  // Kiro's firewall guide: its runtime, management and sign-in hosts.
+  kiro: ["kiro.dev", "*.kiro.dev", "*.kiro.aws.dev", "*.signin.aws"],
+  amp: ["ampcode.com", "*.ampcode.com"],
+  // Factory's sandbox guide: its own domains.
+  droid: ["factory.ai", "*.factory.ai"],
 };
 
 /**

@@ -275,7 +275,7 @@ public struct ModelPickerPopover: View {
                                             .font(.system(size: 10.5, weight: .semibold))
                                             .foregroundStyle(ToolrollPalette.muted)
                                         HStack(spacing: 6) {
-                                            customModelChip(provider: "gemini", label: "Gemini", modelId: trimmedQuery)
+                                            customModelChip(provider: store.agentsRead.agents.contains(where: { $0.id == "antigravity" && $0.state != "not-installed" }) ? "antigravity" : "gemini", label: "Gemini", modelId: trimmedQuery)
                                             customModelChip(provider: "claude", label: "Claude", modelId: trimmedQuery)
                                             customModelChip(provider: "codex", label: "Codex", modelId: trimmedQuery)
                                         }

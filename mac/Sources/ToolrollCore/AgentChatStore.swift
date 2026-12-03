@@ -254,8 +254,8 @@ public extension DirectChatPosture {
         case .pi:
             return DirectChatPosture(
                 summary: "Runs commands without asking",
-                detail: "Uses Pi headless RPC/JSON harness inside this chat's isolated clone.",
-                sandboxed: false
+                detail: "Runs Pi inside Toolroll's sandbox in this chat's isolated clone.",
+                sandboxed: true
             )
         default:
             return DirectChatPosture(

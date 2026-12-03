@@ -262,6 +262,16 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(hop2.toModel).toBe("gemini-4-neon");
       expect(store.lookupRef("t-handoff")!.routeOverrides?.find(o => o.phase === "build")).toMatchObject({ provider: "gemini", model: "gemini-4-neon" });
 
+      // A build-controlled config must never execute on the host during a handoff preview.
+      const marker = join(dir, "fsmonitor-ran");
+      const config = join(repoDir, ".git", "config");
+      const original = readFileSync(config, "utf8");
+      writeFileSync(config, `${original}\n[core]\nfsmonitor = "touch '${marker}'"\n`);
+      try {
+        expect(previewTaskHandoff(store, "t-handoff", { now })?.worktreeActive).toBe(false);
+        expect(existsSync(marker)).toBe(false);
+      } finally { writeFileSync(config, original); }
+
       // A new run takes the task again.
       store.handle.prepare("INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at) VALUES (?, ?, 2, ?, ?, ?, ?)")
         .run(leaseId, ref.id, "local-mac", now.toISOString(), new Date(now.getTime() + 60_000).toISOString(), now.toISOString());

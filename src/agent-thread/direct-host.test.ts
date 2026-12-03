@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { recordRunCheckLevel } from "../check-levels.js";
 import { storeEvidence } from "../evidence.js";
@@ -25,7 +25,7 @@ const makeHost = (store: ReturnType<typeof openStore>, stateRoot: string, custod
 describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", () => {
   const dirs: string[] = [];
   const tempDir = (p = "dc-test-") => mkTempDir(dirs, p);
-  afterEach(() => cleanTempDirs(dirs));
+  afterEach(() => { vi.unstubAllEnvs(); cleanTempDirs(dirs); });
 
   test("isolated clone separation, pinned-config/commondir tamper guards, and repairCloneGit", async () => {
     const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), spawned: Array<{ cwd: string; args: string[] }> = [];
@@ -125,6 +125,10 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
 
   test("a Pi chat is saved as Pi (no side file), survives a restart as Pi, switches away and back, and imports as Pi", async () => {
     const root = tempDir(), repo = makeGitRepo(root), dbPath = join(root, "state.db"), stateRoot = join(root, "state"), custody = new FakeCustody();
+    vi.stubEnv("HOME", root);
+    mkdirSync(join(root, ".pi", "agent"), { recursive: true });
+    writeFileSync(join(root, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "test-access", refresh: "test-refresh", expires: 1 } }));
+    writeFileSync(join(root, ".pi", "agent", "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5" }));
     let pidSeq = 140;
     const spawn = () => { const pid = fakePid(pidSeq++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` }; };
     const providerColumn = (store: ReturnType<typeof openStore>, id: string) => store.handle.prepare("SELECT provider FROM direct_chat_thread WHERE id = ?").get(id)?.["provider"];

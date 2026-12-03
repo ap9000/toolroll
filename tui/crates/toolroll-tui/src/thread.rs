@@ -343,11 +343,7 @@ impl Threads {
                     model,
                     effort,
                     ready: chat.ready,
-                    mark: if chat.ready {
-                        None
-                    } else {
-                        chat.mark.as_deref().map(clean)
-                    },
+                    mark: chat.mark.as_deref().map(clean),
                 });
             }
         } else if let Some(read) = agents {
@@ -406,7 +402,6 @@ impl Threads {
             }
         }
         options.sort_by_key(|o| (!o.ready, thread_agent_order(&o.id), o.name.clone()));
-        options.truncate(8);
         self.agent_picker.options = options;
         self.agent_picker.selected = prev_id
             .and_then(|id| {

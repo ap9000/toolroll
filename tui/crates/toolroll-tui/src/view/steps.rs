@@ -224,7 +224,7 @@ pub(crate) fn facts_line(app: &App, steps: &StepCards, w: usize) -> Option<Line<
     let agent = card.agent.as_ref().map(|agent| {
         clean(&format!(
             "{} {}",
-            agent.provider,
+            toolroll_api::agent_display_name(&agent.provider),
             agent.model.as_deref().unwrap_or("")
         ))
         .trim()
@@ -663,7 +663,7 @@ pub(super) fn layout_steps(
             facts.push(
                 clean(&format!(
                     "{} {}",
-                    agent.provider,
+                    toolroll_api::agent_display_name(&agent.provider),
                     agent.model.as_deref().unwrap_or("")
                 ))
                 .trim()

@@ -1323,12 +1323,10 @@ fn draw_models(f: &mut Frame, screen: &Screen, area: Rect) {
     let default = models
         .default_agent
         .as_deref()
-        .map(|d| match d {
-            "claude" => "Claude Code".to_string(),
-            "codex" => "Codex".to_string(),
-            "gemini" | "antigravity" => "Gemini".to_string(),
-            "pi" | "pi-coding-agent" => "Pi".to_string(),
-            other => clean(other),
+        // The harness by its own name here ("Claude Code"); every other agent by its display name.
+        .map(|d| match d.trim() {
+            "claude" | "claude-code" => "Claude Code".to_string(),
+            other => toolroll_api::agent_display_name(other),
         })
         .unwrap_or_else(|| "not chosen yet".into());
     let mut rows: Vec<(String, String)> = vec![("Default for new tasks".into(), default)];

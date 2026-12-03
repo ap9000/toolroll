@@ -20,7 +20,7 @@ expression: shown
 " │   just now                                 │ │                                                                     │ "
 " │                                            │ │ ✓ Build                                                done · 0s  › │ "
 " │ Recent 2                                   │ │   The build finished                                                │ "
-" │ ✓ Fix the date parser                 Done │ │   claude sonnet · attempt 1 (build #3)                              │ "
+" │ ✓ Fix the date parser                 Done │ │   Claude sonnet · attempt 1 (build #3)                              │ "
 " │   3d ago                                   │ │                                                                     │ "
 " │ – Try a new logger               Cancelled │ │ – Checks                                                 skipped  › │ "
 " │   5d ago                                   │ │   The checks didn't run                                             │ "

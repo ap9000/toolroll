@@ -1295,42 +1295,44 @@ public struct AgentChatView: View {
 
     private var inChatHarnessSwitcherPopover: some View {
         let activeModels = store.directChatModels(for: switcherTab)
-        let selectedModelId = (thread.pickerChoice == switcherTab) ? thread.modelId : (activeModels.first?.id ?? switcherTab.defaultModelId)
+        let selectedModelId = (thread.pickerChoice == switcherTab) ? thread.modelId : (activeModels.first?.modelId ?? switcherTab.defaultModelId)
         let activeEfforts = store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
         let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 4) {
-                ForEach(store.agentsRead.chatOffers) { offer in
-                    let provider = offer.provider
-                    let isSelected = switcherTab == provider
-                    Button {
-                        switcherTab = provider
-                    } label: {
-                        HStack(spacing: 5) {
-                            ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
-                            Text(offer.title)
-                                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(store.agentsRead.chatOffers) { offer in
+                        let provider = offer.provider
+                        let isSelected = switcherTab == provider
+                        Button {
+                            switcherTab = provider
+                        } label: {
+                            HStack(spacing: 5) {
+                                ProviderBrandGlyph(provider: provider.rawValue, size: 11, tinted: isSelected)
+                                Text(offer.title)
+                                    .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
+                            }
+                            .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isSelected ? ToolrollPalette.raised : Color.clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
+                            )
                         }
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(isSelected ? ToolrollPalette.raised : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(isSelected ? ToolrollPalette.inputLine : Color.clear, lineWidth: 1)
-                        )
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
             .padding(3)
             .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
 
-            if let offer = store.agentsRead.chatOffer(for: switcherTab), !offer.ready, let reason = offer.reason {
+            if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
                 Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -1347,12 +1349,12 @@ public struct AgentChatView: View {
 
             VStack(spacing: 2) {
                 ForEach(activeModels) { option in
-                    let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.id
+                    let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.modelId
                     Button {
                         store.updateChatThreadModel(
                             threadId: thread.id,
                             provider: switcherTab,
-                            modelId: option.id,
+                            modelId: option.modelId,
                             effort: option.defaultEffort ?? activeEffort
                         )
                         isHarnessSwitcherOpen = false

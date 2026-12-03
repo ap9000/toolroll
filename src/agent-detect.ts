@@ -194,7 +194,7 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
     }
     const resolved = resolveExecutable(row.binary, path);
     // OpenRouter is there when its key is (it runs through Codex, so Codex must be too); without either, it isn't set up.
-    if (row.login.kind === "key") return resolved !== null && keySet("openrouter", home, env) ? out("signed-in", "API key") : out("not-installed");
+    if (row.login.kind === "key") return resolved === null ? out("not-installed") : keySet("openrouter", home, env) ? out("signed-in", "API key") : out("signed-out");
     if (row.login.kind === "gemini") {
       if (resolved === null) return out("not-installed");
       if (readAuthMode("gemini", home) === "api-key") return keySet("gemini", home, env) ? out("signed-in", "API key") : { ...out("signed-out"), signIn: GEMINI_KEY_SIGN_IN };
@@ -204,7 +204,7 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       if (resolved === null) return out("not-installed");
       const envDir = env["PI_CODING_AGENT_DIR"];
       const piDir = envDir !== undefined && isAbsolute(envDir) ? envDir : join(home, ".pi", "agent");
-      if (present(join(piDir, "auth.json"))) return out("signed-in", "login file");
+      if (present(join(piDir, "auth.json"))) return out("signed-in", piDir === join(home, ".pi", "agent") ? "login file" : "custom folder");
       if (["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"].some(name => (env[name] ?? "") !== "")) return out("signed-in", "API key");
       return out("signed-out");
     }
@@ -358,7 +358,7 @@ export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object
     note: "Its sign-in starts Gemini CLI: choose Login with Google, finish in the browser, then type /quit." },
   pi: { ...npm("@mariozechner/pi-coding-agent"), signIn: "pi /login", signInRun: { binary: "pi", args: [] },
     key: "Or set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY in your environment.", check: null,
-    note: "Pi coding agent (`@mariozechner/pi-coding-agent`) runs in JSON/RPC mode for Direct Chats." },
+    note: "Pi coding agent (`@mariozechner/pi-coding-agent`) chats and builds tasks." },
   openrouter: { install: null, installRun: null, signIn: null, signInRun: null,
     key: "It runs on an OpenRouter key through Codex: pipe the key in with `toolroll keys set openrouter < key.txt` (or paste it in Settings → Agents in the browser), then choose its models.", check: null,
     note: "Install Codex first: OpenRouter runs through it." },
@@ -371,7 +371,7 @@ export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object
     signInRun: { binary: "goose", args: ["configure"] }, key: null, check: ACP_CHECK("goose"), note: null },
   antigravity: { install: null, installRun: null, signIn: ACP_AGENTS.antigravity.signIn,
     signInRun: { binary: "agy", args: ["acp", "--login"] }, key: null, check: ACP_CHECK("antigravity"),
-    note: "Uses your Google account through Antigravity ACP (`agy acp`). Run `agy install` if `agy` is not on PATH." },
+    note: "Uses your Google account through the Antigravity CLI (`agy`). Run `agy install` if `agy` is not on PATH." },
   grok: { ...npm("@xai-official/grok"), signIn: ACP_AGENTS.grok.signIn, signInRun: { binary: "grok", args: ["login"] }, key: null, check: ACP_CHECK("grok"), note: null },
   copilot: { ...npm("@github/copilot"), signIn: ACP_AGENTS.copilot.signIn, signInRun: { binary: "copilot", args: [] }, key: null, check: ACP_CHECK("copilot"),
     note: "Its sign-in starts GitHub Copilot CLI: type /login and finish in the browser, then exit." },
@@ -471,8 +471,11 @@ export type AgentUse = { supported: boolean; ready: boolean; mark: string | null
 /** Building tasks, with the task roles it may fill. */
 export type AgentBuildUse = AgentUse & { roles: string[] };
 export type AgentUseFacts = {
-  /** The models an ACP agent offered when it passed its one-time check on this computer (store.acpAttestationFor on a
-   * live runner); null when it hasn't passed one. */
+  /** Whether this project's network permits Gemini's local helper. */
+  geminiLocalServices?: boolean;
+  /** OpenRouter's tool-capable models in the saved catalog, read at the request. */
+  openRouterChatModels?: () => readonly { id: string }[];
+  /** The models an agent offered when it passed its one-time check on a live runner. */
   acpModels?: (provider: AcpProviderId) => readonly string[] | null;
   /** The same for Direct Chat, which runs on this computer: the models its check recorded on a runner here
    * (agent-thread/acp-chat.ts acpChatModels); null when it has no check standing here. */
@@ -531,7 +534,11 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
     const codex = all.find(one => one.id === "codex");
     if (codex === undefined || codex.state === "not-installed") return blocked("not installed", "OpenRouter chats run through Codex, which isn't installed on this computer.", AGENT_SETUP.codex.install);
     if (agent.state !== "signed-in") return blocked("add a key", "Add an OpenRouter key to chat with OpenRouter's models.", "toolroll keys set openrouter < key.txt");
+    if ((facts.openRouterChatModels?.() ?? []).length === 0) return blocked("load models", "Load OpenRouter's models in Settings → Models before starting a chat.", "toolroll models check");
     return READY;
+  }
+  if (agent.id === "pi" && agent.state === "signed-in" && (agent.how === "API key" || agent.how === "custom folder")) {
+    return blocked("sign in", "Pi chats use sign-ins saved in Pi's default folder. Sign in to Pi there once.", AGENT_SETUP.pi.signIn);
   }
   const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
   if (runsOn === undefined) return notYet(`${name} can't chat in Toolroll yet.`);
@@ -540,6 +547,9 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
   if (host.state === "signed-out") return signInUse(host, name);
   // Gemini before its check here chats in the Antigravity CLI's own sandbox (`agy -p`: macOS can't put it inside
   // Toolroll's), without project tools. It can chat, and the picker says how to run it inside Toolroll's sandbox.
+  if (agent.id === "gemini" && facts.geminiLocalServices === false) {
+    return { supported: true, ready: true, mark: "tools need local services", reason: "Gemini chats without project tools when local services are blocked. To attach tools, check Gemini and allow local services in the project's network settings.", fix: null };
+  }
   if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
     return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };
   }
@@ -561,9 +571,10 @@ function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
     if (models.length === 0) return { ...blocked("check it first", withModelWords(`${name} offered no models when it was checked. Check it again.`, check), check), roles };
     return { ...READY, roles };
   }
+  if (agent.id === "openrouter" && agent.state === "signed-out") return { ...blocked("add a key", "Add an OpenRouter key to build with OpenRouter's models.", "toolroll keys set openrouter < key.txt"), roles };
   // A Pi build signs in from Pi's own folder only: a key in Toolroll's environment never reaches it (pi-build.ts).
-  if (agent.id === "pi" && agent.state === "signed-in" && agent.how === "API key") {
-    return { ...blocked("sign in", "Pi builds use the sign-ins saved in Pi, not keys in the environment. Sign in to Pi once.", AGENT_SETUP.pi.signIn), roles };
+  if (agent.id === "pi" && agent.state === "signed-in" && (agent.how === "API key" || agent.how === "custom folder")) {
+    return { ...blocked("sign in", "Pi builds use sign-ins saved in Pi's default folder. Sign in to Pi there once.", AGENT_SETUP.pi.signIn), roles };
   }
   if (agent.state === "signed-in") return { ...READY, roles };
   if (agent.state === "unknown") return { ...signInUse(agent, name, agent.next ?? `Toolroll couldn't check ${name}'s sign-in.`), roles };

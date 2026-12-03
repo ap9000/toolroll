@@ -49,13 +49,14 @@ func unknownChatAgentRoundTrips() throws {
 func chatOffersComeFromTheInventory() {
     #expect(AgentsReadResponse().chatOffers.map(\.provider) == AgentChatProvider.allCases)
     let read = AgentsReadResponse(agents: [
-        agent("claude", "Claude Code", chat: AgentUse(supported: true, ready: true), build: nil),
+        agent("claude", "Claude Code", chat: AgentUse(supported: true, ready: true, mark: "check it first", reason: "Tools need a check.", fix: "toolroll agents check claude"), build: nil),
         agent("pi", "Pi", chat: AgentUse(supported: true, ready: false, mark: "sign in", reason: "Sign in to Pi first.", fix: "pi /login"), build: nil),
         agent("antigravity", "Gemini", chat: AgentUse(supported: false, ready: false, mark: "not yet"), build: nil),
         agent("futura", "Futura Agent", chat: AgentUse(supported: true, ready: true), build: nil),
     ])
     #expect(read.chatOffers.map(\.id) == ["claude", "pi", "futura"])
-    #expect(read.chatOffers.map(\.title) == ["Claude", "Pi (sign in)", "Futura Agent"])
+    #expect(read.chatOffers.map(\.title) == ["Claude (check it first)", "Pi (sign in)", "Futura Agent"])
+    #expect(read.chatOffer(for: .claude)?.reason == "Tools need a check.")
     #expect(read.chatOffer(for: .pi)?.fix == "pi /login")
 }
 

@@ -352,14 +352,21 @@ public struct MainWorkbenchView: View {
                 ForEach(store.agentsRead.chatOffers) { offer in
                     let provider = offer.provider
                     Section(offer.title) {
-                        ForEach(store.directChatModels(for: provider)) { option in
-                            Button {
-                                store.updateChatThreadModel(threadId: thread.id, provider: provider, modelId: option.modelId)
-                            } label: {
-                                HStack {
-                                    Text(option.menuTitle)
-                                    if thread.pickerChoice == provider && thread.modelId == option.modelId {
-                                        Image(systemName: "checkmark")
+                        if !offer.ready || store.directChatModels(for: provider).isEmpty {
+                            Button(offer.title) {
+                                store.notice = WorkbenchNotice(kind: .info, message: [offer.reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+                            }
+                        }
+                        if offer.ready {
+                            ForEach(store.directChatModels(for: provider)) { option in
+                                Button {
+                                    store.updateChatThreadModel(threadId: thread.id, provider: provider, modelId: option.modelId)
+                                } label: {
+                                    HStack {
+                                        Text(option.menuTitle)
+                                        if thread.pickerChoice == provider && thread.modelId == option.modelId {
+                                            Image(systemName: "checkmark")
+                                        }
                                     }
                                 }
                             }

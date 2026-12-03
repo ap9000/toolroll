@@ -1568,6 +1568,8 @@ export function runGeminiStreamJsonl(
 
 /** What runAcpSession needs beyond a process: the conversation's terms (acp-client.ts). */
 export type AcpRun = {
+  /** Hold the agent behind a stdin gate until onSpawn records its process identity. */
+  startGate?: boolean;
   prompt: string;
   model: string;
   /** The agent's name and version as its attestation recorded them; the handshake must say the same. */
@@ -1699,9 +1701,12 @@ export function runAcpSession(
   const childEnv = resolveChildEnv(options);
 
   return new Promise(resolve => {
-    const started = startStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv, resolve);
+    const started = acp.startGate === true
+      ? startStream("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", file, ...args], options, ["pipe", "pipe", "pipe"], childEnv, resolve)
+      : startStream(file, args, options, ["pipe", "pipe", "pipe"], childEnv, resolve);
     if (started === null) return;
     const { child, container, attach } = started;
+    if (acp.startGate === true) child.stdin?.write("start\n");
 
     const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.

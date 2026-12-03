@@ -22,6 +22,7 @@ import { openStoreNoMigrate, openStoreReadOnly } from "../store.js";
 import { acpTurnSpecFrom, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import { withChatTools } from "./fence.js";
+import { defaultCustodyIO, lookupProcessSpawn } from "./custody.js";
 import type { DirectChatProvider } from "./providers.js";
 
 /** How long a stopped agent has to answer its cancel and leave before it is killed (the host's own grace is longer). */
@@ -132,6 +133,24 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
   try { rmSync(specPath, { force: true }); } catch {}
   if (spec === null) { out({ kind: "failed", message: "Toolroll couldn't read this turn's setup, so the agent didn't start." }); return 1; }
   const turn = spec, agent = ACP_AGENTS[turn.provider];
+  // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
+  // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
+  if (turn.tools !== null) {
+    const opened = openStoreNoMigrate(turn.databaseFile);
+    if (!opened.ok) { out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
+    try {
+      opened.store.transact(() => {
+        const row = opened.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(turn.tools!.turnId);
+        if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
+        if (row["pid"] === null) {
+          const identity = lookupProcessSpawn(defaultCustodyIO(), process.pid);
+          if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
+          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, turn.tools!.turnId);
+        }
+      });
+    } catch (error) { out({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); return 1; }
+    finally { opened.store.close(); }
+  }
   const stateRoot = turn.stateRoot;
   let proxy: EgressProxy | null = null, stopping = false, control: AcpControl | null = null, tools: ToolLaunchArgs | null = null;
   const ownedPath = `${specPath.replace(/\.acp\.json$/, "")}.owned.json`;
@@ -182,13 +201,25 @@ export async function runAcpTurn(specPath: string, out: (line: Line) => void = l
     // Exactly the turn's environment: nothing of this process's own, and its proxy in every spelling.
     envAllowlist: [], env: { ...turn.env, ...proxyEnv(proxy, turn.network.loopback) },
     fence: turn.fence.fence, fenceGrants, confinement: "required", processGroup: true,
+    onSpawn: pid => {
+      if (turn.tools === null) throw new Error("the agent has no process record");
+      const identity = lookupProcessSpawn(defaultCustodyIO(), pid);
+      if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
+      const opened = openStoreNoMigrate(turn.databaseFile);
+      if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
+      try {
+        const wrote = opened.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")
+          .run(identity.pid, identity.pgid, identity.startIdentity, turn.tools.turnId);
+        if (Number(wrote.changes) !== 1) throw new Error("the agent's process record changed");
+      } finally { opened.store.close(); }
+    },
     onSessionId: id => out({ kind: "session", id }),
     onStreamEvent: event => {
       const update = event["acp"];
       if (update !== null && typeof update === "object") for (const line of acpTurnLines(update as Record<string, unknown>, steps)) out(line);
     },
     acp: {
-      prompt: turn.prompt, model: turn.model, expect: turn.expect, authMethod: turn.authMethod,
+      startGate: true, prompt: turn.prompt, model: turn.model, expect: turn.expect, authMethod: turn.authMethod,
       ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }),
       onControl: given => { control = given; if (stopping) given.stop(STOP_GRACE_MS); },
     },

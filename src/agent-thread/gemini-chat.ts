@@ -12,6 +12,7 @@
  * `gemini` (Gemini CLI) and `antigravity` stay distinct build ids.
  */
 import type { AcpProviderId } from "../acp-agents.js";
+import { localServicesRefusal } from "../egress.js";
 import type { Store } from "../store.js";
 import { acpChatModels } from "./acp-chat.js";
 import { defaultModelForProvider, geminiAgyModels, sanitizeLine, type DirectChatModelOption, type DirectChatProvider } from "./providers.js";
@@ -20,7 +21,7 @@ type AcpModels = (provider: AcpProviderId) => readonly string[] | null;
 type ChatStore = Pick<Store, "listRunners" | "acpAttestationFor">;
 
 /** How a new Gemini chat runs: inside Toolroll's sandbox (`antigravity`) when its check here offered models, else `gemini`. */
-const geminiChatRouteOf = (models: AcpModels): "antigravity" | "gemini" => (models("antigravity")?.length ?? 0) > 0 ? "antigravity" : "gemini";
+const geminiChatRouteOf = (models: AcpModels, allowed = true): "antigravity" | "gemini" => allowed && (models("antigravity")?.length ?? 0) > 0 ? "antigravity" : "gemini";
 
 /** The picker entry a chat sits under: a Gemini chat's is Gemini's whichever way it runs. */
 export const directChatPickerProvider = (p: DirectChatProvider): DirectChatProvider => p === "antigravity" ? "gemini" : p;
@@ -30,9 +31,9 @@ const baseOf = (id: string): string => /^(.+)-(low|medium|high|xhigh|max)$/.exec
 
 /** A picker's models with one Gemini: Gemini's are the way a new chat runs (its check's, labelled as agy names them, or
  * agy's own list), and none are listed under `antigravity`. */
-export function oneGeminiModels(list: readonly DirectChatModelOption[], models: AcpModels): DirectChatModelOption[] {
+export function oneGeminiModels(list: readonly DirectChatModelOption[], models: AcpModels, allowed = true): DirectChatModelOption[] {
   const others = list.filter(m => m.provider !== "gemini" && m.provider !== "antigravity");
-  if (geminiChatRouteOf(models) === "gemini") return [...others, ...geminiAgyModels()];
+  if (geminiChatRouteOf(models, allowed) === "gemini") return [...others, ...geminiAgyModels()];
   const labels = new Map(geminiAgyModels().map(m => [m.id, m.label]));
   return [...others, ...(models("antigravity") ?? []).map(id => ({ provider: "gemini" as const, id, label: labels.get(id) ?? labels.get(baseOf(id)) ?? id, efforts: [], defaultEffort: null, contextWindow: null }))];
 }
@@ -52,20 +53,20 @@ function choices(ids: readonly string[]): string {
  * - `gemini` runs inside Toolroll's sandbox (`antigravity`) when its check stands here, on a model that check recorded
  *   (none chosen: its first; an agy id with its effort, `gemini-4-neon-high`, is its base when the check offered that);
  *   otherwise on `agy -p`, on a model agy lists (none chosen: Gemini's default).
- * - `antigravity`, asked by its id (an older client), stays so; a model its check didn't record is refused here when the
+ * - `antigravity`, asked by its id (an older client), stays so where local services are allowed; a model its check didn't record is refused here when the
  *   check stands, and without one the start or turn refuses with the check to run.
  * - A chat already on `agy -p` (`current`) keeps it for a model agy lists: its stored way keeps working, even for a
  *   change of model or effort only; a model only the check offered moves it inside Toolroll's sandbox.
  *
  * A model from the other way's list is refused in a plain sentence naming the ones that work, never sent to the CLI.
  */
-export function directChatTargetOf(store: ChatStore, provider: DirectChatProvider, modelId: string, current: DirectChatProvider | null = null): DirectChatTarget {
+export function directChatTargetOf(store: ChatStore, provider: DirectChatProvider, modelId: string, current: DirectChatProvider | null = null, allowed = true): DirectChatTarget {
   if (provider !== "gemini" && provider !== "antigravity") return { ok: true, provider, modelId };
   const asked = modelId.trim(), models = acpChatModels(store), offered = models("antigravity") ?? [];
   const said = sanitizeLine(asked).slice(0, 80), known = geminiAgyModels().map(m => m.id);
   const agyKnows = (id: string) => known.includes(id) || known.includes(baseOf(id));
   const keepAgy = provider === "gemini" && current === "gemini" && (asked === "" || agyKnows(asked));
-  if (!keepAgy && (provider === "antigravity" || geminiChatRouteOf(models) === "antigravity")) {
+  if (!keepAgy && allowed && (provider === "antigravity" || geminiChatRouteOf(models, allowed) === "antigravity")) {
     if (offered.length === 0) return { ok: true, provider: "antigravity", modelId: asked };
     const chosen = asked === "" ? offered[0]! : offered.includes(asked) ? asked : offered.includes(baseOf(asked)) ? baseOf(asked) : null;
     if (chosen === null) return { ok: false, error: `Gemini doesn't offer ${said} in this chat. Choose one of its models: ${choices(offered)}.` };
@@ -74,4 +75,9 @@ export function directChatTargetOf(store: ChatStore, provider: DirectChatProvide
   const chosen = asked === "" ? defaultModelForProvider("gemini") : asked;
   if (!agyKnows(chosen)) return { ok: false, error: `Gemini doesn't offer ${said} in this chat. Choose one of its models: ${choices(known)}.` };
   return { ok: true, provider: "gemini", modelId: chosen };
+}
+
+/** The project's existing policy decides whether Gemini can use its local helper; never widen it for a chat. */
+export function geminiChatAllowed(store: Pick<Store, "projectNetwork">, repo: string | null, platform: NodeJS.Platform = process.platform): boolean {
+  return localServicesRefusal("antigravity", repo === null ? undefined : store.projectNetwork(repo), platform) === null;
 }

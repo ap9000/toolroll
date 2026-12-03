@@ -5,7 +5,7 @@
  * billing-source seam with fake agents, as the other host tests do. */
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
 import { spendItems, monthOf } from "../spend.js";
@@ -96,6 +96,14 @@ describe("the billing decision for one turn", () => {
 });
 
 describe("Direct Chat through the host", () => {
+  // Pi chats start only with a sign-in in Pi's own folder (agent-detect.ts, direct-host.ts): this file's HOME is its own.
+  beforeEach(() => {
+    const piDir = join(process.env["HOME"]!, ".pi", "agent");
+    mkdirSync(piDir, { recursive: true });
+    // An API-key sign-in: what Pi's chats cost isn't known (untrusted), as these tests need.
+    writeFileSync(join(piDir, "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "sk-ant-synthetic" } }), { mode: 0o600 });
+    writeFileSync(join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4" }));
+  });
   test("a subscription turn is untouched: no charge, nothing in the ledger", async () => {
     const { root, repo, store } = world();
     store.setBudget({ scope: "installation", key: "", limitMicrousd: 1, hardStop: true }, "alex", T0);
@@ -174,7 +182,7 @@ describe("Direct Chat through the host", () => {
     arrange(store, repo);
     const { host, spawned } = hostOf(store, root, () => source);
     try {
-      const made = await start(host, repo, provider, provider === "codex" ? "gpt-6-astra" : "sonnet", "4");
+      const made = await start(host, repo, provider, provider === "codex" ? "gpt-6-astra" : "anthropic/claude-sonnet-4", "4");
       expect(made.ok).toBe(false); if (made.ok) return;
       expect(made.status).toBe(409);
       expect(made.error).toMatch(words);

@@ -1309,6 +1309,9 @@ public final class WorkbenchStore {
         useLeadForNextChat = false
         defaultChatProvider = provider
         defaultChatModelId = modelId
+        if let offer = agentsRead.chatOffer(for: provider), let reason = offer.reason {
+            notice = WorkbenchNotice(kind: .info, message: [reason, offer.fix.map { "Run: \($0)" }].compactMap { $0 }.joined(separator: " "))
+        }
         let allowed = directChatAvailableEfforts(provider: provider, modelId: modelId)
         if let effort, allowed.contains(effort) {
             defaultChatEffort = effort
@@ -2640,9 +2643,6 @@ public final class WorkbenchStore {
             switch roleKey {
             case "plan":
                 fields["plan-strong"] = "clear"
-            case "build":
-                fields["build-strong"] = "clear"
-                fields["build-light"] = "clear"
             case "review":
                 fields["review-strong"] = "clear"
             default:

@@ -405,6 +405,14 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
 });
 
 describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launches carry the project's tools", () => {
+  // Pi chats start only with a sign-in in Pi's own folder (agent-detect.ts, direct-host.ts): this file's HOME is its own.
+  beforeEach(() => {
+    const piDir = join(process.env["HOME"]!, ".pi", "agent");
+    mkdirSync(piDir, { recursive: true });
+    writeFileSync(join(piDir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "pi-access", refresh: "pi-refresh", expires: 1 } }), { mode: 0o600 });
+    // Its own default model, which a chat on Pi's "default" runs (pi-build.ts).
+    writeFileSync(join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4" }));
+  });
   let root: string;
   beforeEach(() => { root = realpathSync(mkdtempSync(join(tmpdir(), "so-chat-host-parity-"))); });
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });

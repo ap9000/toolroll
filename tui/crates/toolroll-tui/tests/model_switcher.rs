@@ -675,3 +675,69 @@ fn direct_session_tabs_come_from_the_inventory_with_exact_ids_and_marks_for_unre
         "{shown}"
     );
 }
+
+#[test]
+fn every_chat_agent_remains_reachable_and_the_active_tab_stays_visible() {
+    let ids = [
+        "claude",
+        "codex",
+        "gemini",
+        "pi",
+        "openrouter",
+        "opencode",
+        "cursor",
+        "grok",
+        "cline",
+        "qwen",
+        "goose",
+        "copilot",
+        "kiro",
+        "amp",
+        "droid",
+    ];
+    let rows: Vec<_> = ids
+        .iter()
+        .map(|id| {
+            agent_row_with_chat(
+                id,
+                id,
+                "signed-in",
+                chat_use(
+                    true,
+                    true,
+                    Some("check it first"),
+                    Some("Project tools need a check."),
+                    Some("toolroll agents check"),
+                ),
+            )
+        })
+        .collect();
+    let read: AgentsRead = parse(
+        json!({ "version": 1, "checkedAt": "2026-12-02T10:00:00.000Z", "agents": rows, "firstTask": null, "lines": [] }),
+    );
+    let mut app = on("t-live");
+    app.update(Msg::Agents(Ok(read)));
+    assert_eq!(app.threads.agent_picker.options.len(), ids.len());
+    let mut reached = std::collections::BTreeSet::new();
+    for _ in 0..ids.len() {
+        let current = app.threads.agent_picker.current().unwrap();
+        reached.insert(current.id.clone());
+        assert_eq!(current.mark.as_deref(), Some("check it first"));
+        app.threads.agent_picker.cycle(false);
+    }
+    assert_eq!(reached.len(), ids.len());
+    app.key(key('T'));
+    app.key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL));
+    for _ in 1..ids.len() {
+        app.key(code(KeyCode::Right));
+    }
+    let Mode::ModelSwitcher(modal) = &app.mode else {
+        panic!("expected switcher")
+    };
+    let tab = modal.current_tab().unwrap();
+    assert_eq!(tab.id, "droid");
+    assert_eq!(tab.reason.as_deref(), Some("Project tools need a check."));
+    let shown = check_all_themes(&mut app, 50, 36);
+    assert!(shown.contains("Droid"), "{shown}");
+    assert!(shown.contains("Project tools need a check."), "{shown}");
+}

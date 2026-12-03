@@ -4,7 +4,7 @@
  * chains without discarding uncommitted changes, and switches the active builder/agent
  * so the next run continues on the exact same branch/worktree.
  */
-import { execFileSync } from "node:child_process";
+import { viewedGitSync } from "./teardown-git.js";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
@@ -459,18 +459,11 @@ function recordTaskRelayHop(
 // Live worktree & run inspection (read-only)
 // ---------------------------------------------------------------------------
 
-function readOnlyGit(cwd: string, args: readonly string[]): string | null {
+function readOnlyGit(cwd: string, repo: string, args: readonly string[]): string | null {
   try {
-    return execFileSync("git", ["--no-optional-locks", ...args], {
-      cwd,
-      encoding: "utf8",
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: GIT_MAX_BUFFER,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-  } catch {
-    return null;
-  }
+    const result = viewedGitSync(cwd, args, { timeoutMs: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, binding: { repo } });
+    return result.status === 0 ? result.stdout : null;
+  } catch { return null; }
 }
 
 type WorktreeSnapshot = {
@@ -482,11 +475,11 @@ type WorktreeSnapshot = {
   diffExcerpt: string;
 };
 
-function inspectWorktreeDir(worktreePath: string, baseRevision: string | null): WorktreeSnapshot | null {
+function inspectWorktreeDir(worktreePath: string, repo: string, baseRevision: string | null): WorktreeSnapshot | null {
   if (!existsSync(worktreePath) || !existsSync(join(worktreePath, ".git"))) return null;
-  const branchRaw = readOnlyGit(worktreePath, ["rev-parse", "--abbrev-ref", "HEAD"]);
-  const headRaw = readOnlyGit(worktreePath, ["rev-parse", "HEAD"]);
-  const statusRaw = readOnlyGit(worktreePath, ["status", "--porcelain"]);
+  const branchRaw = readOnlyGit(worktreePath, repo, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const headRaw = readOnlyGit(worktreePath, repo, ["rev-parse", "HEAD"]);
+  const statusRaw = readOnlyGit(worktreePath, repo, ["status", "--porcelain"]);
   if (headRaw === null && statusRaw === null) return null;
 
   const branch = branchRaw?.trim() || null;
@@ -496,12 +489,12 @@ function inspectWorktreeDir(worktreePath: string, baseRevision: string | null): 
   const modifiedFromStatus = statusLines.filter(l => !l.startsWith("?? ") && l.length >= 4).map(l => l.slice(3).trim()).filter(Boolean);
 
   const diffTarget = baseRevision && /^[0-9a-f]{7,40}$/i.test(baseRevision) ? baseRevision : "HEAD";
-  const nameOnly = (readOnlyGit(worktreePath, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", diffTarget]) ?? "")
+  const nameOnly = (readOnlyGit(worktreePath, repo, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", diffTarget]) ?? "")
     .split("\n")
     .map(l => l.trim())
     .filter(Boolean);
-  const diffStat = (readOnlyGit(worktreePath, ["diff", "--no-ext-diff", "--no-textconv", "--stat", diffTarget]) ?? "").trim();
-  const diffExcerpt = (readOnlyGit(worktreePath, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", diffTarget]) ?? "").trim();
+  const diffStat = (readOnlyGit(worktreePath, repo, ["diff", "--no-ext-diff", "--no-textconv", "--stat", diffTarget]) ?? "").trim();
+  const diffExcerpt = (readOnlyGit(worktreePath, repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", diffTarget]) ?? "").trim();
 
   const changedFiles = [...new Set([...nameOnly, ...modifiedFromStatus, ...untracked])];
   return {
@@ -561,8 +554,8 @@ function readTaskContextForHandoff(
   // Locate live worktree (leased or recorded on latest run) without mutating anything.
   const leasedWorktree = store.listWorktrees().find(w => w.taskRef === ref.id) ?? null;
   const candidateWorktreePath = leasedWorktree?.path ?? latest?.worktree ?? null;
-  const liveSnapshot = candidateWorktreePath
-    ? inspectWorktreeDir(candidateWorktreePath, latest?.baseRevision ?? null)
+  const liveSnapshot = candidateWorktreePath && ref.repo !== null
+    ? inspectWorktreeDir(candidateWorktreePath, ref.repo, latest?.baseRevision ?? null)
     : null;
 
   const branch = liveSnapshot?.branch ?? latest?.branch ?? null;

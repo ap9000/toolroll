@@ -8,7 +8,7 @@ expression: shown
 " │ Live · Steps · Diff · Terminal                                      │ │ Work  5                                    │ "
 " │                                                                     │ │                                            │ "
 " │ Upgrade the test runner                                             │ │ Needs you 2                                │ "
-" │ claude sonnet · $0.31 · attempt 1                                   │ │ ● Fix the login redirect         Question  │ "
+" │ Claude sonnet · $0.31 · attempt 1                                   │ │ ● Fix the login redirect         Question  │ "
 " │ ✓ Plan ── ✓ Approval ── ◐ Build · 4m 12s ── Checks ── Ready         │ │   3m ago                                   │ "
 " ├─────────────────────────────────────────────────────────────────────┤ │ ● Add CSV export                   Result  │ "
 " │   Started.                                                          │ │   12m ago                                  │ "

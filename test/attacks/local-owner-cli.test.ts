@@ -72,7 +72,7 @@ describe("CLI commands as the local owner", () => {
       welcome: "read", "task add": "file-task", "task new": "build-now", chat: "lead-send", "task steer": "lead-send", "task approve": "approve-plan", decide: "answer-question",
       "task stop": "stop-run", "task pause": "pause-run", "task hold": "pause-run", "task land": "land-task", "task resume": "resume-run", "task continue": "resume-run", "task unhold": "resume-run",
       // Slice 1: the terminal's Accept is this row's own road (task-outcome-cli.ts runLocalCompletion), never the password road.
-      "task complete": "complete-task", "task revise": "request-revision",
+      "task complete": "complete-task", "task accept": "complete-task", "task revise": "request-revision",
       // Slice 2: asking for a plan is its own road (operate.ts localPlanCommand): no password, no pins, no pre-authorization.
       "task plan": "request-plan",
       // Slice 3: retrying its own approved build is its own road too (operate.ts localRetryCommand).
@@ -85,8 +85,9 @@ describe("CLI commands as the local owner", () => {
       // (the steer's act), a handoff (the per-task model change's), and the phase agents (Settings → Models').
       "task send": "lead-send", "task handoff": "change-task-agents", "config set": "change-models", "config clear": "change-models",
     });
-    // Not the local owner's: Accept's other spelling, merging, and re-running a check.
-    for (const invocation of ["task accept", "task merge", "task regate"]) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
+    // Alex, 2026-12-03: Accept's other spelling, `task accept`, is the local owner's too (Complete's act, no password).
+    // Not the local owner's: merging and re-running a check.
+    for (const invocation of ["task merge", "task regate"]) expect(LOCAL_POLICY.get(invocation), invocation).toEqual({ local: "deny" });
   });
 
   test("an unknown or undeclared command is refused too", async () => {

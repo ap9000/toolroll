@@ -20,7 +20,7 @@ import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.
 import { acpChatModels, acpTurnSpecFrom, type AcpTurnSpec } from "./acp-chat.js";
 import { DirectChatHost, directChatPostureOf, directChatProviderLabel } from "./direct-host.js";
 import type { DirectChatAcpFenceFn } from "./fence.js";
-import { directChatPickerProvider, directChatTargetOf, oneGeminiModels } from "./gemini-chat.js";
+import { directChatPickerProvider, directChatTargetOf, geminiChatAllowed, oneGeminiModels } from "./gemini-chat.js";
 import { geminiAgyModels, listDirectChatSubscriptionModels } from "./providers.js";
 
 const T0 = new Date("2026-12-02T10:00:00.000Z");
@@ -33,6 +33,7 @@ describe("one Gemini in Direct Chat", () => {
 
   function world() {
     const root = mkTempDir(dirs, "dc-gemini-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");
+    store.setProjectNetwork(repo, { mode: "allowlist", hosts: [], loopback: "any" }, "test", T0);
     register(store, { name: "laptop", host: hostname(), capacity: 1, repos: [repo], now: T0, newToken: () => "tok-laptop" });
     mkdirSync(join(root, "agent"));
     const agent = join(root, "agent", "fake-agy");
@@ -68,6 +69,19 @@ describe("one Gemini in Direct Chat", () => {
     const threads = () => store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_thread").get();
     return { root, repo, store, host, specs, cli, fenced, checkGemini, finish, start, send, geminiModels, threads };
   }
+
+  test("a checked Gemini keeps agy -p when local services are blocked, with that route's models", () => {
+    const w = world();
+    try {
+      w.checkGemini();
+      w.store.setProjectNetwork(w.repo, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "test", T0);
+      expect(geminiChatAllowed(w.store, w.repo, "darwin")).toBe(false);
+      expect(geminiChatAllowed(w.store, w.repo, "linux")).toBe(true);
+      expect(directChatTargetOf(w.store, "gemini", "", null, false)).toEqual({ ok: true, provider: "gemini", modelId: "gemini-4-neon-high" });
+      expect(directChatTargetOf(w.store, "antigravity", "", null, false)).toEqual({ ok: true, provider: "gemini", modelId: "gemini-4-neon-high" });
+      expect(oneGeminiModels([], acpChatModels(w.store), false).map(m => m.id)).toEqual(geminiAgyModels().map(m => m.id));
+    } finally { w.host.close(); w.store.close(); }
+  });
 
   test("a new Gemini chat runs on agy -p until Gemini is checked here, then inside Toolroll's sandbox; the models follow", async () => {
     const w = world();

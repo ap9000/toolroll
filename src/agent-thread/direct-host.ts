@@ -1,4 +1,5 @@
 /** Direct Chat Host: isolated-clone multi-provider threads, turn custody & log tailing. */
+import { piHomeFiles } from "../pi-build.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -35,7 +36,7 @@ import type { ChatTurnProvider, ChatTurnSpec } from "./chat-turn.js";
 import { codexHomeDir } from "../provider-home.js";
 import { PROVIDER_KEY_ENV } from "../keys.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
-import { directChatTargetOf } from "./gemini-chat.js";
+import { geminiChatAllowed, directChatTargetOf } from "./gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
 
 export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
@@ -432,12 +433,18 @@ export class DirectChatHost {
     const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", asked.owner, asked.requestId);
     if (existing) { const t = this.mapThread(existing), turns = this.loadTurns(t.id); if (turns[0]) return { ok: true, thread: t, turn: turns[0], created: false }; }
     // A Gemini chat runs inside Toolroll's sandbox when its check stands here, else on agy -p (gemini-chat.ts).
-    const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "");
+    const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "", null, geminiChatAllowed(this.store, asked.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
     const input = { ...asked, provider: target.provider, modelId: target.modelId };
     // An ACP agent is admitted by its check here (acp-chat.ts), before anything is cloned; the others by their CLI.
     if (isAcpChatProvider(input.provider)) { const admitted = admitAcpChat(this.store, input.provider, input.modelId?.trim() || this.defaultModelOf(input.provider)); if (!admitted.ok) return { ok: false, status: 409, error: admitted.error }; }
     else if (this.locateBinary(input.provider) === null) return { ok: false, status: 409, error: input.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${input.provider} CLI is not installed on this computer.` };
+    if (input.provider === "pi") {
+      try {
+        const files = piHomeFiles(directChatPiPin(input.modelId || this.defaultModelOf("pi")).snapshot);
+        if ("problem" in files) return { ok: false, status: 409, error: files.problem };
+      } catch (error) { return { ok: false, status: 409, error: error instanceof Error ? error.message : String(error) }; }
+    }
     // OpenRouter's key and model are checked only after its fence is made, before its turn is admitted.
     const threadId = randomBytes(16).toString("hex"), shortId = threadId.slice(0, 8), safeRepo = basename(input.repo).replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
     const clonePath = join(this.stateRoot, "direct-chat", "clones", `${safeRepo}-${shortId}`), gitDir = join(this.stateRoot, "direct-chat", "gitdirs", threadId), branch = `toolroll/chat-${shortId}`;
@@ -662,7 +669,14 @@ export class DirectChatHost {
     const turnCommand = acp !== null ? this.acpTurnCommand(specPath) : cli !== null ? this.chatTurnCommand!(specPath) : null;
     // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first, with
     // its sign-in for that model read once (directChatPiPin), which is what bills and what must still hold at the spawn.
-    const piPin = thread.provider === "pi" ? directChatPiPin(thread.modelId) : null;
+    let piPin: ReturnType<typeof directChatPiPin> | null = null;
+    if (thread.provider === "pi") {
+      try {
+        piPin = directChatPiPin(thread.modelId);
+        const files = piHomeFiles(piPin.snapshot);
+        if ("problem" in files) return { ok: false, status: 409, error: files.problem };
+      } catch (error) { return { ok: false, status: 409, error: error instanceof Error ? error.message : String(error) }; }
+    }
     const launchModel = piPin?.model ?? directChatLaunchModel(thread.provider, thread.modelId);
     const uncapped = acp !== null && turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
     const dropTurnSkills = () => {
@@ -875,7 +889,7 @@ export class DirectChatHost {
     const thread = found.thread;
     if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
     // Switching to Gemini takes the way a new Gemini chat would (gemini-chat.ts); a model from the other way's list is refused.
-    const target = directChatTargetOf(this.store, asked.provider, asked.modelId, thread.provider);
+    const target = directChatTargetOf(this.store, asked.provider, asked.modelId, thread.provider, geminiChatAllowed(this.store, thread.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
     const input = { ...asked, provider: target.provider, modelId: target.modelId };
     const nextModelId = input.modelId.trim() || this.defaultModelOf(input.provider);
@@ -913,7 +927,7 @@ export class DirectChatHost {
     const found = this.lookupOwned(asked.owner, asked.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
     if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
-    const target = directChatTargetOf(this.store, asked.toAgent, asked.toModel ?? "", thread.provider);
+    const target = directChatTargetOf(this.store, asked.toAgent, asked.toModel ?? "", thread.provider, geminiChatAllowed(this.store, thread.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
     const input = { ...asked, toAgent: target.provider, toModel: target.modelId };
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before handing off this chat." };

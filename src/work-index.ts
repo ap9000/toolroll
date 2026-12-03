@@ -1131,8 +1131,8 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     ...(landed === null ? {} : { landed }),
     ...(lead === null ? {} : { lead, ...(leadName === undefined ? {} : { leadName }) }) });
   // A cancelled task says so in its own word, never the stage's "Stopped" (a replaced one keeps "Replaced by …").
-  label = code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
-  detail = shared.sentence;
+  label = code === 'agent-not-installed' ? label : code === 'cancelled' && shared.headline === 'Stopped' && !shared.sentence.startsWith('Replaced by ') ? 'Cancelled' : shared.headline;
+  detail = code === 'agent-not-installed' ? notInstalledWords(s(row, 'missing_agent') ?? '')?.sentence ?? shared.sentence : shared.sentence;
   // A person paused retries; use the workbench's words in CLI and engine rows too.
   if (code === 'held' && s(row, 'hold_reason') === 'stopped retrying from the terminal') {
     label = 'On hold';

@@ -11,7 +11,7 @@ import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { fakePid } from "../test/fake-pid.js";
 import { agentSetupOf, detectAgents } from "./agent-detect.js";
 import { executeTaskHandoff, previewTaskHandoff } from "./agent-handoff.js";
@@ -357,7 +357,7 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     mkdirSync(customPiDir, { recursive: true });
     writeFileSync(join(customPiDir, "auth.json"), `{"anthropic":{"apiKey":"sk-ant-never-read"}}`);
     const viaFile = await detectAgents({ env: { PATH: bin, HOME: home, PI_CODING_AGENT_DIR: customPiDir }, home, timeoutMs: 2_000 });
-    expect(viaFile.agents.find(a => a.id === "pi")).toMatchObject({ state: "signed-in", how: "login file" });
+    expect(viaFile.agents.find(a => a.id === "pi")).toMatchObject({ state: "signed-in", how: "custom folder" });
     expect(JSON.stringify(viaFile)).not.toContain("sk-ant-never-read");
 
     // Pi builds tasks once it is set up to build in the project: here it isn't, so a handoff to it says so and
@@ -379,6 +379,14 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
 });
 
 describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & WebUI/HTTP", () => {
+  // Pi chats start only with a sign-in in Pi's own folder (agent-detect.ts, direct-host.ts): this file's HOME is its own.
+  beforeEach(() => {
+    const piDir = join(process.env["HOME"]!, ".pi", "agent");
+    mkdirSync(piDir, { recursive: true });
+    writeFileSync(join(piDir, "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "pi-access", refresh: "pi-refresh", expires: 1 } }), { mode: 0o600 });
+    // Its own default model, which a chat on Pi's "default" runs (pi-build.ts).
+    writeFileSync(join(piDir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4" }));
+  });
   const dirs: string[] = [];
   const tempDir = (p = "dc-switch-") => mkTempDir(dirs, p);
   afterEach(() => cleanTempDirs(dirs));

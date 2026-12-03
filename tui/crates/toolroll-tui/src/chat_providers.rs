@@ -4,7 +4,7 @@
 //! (with graceful fallback to legacy `POST /settings/lead/on`).
 use crate::app::{App, Effect, Mode, Tone};
 use crate::sheet;
-use crate::text::{clean, fit, wrap};
+use crate::text::{clean, fit, width, wrap};
 use crate::theme::{dim, failed, ink, line, marks, passed, running, selected, tab_off, tab_on};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -844,13 +844,7 @@ pub fn direct_chat_tabs(app: &App) -> Option<Vec<HarnessTab>> {
         .iter()
         .filter_map(|row| {
             let chat = row.chat.as_ref().filter(|c| c.supported)?;
-            let blocked = |words: &Option<String>| {
-                if chat.ready {
-                    None
-                } else {
-                    words.as_deref().map(clean)
-                }
-            };
+            let blocked = |words: &Option<String>| words.as_deref().map(clean);
             Some(HarnessTab {
                 id: row.id.clone(),
                 name: display_name_for_row(&row.id, &row.name),
@@ -1168,32 +1162,61 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
     let mut rows: Vec<Line<'static>> = vec![];
 
     // Top row: Agent tabs across the top (`[Claude] [Codex] [Gemini] [Pi]`)
-    let mut tab_spans: Vec<Span<'static>> = vec![];
-    for (i, tab) in modal.tabs.iter().enumerate() {
-        if i > 0 {
+    let labels: Vec<String> = modal
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| {
+            let ready = if tab.ready {
+                format!("{} ", m.passed)
+            } else {
+                String::new()
+            };
+            let name = tab
+                .mark
+                .as_ref()
+                .map(|mark| format!("{} ({mark})", tab.name))
+                .unwrap_or_else(|| tab.name.clone());
+            if fills {
+                format!(" {ready}{name} ")
+            } else if i == modal.active_tab {
+                format!("[{ready}{name}]")
+            } else {
+                format!("{ready}{name}")
+            }
+        })
+        .collect();
+    let mut first = modal.active_tab.min(labels.len().saturating_sub(1));
+    let mut last = (first + 1).min(labels.len());
+    let budget = inner_w.saturating_sub(4);
+    let mut used = labels.get(first).map(|label| width(label)).unwrap_or(0);
+    while first > 0 && used + width(&labels[first - 1]) < budget {
+        first -= 1;
+        used += width(&labels[first]) + 1;
+    }
+    while last < labels.len() && used + width(&labels[last]) < budget {
+        used += width(&labels[last]) + 1;
+        last += 1;
+    }
+    let mut tab_spans = vec![];
+    if first > 0 {
+        tab_spans.push(Span::styled("< ", dim()));
+    }
+    for (i, label) in labels.iter().enumerate().take(last).skip(first) {
+        if i > first {
             tab_spans.push(Span::raw(" "));
         }
-        let active = i == modal.active_tab;
-        let ready_prefix = if tab.ready {
-            format!("{} ", m.passed)
-        } else {
-            String::new()
-        };
-        let name = match &tab.mark {
-            Some(mark) => format!("{} ({mark})", tab.name),
-            None => tab.name.clone(),
-        };
-        let label = if fills {
-            format!(" {ready_prefix}{name} ")
-        } else if active {
-            format!("[{ready_prefix}{name}]")
-        } else {
-            format!("{ready_prefix}{name}")
-        };
         tab_spans.push(Span::styled(
-            label,
-            if active { tab_on() } else { tab_off() },
+            fit(label, budget),
+            if i == modal.active_tab {
+                tab_on()
+            } else {
+                tab_off()
+            },
         ));
+    }
+    if last < labels.len() {
+        tab_spans.push(Span::styled(" >", dim()));
     }
     rows.push(crate::view::fit_line(Line::from(tab_spans), inner_w));
     rows.push(Line::from(Span::styled("─".repeat(inner_w), line())));
@@ -1225,7 +1248,7 @@ pub fn draw_model_switcher(f: &mut Frame, app: &mut App, area: Rect) {
             ),
         ]));
     }
-    if let Some(tab) = modal.current_tab().filter(|t| !t.ready) {
+    if let Some(tab) = modal.current_tab() {
         let words = match (&tab.reason, &tab.fix) {
             (Some(reason), Some(fix)) => Some(format!("{reason} Run: {fix}")),
             (Some(reason), None) => Some(reason.clone()),

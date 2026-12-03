@@ -168,7 +168,7 @@ import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } fr
 import { LOCAL_POLICY } from "./surface.js";
 import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
-import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
+import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan, type CheckAccess } from "./check-access.js";
 import { CLI_PASSWORD_SOURCE, withPasswordSource } from "./sign-in-guard.js";
 import { ledgerSpent, NO_SAFE_OPENER, openSignInLink, platformOpener } from "./sign-in-page.js";
@@ -269,7 +269,7 @@ import { ask as promptAsk, askHidden as promptHidden, confirm as promptConfirm, 
 import { runLeadCli, answerContextLines, type LeadCliSeams } from "./lead-cli.js";
 import { liveTerminalWanted, processTerminal } from "./lead-cli-live.js";
 import { confirmCoordinatorProposal, dismissCoordinatorProposal } from "./lead-doors.js";
-import { verifyApproverByPassword as approverByPassword } from "./principal.js";
+import { verifyApproverByPassword as approverByPassword, verifyApproverStanding } from "./principal.js";
 import { activeRemote, REMOTE_MESSAGES, REMOTE_REFUSED_FLAGS, REMOTE_SCOPES, RemoteRefusal, remoteAllows, remoteLensOf, remoteProjectOf, remoteRowOf, remoteSecret, reproveRemote, withRemote, type Principal, type RemoteRun, type RemoteSource } from "./operate-remote.js";
 import { projectAuthority } from "./project-access.js";
 import { authorizedProject, canonicalProject, projectName, resolveCeiling, type ProjectCeiling } from "./project.js";
@@ -5117,11 +5117,12 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
     const { acpCheckedHere, firstTaskRouted } = await import("./welcome-facts.js");
     const detection = await detectAgents({ routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
-    const { version: _version, ...detected } = agentsReadOf(detection);
+    const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
+    const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { openRouterChatModels: () => openRouterChatModels(store) });
     if (json) { write(envelopeJson({ ok: true, command: "agents", detected: { ...detected, tookMs: detection.tookMs }, agents: rows })); return EXIT.ok; }
     for (const line of detectionReport(detection)) write(line);
     write("");
-    write("Checks (agents that run over ACP)");
+    write("Agent checks");
     for (const row of rows) {
       write(`  ${row.name.padEnd(10)} ${row.installed === null ? "not installed" : row.installed}`);
       for (const one of row.checked) write(`             checked on ${one.runner}: ${one.agent.name} ${one.agent.version}, ${one.models.length} models (${one.at.slice(0, 10)})`);
@@ -10390,6 +10391,7 @@ async function acceptTaskProof(
     if (flags.get("finish") !== undefined && flags.get("finish") !== true) return fail(write, json, "task accept", "usage", "--finish takes no value.", EXIT.usage);
     const rest = new Map(flags);
     rest.delete("finish");
+    if (currentLocalOwner() !== null) return runLocalCompletion(positional, rest, context);
     return runTaskOutcomeCommand("complete", positional, rest, { ...context, command: "task accept", operator: async () => {
       const acting = await askCredentials(flags, context);
       if (acting === null) return null;
@@ -10405,6 +10407,21 @@ async function acceptTaskProof(
 
   const task = store.getTask(id);
   if (task === null) return fail(write, json, "task accept", "unknown-task", `no task \`${id}\``, EXIT.refused);
+
+  if (currentLocalOwner() !== null) return store.transact(() => {
+    const owner = localActNow(store, "complete-task");
+    if (owner === null) return fail(write, json, "task accept", "local-owner", LOCAL_OWNER_LAPSED, EXIT.refused);
+    const ref = store.lookupRef(id);
+    if (ref?.repo == null || !store.accountCanAccess(owner.account, ref.repo)) return fail(write, json, "task accept", "unknown-task", "That task is unavailable in your projects.", EXIT.refused);
+    const standing = verifyApproverStanding(store, owner.account, owner.accountGeneration, [ref.repo]);
+    if (!standing.ok) return fail(write, json, "task accept", "local-owner", LOCAL_OWNER_LAPSED, EXIT.refused);
+    const latest = store.runsFor(ref.id).find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout"));
+    if (latest === undefined) return fail(write, json, "task accept", "no-run", `${id} has no finished attempt to accept`, EXIT.refused);
+    store.acceptProof(latest.id, owner.account, validated.note, now);
+    return succeed(write, json, "task accept", { id, run: latest.id, acceptedBy: owner.account }, () => [
+      `Accepted ${id}'s build #${latest.id} with your reason. It isn't finished: \`toolroll task accept ${id} --finish\` finishes it.`,
+    ]);
+  });
 
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : authenticateApprover(store, acting.name, acting.token);

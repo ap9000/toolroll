@@ -61,7 +61,7 @@ describe("what detection says about each agent", () => {
     stub("claude", `[ "$1 $2 $3" = "auth status --json" ] || exit 9\n${CLAUDE_SIGNED_IN}`);
     stub("codex", `[ "$1 $2" = "login status" ] || exit 9\necho 'Not logged in'; exit 1`);
     const detection = await detect();
-    expect(stateOf(detection)).toMatchObject({ claude: "signed-in", codex: "signed-out", gemini: "not-installed", openrouter: "not-installed", opencode: "not-installed" });
+    expect(stateOf(detection)).toMatchObject({ claude: "signed-in", codex: "signed-out", gemini: "not-installed", openrouter: "signed-out", opencode: "not-installed" });
     expect(detection.agents.find(one => one.id === "claude")).toMatchObject({ how: "Claude account", signIn: null, ready: true });
     expect(detection.agents.find(one => one.id === "codex")).toMatchObject({ signIn: "codex login", ready: false });
     expect(detection.firstTask).toBe("claude");
@@ -100,6 +100,7 @@ describe("what detection says about each agent", () => {
       "Sign in to Claude Code: run `claude auth login`",
       "Sign in to Codex: run `codex login`",
       "Sign in to Gemini CLI: run `toolroll keys set gemini --key-file <file>`",
+      "Sign in to OpenRouter: run `toolroll keys set openrouter --key-file <file>`",
     ]);
     rmSync(bin, { recursive: true });
     mkdirSync(bin);
@@ -245,7 +246,7 @@ describe("the other agents: looked at, never run", () => {
   test("Gemini CLI and OpenRouter: key presence (or Gemini's own login file), never run", async () => {
     stub("gemini", `: > '${join(dir, "executed")}'`);
     stub("codex", "echo 'Not logged in'; exit 1");
-    expect(stateOf(await detect())).toMatchObject({ gemini: "signed-out", openrouter: "not-installed" });
+    expect(stateOf(await detect())).toMatchObject({ gemini: "signed-out", openrouter: "signed-out" });
     const keyed = await detect({ GEMINI_API_KEY: "present", OPENROUTER_API_KEY: "present" });
     expect(stateOf(keyed)).toMatchObject({ gemini: "signed-in", openrouter: "signed-in" });
     expect(keyed.agents.find(one => one.id === "gemini")).toMatchObject({ how: "API key", ready: false, next: "To give it tasks, choose its models in Settings → Models." });
@@ -266,6 +267,7 @@ describe("the other agents: looked at, never run", () => {
     expect(detectionLines(detection)).toEqual([
       "Your tasks go to Claude Code, which isn't installed here. Install it: run `npm install -g @anthropic-ai/claude-code && claude auth login`",
       "Codex is signed in. To give it tasks, choose it in Settings → Models.",
+      "Sign in to OpenRouter: run `toolroll keys set openrouter --key-file <file>`",
     ]);
   });
 });
@@ -601,7 +603,7 @@ test("a task waiting for a missing agent names it as people know it, with its ex
 describe("what each agent can be used for (GET /engine/agents chat and build), worked out per agent", () => {
   const row = (id: DetectedAgentId, state: DetectedState, signIn: string | null = null): DetectedAgent => ({ id, name: id, state, how: null, signIn, ready: false, next: null });
   const uses = (agent: DetectedAgent, others: DetectedAgent[] = [], acp: Partial<Record<string, readonly string[]>> = {}) =>
-    agentUsesOf(agent, [agent, ...others], { acpModels: provider => acp[provider] ?? null, acpChatModels: provider => acp[provider] ?? null });
+    agentUsesOf(agent, [agent, ...others], { acpModels: provider => acp[provider] ?? null, acpChatModels: provider => acp[provider] ?? null, openRouterChatModels: () => [{ id: "example/model" }] });
   const short = (use: { ready: boolean; supported: boolean; mark: string | null; fix: string | null }) => [use.supported, use.ready, use.mark, use.fix];
 
   test.each([
@@ -610,8 +612,9 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["claude not installed", row("claude", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"], [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"]],
     ["codex signed out", row("codex", "signed-out", "codex login"), [], {}, [true, false, "sign in", "codex login"], [true, false, "sign in", "codex login"]],
     ["pi signed in: chats and builds", row("pi", "signed-in"), [], {}, [true, true, null, null], [true, true, null, null]],
-    // A Pi build signs in from Pi's own folder only: a key in the environment lets it chat, never build.
-    ["pi on an environment key: chats, signs in to build", { ...row("pi", "signed-in"), how: "API key" }, [], {}, [true, true, null, null], [true, false, "sign in", AGENT_SETUP.pi.signIn]],
+    // Pi chats and builds both use the saved sign-ins in its default folder.
+    ["pi on an environment key: sign in for chats and builds", { ...row("pi", "signed-in"), how: "API key" }, [], {}, [true, false, "sign in", AGENT_SETUP.pi.signIn], [true, false, "sign in", AGENT_SETUP.pi.signIn]],
+    ["pi on an custom folder: sign in for chats and builds", { ...row("pi", "signed-in"), how: "custom folder" }, [], {}, [true, false, "sign in", AGENT_SETUP.pi.signIn], [true, false, "sign in", AGENT_SETUP.pi.signIn]],
     // An ACP agent chats as it builds: once checked here, with models it offered (acp-chat.ts admits it at every turn).
     ["an ACP agent not checked", row("opencode", "signed-in"), [], {}, [true, false, "check it first", AGENT_SETUP.opencode.check], [true, false, "check it first", AGENT_SETUP.opencode.check]],
     ["an ACP agent checked with no models", row("opencode", "signed-in"), [], { opencode: [] }, [true, false, "check it first", AGENT_SETUP.opencode.check], [true, false, "check it first", AGENT_SETUP.opencode.check]],
@@ -637,6 +640,12 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     expect(short(got.build)).toEqual(build);
     // Never unready without a reason; a ready one has a reason only beside its mark (a better way to run it).
     for (const use of [got.chat, got.build]) expect(use.reason !== null).toBe(!use.ready || use.mark !== null);
+  });
+
+  test("OpenRouter needs a tool-capable catalog before chatting; Gemini warns about local services", () => {
+    const router = row("openrouter", "signed-in");
+    expect(agentUsesOf(router, [router, row("codex", "signed-in")], { openRouterChatModels: () => [] }).chat).toMatchObject({ ready: false, mark: "load models" });
+    expect(agentUsesOf(row("gemini", "signed-in"), [row("antigravity", "signed-in")], { geminiLocalServices: false }).chat).toMatchObject({ ready: true, mark: "tools need local services", reason: expect.stringContaining("local services") });
   });
 
   test("the roles each may fill: an ACP agent and Pi build and repair only, Gemini doesn't review", () => {

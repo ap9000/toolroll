@@ -134,6 +134,11 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
     const made = await first.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "wait for go" });
     if (!made.ok) { first.close(); w.store.close(); throw new Error(made.error); }
     await until("the agent to wait", () => existsSync(join(made.thread.clonePath, "waiting")));
+    const processRecord = w.store.handle.prepare("SELECT t.pid, c.agent_pid, c.agent_pgid, c.agent_start FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ?").get(made.turn.id)!;
+    expect(processRecord["pid"]).toBe(made.turn.pid);
+    expect(processRecord["agent_pid"]).toBeTypeOf("number");
+    expect(processRecord["agent_pgid"]).toBe(processRecord["agent_pid"]);
+    expect(processRecord["agent_start"]).toBeTypeOf("string");
     first.close(); await first.drainPendingCleanups();
     const owned = JSON.parse(readFileSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`), "utf8")) as { temp: string; tools: string };
     expect(existsSync(owned.temp)).toBe(true);

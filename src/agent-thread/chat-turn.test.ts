@@ -175,12 +175,14 @@ test("Pi: its folder holds only the one sign-in its model bills by, from the pin
   } finally { w.host.close(); w.store.close(); }
 });
 
-test("Pi signed in to another service only: refused before anything starts, its turn released", async () => {
+test.each(["anthropic/claude-sonnet-4-5", "default"])("Pi without a usable model or sign-in (%s): refused without saving a broken chat", async modelId => {
   writeFileSync(join(home, ".pi", "agent", "auth.json"), JSON.stringify({ openai: PI_AUTH.openai }));
   const w = world();
   try {
-    const made = await start(w.host, w.repo, "pi", "1");
-    expect(made).toMatchObject({ ok: false, error: expect.stringMatching(/Pi isn't signed in to anthropic/) });
+    const made = await w.host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo: w.repo, provider: "pi", modelId, prompt: "Hello" });
+    expect(made).toMatchObject({ ok: false, status: 409 });
+    expect(w.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_thread").get()).toEqual({ n: 0 });
+    expect(w.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_turn").get()).toEqual({ n: 0 });
     expect(w.spawned).toHaveLength(0);
   } finally { w.host.close(); w.store.close(); }
 });

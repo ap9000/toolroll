@@ -16,6 +16,8 @@
  * person's yes to its terms card (flexible-start.ts), named by the card's key and proved as an approval's yes is; its
  * agent's network and storage come from this console's launcher (flexible-launcher.ts).
  */
+import { geminiChatAllowed } from "../agent-thread/gemini-chat.js";
+import { openRouterChatModels } from "../agent-thread/openrouter-chat.js";
 import { inRehearsal } from "../rehearsal.js";
 import { homedir } from "node:os";
 import type { IncomingMessage } from "node:http";
@@ -785,7 +787,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   const agentsAnswer = (response: JsonResponse, who: Who): void => {
     const view = agentInventoryOf(who, store);
     return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
-      view === "full" ? { acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store) } : {}));
+      view === "full" ? { geminiLocalServices: geminiChatAllowed(store, null), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), openRouterChatModels: () => openRouterChatModels(store) } : {}));
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

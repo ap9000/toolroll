@@ -453,7 +453,7 @@ function DirectChatHarnessPicker({
   const unready = chosen !== undefined && !chosen.ready;
   const said = chosen !== undefined && chosen.reason !== null ? chosen : null;
   const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
-  const efforts = currentModel?.efforts ?? ["low", "medium", "high"];
+  const efforts = currentModel?.efforts ?? [];
   return (
     <div className="k-form max-w-2xl" data-direct-chat-harness-picker="">
       <div className="k-field">
@@ -656,6 +656,8 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
 
+  const selectedUnready = agents.find(a => a.id === selectedProvider)?.ready === false;
+
   async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
     setSelectedProvider(next.provider);
     setSelectedModel(next.modelId);
@@ -756,7 +758,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (
-            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form">
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => { if (selectedUnready || switching || switchError !== null) event.preventDefault(); }}>
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
@@ -764,7 +766,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
                 <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
               </div>
               <KActs>
-                <KButton variant="primary" type="submit" label="Send" />
+                <KButton variant="primary" type="submit" label="Send" disabled={selectedUnready || switching || switchError !== null} />
               </KActs>
             </PostForm>
           )}

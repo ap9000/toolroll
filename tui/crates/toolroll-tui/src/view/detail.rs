@@ -745,28 +745,61 @@ pub(super) fn new_thread_hint(app: &App, w: usize) -> Line<'static> {
     if picker.options.len() > 1 {
         spans.push(Span::styled(" · ", dim()));
         let fills = crate::theme::fills();
-        for (i, opt) in picker.options.iter().enumerate() {
-            if i > 0 {
-                spans.push(Span::raw(" "));
-            }
-            let active = i == picker.selected;
+        let label = |i: usize| {
+            let opt = &picker.options[i];
             let name = match &opt.mark {
                 Some(mark) => format!("{} ({})", clean(&opt.name), clean(mark)),
                 None => clean(&opt.name),
             };
-            let text = if fills {
+            if fills {
                 format!(" {} {name} ", i + 1)
-            } else if active {
+            } else if i == picker.selected {
                 format!("[{} {name}]", i + 1)
             } else {
                 format!("{} {name}", i + 1)
-            };
-            let style = if active {
+            }
+        };
+        // As many agents as fit, always with the selected one, widening right then left; ‹ › say more are there.
+        let room = w
+            .saturating_sub(sheet::spans_width(&spans))
+            .saturating_sub(width(&format!(" · Tab switch · {} start", marks().enter)))
+            .saturating_sub(4);
+        let count = picker.options.len();
+        let selected = picker.selected.min(count - 1);
+        let (mut start, mut end) = (selected, selected + 1);
+        let mut used = width(&label(selected));
+        loop {
+            let mut grew = false;
+            if end < count && used + 1 + width(&label(end)) <= room {
+                used += 1 + width(&label(end));
+                end += 1;
+                grew = true;
+            }
+            if start > 0 && used + 1 + width(&label(start - 1)) <= room {
+                used += 1 + width(&label(start - 1));
+                start -= 1;
+                grew = true;
+            }
+            if !grew {
+                break;
+            }
+        }
+        if start > 0 {
+            spans.push(Span::styled("‹ ", dim()));
+        }
+        for i in start..end {
+            if i > start {
+                spans.push(Span::raw(" "));
+            }
+            let style = if i == selected {
                 crate::theme::tab_on()
             } else {
                 crate::theme::tab_off()
             };
-            spans.push(Span::styled(text, style));
+            spans.push(Span::styled(label(i), style));
+        }
+        if end < count {
+            spans.push(Span::styled(" ›", dim()));
         }
         if let Some(cur) = picker.current() {
             if let Some(eff) = cur.effort.as_deref().filter(|e| !e.is_empty()) {
