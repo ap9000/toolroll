@@ -4,7 +4,7 @@ import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/ki
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
-  BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
+  BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
 
 function LinkedText({ text }: { text: string }) {
@@ -404,18 +404,19 @@ export function CodeNoticeView({ view }: { view: BrowserCodeNoticeView }) {
   );
 }
 
-const DIRECT_CHAT_AGENT_TABS: readonly { id: "claude" | "codex" | "gemini" | "pi"; label: string; defaultModel: string }[] = [
-  { id: "claude", label: "Claude", defaultModel: "opus" },
-  { id: "codex", label: "Codex", defaultModel: "gpt-6-astra" },
-  { id: "gemini", label: "Gemini", defaultModel: "gemini-4-neon" },
-  { id: "pi", label: "Pi", defaultModel: "default" },
-];
+/** The agents a picker offers: the server's inventory (server/direct-chat.ts directChatAgentsOf), or, from an older
+ * console that sends none, one per agent its models name. Ids stay exactly as the server sent them. */
+function chatAgentsOf(agents: readonly BrowserDirectChatAgent[] | undefined, models: readonly BrowserDirectChatModelItem[]): readonly BrowserDirectChatAgent[] {
+  if (agents !== undefined && agents.length > 0) return agents;
+  return [...new Set(models.map(m => m.provider))].map(id => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1), ready: true, mark: null, reason: null, fix: null }));
+}
 
-function providerTabLabel(id: string): string {
-  return DIRECT_CHAT_AGENT_TABS.find(t => t.id === id)?.label ?? id;
+function agentLabel(agents: readonly BrowserDirectChatAgent[], id: string): string {
+  return agents.find(a => a.id === id)?.label ?? id;
 }
 
 function DirectChatHarnessPicker({
+  agents,
   models,
   provider,
   modelId,
@@ -423,20 +424,22 @@ function DirectChatHarnessPicker({
   disabled,
   onSelect,
 }: {
+  agents: readonly BrowserDirectChatAgent[];
   models: readonly BrowserDirectChatModelItem[];
-  provider: "claude" | "codex" | "gemini" | "pi";
+  provider: string;
   modelId: string;
   effort: string;
   disabled?: boolean;
-  onSelect: (next: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string }) => void;
+  onSelect: (next: { provider: string; modelId: string; effort: string }) => void;
 }) {
   const providerModels = models.filter(m => m.provider === provider);
+  const chosen = agents.find(a => a.id === provider);
   const currentModel = providerModels.find(m => m.id === modelId) ?? providerModels[0] ?? null;
   const efforts = currentModel?.efforts ?? ["low", "medium", "high"];
   return (
     <div className="k-field" data-direct-chat-harness-picker="">
       <div role="tablist" aria-label="Agent harness" className="k-acts" data-direct-chat-provider-tabs="">
-        {DIRECT_CHAT_AGENT_TABS.map(tab => {
+        {agents.map(tab => {
           const active = tab.id === provider;
           return (
             <KButton
@@ -444,19 +447,23 @@ function DirectChatHarnessPicker({
               role="tab"
               aria-selected={active}
               variant={active ? "primary" : "ghost"}
-              label={tab.label}
+              label={tab.ready || tab.mark === null ? tab.label : `${tab.label} (${tab.mark})`}
               data-direct-chat-provider-tab={tab.id}
+              data-direct-chat-provider-ready={tab.ready ? "yes" : "no"}
               disabled={disabled}
               onClick={() => {
                 const firstForTab = models.find(m => m.provider === tab.id);
-                const nextModel = firstForTab?.id ?? tab.defaultModel;
-                const nextEffort = firstForTab?.defaultEffort ?? "high";
-                onSelect({ provider: tab.id, modelId: nextModel, effort: nextEffort });
+                onSelect({ provider: tab.id, modelId: firstForTab?.id ?? "", effort: firstForTab?.defaultEffort ?? "high" });
               }}
             />
           );
         })}
       </div>
+      {chosen !== undefined && !chosen.ready && chosen.reason !== null && (
+        <p className="k-note" data-direct-chat-provider-fix="">
+          {chosen.reason}{chosen.fix !== null && <> Run <code className="k-mono">{chosen.fix}</code></>}
+        </p>
+      )}
       <div className="k-acts" style={{ marginTop: "0.5rem" }}>
         <label className="k-label" htmlFor="dc-model-select">
           Model{" "}
@@ -502,10 +509,12 @@ function DirectChatHarnessPicker({
 export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView }) {
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
+  const agents = chatAgentsOf(view.agents, models);
   const projects = view.projects ?? [];
-  const [provider, setProvider] = useState<"claude" | "codex" | "gemini" | "pi">("claude");
-  const [modelId, setModelId] = useState(() => models.find(m => m.provider === "claude")?.id ?? "opus");
-  const [effort, setEffort] = useState(() => models.find(m => m.provider === "claude")?.defaultEffort ?? "high");
+  const firstAgent = (agents.find(a => a.ready) ?? agents[0])?.id ?? "claude";
+  const [provider, setProvider] = useState(firstAgent);
+  const [modelId, setModelId] = useState(() => models.find(m => m.provider === firstAgent)?.id ?? "");
+  const [effort, setEffort] = useState(() => models.find(m => m.provider === firstAgent)?.defaultEffort ?? "high");
   const [project, setProject] = useState(() => projects[0]?.path ?? "");
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
@@ -557,6 +566,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
           {projects.length > 0 && (
             <form className="card" onSubmit={e => void startChat(e)} data-direct-chat-new-composer="">
               <DirectChatHarnessPicker
+                agents={agents}
                 models={models}
                 provider={provider}
                 modelId={modelId}
@@ -575,7 +585,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
                 <KTextarea id="dc-new-prompt" rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} required maxLength={20000} disabled={busy} placeholder="Start a Direct Chat in an isolated clone…" />
               </div>
               {error !== null && <KNotice>{error}</KNotice>}
-              <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${providerTabLabel(provider)}`} disabled={busy} />
+              <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy} />
             </form>
           )}
           {view.threads.length === 0 ? (
@@ -586,7 +596,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
                 <li key={t.id} className="k-row" data-direct-chat={t.id}>
                   <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
                   <span className="k-note">
-                    {t.project} · {providerTabLabel(t.provider)}
+                    {t.project} · {agentLabel(agents, t.provider)}
                     {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
                     {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
                   </span>
@@ -603,9 +613,10 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
+  const agents = chatAgentsOf(view.agents, models);
   const activeProvider = view.provider ?? "claude";
   const initialQueued = view.queuedSwitch ?? null;
-  const [selectedProvider, setSelectedProvider] = useState<"claude" | "codex" | "gemini" | "pi">(initialQueued?.provider ?? activeProvider);
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialQueued?.provider ?? activeProvider);
   const [selectedModel, setSelectedModel] = useState(initialQueued?.modelId ?? view.modelId);
   const [selectedEffort, setSelectedEffort] = useState(initialQueued?.effort ?? view.effort ?? "high");
   const [queuedSwitch, setQueuedSwitch] = useState(initialQueued);
@@ -613,7 +624,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
 
-  async function applyHarnessSwitch(next: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string }) {
+  async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
     setSelectedProvider(next.provider);
     setSelectedModel(next.modelId);
     setSelectedEffort(next.effort);
@@ -637,7 +648,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
         said?: string;
         error?: string;
         queued?: boolean;
-        queuedSwitch?: { provider: "claude" | "codex" | "gemini" | "pi"; modelId: string; effort: string | null } | null;
+        queuedSwitch?: { provider: string; modelId: string; effort: string | null } | null;
       };
       if (!res.ok || !data.ok) {
         setSwitchError(data.error ?? "Could not switch harness.");
@@ -646,7 +657,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       if (data.queued && data.queuedSwitch) {
         setQueuedSwitch({
           provider: data.queuedSwitch.provider,
-          providerLabel: providerTabLabel(data.queuedSwitch.provider),
+          providerLabel: agentLabel(agents, data.queuedSwitch.provider),
           modelId: data.queuedSwitch.modelId,
           effort: data.queuedSwitch.effort,
         });
@@ -669,7 +680,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
         <div key={t.id}>
           {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (
             <p className="k-note" role="separator" data-direct-chat-switch-divider="">
-              Switched from {t.switchedFromLabel ?? providerTabLabel(t.switchedFromProvider)} → {t.providerLabel ?? view.providerLabel}
+              Switched from {t.switchedFromLabel ?? agentLabel(agents, t.switchedFromProvider)} → {t.providerLabel ?? view.providerLabel}
             </p>
           )}
           <section className="card" data-turn={t.id}>
@@ -690,6 +701,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       ) : (
         <section className="card" data-direct-chat-composer="">
           <DirectChatHarnessPicker
+            agents={agents}
             models={models}
             provider={selectedProvider}
             modelId={selectedModel}

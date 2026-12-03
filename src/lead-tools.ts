@@ -53,7 +53,7 @@ import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
-import { defaultModelForProvider, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, isDirectChatProvider } from "./agent-thread/direct-host.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
 import { projectName } from "./project.js";
@@ -2462,7 +2462,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (op === "set_model") {
         if (directChatRunning(ctx.store, chatId)) return { ok: false, message: "Stop the running Direct Chat before switching its model." };
         const currentProvider = String(row["provider"]), nextProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
-        if (!isDirectChatProvider(nextProvider)) return { ok: false, message: "Choose claude, codex, or gemini." };
+        if (!isDirectChatProvider(nextProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
         const providerChanged = nextProvider !== currentProvider;
         const nextModel = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : (providerChanged ? defaultModelForProvider(nextProvider) : String(row["model_id"]));
         if (nextModel.length > 120 || hasForbiddenControls(nextModel)) return { ok: false, message: "Invalid model identifier." };
@@ -2632,7 +2632,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         const prompt = typeof args["prompt"] === "string" ? args["prompt"].trim() : "";
         if (prompt === "" || !honest(prompt, LIMITS.note)) return { ok: false, message: `Give a plain prompt up to ${LIMITS.note} characters.` };
         const provider = args["provider"] === undefined ? "claude" : String(args["provider"]);
-        if (!isDirectChatProvider(provider)) return { ok: false, message: "Choose claude, codex, or gemini." };
+        if (!isDirectChatProvider(provider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
         const model = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : defaultModelForProvider(provider);
         const effort = args["effort"] === undefined || args["effort"] === null ? null : normalizeDirectChatEffort(String(args["effort"]), provider);
         return draftSharedAction(ctx, "direct_chat_start", { repo, prompt, provider, model, effort }, { awaiting: "human confirmation", fallback: "That Direct Chat card could not be drafted." });

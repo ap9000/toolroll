@@ -945,8 +945,12 @@ export type BrowserCodeNoticeView = {
   backHref: string;
 };
 
+/** One agent a Direct Chat picker offers, from the agent inventory (server/direct-chat.ts directChatAgentsOf). */
+export type BrowserDirectChatAgent = { id: string; label: string; ready: boolean; mark: string | null; reason: string | null; fix: string | null };
+
 export type BrowserDirectChatModelItem = {
-  provider: "claude" | "codex" | "gemini" | "pi";
+  /** An agent id, kept as the server sent it. */
+  provider: string;
   id: string;
   label: string;
   efforts: string[];
@@ -958,6 +962,7 @@ export type BrowserDirectChatsListView = {
   problem: string | null;
   projects?: { path: string; name: string }[];
   models?: BrowserDirectChatModelItem[];
+  agents?: BrowserDirectChatAgent[];
   requestId?: string;
   threads: { id: string; title: string; project: string; provider: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
 };
@@ -967,12 +972,13 @@ export type BrowserDirectChatDetailView = {
   id: string;
   title: string;
   project: string;
-  provider?: "claude" | "codex" | "gemini" | "pi";
+  provider?: string;
   providerLabel: string;
   modelId: string;
   effort?: string | null;
   models?: BrowserDirectChatModelItem[];
-  queuedSwitch?: { provider: "claude" | "codex" | "gemini" | "pi"; providerLabel: string; modelId: string; effort: string | null } | null;
+  agents?: BrowserDirectChatAgent[];
+  queuedSwitch?: { provider: string; providerLabel: string; modelId: string; effort: string | null } | null;
   queuedFollowUp?: { prompt: string; queuedAt: string; held?: string | null } | null;
   running: boolean;
   isLegacy: boolean;

@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { imageContentHeaders, type DirectChatArtifactRow } from "../agent-thread/artifacts.js";
-import { DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { agentUsesOf, type AgentDetection } from "../agent-detect.js";
+import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { listDirectChatSubscriptionModels } from "../agent-thread/providers.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
@@ -30,6 +31,34 @@ const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "F
 const DIFF_SHOWN = 200_000;
 
 type CookieWho = Extract<Who, { via: "cookie" }>;
+
+/** One agent a Direct Chat picker offers: ready, or marked with why not and the fix (agent-detect.ts agentUsesOf). */
+type DirectChatAgentChoice = { id: string; label: string; ready: boolean; mark: string | null; reason: string | null; fix: string | null };
+
+/**
+ * The agents a Direct Chat picker offers, read from the agent inventory (GET /engine/agents `chat`): every agent Toolroll
+ * can chat with, in the inventory's order, ready or marked. Before the console's first look, Direct Chat's own agents,
+ * unmarked (a turn still says plainly when its agent can't run).
+ */
+function directChatAgentsOf(detection: AgentDetection | null): DirectChatAgentChoice[] {
+  const all = detection?.agents ?? [];
+  const label = (id: string, name: string): string => isDirectChatProvider(id) ? directChatProviderLabel(id) : name;
+  if (all.length === 0) return DIRECT_CHAT_PROVIDERS.map(id => ({ id, label: label(id, id), ready: true, mark: null, reason: null, fix: null }));
+  return all.flatMap(one => {
+    const { chat } = agentUsesOf(one, all);
+    return chat.supported ? [{ id: one.id, label: label(one.id, one.name), ready: chat.ready, mark: chat.mark, reason: chat.reason, fix: chat.fix }] : [];
+  });
+}
+
+/** A refused agent choice, in words: why that agent can't chat when the inventory says, then the ones it can. */
+function directChatChoiceWords(detection: AgentDetection | null, asked: string): string {
+  const labels = directChatAgentsOf(detection).map(one => one.label);
+  const choose = `Choose ${labels.length > 1 ? `${labels.slice(0, -1).join(", ")}, or ${labels.at(-1)}` : labels[0] ?? "an agent"}.`;
+  const all = detection?.agents ?? [];
+  const known = all.find(one => one.id === asked);
+  const chat = known === undefined ? null : agentUsesOf(known, all).chat;
+  return chat !== null && !chat.supported && chat.reason !== null ? `${chat.reason} ${choose}` : choose;
+}
 export type DirectChatServerDeps = { bus: LiveBus; seams?: Partial<DirectChatHostSeams>; disableLegacyImport?: boolean };
 
 export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectChatServerDeps) {
@@ -177,7 +206,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const gate = admit(ctx, "direct-chat-start");
     if (!gate.ok) return checked(ctx, gate.status, "directChatStarted", { ok: false, error: gate.error } satisfies DirectChatStarted);
     const providerRaw = ctx.posted.get("provider") ?? "claude", requestId = ctx.posted.get("request") ?? "", effort = ctx.posted.get("effort") ?? "";
-    if (!isDirectChatProvider(providerRaw)) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Choose Claude, Codex, Gemini, or Pi." } satisfies DirectChatStarted);
+    if (!isDirectChatProvider(providerRaw)) return checked(ctx, 400, "directChatStarted", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw) } satisfies DirectChatStarted);
     if (!HEX32.test(requestId)) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Missing 32-hex request id." } satisfies DirectChatStarted);
     const repo = resolveAdmittedRepo(gate.who.name, ctx.posted.get("project") ?? "");
     if (repo === null) return checked(ctx, 404, "directChatStarted", { ok: false, error: "Choose a connected project first." } satisfies DirectChatStarted);
@@ -218,7 +247,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!a) return;
     const providerRaw = ctx.posted.get("provider") ?? "", effortParam = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
     if (!isDirectChatProvider(providerRaw)) {
-      return checked(ctx, 400, "directChatMutated", { ok: false, error: "Choose Claude, Codex, Gemini, or Pi." } satisfies DirectChatMutated);
+      return checked(ctx, 400, "directChatMutated", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw) } satisfies DirectChatMutated);
     }
     const res = host.switchModel({ owner: a.who.name, threadId: a.threadId, provider: providerRaw, modelId: ctx.posted.get("model") ?? "", ...(effortParam !== undefined ? { effort: effortParam } : {}) });
     if (!res.ok) return checked(ctx, res.status, "directChatMutated", { ok: false, error: res.error } satisfies DirectChatMutated);
@@ -249,7 +278,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     }
     const toAgentRaw = (ctx.posted.get("toAgent") ?? ctx.posted.get("provider") ?? "").trim().toLowerCase();
     if (!isDirectChatProvider(toAgentRaw)) {
-      return respond(ctx.response, 400, "application/json", JSON.stringify({ ok: false, error: "Choose Claude, Codex, Gemini, or Pi for Direct Chat handoff." }));
+      return respond(ctx.response, 400, "application/json", JSON.stringify({ ok: false, error: directChatChoiceWords(runtime.localAgents, toAgentRaw) }));
     }
     const toModel = ctx.posted.get("toModel") ?? ctx.posted.get("model") ?? undefined;
     const effort = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
@@ -370,6 +399,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           problem: null,
           projects,
           models,
+          agents: directChatAgentsOf(runtime.localAgents),
           requestId: randomBytes(16).toString("hex"),
           threads: threads.map(t => ({
             id: t.id,
@@ -433,6 +463,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           modelId: thread.modelId ?? "",
           effort: thread.effort,
           models,
+          agents: directChatAgentsOf(runtime.localAgents),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort } : null,
           queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,
