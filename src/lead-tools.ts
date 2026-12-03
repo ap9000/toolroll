@@ -54,6 +54,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
 import { projectName } from "./project.js";
@@ -2463,11 +2464,16 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         if (directChatRunning(ctx.store, chatId)) return { ok: false, message: "Stop the running Direct Chat before switching its model." };
         const currentProvider = String(row["provider"]), nextProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
         if (!isDirectChatProvider(nextProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
-        // OpenRouter chats spend money on the person's key: they choose it in the chat themselves, never the lead.
-        if (nextProvider === "openrouter" && currentProvider !== "openrouter") return { ok: false, message: "OpenRouter chats spend money on your OpenRouter key, so switch to it yourself in the chat's model picker." };
         const providerChanged = nextProvider !== currentProvider;
         const nextModel = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : (providerChanged ? defaultModelForProvider(nextProvider) : String(row["model_id"]));
         if (nextModel.length > 120 || hasForbiddenControls(nextModel)) return { ok: false, message: "Invalid model identifier." };
+        // A chat on a paid source (OpenRouter, an API key: what chat-spend.ts prices) spends the person's money, and its
+        // agent and model decide how much: a model never chooses that. Into, out of, or within one, the person changes
+        // it in the chat's own model picker; the lead's call changes nothing.
+        const paid = (provider: string): boolean => { const source = directChatLaunchSource(provider); return source === "openrouter" || source === "api-key"; };
+        if ((paid(currentProvider) || paid(nextProvider)) && (providerChanged || nextModel !== String(row["model_id"]))) {
+          return { ok: false, message: "This chat's agent or model decides what it spends on your key, so only you can change it: use the chat's model picker. Nothing changed." };
+        }
         const nextEffort = args["effort"] === undefined ? (providerChanged ? null : (typeof row["effort"] === "string" ? row["effort"] : null))
           : (args["effort"] === null ? null : normalizeDirectChatEffort(String(args["effort"]), nextProvider));
         ctx.store.handle.prepare(
