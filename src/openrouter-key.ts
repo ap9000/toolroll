@@ -19,6 +19,10 @@
  * lead turn's (chat_turn) and a Direct Chat turn's (direct_chat_spend) each hold both. When the fold changes which key
  * is used, the holds of both move to the identity used now (store.ts carryLeadChatHolds), so a held charge still holds.
  *
+ * Every change to the key's copies (save, forget, the fold, a person's pick) runs under one lock beside the stored key,
+ * across processes (the server and the CLI), so a fold never re-saves a key a forget is removing, nor removes one a
+ * save just wrote. SQLite holds it, so a process that dies holding it releases it.
+ *
  * Caches that depend on the key (the lead's catalogue, Settings → Models' list) are keyed by its identity, so a key
  * written by another process (the CLI) is noticed on the next read.
  */
@@ -27,6 +31,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { credentialKeyOf } from "./converse.js";
 import { clearProviderKey, keyFileFor, keysDir, keyStatus, plausibleKey, readProviderKey, saveProviderKey } from "./keys.js";
+import { acquireDeploymentLock } from "./deploy-lock.js";
 import { carryLeadChatHolds, type Store } from "./store.js";
 
 const OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY";
@@ -55,6 +60,9 @@ const placesOf = (where: KeyPlaces | undefined): { home: string; configDir: stri
  * Every place a person saves the key goes through here (Settings → Agents, Settings → Lead, `toolroll keys set`). */
 export function saveOpenRouterKey(value: string, where?: KeyPlaces): { ok: true } | { ok: false; reason: "implausible" } {
   const { home, configDir } = placesOf(where);
+  return underKeyLock(home, () => saveUnlocked(value, home, configDir));
+}
+function saveUnlocked(value: string, home: string, configDir: string | undefined): { ok: true } | { ok: false; reason: "implausible" } {
   const saved = saveProviderKey("openrouter", value, home);
   if (saved.ok) dropLeadOpenRouterKeyFile(configDir);
   return saved;
@@ -66,6 +74,9 @@ export function saveOpenRouterKey(value: string, where?: KeyPlaces): { ok: true 
  * by the key's identity (the lead's catalogue, Settings → Models) find no key on their next read. */
 export function forgetOpenRouterKey(where?: KeyPlaces): { removed: boolean; warning: string | null } {
   const { home, configDir } = placesOf(where);
+  return underKeyLock(home, () => forgetUnlocked(home, configDir));
+}
+function forgetUnlocked(home: string, configDir: string | undefined): { removed: boolean; warning: string | null } {
   const lead = configDir !== undefined && existsSync(leadKeyFile(configDir));
   // Written before removing either copy. Failure here aborts forgetting: a later startup must never readopt a key.
   mkdirSync(keysDir(home), { recursive: true, mode: 0o700 });
@@ -85,6 +96,15 @@ export function openRouterCredentialKey(key: string): string {
 }
 
 const legacyForgottenFile = (home: string): string => join(keysDir(home), "openrouter.legacy-forgotten");
+
+/** Runs a change to the key's copies under the one lock (this file's header). */
+function underKeyLock<T>(home: string, change: () => T): T {
+  mkdirSync(keysDir(home), { recursive: true, mode: 0o700 });
+  let lock: ReturnType<typeof acquireDeploymentLock>;
+  try { lock = acquireDeploymentLock(join(keysDir(home), "openrouter-change")); }
+  catch (cause) { throw new Error("Another Toolroll process is changing the OpenRouter key. Try again in a moment.", { cause }); }
+  try { return change(); } finally { lock.release(); }
+}
 const leadKeyFile = (configDir: string): string => join(configDir, LEAD_KEY_FILE);
 
 function readLeadFile(configDir: string | undefined): string | null {
@@ -140,6 +160,9 @@ function carryHolds(store: Store | null, from: readonly (string | null)[], to: s
  */
 export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?: string; home?: string; env?: Env }): { conflict: boolean } {
   const home = input.home ?? homedir();
+  return underKeyLock(home, () => adoptUnlocked(store, home, input));
+}
+function adoptUnlocked(store: Store | null, home: string, input: { configDir?: string; env?: Env }): { conflict: boolean } {
   const envKey = (input.env ?? process.env)[OPENROUTER_KEY_ENV]?.trim() || null;
   const lead = existsSync(legacyForgottenFile(home)) ? null : readLeadFile(input.configDir);
   // The key the lead used before: the environment first, then its own file (its old order).
@@ -147,16 +170,7 @@ export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?:
   let stored = storedState(home);
   if (lead !== null && input.configDir !== undefined) {
     if (stored.kind === "absent" && plausibleKey(lead)) {
-      if (createOnly(lead, home)) {
-        // A forget that ran meanwhile wrote its marker before clearing the stored key. Checked after this write, the
-        // marker catches every order: a forget that started before this check clears what was written, and one that
-        // finished first is seen here and the old key is taken back out.
-        if (existsSync(legacyForgottenFile(home))) {
-          const now = storedState(home);
-          if (now.kind === "key" && now.key === lead) clearProviderKey("openrouter", home);
-          stored = storedState(home);
-        } else { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
-      }
+      if (createOnly(lead, home)) { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
     } else if (stored.kind === "key" && stored.key === lead) {
       removeLeadFile(input.configDir);
     }
@@ -173,11 +187,15 @@ export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?:
  */
 export function keepOpenRouterKey(store: Store, which: "stored" | "lead", input: { configDir?: string; home?: string }): { ok: true } | { ok: false; problem: string } {
   const home = input.home ?? homedir();
+  return underKeyLock(home, () => keepUnlocked(store, which, home, input.configDir));
+}
+function keepUnlocked(store: Store, which: "stored" | "lead", home: string, configDir: string | undefined): { ok: true } | { ok: false; problem: string } {
+  const input = { configDir };
   if (input.configDir === undefined || !openRouterKeyConflict({ configDir: input.configDir, home })) return { ok: false, problem: "Only one OpenRouter key is saved now, so there is nothing to choose. Nothing changed." };
   const lead = readLeadFile(input.configDir)!;
   const stored = storedState(home);
   if (which === "lead") {
-    if (!saveOpenRouterKey(lead, home).ok) return { ok: false, problem: "The lead's key doesn't look like an API key, so it can't be kept. Nothing changed." };
+    if (!saveUnlocked(lead, home, input.configDir).ok) return { ok: false, problem: "The lead's key doesn't look like an API key, so it can't be kept. Nothing changed." };
     carryHolds(store, [stored.kind === "key" ? stored.key : null], lead);
   }
   removeLeadFile(input.configDir);

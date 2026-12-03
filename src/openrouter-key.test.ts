@@ -10,7 +10,8 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanTempDirs, mkTempDir } from "./agent-thread/_test-kit.js";
-import { keyFileFor } from "./keys.js";
+import { acquireDeploymentLock } from "./deploy-lock.js";
+import { keyFileFor, keysDir } from "./keys.js";
 import { adoptLeadOpenRouterKey, forgetOpenRouterKey, keepOpenRouterKey, openRouterCredentialKey, openRouterKeyConflict, readOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
 import { openStore, type Store } from "./store.js";
 
@@ -179,22 +180,25 @@ describe("forgetting and saving reach both copies, so a restart brings nothing b
     }
   });
 
-  test("a forget that finishes while a start is folding the old file in: the old key doesn't come back", () => {
+  test("a start's fold, a forget and a save take turns: none can run while the fold reads and writes", () => {
     const { home, configDir, leadFile } = world();
     writeLead(leadFile, LEAD);
-    // The start checks the forget marker first; a forget elsewhere runs right after that check and can't remove the
-    // old file (as when its deletion fails). The start then reads the old key and finds nothing stored.
+    // Inside the fold, at its check of the forget marker, another process tries to change the key (no wait).
     const real = vi.mocked(fs.existsSync).getMockImplementation()!;
-    let raced = false;
+    let tried: string | null = null;
     vi.mocked(fs.existsSync).mockImplementation(path => {
-      const seen = real(path);
-      if (!raced && String(path).endsWith("openrouter.legacy-forgotten")) { raced = true; forgetOpenRouterKey({ home }); }
-      return seen;
+      if (tried === null && String(path).endsWith("openrouter.legacy-forgotten")) {
+        try { acquireDeploymentLock(join(keysDir(home), "openrouter-change"), 0).release(); tried = "got the lock"; }
+        catch { tried = "had to wait"; }
+      }
+      return real(path);
     });
     try { adoptLeadOpenRouterKey(null, { configDir, home, env: {} }); }
     finally { vi.mocked(fs.existsSync).mockImplementation(real); }
-    expect(raced).toBe(true);
-    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+    expect(tried).toBe("had to wait");
+    expect(readOpenRouterKey({ home, env: {} })).toEqual({ key: LEAD, source: "stored" });
+    // The forget that waited runs after it, and nothing brings the old key back.
+    expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: true, warning: null });
     expect(adoptLeadOpenRouterKey(null, { configDir, home, env: {} })).toEqual({ conflict: false });
     expect(readOpenRouterKey({ home, env: {} })).toBeNull();
   });
