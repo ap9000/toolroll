@@ -55,6 +55,7 @@ import { rereadBrowser } from "./live.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { agentInventoryOf } from "./welcome.js";
 import { acpModelsHere } from "../welcome-facts.js";
+import { acpChatModels } from "../agent-thread/acp-chat.js";
 import type { ServerRuntime } from "./runtime.js";
 import { SESSION_COOKIE, sessionWithinLifetime, type Who } from "./session.js";
 
@@ -784,7 +785,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   const agentsAnswer = (response: JsonResponse, who: Who): void => {
     const view = agentInventoryOf(who, store);
     return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
-      view === "full" ? { acpModels: acpModelsHere(store) } : {}));
+      view === "full" ? { acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store) } : {}));
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

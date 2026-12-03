@@ -473,12 +473,15 @@ export type AgentUseFacts = {
   /** The models an ACP agent offered when it passed its one-time check on this computer (store.acpAttestationFor on a
    * live runner); null when it hasn't passed one. */
   acpModels?: (provider: AcpProviderId) => readonly string[] | null;
+  /** The same for Direct Chat, which runs on this computer: the models its check recorded on a runner here
+   * (agent-thread/acp-chat.ts acpChatModels); null when it has no check standing here. */
+  acpChatModels?: (provider: AcpProviderId) => readonly string[] | null;
 };
 
 /**
- * The agents Direct Chat runs today (agent-thread/providers.ts DIRECT_CHAT_PROVIDERS), each with the detected install
- * its turns run on: Gemini chat runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the
- * Gemini CLI. Every other agent reads "not yet" for chat until Direct Chat runs it.
+ * Direct Chat's own agents (agent-thread/providers.ts), each with the detected install its turns run on: Gemini chat
+ * runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the Gemini CLI. Every ACP agent
+ * chats too, through its checked launch (agent-thread/acp-chat.ts); any other agent reads "not yet" for chat.
  */
 export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", gemini: "antigravity", pi: "pi" });
 
@@ -504,10 +507,20 @@ function notInstalledUse(id: DetectedAgentId): AgentUse {
 const signInUse = (agent: DetectedAgent, name: string, words?: string | null): AgentUse =>
   blocked("sign in", words ?? `Sign in to ${name} first.`, agent.signIn ?? AGENT_SETUP[agent.id].signIn);
 
-/** Chatting with it in Direct Chat now: the install its turns run on is there and not signed out. */
-function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[]): AgentUse {
-  const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
+/** Chatting with it in Direct Chat now: the install its turns run on is there and not signed out; an ACP agent also
+ * checked on this computer with models it offered (the check is enforced at every turn's start, not only here). */
+function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts): AgentUse {
   const name = agentNameOf(agent.id);
+  if (isAcpProvider(agent.id)) {
+    if (agent.state === "not-installed") return notInstalledUse(agent.id);
+    if (agent.state === "signed-out") return signInUse(agent, name);
+    const models = facts.acpChatModels?.(agent.id) ?? null;
+    const check = AGENT_SETUP[agent.id].check;
+    if (models === null) return blocked("check it first", `Check ${name} once on this computer before you chat with it.`, check);
+    if (models.length === 0) return blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check);
+    return READY;
+  }
+  const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
   if (runsOn === undefined) return notYet(`${name} can't chat in Toolroll yet.`);
   const host = runsOn === agent.id ? agent : all.find(one => one.id === runsOn) ?? { ...agent, id: runsOn, state: "not-installed" as const, signIn: null };
   if (host.state === "not-installed") return notInstalledUse(host.id);
@@ -537,5 +550,5 @@ function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
 
 /** What an agent can be used for now: chat and building tasks, each with why not and the fix. */
 export function agentUsesOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts = {}): { chat: AgentUse; build: AgentBuildUse } {
-  return { chat: chatUseOf(agent, all), build: buildUseOf(agent, facts) };
+  return { chat: chatUseOf(agent, all, facts), build: buildUseOf(agent, facts) };
 }
