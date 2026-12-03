@@ -629,7 +629,7 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     // One Gemini in a chat picker: agy over ACP is how a Gemini chat runs once checked, never a second entry; it builds.
     ["antigravity checked: chats as Gemini, not listed itself", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [false, false, null, null], [true, true, null, null]],
     ["antigravity not checked: not listed for chat either", row("antigravity", "signed-in"), [], {}, [false, false, null, null], [true, false, "check it first", AGENT_SETUP.antigravity.check]],
-    ["gemini with agy checked here: ready (it chats inside Toolroll's sandbox)", row("gemini", "signed-in"), [row("antigravity", "signed-in")], { antigravity: ["gemini-4-neon"] }, [true, true, null, null], [true, true, null, null]],
+    ["gemini checked, project unknown: neutral hint", row("gemini", "signed-in"), [row("antigravity", "signed-in")], { antigravity: ["gemini-4-neon"] }, [true, true, "project tools", null], [true, true, null, null]],
     // OpenRouter chats are Codex on the shared key: Codex missing says so with its install; the key missing, with the fix.
     ["openrouter without Codex", row("openrouter", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @openai/codex"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
     ["openrouter without its key", row("openrouter", "not-installed"), [row("codex", "signed-in")], {}, [true, false, "add a key", "toolroll keys set openrouter < key.txt"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],

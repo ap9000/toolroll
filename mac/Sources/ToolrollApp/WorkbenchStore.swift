@@ -1270,6 +1270,16 @@ public final class WorkbenchStore {
         }
     }
 
+    private func refreshDirectChatPicker(project: String) async throws {
+        guard let client else { return }
+        async let list = client.fetchDirectChats(project: project)
+        async let inventory = client.fetchAgents(project: project)
+        let (models, agents) = try await (list, inventory)
+        guard (selectedChatThread?.projectName ?? activeProject ?? selectedProject ?? allProjects.first) == project else { return }
+        directChatModels = models.models
+        agentsRead = agents
+    }
+
     public func directChatModels(for provider: AgentChatProvider) -> [DirectChatModelOption] {
         let filtered = directChatModels.filter { $0.provider == provider }
         if !filtered.isEmpty { return filtered }
@@ -1408,6 +1418,9 @@ public final class WorkbenchStore {
             if !list.models.isEmpty {
                 directChatModels = list.models
             }
+            if selectedChatThreadId == nil, let project = activeProject ?? selectedProject ?? allProjects.first {
+                try await refreshDirectChatPicker(project: project)
+            }
             let existingById = Dictionary(uniqueKeysWithValues: chatThreads.map { ($0.id, $0) })
             let pendingThreads = chatThreads.filter { $0.id.hasPrefix("pending-") && !deletingChatThreadIds.contains($0.id) }
             let serverThreads = list.threads
@@ -1443,6 +1456,9 @@ public final class WorkbenchStore {
             let detail = try await client.fetchDirectChatDetail(threadId: threadId)
             guard !deletingChatThreadIds.contains(threadId) else { return }
             let updated = AgentChatThread(detail: detail)
+            if selectedChatThreadId == threadId {
+                try await refreshDirectChatPicker(project: updated.projectName)
+            }
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx] = updated
             } else {

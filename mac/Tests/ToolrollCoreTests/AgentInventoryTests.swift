@@ -58,6 +58,10 @@ func chatOffersComeFromTheInventory() {
     #expect(read.chatOffers.map(\.title) == ["Claude (check it first)", "Pi (sign in)", "Futura Agent"])
     #expect(read.chatOffer(for: .claude)?.reason == "Tools need a check.")
     #expect(read.chatOffer(for: .pi)?.fix == "pi /login")
+    let fallback = AgentChatProvider.fallbackCatalogModels
+    #expect(read.chatOffer(for: .pi)?.selectableModels(fallback).isEmpty == true)
+    #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).allSatisfy { $0.provider == .claude } == true)
+    #expect(read.chatOffer(for: .claude)?.selectableModels(fallback).isEmpty == false)
 }
 
 @Test("A Gemini chat inside Toolroll's sandbox is shown as Gemini and sits under Gemini, as the server says")

@@ -76,10 +76,14 @@ describe("one Gemini in Direct Chat", () => {
       w.checkGemini();
       w.store.setProjectNetwork(w.repo, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "test", T0);
       expect(geminiChatAllowed(w.store, w.repo, "darwin")).toBe(false);
+      expect(geminiChatAllowed(w.store, null, "darwin")).toBe(true);
       expect(geminiChatAllowed(w.store, w.repo, "linux")).toBe(true);
       expect(directChatTargetOf(w.store, "gemini", "", null, false)).toEqual({ ok: true, provider: "gemini", modelId: "gemini-4-neon-high" });
       expect(directChatTargetOf(w.store, "antigravity", "", null, false)).toEqual({ ok: true, provider: "gemini", modelId: "gemini-4-neon-high" });
       expect(oneGeminiModels([], acpChatModels(w.store), false).map(m => m.id)).toEqual(geminiAgyModels().map(m => m.id));
+      w.store.setProjectNetwork(w.repo, { mode: "allowlist", hosts: [], loopback: "any" }, "test", T0);
+      expect(geminiChatAllowed(w.store, w.repo, "darwin")).toBe(true);
+      expect(oneGeminiModels([], acpChatModels(w.store), geminiChatAllowed(w.store, w.repo, "darwin")).map(m => m.id)).toEqual(OFFERED);
     } finally { w.host.close(); w.store.close(); }
   });
 

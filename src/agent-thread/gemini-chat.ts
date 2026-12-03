@@ -79,5 +79,6 @@ export function directChatTargetOf(store: ChatStore, provider: DirectChatProvide
 
 /** The project's existing policy decides whether Gemini can use its local helper; never widen it for a chat. */
 export function geminiChatAllowed(store: Pick<Store, "projectNetwork">, repo: string | null, platform: NodeJS.Platform = process.platform): boolean {
-  return localServicesRefusal("antigravity", repo === null ? undefined : store.projectNetwork(repo), platform) === null;
+  // A picker without a project cannot decide its policy; the start path checks the actual repository.
+  return repo === null || localServicesRefusal("antigravity", store.projectNetwork(repo), platform) === null;
 }

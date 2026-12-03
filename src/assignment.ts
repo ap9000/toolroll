@@ -837,7 +837,7 @@ export function personCompletionRefusal(store: Store, taskId: string, runId: num
   return own ?? fastCompletionProblem(store, taskId, runId, person) ?? store.protectedResultProblem(taskId, familyChangedFiles(store, taskId, runId, root), person);
 }
 
-function localCompletionRefusal(store: Store, actor: string, taskIds: readonly string[], runId: number, root: string): { ok: false; reason: string; message: string } | null {
+export function localCompletionRefusal(store: Store, actor: string, taskIds: readonly string[], runId: number, root: string): { ok: false; reason: string; message: string } | null {
   const local = currentLocalOwner();
   if (local === null) return null;
   if (!localOwnerInFlight(local) || !localOwnerStandsNow(store, local)) return { ok: false, reason: "local-owner", message: LOCAL_OWNER_LAPSED };

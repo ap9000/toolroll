@@ -575,13 +575,10 @@ public actor ToolrollClient {
 
     public func fetchDirectChats(project: String? = nil) async throws -> DirectChatsListResponse {
         try await renewingStaleSession {
-            let path: String
-            if let project, !project.isEmpty,
-               let enc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                path = "/engine/direct-chats?project=\(enc)"
-            } else {
-                path = "/engine/direct-chats"
-            }
+            var url = URLComponents()
+            url.path = "/engine/direct-chats"
+            if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
+            let path = url.string ?? "/engine/direct-chats"
             let req = try makeRequest(path: path)
             let (data, response): (Data, URLResponse)
             do {
@@ -813,8 +810,11 @@ public actor ToolrollClient {
         }
     }
 
-    public func fetchAgents() async throws -> AgentsReadResponse {
-        try await send(try makeRequest(path: "/engine/agents"), as: AgentsReadResponse.self)
+    public func fetchAgents(project: String? = nil) async throws -> AgentsReadResponse {
+        var url = URLComponents()
+        url.path = "/engine/agents"
+        if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
+        return try await send(try makeRequest(path: url.string ?? "/engine/agents"), as: AgentsReadResponse.self)
     }
 
     public func checkAgents() async throws -> AgentsReadResponse {

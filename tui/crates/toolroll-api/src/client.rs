@@ -1180,10 +1180,13 @@ impl Client {
     }
 
     /// List Direct Chat sessions and available multi-agent models (`GET /engine/direct-chats`).
-    pub async fn direct_chats(&self) -> Result<DirectChatsList, ApiError> {
+    pub async fn direct_chats(&self, project: Option<&str>) -> Result<DirectChatsList, ApiError> {
+        let path = match project.filter(|p| !p.is_empty()) {
+            Some(p) => format!("/engine/direct-chats?project={}", encode(p)),
+            None => "/engine/direct-chats".into(),
+        };
         versioned(
-            self.get::<DirectChatsList>("/engine/direct-chats", "direct chats")
-                .await?,
+            self.get::<DirectChatsList>(&path, "direct chats").await?,
             |r| r.version,
         )
     }

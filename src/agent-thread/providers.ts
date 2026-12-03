@@ -270,9 +270,7 @@ export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffo
 }
 
 export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessEnv = process.env): DirectChatModelOption[] {
-  const out: DirectChatModelOption[] = [
-    { provider: "pi", id: "default", label: "Pi Default", efforts: [...PI_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: 200_000 },
-  ];
+  const out: DirectChatModelOption[] = [];
   const seen = new Set<string>(["default"]);
   const push = (idRaw: string, labelRaw?: string, contextWindow?: number | null) => {
     const id = idRaw.trim();
@@ -302,7 +300,10 @@ export function readPiConfiguredModels(homeDir = homedir(), env: NodeJS.ProcessE
     const s = settings as Record<string, unknown>;
     const defModel = typeof s["defaultModel"] === "string" ? s["defaultModel"].trim() : "";
     const defProv = typeof s["defaultProvider"] === "string" ? s["defaultProvider"].trim() : "";
-    if (defModel !== "") push(defProv && !defModel.includes("/") ? `${defProv}/${defModel}` : defModel);
+    if (defModel !== "") {
+      out.push({ provider: "pi", id: "default", label: "Pi Default", efforts: [...PI_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: 200_000 });
+      push(defProv && !defModel.includes("/") ? `${defProv}/${defModel}` : defModel);
+    }
     if (Array.isArray(s["enabledModels"])) {
       for (const entry of s["enabledModels"]) {
         if (typeof entry === "string") push(entry);

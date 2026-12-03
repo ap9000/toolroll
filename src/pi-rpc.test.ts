@@ -326,7 +326,11 @@ describe("Pi Direct Chat provider, catalog, agent detection, and task handoff", 
     expect(piModels.map(m => m.id)).toEqual(["default", "anthropic/claude-sonnet-4", "openai/gpt-5", "google/gemini-2.5-pro"]);
     expect(piModels[0]?.label).toBe("Pi Default");
     expect(piModels[3]?.contextWindow).toBe(1_000_000);
-    expect(listDirectChatSubscriptionModels(undefined, fakeHome).some(m => m.provider === "pi" && m.id === "default")).toBe(true);
+    writeFileSync(join(piDir, "settings.json"), JSON.stringify({ enabledModels: ["openai/gpt-5"] }));
+    const withoutDefault = readPiConfiguredModels(fakeHome, {});
+    expect(withoutDefault.map(m => m.id)).toEqual(["openai/gpt-5", "google/gemini-2.5-pro"]);
+
+    expect(listDirectChatSubscriptionModels(undefined, fakeHome).filter(m => m.provider === "pi")[0]?.id).toBe("openai/gpt-5");
   });
 
   test("detects pi on PATH via auth.json or provider API key env without executing it, and supports task handoff to pi", async () => {

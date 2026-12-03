@@ -344,7 +344,7 @@ import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage 
 import { readExecutorOf } from "./read-executor.js";
 import { parseWorkView } from "./workspace-projection.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
-import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, type AssignmentSnapshot } from "./assignment.js";
+import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { fileTaskProposal, validateTaskText } from "./proposal.js";
@@ -10391,7 +10391,7 @@ async function acceptTaskProof(
     if (flags.get("finish") !== undefined && flags.get("finish") !== true) return fail(write, json, "task accept", "usage", "--finish takes no value.", EXIT.usage);
     const rest = new Map(flags);
     rest.delete("finish");
-    if (currentLocalOwner() !== null) return runLocalCompletion(positional, rest, context);
+    if (currentLocalOwner() !== null) return runLocalCompletion(positional, rest, { ...context, command: "task accept" });
     return runTaskOutcomeCommand("complete", positional, rest, { ...context, command: "task accept", operator: async () => {
       const acting = await askCredentials(flags, context);
       if (acting === null) return null;
@@ -10417,6 +10417,8 @@ async function acceptTaskProof(
     if (!standing.ok) return fail(write, json, "task accept", "local-owner", LOCAL_OWNER_LAPSED, EXIT.refused);
     const latest = store.runsFor(ref.id).find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout"));
     if (latest === undefined) return fail(write, json, "task accept", "no-run", `${id} has no finished attempt to accept`, EXIT.refused);
+    const local = localCompletionRefusal(store, `operator:${owner.account}`, [task.id, store.taskFamilyOf(task.id, null, true)?.root.id ?? task.id], latest.id, context.evidenceRoot);
+    if (local !== null) return fail(write, json, "task accept", local.reason, local.message, EXIT.refused);
     store.acceptProof(latest.id, owner.account, validated.note, now);
     return succeed(write, json, "task accept", { id, run: latest.id, acceptedBy: owner.account }, () => [
       `Accepted ${id}'s build #${latest.id} with your reason. It isn't finished: \`toolroll task accept ${id} --finish\` finishes it.`,

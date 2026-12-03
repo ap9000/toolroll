@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { createDemoSandbox } from "../demo.js";
@@ -10,6 +10,8 @@ import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
+import { launchOf } from "../acp-attest.js";
+import { register } from "../runner.js";
 
 const GIT_ENV = {
   ...process.env,
@@ -186,6 +188,38 @@ describe("Direct Chat HTTP + SSE routes", () => {
   const worlds: Array<{ close: () => Promise<void> }> = [];
   afterEach(async () => {
     while (worlds.length > 0) await worlds.pop()!.close();
+  });
+
+  test("Gemini models use the admitted project's repo and re-read its local services policy", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+    register(world.store, { name: "test-runner", host: hostname(), capacity: 1, repos: [world.repo], now: T0, newToken: () => "test-token" });
+    const launch = launchOf(realpathSync("/bin/sh"), process.env["PATH"] ?? "");
+    if ("problem" in launch) throw new Error(launch.problem);
+    world.store.recordAcpAttestation({ provider: "antigravity", runner: "test-runner", launch, agent: { name: "Test", version: "1" }, cliVersion: "1", models: ["gemini-4-preview"], checks: ["test"], recordedBy: "alex" }, T0);
+    const started = await world.post("/engine/direct-chats", { project: "payments-api", provider: "claude", prompt: "Summarize README", request: "f".repeat(32) });
+    expect(started.status).toBe(200);
+    const id = (JSON.parse(started.body) as { threadId: string }).threadId;
+    for (const loopback of ["proxy-only", "any"] as const) {
+      world.store.setProjectNetwork(world.repo, { mode: "allowlist", hosts: [], loopback }, "alex", T0);
+      const allowed = loopback === "any" || process.platform !== "darwin";
+      for (const project of ["payments-api", world.repo]) {
+        const res = await world.send(`/engine/direct-chats?project=${encodeURIComponent(project)}`, "GET", { cookie: world.cookie });
+        expect(res.status).toBe(200);
+        const models = (JSON.parse(res.body) as { models: Array<{ provider: string; id: string }> }).models.filter(m => m.provider === "gemini");
+        expect(models.some(m => m.id === "gemini-4-preview")).toBe(allowed);
+        const inventory = await world.send(`/engine/agents?project=${encodeURIComponent(project)}`, "GET", { cookie: world.cookie });
+        expect(inventory.status).toBe(200);
+      }
+      for (const page of [`/direct-chats?project=payments-api`, `/direct-chats/${id}`]) {
+        const res = await world.send(page, "GET", { cookie: world.cookie });
+        expect(res.status).toBe(200);
+        expect(res.body.includes('"id":"gemini-4-preview"')).toBe(allowed);
+      }
+    }
+    // No project means no policy refusal: the start will decide using the actual repo.
+    const unknown = await world.send("/engine/direct-chats", "GET", { cookie: world.cookie });
+    expect(unknown.body).toContain('"id":"gemini-4-preview"');
   });
 
   test("enforces loopback-only (refuses forwarded proxy headers), bearer refusal, unadmitted repo, and team-mode refusal", async () => {

@@ -2,6 +2,7 @@ import { useContext, useEffect, useRef, useState, type ReactElement } from "reac
 import { keyed } from "../mutation-key.js";
 import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
+import type { AgentsRead, DirectChatsList } from "../../contracts/engine-api.js";
 import type {
   BrowserCodeNoticeView, BrowserCodeShippingView, BrowserCodeThreadView,
   BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
@@ -533,8 +534,9 @@ function DirectChatHarnessPicker({
 
 export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView }) {
   const csrf = useContext(FormToken);
-  const models = view.models ?? [];
-  const agents = chatAgentsOf(view.agents, models);
+  const [models, setModels] = useState(view.models ?? []);
+  const [inventory, setInventory] = useState(view.agents);
+  const agents = chatAgentsOf(inventory, models);
   const projects = view.projects ?? [];
   const firstAgent = (agents.find(a => a.ready) ?? agents[0])?.id ?? "claude";
   const [provider, setProvider] = useState(firstAgent);
@@ -544,11 +546,35 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
   const [prompt, setPrompt] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pickerProject, setPickerProject] = useState<string | null>(null);
+  const [pickerVersion, setPickerVersion] = useState(0);
 
-  const chosenUnready = agents.find(a => a.id === provider)?.ready === false;
+  useEffect(() => {
+    const request = new AbortController();
+    const query = new URLSearchParams({ project });
+    setPickerProject(null);
+    void Promise.all([
+      fetch(`/engine/direct-chats?${query}`, { signal: request.signal }),
+      fetch(`/engine/agents?${query}`, { signal: request.signal }),
+    ]).then(async ([catalog, inventory]) => {
+      if (!catalog.ok || !inventory.ok) throw new Error("Couldn't load this project's agents.");
+      const list = await catalog.json() as DirectChatsList, read = await inventory.json() as AgentsRead;
+      if (request.signal.aborted) return;
+      setModels(list.models);
+      setInventory(read.agents.flatMap(one => one.chat?.supported ? [{ id: one.id, label: view.agents?.find(agent => agent.id === one.id)?.label ?? one.name, ...one.chat }] : []));
+      setModelId(current => list.models.some(m => m.provider === provider && m.id === current) ? current : list.models.find(m => m.provider === provider)?.id ?? "");
+      setPickerProject(project);
+      setError(null);
+    }).catch(error => { if (!request.signal.aborted) setError(error instanceof Error ? error.message : "Couldn't load this project's agents."); });
+    return () => request.abort();
+  }, [project, provider, pickerVersion]);
+
+  const chosenUnready = agents.find(a => a.id === provider)?.ready === false || pickerProject !== project;
+  const pickerFailed = pickerProject !== project && error !== null;
 
   async function startChat(e: React.FormEvent) {
     e.preventDefault();
+    if (pickerFailed) { setError(null); setPickerVersion(version => version + 1); return; }
     if (!prompt.trim() || !project || busy || chosenUnready) return;
     setBusy(true);
     setError(null);
@@ -615,7 +641,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
               </div>
               {error !== null && <KNotice>{error}</KNotice>}
               <KActs>
-                <KButton variant="primary" type="submit" label={busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || chosenUnready} />
+                <KButton variant="primary" type="submit" label={pickerFailed ? "Retry agents" : busy ? "Starting…" : `Start with ${agentLabel(agents, provider)}`} disabled={busy || (!pickerFailed && chosenUnready)} />
               </KActs>
             </form>
           )}

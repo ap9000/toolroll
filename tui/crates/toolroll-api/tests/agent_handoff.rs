@@ -95,7 +95,10 @@ async fn direct_chat_start_and_handoff_work_for_any_ready_agent() {
     let engine = FakeEngine::start(scenario(), 0).await;
     let client = redeem(&engine.link()).await.expect("redeem");
 
-    let list = client.direct_chats().await.expect("direct_chats");
+    let list = client
+        .direct_chats(Some("shop"))
+        .await
+        .expect("direct_chats");
     assert!(list.available);
 
     let started = client

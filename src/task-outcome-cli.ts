@@ -192,9 +192,9 @@ export async function proveTaskBuildsStopped(store: Store, task: string, clock: 
  * empty) is an exception's why. No pull request: that needs a password.
  */
 export async function runLocalCompletion(positional: readonly string[], flags: Map<string, string | true>, context: {
-  store: Store; evidenceRoot: string; json: boolean; write: (line: string) => void; now: Date;
+  store: Store; evidenceRoot: string; json: boolean; write: (line: string) => void; now: Date; command?: 'task accept';
 }): Promise<number> {
-  const command = 'task complete';
+  const command = context.command ?? 'task complete';
   const emit = (result: { ok: boolean; reason?: string; message?: string; [key: string]: unknown }, lines?: string[]) => {
     context.write(context.json ? envelopeJson({ ...result, command }) : result.ok ? (lines ?? []).join('\n') : result.message ?? 'The action was refused.');
     return result.ok ? 0 : result.reason === 'usage' ? 2 : 3;
@@ -206,8 +206,9 @@ export async function runLocalCompletion(positional: readonly string[], flags: M
   if (flags.has('pull-request')) return fail('local-owner', `Opening a pull request needs your password. ${context.store.accountOf(currentLocalOwner()?.account ?? '')?.passwordSet === true ? 'Sign in with your password to do this.' : 'Set a password first: run `toolroll password set`.'}`);
   const task = positional[0];
   if (positional.length !== 1 || !task || task.length > 64 || /[\x00-\x1f]/.test(task)) return fail('usage', usage);
-  const run = flags.get('run'), digest = flags.get('digest'), checked = flags.get('checked'), reason = flags.get('reason');
-  if (!context.json && (run === undefined || digest === undefined)) {
+  let run = flags.get('run');
+  const digest = flags.get('digest'), checked = flags.get('checked'), reason = flags.get('reason');
+  if ((command === 'task accept' || !context.json) && (run === undefined || digest === undefined)) {
     const owner = currentLocalOwner();
     if (owner === null || localActNow(context.store, 'complete-task') === null) return fail('local-owner', LOCAL_OWNER_LAPSED);
     const repos = context.store.knownRepos().filter(repo => context.store.accountCanAccess(owner.account, repo));
@@ -217,8 +218,13 @@ export async function runLocalCompletion(positional: readonly string[], flags: M
     const word = (value: string) => /^[A-Za-z0-9_./:@=-]+$/.test(value) ? value : `'${value.replace(/'/g, "'\\''")}'`;
     const taskArg = word(task), database = flags.get('db');
     const databaseArg = typeof database === 'string' ? ` --db ${word(database)}` : '';
-    context.write(`${current.rootId} · build #${receipt.runId} · ${receipt.head?.slice(0, 7) ?? 'no commit'}\n${receipt.checks.detail}\nReview: toolroll task show ${taskArg}${databaseArg}\nAccept: toolroll task complete ${taskArg} --run ${receipt.runId} --digest ${receipt.digest}${databaseArg}`);
-    return 0;
+    if (command === 'task accept' && digest !== undefined) run = String(receipt.runId);
+    else {
+      const next = `toolroll task complete ${taskArg} --run ${receipt.runId} --digest ${receipt.digest}${databaseArg}`;
+      if (command === 'task accept') return fail('usage', `Review the result, then finish it: ${next}`);
+      context.write(`${current.rootId} · build #${receipt.runId} · ${receipt.head?.slice(0, 7) ?? 'no commit'}\n${receipt.checks.detail}\nReview: toolroll task show ${taskArg}${databaseArg}\nAccept: ${next}`);
+      return 0;
+    }
   }
   if (typeof run !== 'string' || !/^[1-9]\d{0,14}$/.test(run)) return fail('usage', `--run needs the exact build number of the result you read. ${usage}`);
   if (typeof digest !== 'string' || !/^[a-f0-9]{64}$/.test(digest)) return fail('usage', `--digest needs the exact result you read. ${usage}`);

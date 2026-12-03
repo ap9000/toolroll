@@ -96,6 +96,13 @@ test("the laptop shell accepts with a reason, previews the exact completion comm
   expect(accepted(runId)).toBe(true);
   expect(state("laptop-complete")).not.toBe("complete");
   const digest = receipt("laptop-complete");
+  for (const json of [false, true]) {
+    lines = [];
+    expect(await runOperate("task", ["accept", "laptop-complete", "--finish", ...(json ? ["--json"] : []), "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.usage);
+    expect(lines.join("\n")).toContain(`toolroll task complete laptop-complete --run ${runId} --digest ${digest}`);
+    expect(state("laptop-complete")).not.toBe("complete");
+  }
+
   const owner = { account: "alex", accountGeneration: store.accountOf("alex")!.generation, localGeneration: localModeOf(store)!.generation, transport: "terminal" as const, act: "complete-task" as const, sessionHash: null, request: null };
   const context = { store, evidenceRoot: root(), json: false, write: (line: string) => lines.push(line), now: NOW };
   const preview = () => asLocalOwner(owner, () => runLocalCompletion(["laptop-complete"], new Map(), context));
@@ -103,8 +110,22 @@ test("the laptop shell accepts with a reason, previews the exact completion comm
   expect(lines.join("\n")).toContain(`toolroll task complete laptop-complete --run ${runId} --digest ${digest}`);
   expect(state("laptop-complete")).not.toBe("complete");
   lines = [];
-  expect(await runOperate("task", ["accept", "laptop-complete", "--finish", "--run", String(runId), "--digest", digest, "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.ok);
+  expect(await runOperate("task", ["accept", "laptop-complete", "--finish", "--digest", digest, "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.ok);
+  expect(payload()["command"]).toBe("task accept");
   expect(state("laptop-complete")).toBe("complete");
+  for (const flags of [["--digest"], ["--finish", "--run"]]) {
+    const id = flags.includes("--run") ? "laptop-run" : "laptop-digest";
+    const build = built(id), exact = receipt(id);
+    lines = [];
+    const args = flags.includes("--run") ? ["--finish", "--run", String(build), "--digest", exact] : ["--digest", exact];
+    expect(await runOperate("task", ["accept", id, ...args, "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false }), lines.join("\n")).toBe(EXIT.ok);
+    expect(state(id)).toBe("complete");
+  }
+  const protectedRun = built("laptop-protected");
+  store.setApprovalRules(REPO, { protectProject: true, protectedPaths: [], notRequester: false }, "alex", NOW);
+  expect(await runOperate("task", ["accept", "laptop-protected", "--despite", "Reviewed it", "--json", "--db", db], line => lines.push(line), { now: NOW, underAgent: false })).toBe(EXIT.refused);
+  expect(accepted(protectedRun)).toBe(false);
+  expect(state("laptop-protected")).not.toBe("complete");
 });
 
 describe("task accept: what each call means", () => {

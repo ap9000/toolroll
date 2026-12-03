@@ -357,7 +357,7 @@ export const AGENT_SETUP: Readonly<Record<DetectedAgentId, AgentSetup>> = Object
     key: "Or run it on an API key: switch it with `toolroll keys auth gemini api-key`, then pipe the key in with `toolroll keys set gemini < key.txt` (or paste it in Settings → Agents in the browser).", check: null,
     note: "Its sign-in starts Gemini CLI: choose Login with Google, finish in the browser, then type /quit." },
   pi: { ...npm("@mariozechner/pi-coding-agent"), signIn: "pi /login", signInRun: { binary: "pi", args: [] },
-    key: "Or set ANTHROPIC_API_KEY, OPENAI_API_KEY, or GEMINI_API_KEY in your environment.", check: null,
+    key: null, check: null,
     note: "Pi coding agent (`@mariozechner/pi-coding-agent`) chats and builds tasks." },
   openrouter: { install: null, installRun: null, signIn: null, signInRun: null,
     key: "It runs on an OpenRouter key through Codex: pipe the key in with `toolroll keys set openrouter < key.txt` (or paste it in Settings → Agents in the browser), then choose its models.", check: null,
@@ -549,6 +549,9 @@ function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: A
   // Toolroll's), without project tools. It can chat, and the picker says how to run it inside Toolroll's sandbox.
   if (agent.id === "gemini" && facts.geminiLocalServices === false) {
     return { supported: true, ready: true, mark: "tools need local services", reason: "Gemini chats without project tools when local services are blocked. To attach tools, check Gemini and allow local services in the project's network settings.", fix: null };
+  }
+  if (agent.id === "gemini" && facts.geminiLocalServices === undefined && (facts.acpChatModels?.("antigravity") ?? []).length > 0) {
+    return { supported: true, ready: true, mark: "project tools", reason: "Gemini's project tools depend on its check and the project's local services setting.", fix: null };
   }
   if (agent.id === "gemini" && (facts.acpChatModels?.("antigravity") ?? []).length === 0) {
     return { supported: true, ready: true, mark: "check it first", reason: "Gemini runs in the Antigravity CLI's own sandbox until it's checked here, without project tools. Check it once to run it inside Toolroll's sandbox with them.", fix: AGENT_SETUP.antigravity.check };

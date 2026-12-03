@@ -641,8 +641,16 @@ impl Loop {
             })),
             Effect::FetchDirectChats => {
                 if remote.is_none() {
+                    let project = app
+                        .selected_item()
+                        .and_then(|item| item.project.clone())
+                        .or_else(|| {
+                            (!app.project_name.is_empty()).then(|| app.project_name.clone())
+                        });
                     drop(tokio::spawn(async move {
-                        let _ = tx.send(Msg::DirectChats(client.direct_chats().await));
+                        let _ = tx.send(Msg::DirectChats(
+                            client.direct_chats(project.as_deref()).await,
+                        ));
                     }));
                 }
             }

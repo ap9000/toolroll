@@ -1663,6 +1663,11 @@ public struct AgentChatOffer: Identifiable, Equatable, Sendable {
 
     public var id: String { provider.rawValue }
 
+    /// An unready agent can explain its setup, but cannot offer a runnable model (including client fallbacks).
+    public func selectableModels(_ models: [DirectChatModelOption]) -> [DirectChatModelOption] {
+        ready ? models.filter { $0.provider == provider } : []
+    }
+
     /// The label, with its mark when it can't chat yet: "Pi (sign in)".
     public var title: String {
         guard let mark, !mark.isEmpty else { return label }

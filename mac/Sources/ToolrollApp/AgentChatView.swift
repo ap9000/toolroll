@@ -117,6 +117,31 @@ public struct AgentChatView: View {
         VStack(spacing: 0) {
             workspaceStatusStrip
 
+            if let notice = store.notice {
+                HStack(alignment: .top, spacing: 8) {
+                    Text(notice.message)
+                        .font(.system(size: 12))
+                        .foregroundStyle(notice.kind == .refusal ? ToolrollPalette.danger : ToolrollPalette.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    NoticeActionButton(store: store, notice: notice)
+                    Spacer(minLength: 0)
+                    Button { store.notice = nil } label: {
+                        Image(systemName: "xmark")
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Dismiss")
+                    .accessibilityLabel("Dismiss notice")
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 8)
+                .background(ToolrollPalette.raised)
+                HairlineDivider()
+            }
+
             if store.showBackgroundServiceBanner && !store.directChatBackgroundOn && !store.activeProfile.isDemo {
                 backgroundServiceBanner
                 HairlineDivider()
@@ -1294,9 +1319,11 @@ public struct AgentChatView: View {
     }
 
     private var inChatHarnessSwitcherPopover: some View {
-        let activeModels = store.directChatModels(for: switcherTab)
+        let offer = store.agentsRead.chatOffer(for: switcherTab)
+        let candidates = store.directChatModels(for: switcherTab)
+        let activeModels = offer?.selectableModels(candidates) ?? candidates
         let selectedModelId = (thread.pickerChoice == switcherTab) ? thread.modelId : (activeModels.first?.modelId ?? switcherTab.defaultModelId)
-        let activeEfforts = store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
+        let activeEfforts = offer?.ready == false ? [] : store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
         let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
 
         return VStack(alignment: .leading, spacing: 10) {
