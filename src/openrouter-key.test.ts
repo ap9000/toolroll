@@ -158,3 +158,40 @@ describe("the lead's unknown-spend holds follow the key it uses", () => {
     } finally { store.close(); }
   });
 });
+
+describe("forgetting and saving reach both copies, so a restart brings nothing back", () => {
+  test("forgotten in Settings → Agents with the lead's old key still beside the database: the next start's fold finds nothing", () => {
+    for (const lead of [LEAD, BUILDER]) {
+      const { home, configDir, leadFile } = world();
+      saveOpenRouterKey(BUILDER, home); writeLead(leadFile, lead);
+      expect(forgetOpenRouterKey({ home, configDir })).toBe(true);
+      expect(existsSync(keyFileFor("openrouter", home))).toBe(false);
+      expect(existsSync(leadFile)).toBe(false);
+      // The restart: the fold runs again and no key comes back.
+      expect(adoptLeadOpenRouterKey(null, { configDir, home, env: {} })).toEqual({ conflict: false });
+      expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+      expect(forgetOpenRouterKey({ home, configDir })).toBe(false);
+    }
+  });
+
+  test("only the lead's old file: forgetting removes it too", () => {
+    const { home, configDir, leadFile } = world();
+    writeLead(leadFile, LEAD);
+    expect(forgetOpenRouterKey({ home, configDir })).toBe(true);
+    adoptLeadOpenRouterKey(null, { configDir, home, env: {} });
+    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+  });
+
+  test("a person's new key is the only one left: the lead's old file goes, so the fold can't swap it or ask to pick", () => {
+    const { home, configDir, leadFile } = world();
+    writeLead(leadFile, LEAD);
+    expect(saveOpenRouterKey(BUILDER, { home, configDir })).toEqual({ ok: true });
+    expect(existsSync(leadFile)).toBe(false);
+    expect(adoptLeadOpenRouterKey(null, { configDir, home, env: {} })).toEqual({ conflict: false });
+    expect(readOpenRouterKey({ home, env: {} })?.key).toBe(BUILDER);
+    // An implausible paste changes nothing, the lead's file included.
+    writeLead(leadFile, LEAD);
+    expect(saveOpenRouterKey("nope", { home, configDir })).toEqual({ ok: false, reason: "implausible" });
+    expect(existsSync(leadFile)).toBe(true);
+  });
+});

@@ -1,6 +1,6 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
-import { keepOpenRouterKey, openRouterKeyConflict } from "../openrouter-key.js";
+import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { isKeyedProvider, ownSignInOf } from "../acp-agents.js";
@@ -2451,7 +2451,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!isProviderId(provider)) return refuse(response, who, 400, "unknown provider", "/settings");
     if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ownSignInOf(provider).name} signs in its own way — Toolroll keeps no key for it`, "/settings");
     if (op === "clear") {
-      const cleared = clearProviderKey(provider, providerHome);
+      // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
+      const cleared = provider === "openrouter" ? forgetOpenRouterKey({ home: providerHome, configDir: options.configDir }) : clearProviderKey(provider, providerHome);
+      if (provider === "openrouter") runtime.catalogCache = null;
       const clearedMode = readAuthMode(provider, providerHome);
       return redirect(response, `/settings/agents?said=${encodeURIComponent(
         !cleared
@@ -2490,7 +2492,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (value === "") {
       return redirect(response, `/settings/agents?said=${encodeURIComponent(modeChanged ? `${provider} now uses ${wantedMode === "api-key" ? "the API key" : "its own subscription / login"}` : `no change — ${provider} already uses ${currentMode === "api-key" ? "the API key" : "its own subscription / login"}`)}#providers`);
     }
-    saveProviderKey(provider, value, providerHome); // known plausible
+    // known plausible; OpenRouter's is the one shared key (openrouter-key.ts), saved where the lead reads it too.
+    if (provider === "openrouter") { saveOpenRouterKey(value, { home: providerHome, configDir: options.configDir }); runtime.catalogCache = null; }
+    else saveProviderKey(provider, value, providerHome);
     // Verify right now, so a paste gets an immediate yes/no instead of a
     // failed build later. A stored-but-unreachable key still says so.
     // In API-key mode the account check tests the stored key, and remembers the answer until the key changes.

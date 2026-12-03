@@ -387,6 +387,7 @@ import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapsho
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
+import { forgetOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
 import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -5198,7 +5199,8 @@ async function keysCommand(
   if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${PROVIDER_IDS.filter(isKeyedProvider).join(", ")}`, EXIT.usage);
   if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
-    const cleared = clearProviderKey(provider);
+    // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
+    const cleared = provider === "openrouter" ? forgetOpenRouterKey({ configDir: dirname(context.databaseFile) }) : clearProviderKey(provider);
     const mode = readAuthMode(provider);
     return succeed(write, json, "keys clear", { provider, cleared, mode }, () => [
       !cleared
@@ -5239,7 +5241,7 @@ async function keysCommand(
     for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
     value = Buffer.concat(chunks).toString("utf8");
   }
-  const saved = saveProviderKey(provider, value);
+  const saved = provider === "openrouter" ? saveOpenRouterKey(value, { configDir: dirname(context.databaseFile) }) : saveProviderKey(provider, value);
   if (!saved.ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
   // Save is instant (shape-checked); verification is a live credential
   // check that spends no tokens — skip it with --no-verify for an offline

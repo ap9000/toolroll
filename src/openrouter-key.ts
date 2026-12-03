@@ -43,14 +43,32 @@ export function readOpenRouterKey(input: { home?: string; env?: Env } = {}): Ope
   return fromEnv !== undefined && fromEnv.trim() !== "" ? { key: fromEnv.trim(), source: "environment" } : null;
 }
 
-/** Saves the key (0600, under the configured home). Refuses what doesn't look like a key; nothing is written then. */
-export function saveOpenRouterKey(value: string, home: string = homedir()): { ok: true } | { ok: false; reason: "implausible" } {
-  return saveProviderKey("openrouter", value, home);
+/** Where the key's copies live: the configured home, and the folder beside the database where the lead kept its old
+ * file (when the caller knows it). A bare string is the home. */
+type KeyPlaces = string | { home?: string; configDir?: string | undefined };
+const placesOf = (where: KeyPlaces | undefined): { home: string; configDir: string | undefined } =>
+  typeof where === "string" ? { home: where, configDir: undefined } : { home: where?.home ?? homedir(), configDir: where?.configDir };
+
+/** Saves the key (0600, under the configured home). Refuses what doesn't look like a key; nothing is written then. A
+ * person's new key is the only one left: the lead's old file goes too, so the next fold can't bring another key back.
+ * Every place a person saves the key goes through here (Settings → Agents, Settings → Lead, `toolroll keys set`). */
+export function saveOpenRouterKey(value: string, where?: KeyPlaces): { ok: true } | { ok: false; reason: "implausible" } {
+  const { home, configDir } = placesOf(where);
+  const saved = saveProviderKey("openrouter", value, home);
+  if (saved.ok) dropLeadOpenRouterKeyFile(configDir);
+  return saved;
 }
 
-/** Forgets the stored key (an environment variable, if set, still applies). True when there was one. */
-export function forgetOpenRouterKey(home: string = homedir()): boolean {
-  return clearProviderKey("openrouter", home);
+/** Forgets the key: the stored copy and the lead's old file both go, two different keys included, so a restart's fold
+ * finds nothing to bring back (an environment variable, if set, still applies). True when either was there. Every place
+ * a person forgets the key goes through here (Settings → Agents, Settings → Lead, `toolroll keys clear`). Caches keyed
+ * by the key's identity (the lead's catalogue, Settings → Models) find no key on their next read. */
+export function forgetOpenRouterKey(where?: KeyPlaces): boolean {
+  const { home, configDir } = placesOf(where);
+  const lead = configDir !== undefined && existsSync(leadKeyFile(configDir));
+  const stored = clearProviderKey("openrouter", home);
+  if (lead) removeLeadFile(configDir!);
+  return stored || lead;
 }
 
 /** The key's accounting identity: what the lead's spend, sessions and unknown-spend holds are keyed on. Never secret. */
@@ -148,6 +166,6 @@ export function keepOpenRouterKey(store: Store, which: "stored" | "lead", input:
 }
 
 /** After the lead's form removes or replaces the key: its old file goes too, so it can't come back on the next fold. */
-export function dropLeadOpenRouterKeyFile(configDir: string | undefined): void {
+function dropLeadOpenRouterKeyFile(configDir: string | undefined): void {
   if (configDir !== undefined && existsSync(leadKeyFile(configDir))) removeLeadFile(configDir);
 }

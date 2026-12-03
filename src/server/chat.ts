@@ -1,5 +1,5 @@
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
-import { dropLeadOpenRouterKeyFile, forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
+import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
 import { handlersOf } from './handler-registry.js';
@@ -1610,8 +1610,7 @@ export function createChatHandlers(
     // it, and the lead's old file goes, so a person's new key is the only one left.
     if (provider === "openrouter-api") {
       if (!plausibleChatKey(provider, key)) return { ok: false, message: "that does not look like an API key (expected sk-…) — nothing was stored" };
-      if (!saveOpenRouterKey(key, runtime.providerHome).ok) return { ok: false, message: "that does not look like an API key — nothing was stored" };
-      dropLeadOpenRouterKeyFile(options.configDir);
+      if (!saveOpenRouterKey(key, { home: runtime.providerHome, configDir: options.configDir }).ok) return { ok: false, message: "that does not look like an API key — nothing was stored" };
       runtime.catalogCache = null;
       return { ok: true };
     }
@@ -1631,8 +1630,7 @@ export function createChatHandlers(
 
   function forgetChatKey(provider: DirectChatProviderId): void {
     if (provider === "openrouter-api") {
-      forgetOpenRouterKey(runtime.providerHome);
-      dropLeadOpenRouterKeyFile(options.configDir);
+      forgetOpenRouterKey({ home: runtime.providerHome, configDir: options.configDir });
       runtime.catalogCache = null;
       return;
     }
