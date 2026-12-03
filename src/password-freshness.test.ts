@@ -417,7 +417,9 @@ describe("where freshness may be honoured", () => {
       // approval's is (a password typed now, or where the existing rules let it stand in, a session or the local owner's act).
       "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 3, "src/server/flows.ts": 9, "src/server/pages.ts": 2, "src/server/people-tokens.ts": 2,
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
-      "src/server/settings.ts": 27,
+      // Spend: accepting a Direct Chat charge whose cost wasn't seen; Settings → Lead: choosing which of two saved
+      // OpenRouter keys to keep. Each an instance operator's step-up (docs/every-agent-plan.md step 5).
+      "src/server/settings.ts": 29,
       "src/server/tasks.ts": 6, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
     expect(using(/freshFacts\.run\(/)).toEqual(["src/device-pair.ts", "src/serve.ts", "src/server/chat.ts", "src/server/remote.ts"]);
     // chat.ts only ever CLEARS the facts, for the lead's detached turn (Passwordless: background work carries no session).
@@ -652,6 +654,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>retentionSave@58": 1,
     "src/server/settings.ts#createSettingsHandlers@1>slackAct@82><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>spendBudget@48": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>spendChatCharge@165": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>openRouterKeyKeep@166": 1,
     "src/server/settings.ts#createSettingsHandlers@1>storageAct@59><anonymous>@1": 1,
     // Settings → General: task sizing, an instance operator's step-up proved and written in one transaction.
     "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@119>saved:store.transact(_)@2": 1,

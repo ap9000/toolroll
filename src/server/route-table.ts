@@ -838,6 +838,10 @@ post("flows", "flow.trigger.sender", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\
 post("flows", "flow.trigger.share", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\/share$`, { project: "flow", limited: "resource", sample: "/flows/1/triggers/2/share" , ...EDIT_FLOWS });
 post("flows", "flow.trigger.unshare", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\/unshare$`, { project: "flow", limited: "resource", sample: "/flows/1/triggers/2/unshare" , ...EDIT_FLOWS });
 post("settings", "spend.budget", "/spend/budget", { scope: "step-up", ...operator("An instance operator sets budgets.", "/spend") });
+// Accepting a Direct Chat charge whose cost wasn't seen frees that key to chat again: a person's step-up, never a token.
+post("settings", "spend.chat-charge", "/spend/chat-charge", { scope: "step-up", ...operator("An instance operator accepts chat charges.", "/spend") });
+// Two different OpenRouter keys saved (openrouter-key.ts): a person picks which one Toolroll keeps.
+post("settings", "settings.openrouter-key-keep", "/settings/openrouter-key/keep", { scope: "step-up", ...operator("An instance operator chooses the OpenRouter key.", "/settings/lead") });
 post("settings", "settings.project-concurrency", "/settings/project/concurrency");
 post("settings", "settings.project-live-view", "/settings/project/live-view", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-network", "/settings/project/network", { scope: "step-up", callers: ["cookie"] });

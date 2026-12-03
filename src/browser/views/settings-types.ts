@@ -688,6 +688,8 @@ export type LeadViewData = {
   promises?: ReadonlyArray<{ id: number; what: string; when: string; until?: string }>;
   /** The lead's name and persona for this person (lead-identity.ts). */
   identity?: { name: string; persona: string };
+  /** Two different OpenRouter keys are saved; a person picks which to keep (openrouter-key.ts). */
+  openrouterConflict?: boolean;
   /** Which form the last save was (?saved=1 identity, about, quick): its section says Saved. */
   saved?: string | null;
   /** What the lead knows about this person, one line each (lead-about.ts). */
@@ -709,6 +711,8 @@ export type SpendViewData = Omit<SpendView, "subagentNames" | "savings"> & {
   /** Every limit's row, in the page's order: the one that needs you first, the other saved ones, then those with none. */
   limitRows: LimitRowView[];
   savings?: (Omit<SavingsReport, "rows"> & { rows: SpendSavingsRow[] }) | { error: string } | null;
+  /** Direct Chat charges whose cost wasn't seen, each holding its key until a person accepts it. */
+  chatCharges?: ReadonlyArray<{ turn: string; person: string; amount: string; source: string; endedAt: string }>;
 };
 
 /** Union of all Settings, Phone, Sessions, People, and Caps BrowserView payloads. */

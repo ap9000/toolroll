@@ -1,4 +1,6 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
+import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
+import { keepOpenRouterKey, openRouterKeyConflict } from "../openrouter-key.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { isKeyedProvider, ownSignInOf } from "../acp-agents.js";
@@ -282,6 +284,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       ...view,
       repo: null,
       subagentNames: [...subagentNames.entries()],
+      // Direct Chat charges whose cost wasn't seen: each holds its key until a person accepts it (chat-spend.ts).
+      chatCharges: heldDirectChatCharges(store).map(one => ({ turn: one.turnId, person: one.person, amount: spendUsd(one.reservedMicrousd),
+        source: one.source === "openrouter" ? "OpenRouter key" : `${one.ledgerProvider.charAt(0).toUpperCase()}${one.ledgerProvider.slice(1)} API key`, endedAt: one.endedAt })),
     };
     return sendScreen(response, 200, settingsViewScreen("Spend", {
       kind: "settings-spend",
@@ -955,6 +960,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         saved: url.searchParams.get("saved"),
         about: aboutYouOf(store, who.name),
         quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
+        // Two different OpenRouter keys saved (openrouter-key.ts): one line and a choice, for an instance operator.
+        openrouterConflict: openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome }),
       },
       said: url.searchParams.get("said"),
       problem: url.searchParams.get("problem"),
@@ -1011,6 +1018,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
               ? { tone: connection === undefined ? "neutral" as const : "warn" as const, words: connection === undefined ? "Uses its own sign-in" : connectionWords(connection) }
               : connection?.state === "key-works" ? { tone: "ok" as const, words: "API key works" } : connection?.state === "key-refused" ? { tone: "warn" as const, words: "API key refused" }
               : key.set ? { tone: "ok" as const, words: "API key saved" } : ambient ? { tone: "ok" as const, words: "Key from this computer’s environment" } : { tone: "off" as const, words: "Not set up" };
+          // Two different OpenRouter keys saved (openrouter-key.ts): said once here, chosen in Settings → Lead.
+          const conflict = provider === "openrouter" && openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
+          if (conflict) Object.assign(status, { tone: "warn", words: "Two different keys are saved. This one is used; choose one in Settings → Lead" });
           return {
             provider, name, tone: status.tone, words: status.words,
             connection: connection === undefined ? null : { words: connectionWords(connection), facts: [connection.email, connection.plan, connection.method].filter(Boolean).join(" · ") },
@@ -2936,6 +2946,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.skills-change": skillsAct("change"),
     "settings.skills-library": skillsLibraryAct,
     "spend.budget": spendBudget,
+    "spend.chat-charge": spendChatCharge,
+    "settings.openrouter-key-keep": openRouterKeyKeep,
     "settings.project-concurrency": projectConcurrency,
     "settings.project-live-view": projectLiveView,
     "settings.project-network": projectNetwork,
@@ -3990,6 +4002,34 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       billing: subscription ? "subscription" : "metered",
       available: availableLeadProviders(),
     }));
+  }
+  // Spend → Charges to accept (agent-thread/chat-spend.ts): a Direct Chat turn on a paid key that ended before its cost
+  // was seen holds that key until a person accepts the charge. It counts at what it reserved, never as free. A person's
+  // step-up (the route takes a browser sign-in only: never the lead's token, an agent or the shell's local door); the
+  // password is checked and the charge accepted in the same tick, and the write itself only moves a charge still held.
+  async function spendChatCharge(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, posted } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.spendChatCharge);
+    const back = (key: "said" | "problem", words: string) => redirect(response, `/spend?${key}=${encodeURIComponent(words)}`);
+    const turn = body.get("turn") ?? "";
+    const held = heldDirectChatCharges(store).find(one => one.turnId === turn);
+    if (held === undefined) return back("problem", "That charge isn't waiting to be accepted any more. Nothing changed.");
+    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    if (!acknowledgeDirectChatCharge(store, turn, who.name, now)) return back("problem", "That charge was already accepted. Nothing changed.");
+    return back("said", `Accepted ${spendUsd(held.reservedMicrousd)}. Chats on ${held.source === "openrouter" ? "your OpenRouter key" : "that key"} can run again.`);
+  }
+  // Two different OpenRouter keys saved (openrouter-key.ts): a person with authority picks which one Toolroll keeps.
+  async function openRouterKeyKeep(ctx: HandlerContext): Promise<void> {
+    const { who, response, posted } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.openRouterKeyKeep);
+    const back = (key: "said" | "problem", words: string) => redirect(response, `/settings/lead?${key}=${encodeURIComponent(words)}`);
+    const keep = body.get("keep");
+    if (keep !== "stored" && keep !== "lead") return back("problem", "Choose which key to keep. Nothing changed.");
+    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
+    const kept = keepOpenRouterKey(store, keep, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
+    if (!kept.ok) return back("problem", kept.problem);
+    runtime.catalogCache = null;
+    return back("said", keep === "stored" ? "Kept the OpenRouter key from Settings → Agents. The lead uses it too." : "Kept the lead's OpenRouter key. Builders and Direct Chat use it too.");
   }
 
   return { registrations, modelsView };
