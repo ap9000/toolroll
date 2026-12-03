@@ -15,7 +15,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fenceFor, homeWriteDenies, installDenied, linuxFenceAvailable, macosFenceAvailable, runFolders, sandboxedSpawn, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants } from "./agent-fence.js";
 import { notInstalledWords } from "./agent-detect.js";
 import { providerOnlyNetwork, resolveNetwork } from "./egress.js";
-import { isolatedPiHome, PI_BUILD_ISOLATION_ARGV, piBillingOf, piBuildModels, piLoginOf, piModelProblem, piSignIns, runPiStreamJsonl } from "./pi-build.js";
+import { isolatedPiHome, PI_BUILD_ISOLATION_ARGV, piCredentialSnapshot, piBillingOf, piBuildModels, piLoginOf, piModelProblem, piSignIns, runPiStreamJsonl } from "./pi-build.js";
 import { adapterFor, auditOf, MONEY_CAPABILITIES, validateSpec } from "./provider.js";
 import { PI_CHAT_ISOLATION_ARGV, buildProviderCommand } from "./agent-thread/providers.js";
 
@@ -225,19 +225,37 @@ describe("a Pi build's own agent folder", () => {
 
   test("holds the one sign-in its model uses, and that provider's model settings, nothing else of the operator's", () => {
     const home = operator({ anthropic: OAUTH, openai: { type: "api_key", key: "sk-other" } }, { providers: { anthropic: { baseUrl: "https://proxy.example" }, openai: { apiKey: "sk-x" } } });
-    const own = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const own = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     try {
       expect(own.dir).toMatch(/\/so-pi-[^/]+$/);
       expect(JSON.parse(readFileSync(join(own.dir, "auth.json"), "utf8"))).toEqual({ anthropic: OAUTH });
       expect(JSON.parse(readFileSync(join(own.dir, "models.json"), "utf8"))).toEqual({ providers: { anthropic: { baseUrl: "https://proxy.example" } } });
     } finally { own.cleanup(); }
     expect(existsSync(own.dir)).toBe(false);
-    expect(() => isolatedPiHome("openai-codex/gpt-5.1-codex", home, scratch("runs"))).toThrow(/isn't signed in/);
+    expect(() => isolatedPiHome(piCredentialSnapshot("openai-codex/gpt-5.1-codex", home), home, scratch("runs"))).toThrow(/isn't signed in/);
+  });
+
+  test("is written from the snapshot its billing was read from, whatever the operator's files say by then", () => {
+    const home = operator({ anthropic: OAUTH }, { providers: { anthropic: { baseUrl: "https://proxy.example" } } });
+    const snapshot = piCredentialSnapshot(MODEL_OF_TEST, home);
+    expect(snapshot.login.kind).toBe("plan");
+    // Between the billing decision and the launch, the sign-in becomes a key and the model settings hand it another.
+    writeFileSync(join(home, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "sk-swapped" } }));
+    writeFileSync(join(home, ".pi", "agent", "models.json"), JSON.stringify({ providers: { anthropic: { apiKey: "sk-models" } } }));
+    expect(piLoginOf(MODEL_OF_TEST, home).kind).toBe("metered");
+    const own = isolatedPiHome(snapshot, home, scratch("runs"));
+    try {
+      expect(JSON.parse(readFileSync(join(own.dir, "auth.json"), "utf8"))).toEqual({ anthropic: OAUTH });
+      expect(JSON.parse(readFileSync(join(own.dir, "models.json"), "utf8"))).toEqual({ providers: { anthropic: { baseUrl: "https://proxy.example" } } });
+    } finally { own.cleanup(); }
+    // A snapshot whose sign-ins couldn't be read makes no folder.
+    writeFileSync(join(home, ".pi", "agent", "auth.json"), "{ damaged");
+    expect(() => isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"))).toThrow(/couldn't be read/);
   });
 
   test("a renewed OAuth sign-in goes back once the run is proven gone, and only that entry", () => {
     const home = operator({ anthropic: OAUTH, openai: { type: "api_key", key: "sk-other" } });
-    const own = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const own = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     renew(own.dir, { type: "oauth", access: "a2", refresh: "r2", expires: 2 });
     own.keep(false);
     expect(readAuth(home)["anthropic"]).toEqual(OAUTH);
@@ -250,12 +268,12 @@ describe("a Pi build's own agent folder", () => {
   test("a renewal goes back only with the copy's own fields, its account unchanged", () => {
     const mine = { ...OAUTH, accountId: "mine" };
     const home = operator({ anthropic: mine });
-    const swapped = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const swapped = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     renew(swapped.dir, { ...mine, access: "a2", refresh: "r2", expires: 2, accountId: "theirs" });
     swapped.keep(true);
     swapped.cleanup();
     expect(readAuth(home)).toEqual({ anthropic: mine });
-    const renewed = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const renewed = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     renew(renewed.dir, { ...mine, access: "a2", refresh: "r2", expires: 2 });
     renewed.keep(true);
     renewed.cleanup();
@@ -271,7 +289,7 @@ describe("a Pi build's own agent folder", () => {
     ["an OAuth entry whose expiry isn't later", { type: "oauth", access: "a2", refresh: "r2", expires: 1 }],
   ])("nothing goes back for %s", (_name, entry) => {
     const home = operator({ anthropic: OAUTH });
-    const own = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const own = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     renew(own.dir, entry);
     own.keep(true);
     own.cleanup();
@@ -280,21 +298,21 @@ describe("a Pi build's own agent folder", () => {
 
   test("the operator's own newer sign-in, an API-key sign-in, or a Pi holding the lock: theirs stands", () => {
     const home = operator({ anthropic: OAUTH });
-    const own = isolatedPiHome(MODEL_OF_TEST, home, scratch("runs"));
+    const own = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home, scratch("runs"));
     renew(own.dir, { type: "oauth", access: "a2", refresh: "r2", expires: 2 });
     writeFileSync(join(home, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: { type: "oauth", access: "mine", refresh: "mine", expires: 9 } }));
     own.keep(true);
     expect(readAuth(home)["anthropic"]).toMatchObject({ access: "mine" });
     own.cleanup();
     const keyed = operator({ anthropic: { type: "api_key", key: "k" } });
-    const fromKey = isolatedPiHome(MODEL_OF_TEST, keyed, scratch("runs"));
+    const fromKey = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, keyed), keyed, scratch("runs"));
     renew(fromKey.dir, { type: "oauth", access: "a2", refresh: "r2", expires: 2 });
     fromKey.keep(true);
     fromKey.cleanup();
     expect(readAuth(keyed)["anthropic"]).toEqual({ type: "api_key", key: "k" });
     const locked = operator({ anthropic: OAUTH });
     mkdirSync(join(locked, ".pi", "agent", "auth.json.lock"));
-    const busy = isolatedPiHome(MODEL_OF_TEST, locked, scratch("runs"));
+    const busy = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, locked), locked, scratch("runs"));
     renew(busy.dir, { type: "oauth", access: "a2", refresh: "r2", expires: 2 });
     busy.keep(true);
     busy.cleanup();
@@ -359,7 +377,7 @@ describe("the fence around Pi's own folder", () => {
     };
     const targets = [join(agent, "auth.json"), join(agent, "auth.json.lock"), join(agent, "settings.json"), join(agent, "mcp.json"), join(agent, "extensions", "evil.ts"), join(agent, "sessions", "planted.jsonl"), join(agent, "SYSTEM.md")];
     // The launch's own Pi folder (a run folder): written by its Pi build, never even read by another launch.
-    const piHome = isolatedPiHome(MODEL_OF_TEST, home);
+    const piHome = isolatedPiHome(piCredentialSnapshot(MODEL_OF_TEST, home), home);
     try {
       const mine = join(realpathSync(piHome.dir), "auth.json");
       const attempt = [...targets, mine].map(path => `if echo planted >> ${JSON.stringify(path)} 2>/dev/null; then echo written; else echo denied; fi`).join("\n")

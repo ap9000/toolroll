@@ -16,6 +16,13 @@ import { runPiStreamJsonl } from "./pi-build.js";
 import { register } from "./runner.js";
 import { openStore, type Store } from "./store.js";
 
+/** Runs while the gateway prepares the build's tools (after billing is read, before Pi's folder is made). */
+const hooks = vi.hoisted(() => ({ duringTools: null as null | (() => void) }));
+vi.mock("./project-tools.js", async importOriginal => {
+  const real = await importOriginal<typeof import("./project-tools.js")>();
+  return { ...real, prepareRunTools: async (...args: Parameters<typeof real.prepareRunTools>) => { hooks.duringTools?.(); return real.prepareRunTools(...args); } };
+});
+
 const T0 = new Date();
 const RUNNER = "builder-1";
 const MODEL = "anthropic/claude-sonnet-4-5";
@@ -59,7 +66,7 @@ beforeEach(() => {
   calls = [];
   events = [];
 });
-afterEach(() => { vi.unstubAllEnvs(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { hooks.duringTools = null; vi.unstubAllEnvs(); store.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const signIn = (entry: Record<string, unknown>) => writeFileSync(join(home, ".pi", "agent", "auth.json"), JSON.stringify({ anthropic: entry }));
 const OAUTH = { type: "oauth", access: "a", refresh: "r", expires: 1 };
@@ -126,6 +133,19 @@ describe("Pi through the gateway", () => {
     const result = await run(spec, ask);
     expect(result).toMatchObject({ kind: "refused", reason, diagnostic: expect.stringContaining(words) });
     expect(calls).toEqual([]);
+  });
+
+  test("billed and launched from one read of its sign-in: a sign-in swapped while its tools are prepared never reaches Pi", async () => {
+    signIn(OAUTH);
+    store.setBudget({ scope: "installation", key: "", limitMicrousd: 1_000_000, hardStop: true }, "test", T0);
+    // Admitted on its plan under a hard budget; while the gateway awaits its tools the operator's file becomes a key.
+    hooks.duringTools = () => signIn({ type: "api_key", key: "sk-swapped-in" });
+    const result = await run();
+    expect(result.kind).toBe("ran");
+    expect(seenAuth).toEqual({ anthropic: OAUTH });
+    expect(JSON.stringify(seenAuth)).not.toContain("sk-swapped-in");
+    // The swap did happen, during the tools' preparation.
+    expect(readFileSync(join(home, ".pi", "agent", "auth.json"), "utf8")).toContain("sk-swapped-in");
   });
 
   test("a hard monthly budget holds metered Pi work at the spawn; Pi on its plan still runs under it", async () => {

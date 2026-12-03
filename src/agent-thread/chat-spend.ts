@@ -15,7 +15,7 @@
  * - **untrusted**: an agent signed in its own way (Pi, an ACP agent). Its usage report is never priced. It runs only
  *   where an ACP builder would (invoke.ts): no hard budget covers it and no per-run cap is set.
  *
- * Pi is classed as its builds are (pi-build.ts piLoginOf): a model whose provider Pi is signed in to with a plan's
+ * Pi is classed as its builds are (pi-build.ts piCredentialSnapshot): a model whose provider Pi is signed in to with a plan's
  * OAuth login is a subscription; anything else of Pi's (an API key, no sign-in, a model with no provider part) is
  * untrusted. Its "default" model is the provider its own settings name as default.
  */
@@ -25,7 +25,7 @@ import { readAuthModeStrict } from "../keys.js";
 import { budgetLabel, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
 import { forgetSpendCache, type Store } from "../store.js";
 import type { DirectChatUsage } from "./providers.js";
-import { piLoginOf } from "../pi-build.js";
+import { piCredentialSnapshot, type PiCredentialSnapshot } from "../pi-build.js";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -60,14 +60,16 @@ const KEYED_CHAT_AGENTS = new Set(["claude", "codex", "gemini"]);
  * (`declared`, from Toolroll's own records, never the agent); an API key is priced only on a keyed agent, and anything
  * else is untrusted (fail closed: never read as free).
  */
-export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string; credentialKey?: string | null }): DirectChatBilling {
+export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string; credentialKey?: string | null; pi?: DirectChatPiPin }): DirectChatBilling {
   const { agent, model, source } = input;
   if (source === "subscription") return KEYED_CHAT_AGENTS.has(agent) ? { kind: "subscription" } : { kind: "untrusted", agent, model };
-  // Pi's own sign-in, read as its builds read it (never its own word): a plan's OAuth login is its plan.
+  // Pi's own sign-in, read as its builds read it (never its own word): a plan's OAuth login is its plan. `pi` is the one
+  // read the launch is pinned to (directChatPiPin); without it, the files are read now.
   if (source === "agent-login" && agent === "pi" && input.declared == null) {
     // A chat's Pi signs in from PI_CODING_AGENT_DIR when one is set (providers.ts keeps it): not the folder read here.
     if ((process.env["PI_CODING_AGENT_DIR"] ?? "") !== "") return { kind: "untrusted", agent, model };
-    return piLoginOf(piChatModel(model, input.home ?? homedir()), input.home ?? homedir()).kind === "plan" ? { kind: "subscription" } : { kind: "untrusted", agent, model };
+    const pin = input.pi ?? directChatPiPin(model, input.home ?? homedir());
+    return (input.pi === undefined || pin.model === model) && pin.snapshot.login.kind === "plan" ? { kind: "subscription" } : { kind: "untrusted", agent, model };
   }
   if (source === "agent-login") return input.declared === "plan" ? { kind: "subscription" } : { kind: "untrusted", agent, model };
   if (source === "api-key" && !KEYED_CHAT_AGENTS.has(agent)) return { kind: "untrusted", agent, model };
@@ -86,6 +88,22 @@ export function directChatBillingOf(store: Store, input: { agent: string; model:
  * unresolved, it stays "default" and bills as untrusted. Every other agent's model is taken as written. */
 export function directChatLaunchModel(agent: string, model: string, home: string = homedir()): string {
   return agent === "pi" && model === "default" ? piChatModel(model, home) ?? model : model;
+}
+
+/** What a Pi chat turn is billed and launched as, read once: its model (its "default" resolved from Pi's own settings,
+ * as directChatLaunchModel does) and its sign-in for that model (pi-build.ts piCredentialSnapshot). */
+export type DirectChatPiPin = { model: string; snapshot: PiCredentialSnapshot };
+export function directChatPiPin(model: string, home: string = homedir()): DirectChatPiPin {
+  const resolved = directChatLaunchModel("pi", model, home);
+  return { model: resolved, snapshot: piCredentialSnapshot(resolved === "default" ? null : resolved, home) };
+}
+
+/** Whether Pi's files still say what the pin read: the same model and the same sign-in, byte for byte. A Pi chat
+ * launches from the operator's own Pi folder, which Pi reads as it starts, so a turn whose pin no longer holds there
+ * right before its spawn doesn't start. */
+export function directChatPiPinHolds(pin: DirectChatPiPin, model: string, home: string = homedir()): boolean {
+  const now = directChatPiPin(model, home);
+  return now.model === pin.model && JSON.stringify(now.snapshot) === JSON.stringify(pin.snapshot);
 }
 
 /** A Pi chat's model as `provider/model`: "default" is the provider and model Pi's own settings name as its default

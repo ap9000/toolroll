@@ -21,7 +21,7 @@ import { takeEvalDispatch } from "./eval-gate.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
-import { isolatedPiHome, piBillingOf, piLoginOf, piModelProblem, type PiHome } from "./pi-build.js";
+import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
@@ -360,13 +360,16 @@ export async function invokeAgent(
   // provider/model, signed in for that provider in its own folder. Its usage is never priced, so as an ACP agent it
   // can't hold a dollar cap, and metered work under a hard budget never starts. How it bills is read here, once, from
   // the sign-in it is about to use, and the run is fixed to exactly that below.
-  const piBilling = spec.provider === "pi" ? piBillingOf(spec.model, options.keyHome ?? homedir()) : null;
+  // One read of its sign-in (pi-build.ts piCredentialSnapshot): the same snapshot is billed here and written into its
+  // own folder below, after the awaited tool preparation, so a sign-in changed meanwhile never stands in for this one.
+  const piSnapshot = spec.provider === "pi" ? piCredentialSnapshot(spec.model, options.keyHome ?? homedir()) : null;
+  const piBilling = piSnapshot === null ? null : piSnapshotBilling(piSnapshot);
   if (spec.provider === "pi") {
     const refuse = (diagnostic: string, reason: "provider-unattested" | "auth-mode" = "provider-unattested"): InvokeResult => ({ kind: "refused", reason, providerVersion: null, diagnostic });
     if (invocation.phase !== "build" && invocation.phase !== "repair") return refuse("Pi builds and repairs only");
     const modelProblem = piModelProblem(spec.model);
     if (modelProblem !== null) return refuse(modelProblem);
-    const login = piLoginOf(spec.model, options.keyHome ?? homedir());
+    const login = piSnapshot!.login;
     if (login.kind === "none") return refuse(`Pi isn't signed in to ${login.provider ?? "this model's provider"} here — run \`pi\`, then /login`, "auth-mode");
     if (login.kind === "unreadable") return refuse("Pi's sign-in settings (~/.pi/agent) couldn't be read, so Toolroll can't tell how this build would be paid for", "auth-mode");
     if (invocation.maxBudgetUsd !== undefined) return refuse("Pi can't hold a dollar cap, so it doesn't run capped work (budget-unenforceable)");
@@ -533,7 +536,7 @@ export async function invokeAgent(
   // the operator's Pi folder, which no build writes.
   let piHome: PiHome | null = null;
   if (spec.provider === "pi" && invocation.phase !== "review") {
-    try { piHome = isolatedPiHome(spec.model, keyHome ?? homedir()); }
+    try { piHome = isolatedPiHome(piSnapshot!, keyHome ?? homedir()); }
     catch {
       tools?.cleanup();
       codexHome?.cleanup();

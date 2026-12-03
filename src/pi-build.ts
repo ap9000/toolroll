@@ -60,14 +60,22 @@ function piAgentDir(home: string = homedir()): string {
 export type PiLogin = { kind: "plan" | "metered" | "none" | "unreadable"; provider: string | null };
 
 /**
+ * What a Pi launch on one model signs in with, read once: its provider, the sign-ins entry for that provider and that
+ * provider's own model settings, as parsed from one read of each file, and how that sign-in pays. Billing is decided
+ * from it, and a build's own folder is written from it (isolatedPiHome), so the sign-in admitted is byte for byte the
+ * one launched, whatever the operator's files say by then.
+ */
+export type PiCredentialSnapshot = { provider: string | null; login: PiLogin; entry: Readonly<Record<string, unknown>> | null; custom: Readonly<Record<string, unknown>> | null };
+
+/**
  * How Pi is signed in for `model`, read from its sign-ins file (never executed, never trusted to say more than its
  * entry's kind). The entry Pi itself acts on decides: an OAuth entry for a plan provider is the plan; an API-key entry
  * is metered. Pi's model settings (models.json) can hand a provider a key of their own; a provider named there with
  * one is metered too, whatever auth.json says.
  */
-export function piLoginOf(model: string | null, home: string = homedir()): PiLogin {
+export function piCredentialSnapshot(model: string | null, home: string = homedir()): PiCredentialSnapshot {
   const provider = piProviderOf(model);
-  if (provider === null) return { kind: "none", provider: null };
+  if (provider === null) return { provider: null, login: { kind: "none", provider: null }, entry: null, custom: null };
   const read = (name: string): Record<string, unknown> | null | "unreadable" => {
     const path = join(piAgentDir(home), name);
     try {
@@ -80,14 +88,21 @@ export function piLoginOf(model: string | null, home: string = homedir()): PiLog
     }
   };
   const auth = read("auth.json");
-  if (auth === "unreadable") return { kind: "unreadable", provider };
+  if (auth === "unreadable") return { provider, login: { kind: "unreadable", provider }, entry: null, custom: null };
   const models = read("models.json");
   const custom = models !== null && models !== "unreadable" ? objectOf(objectOf(models["providers"])?.[provider]) : null;
   const entry = auth === null ? null : objectOf(auth[provider]);
-  if (models === "unreadable" || (custom !== null && custom["apiKey"] !== undefined)) return { kind: entry === null ? "none" : "metered", provider };
-  if (entry === null) return { kind: "none", provider };
-  if (entry["type"] === "oauth" && PI_PLAN_PROVIDERS.has(provider)) return { kind: "plan", provider };
-  return { kind: "metered", provider };
+  // Frozen copies: nothing later (a refresh of the operator's file, a caller) changes what was admitted.
+  const snapshot = (login: PiLogin): PiCredentialSnapshot => ({ provider, login, entry: entry === null ? null : Object.freeze(structuredClone(entry)), custom: custom === null ? null : Object.freeze(structuredClone(custom)) });
+  if (models === "unreadable" || (custom !== null && custom["apiKey"] !== undefined)) return snapshot({ kind: entry === null ? "none" : "metered", provider });
+  if (entry === null) return snapshot({ kind: "none", provider });
+  if (entry["type"] === "oauth" && PI_PLAN_PROVIDERS.has(provider)) return snapshot({ kind: "plan", provider });
+  return snapshot({ kind: "metered", provider });
+}
+
+/** How Pi is signed in for `model` now (piCredentialSnapshot's login). */
+export function piLoginOf(model: string | null, home: string = homedir()): PiLogin {
+  return piCredentialSnapshot(model, home).login;
 }
 
 /** How many model services Pi has a saved sign-in for (auth.json entries), or null when its file can't be read. */
@@ -157,24 +172,25 @@ const readJsonFile = (path: string): Record<string, unknown> | null => {
 
 /**
  * A Pi build's agent folder, made in the system temp folder (a run folder no other launch reads, agent-fence.ts
- * RUN_FOLDER_PREFIXES): a copy of the sign-in for its model's provider alone (every other sign-in stays out of its
- * reach), and that provider's own model settings when Pi's settings name it. No extensions, skills, instructions or
- * sessions of the operator's. After the run, once its processes are proven gone, a renewed OAuth sign-in for that
- * provider is carried back into the operator's file, and only when the operator's entry is still the one copied out.
+ * RUN_FOLDER_PREFIXES), written from the snapshot its billing was decided from (piCredentialSnapshot), never from the
+ * operator's files as they are by now: a copy of the sign-in for its model's provider alone (every other sign-in stays
+ * out of its reach), and that provider's own model settings when Pi's settings named it. No extensions, skills,
+ * instructions or sessions of the operator's. After the run, once its processes are proven gone, a renewed OAuth
+ * sign-in for that provider is carried back into the operator's file, and only when the operator's entry is still the
+ * one copied out. A snapshot whose sign-in couldn't be read, or holds none, makes no folder.
  */
-export function isolatedPiHome(model: string | null, home: string = homedir(), root: string = tmpdir()): PiHome {
-  const provider = piProviderOf(model);
+export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = homedir(), root: string = tmpdir()): PiHome {
+  const provider = snapshot.provider;
   if (provider === null) throw new Error("a Pi build needs a provider/model");
+  if (snapshot.login.kind === "unreadable") throw new Error("Pi's sign-ins couldn't be read");
   const source = piAgentDir(home);
-  const auth = readJsonFile(join(source, "auth.json"));
-  const copied = auth?.[provider];
-  if (objectOf(copied) === null) throw new Error(`Pi isn't signed in to ${provider}`);
+  const copied = snapshot.entry;
+  if (copied === null) throw new Error(`Pi isn't signed in to ${provider}`);
   const dir = mkdtempSync(join(root, "so-pi-"));
   try {
     chmodSync(dir, 0o700);
     writeFileSync(join(dir, "auth.json"), JSON.stringify({ [provider]: copied }), { mode: 0o600, flag: "wx" });
-    const custom = objectOf(objectOf(readJsonFile(join(source, "models.json"))?.["providers"])?.[provider]);
-    if (custom !== null) writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [provider]: custom } }), { mode: 0o600, flag: "wx" });
+    if (snapshot.custom !== null) writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [provider]: snapshot.custom } }), { mode: 0o600, flag: "wx" });
   } catch (error) { rmSync(dir, { recursive: true, force: true }); throw error; }
   let done = false;
   return {
@@ -202,7 +218,12 @@ export function isolatedPiHome(model: string | null, home: string = homedir(), r
 
 /** How a Pi build on `model` bills: its plan only when its sign-in proves one, else metered. */
 export function piBillingOf(model: string | null, home: string = homedir()): "subscription" | "api-key" {
-  return piLoginOf(model, home).kind === "plan" ? "subscription" : "api-key";
+  return piSnapshotBilling(piCredentialSnapshot(model, home));
+}
+
+/** How a launch from this snapshot bills: its plan only when its sign-in proves one, else metered. */
+export function piSnapshotBilling(snapshot: PiCredentialSnapshot): "subscription" | "api-key" {
+  return snapshot.login.kind === "plan" ? "subscription" : "api-key";
 }
 
 /**

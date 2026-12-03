@@ -5,7 +5,7 @@
  * billing-source seam with fake agents, as the other host tests do. */
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
 import { spendItems, monthOf } from "../spend.js";
@@ -20,7 +20,7 @@ const MONTH = monthOf(T0);
 const hex = (c: string) => c.repeat(32);
 
 const dirs: string[] = [];
-afterEach(() => cleanTempDirs(dirs));
+afterEach(() => { vi.unstubAllEnvs(); cleanTempDirs(dirs); });
 
 /** A store with catalogue prices for Claude and Codex (dollars per million tokens). */
 function world(prefix = "dc-spend-") {
@@ -214,6 +214,38 @@ describe("Direct Chat through the host", () => {
       expect(directChatBillingOf(store, { agent: "pi", model: "anthropic/claude-sonnet-4-5", source: "agent-login", home }).kind).toBe("untrusted");
       expect(admit("anthropic/claude-sonnet-4-5", "2")).toMatchObject({ ok: false, reason: "untrusted-budget" });
     } finally { store.close(); }
+  });
+
+  test("a Pi chat is billed and launched from one read of its model and sign-in; a sign-in changed before its spawn doesn't start", async () => {
+    const { root, repo, store } = world();
+    const home = mkTempDir(dirs, "dc-pi-pin-");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PI_CODING_AGENT_DIR", "");
+    const agentDir = join(home, ".pi", "agent");
+    mkdirSync(agentDir, { recursive: true });
+    writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ defaultProvider: "anthropic", defaultModel: "claude-sonnet-4-5" }));
+    const signIn = (entry: Record<string, unknown>) => writeFileSync(join(agentDir, "auth.json"), JSON.stringify({ anthropic: entry }));
+    signIn({ type: "oauth", access: "a", refresh: "r", expires: 1 });
+    store.setBudget({ scope: "person", key: "alex", limitMicrousd: 50_000_000, hardStop: true }, "alex", T0);
+    let swap: (() => void) | null = null;
+    // The swap runs after the turn's model and sign-in were read and before it is admitted and spawned.
+    const { host, spawned } = hostOf(store, root, provider => { swap?.(); return directChatLaunchSource(provider); });
+    try {
+      const made = await start(host, repo, "pi", "default", "6");
+      if (!made.ok) throw new Error(made.error);
+      // On its plan: under the hard budget, no charge, and launched on the model it was billed as.
+      expect(charge(store, made.turn.id)).toBeUndefined();
+      expect(spawned[0]!.args).toEqual(expect.arrayContaining(["--model", "anthropic/claude-sonnet-4-5"]));
+      host.drainRunningTurnLogs();
+      appendFileSync(spawned[0]!.logPath, `${JSON.stringify({ type: "agent_end", messages: [] })}\n`);
+      host.drainRunningTurnLogs();
+      // The sign-in becomes a key between the read and the spawn: billed as the plan it was read as, it doesn't start.
+      swap = () => signIn({ type: "api_key", key: "sk-swapped" });
+      const changed = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("7"), prompt: "Again" });
+      expect(changed).toMatchObject({ ok: false, error: expect.stringMatching(/Pi's sign-in changed while this chat was starting/) });
+      expect(spawned).toHaveLength(1);
+      expect(charges(store)).toBe(0);
+    } finally { host.close(); store.close(); }
   });
 
   test("an untrusted agent with no budget or cap runs, and its usage is never priced", async () => {

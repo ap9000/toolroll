@@ -20,7 +20,7 @@ import type { Store } from "../store.js";
 import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
-import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { openRouterCredentialKey, readOpenRouterKey } from "../openrouter-key.js";
@@ -561,8 +561,10 @@ export class DirectChatHost {
     const notice = left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
     const specPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.acp.json`), ownedPath = join(this.stateRoot, "direct-chat", "turns", thread.id, `${turnId}.owned.json`);
     const turnCommand = acp === null ? null : this.acpTurnCommand(specPath);
-    // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first.
-    const launchModel = directChatLaunchModel(thread.provider, thread.modelId);
+    // One model for the launch and the bill (chat-spend.ts directChatLaunchModel): Pi's "default" is pinned first, with
+    // its sign-in for that model read once (directChatPiPin), which is what bills and what must still hold at the spawn.
+    const piPin = thread.provider === "pi" ? directChatPiPin(thread.modelId) : null;
+    const launchModel = piPin?.model ?? directChatLaunchModel(thread.provider, thread.modelId);
     const uncapped = turnCommand !== null ? turnCommand.args : buildProviderCommand({ provider: thread.provider, modelId: launchModel, effort: thread.effort, prompt, sessionId: thread.providerSessionId, ...(tools === null ? {} : { toolArgv: tools.argv }) });
     const dropTurnSkills = () => {
       if (acp !== null) { for (const path of [specPath, ownedPath]) { try { rmSync(path, { force: true }); } catch {} } }
@@ -575,7 +577,7 @@ export class DirectChatHost {
     // bills as the operator declared for its admitted check's exact agent, runner and model (as an ACP build does,
     // store.ts acpBillingFor), read inside the admission's own transaction, so the declaration admitted is the one used.
     const source = this.billingSourceFn(thread), credentialKey = openRouterKey === null ? null : openRouterCredentialKey(openRouterKey);
-    const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, credentialKey,
+    const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, credentialKey, ...(piPin === null ? {} : { pi: piPin }),
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession }, () =>
@@ -585,6 +587,8 @@ export class DirectChatHost {
     let launched: { pid: number; pgid: number; startIdentity: string | null };
     try {
       if (args === null) throw new Error("this agent can't hold the spending cap this chat needs");
+      // Pi reads its sign-in from its own folder as it starts: one changed since this turn was billed doesn't start.
+      if (piPin !== null && !directChatPiPinHolds(piPin, thread.modelId)) throw new Error("Pi's sign-in changed while this chat was starting, so it didn't start. Send the message again");
       const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
       if (turnSkills.dir !== null) childEnv["TOOLROLL_SKILLS_DIR"] = turnSkills.dir;
       if (tools !== null) Object.assign(childEnv, tools.env);
