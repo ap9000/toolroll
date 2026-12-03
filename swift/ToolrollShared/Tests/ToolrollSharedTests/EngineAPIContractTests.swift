@@ -70,6 +70,34 @@ func openWireEnumFallback() throws {
     #expect(EngineAPIConstants.diffContextMax == 100)
 }
 
+@Test("An agent id this client doesn't know keeps its raw string and is sent back unchanged")
+func agentIdsRoundTripLosslessly() throws {
+    let json = #"{"provider":"futura","id":"m","label":"M","efforts":[],"defaultEffort":null,"contextWindow":null}"#
+    let option = try JSONDecoder().decode(DirectChatModelOption.self, from: Data(json.utf8))
+    #expect(option.provider.rawValue == "futura")
+    #expect(!option.provider.isKnown)
+    let again = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(option)) as? [String: Any]
+    #expect(again?["provider"] as? String == "futura")
+    // Known ids, Pi and the ACP agents included, are themselves; nothing collapses to "other".
+    for id in ["pi", "antigravity", "gemini", "opencode"] {
+        let provider = try JSONDecoder().decode(DirectChatProvider.self, from: Data("\"\(id)\"".utf8))
+        #expect(provider.rawValue == id)
+        #expect(provider.isKnown)
+    }
+    #expect(DirectChatProvider.pi == DirectChatProvider(rawValue: "pi"))
+}
+
+@Test("An agents read carries each agent's chat and build uses, and still decodes without them")
+func agentUsesDecode() throws {
+    let base = try JSONDecoder().decode(AgentsReadResponse.self, from: engineFixture("agents"))
+    #expect(base.agents.allSatisfy { $0.chat == nil && $0.build == nil })
+    let row = #"{"id":"pi","name":"Pi","state":"signed-in","how":null,"signIn":null,"ready":false,"next":null,"setup":{"install":null,"canInstall":false,"signIn":null,"canSignIn":false,"key":null,"check":null,"note":null,"registry":null,"registryUnsure":false},"chat":{"supported":true,"ready":true,"mark":null,"reason":null,"fix":null},"build":{"supported":false,"ready":false,"mark":"not yet","reason":"Pi can't build tasks yet.","fix":null,"roles":[]}}"#
+    let agent = try JSONDecoder().decode(AgentRow.self, from: Data(row.utf8))
+    #expect(agent.chat?.ready == true)
+    #expect(agent.build?.supported == false)
+    #expect(agent.build?.mark == "not yet")
+}
+
 @Test("SharedDemoFixtures bundle resources decode consistently")
 func sharedDemoFixturesDecode() throws {
     let rows = try SharedDemoFixtures.workRows()

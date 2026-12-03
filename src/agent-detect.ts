@@ -432,7 +432,7 @@ export function agentTrustWords(diagnosis: { why: string; repair: import("./trus
 
 /** An agent's name as a person reads it (Gemini, never the harness that runs it); the id itself when unknown. */
 function agentNameOf(provider: string): string {
-  const names: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter" };
+  const names: Readonly<Record<string, string>> = { claude: "Claude Code", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter", pi: "Pi" };
   if (Object.prototype.hasOwnProperty.call(names, provider)) return names[provider]!;
   return isAcpProvider(provider) ? ACP_AGENTS[provider].name : provider;
 }
@@ -459,4 +459,83 @@ function checkOnceWords(id: AcpProviderId): string {
   return example === undefined
     ? `To give it tasks, check it once with one of its models: run \`toolroll agents check ${id} --model\` followed by the model's name.`
     : `To give it tasks, check it once: run \`toolroll agents check ${id} --model ${example}\`.`;
+}
+
+// ---- What each agent can be used for (GET /engine/agents `chat` and `build`) ----------------------------------------
+
+/** Whether an agent can be used for one thing now, worked out per agent from its detection and Toolroll's records.
+ * `supported`: Toolroll can use it for this at all (a picker lists it); `mark`: the short words a picker shows beside
+ * one that isn't ready; `reason`: one plain sentence why; `fix`: the command that fixes it, when there is one. */
+export type AgentUse = { supported: boolean; ready: boolean; mark: string | null; reason: string | null; fix: string | null };
+/** Building tasks, with the task roles it may fill. */
+export type AgentBuildUse = AgentUse & { roles: string[] };
+export type AgentUseFacts = {
+  /** The models an ACP agent offered when it passed its one-time check on this computer (store.acpAttestationFor on a
+   * live runner); null when it hasn't passed one. */
+  acpModels?: (provider: AcpProviderId) => readonly string[] | null;
+};
+
+/**
+ * The agents Direct Chat runs today (agent-thread/providers.ts DIRECT_CHAT_PROVIDERS), each with the detected install
+ * its turns run on: Gemini chat runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the
+ * Gemini CLI. Every other agent reads "not yet" for chat until Direct Chat runs it.
+ */
+export const DIRECT_CHAT_RUNS_ON: Readonly<Partial<Record<DetectedAgentId, DetectedAgentId>>> = Object.freeze({ claude: "claude", codex: "codex", gemini: "antigravity", pi: "pi" });
+
+/** The task roles each agent may fill: an ACP agent builds and repairs only (invoke.ts, model-choices.ts rowProblem),
+ * Gemini doesn't review (rowProblem), and Pi doesn't build tasks yet (provider.ts refuses it). */
+function buildRolesOf(id: DetectedAgentId): string[] {
+  if (id === "pi") return [];
+  if (isAcpProvider(id)) return ["build", "repair"];
+  if (id === "gemini") return ["plan", "build", "repair"];
+  return ["plan", "build", "repair", "review"];
+}
+
+const READY: AgentUse = Object.freeze({ supported: true, ready: true, mark: null, reason: null, fix: null });
+const blocked = (mark: string, reason: string, fix: string | null): AgentUse => ({ supported: true, ready: false, mark, reason, fix });
+const notYet = (reason: string): AgentUse => ({ supported: false, ready: false, mark: "not yet", reason, fix: null });
+
+/** Not installed, in words and the install command. OpenRouter is "there" with Codex and its key. */
+function notInstalledUse(id: DetectedAgentId): AgentUse {
+  if (id === "openrouter") return blocked("not set up", "OpenRouter runs through Codex on an OpenRouter key: install Codex and add the key.", "toolroll keys set openrouter < key.txt");
+  if (id === "antigravity") return blocked("not installed", "Install the Antigravity CLI (agy) to use Gemini here.", null);
+  return blocked("not installed", `${agentNameOf(id)} isn't installed on this computer.`, AGENT_SETUP[id].install);
+}
+const signInUse = (agent: DetectedAgent, name: string, words?: string | null): AgentUse =>
+  blocked("sign in", words ?? `Sign in to ${name} first.`, agent.signIn ?? AGENT_SETUP[agent.id].signIn);
+
+/** Chatting with it in Direct Chat now: the install its turns run on is there and not signed out. */
+function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[]): AgentUse {
+  const runsOn = DIRECT_CHAT_RUNS_ON[agent.id];
+  const name = agentNameOf(agent.id);
+  if (runsOn === undefined) return notYet(`${name} can't chat in Toolroll yet.`);
+  const host = runsOn === agent.id ? agent : all.find(one => one.id === runsOn) ?? { ...agent, id: runsOn, state: "not-installed" as const, signIn: null };
+  if (host.state === "not-installed") return notInstalledUse(host.id);
+  if (host.state === "signed-out") return signInUse(host, name);
+  return READY;
+}
+
+/** Building tasks with it now: installed and signed in (an ACP agent: not signed out), an ACP agent checked here with
+ * models it offered, and a role it may fill. Whether builds are routed to it is Settings → Models' (`ready`, `next`). */
+function buildUseOf(agent: DetectedAgent, facts: AgentUseFacts): AgentBuildUse {
+  const roles = buildRolesOf(agent.id);
+  const name = agentNameOf(agent.id);
+  if (roles.length === 0) return { ...notYet(`${name} can't build tasks yet.`), roles };
+  if (agent.state === "not-installed") return { ...notInstalledUse(agent.id), roles };
+  if (isAcpProvider(agent.id)) {
+    if (agent.state === "signed-out") return { ...signInUse(agent, name), roles };
+    const models = facts.acpModels?.(agent.id) ?? null;
+    const check = AGENT_SETUP[agent.id].check;
+    if (models === null) return { ...blocked("check it first", `Check ${name} once before it builds tasks.`, check), roles };
+    if (models.length === 0) return { ...blocked("check it first", `${name} offered no models when it was checked. Check it again.`, check), roles };
+    return { ...READY, roles };
+  }
+  if (agent.state === "signed-in") return { ...READY, roles };
+  if (agent.state === "unknown") return { ...signInUse(agent, name, agent.next ?? `Toolroll couldn't check ${name}'s sign-in.`), roles };
+  return { ...signInUse(agent, name), roles };
+}
+
+/** What an agent can be used for now: chat and building tasks, each with why not and the fix. */
+export function agentUsesOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts = {}): { chat: AgentUse; build: AgentBuildUse } {
+  return { chat: chatUseOf(agent, all), build: buildUseOf(agent, facts) };
 }

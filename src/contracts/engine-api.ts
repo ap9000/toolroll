@@ -40,6 +40,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
+import { DIRECT_CHAT_AGENT_IDS } from "./provider.js";
 
 /** Bumped on a change a client must know about; the client sends nothing, it checks this. */
 export const ENGINE_API_VERSION = 1 as const;
@@ -468,6 +469,19 @@ export const resultDiffContextSchema = z.object({
 
 // ---- Agents on this computer ---------------------------------------------------------------------------------------
 
+/** What an agent can be used for now (agent-detect.ts agentUsesOf), worked out per agent on the server: `supported`,
+ * Toolroll can use it for this at all (a picker lists it; false reads "not yet"); `ready`, it can now; `mark`, the short
+ * words a picker shows beside one that isn't ready ("not installed", "sign in", "check it first", "not yet"); `reason`,
+ * one plain sentence why; `fix`, the command that fixes it, when there is one. A client shows these as given, so a new
+ * agent or reason needs no client change. */
+const agentUseSchema = z.object({
+  supported: z.boolean(),
+  ready: z.boolean(),
+  mark: z.string().nullable(),
+  reason: z.string().nullable(),
+  fix: z.string().nullable(),
+});
+
 /** `GET /engine/agents`: every supported coding agent on the console's computer as its last detection saw it
  * (agent-detect.ts; the console looks in the background, a read never does), who the first task goes to, and the first
  * run's lines every screen shows. `checkedAt` null: not looked for yet since the console started (the lines say so).
@@ -503,6 +517,11 @@ export const agentsReadSchema = z.object({
       registry: z.string().nullable(),
       registryUnsure: z.boolean(),
     }),
+    /** Direct Chat with it (absent from a console older than this field). */
+    chat: agentUseSchema.optional(),
+    /** Building tasks with it, and the task roles it may fill ("plan", "build", "repair", "review"); whether builds are
+     * routed to it is `ready`'s (absent from a console older than this field). */
+    build: agentUseSchema.extend({ roles: z.array(z.string()) }).optional(),
   })),
   firstTask: z.object({ id: z.string(), name: z.string() }).nullable(),
   lines: z.array(z.string()),
@@ -687,7 +706,9 @@ export const projectsSchema = z.object({
   found: z.array(namedPathSchema).max(40),
 });
 
-export const directChatProviderSchema = z.enum(["claude", "codex", "gemini"]);
+/** A Direct Chat's agent: any agent id Toolroll knows (contracts/provider.ts DIRECT_CHAT_AGENT_IDS), so a new agent is a
+ * server change; clients keep an id they don't know as its string. */
+export const directChatProviderSchema = z.enum(DIRECT_CHAT_AGENT_IDS);
 export const directChatPostureSchema = z.object({
   summary: z.string(),
   detail: z.string(),

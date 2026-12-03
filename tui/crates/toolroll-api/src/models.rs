@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "01e068f9369ea86fc8077460370d73cd4402d6084be8956624ec4ffa3b82c7f6";
+    "9bb018b0ec1452cd1bc427ce2bfd4393230f0f97c8a393622188917eab85ba49";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -990,6 +990,27 @@ pub struct AgentSetup {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUse {
+    pub supported: bool,
+    pub ready: bool,
+    pub mark: Option<String>,
+    pub reason: Option<String>,
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentBuildUse {
+    pub supported: bool,
+    pub ready: bool,
+    pub mark: Option<String>,
+    pub reason: Option<String>,
+    pub fix: Option<String>,
+    pub roles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentRow {
     pub id: String,
@@ -1000,6 +1021,10 @@ pub struct AgentRow {
     pub ready: bool,
     pub next: Option<String>,
     pub setup: AgentSetup,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<AgentUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<AgentBuildUse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

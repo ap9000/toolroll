@@ -9,8 +9,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { AGENT_SETUP, DETECT_TIMEOUT_MS, detectAgents, detectionLines, detectionReport, firstRunAgentLines, notInstalledWords, npmRegistryOf, withNext, type AgentDetection } from "./agent-detect.js";
+import { AGENT_SETUP, agentUsesOf, DETECT_TIMEOUT_MS, DIRECT_CHAT_RUNS_ON, detectAgents, detectionLines, detectionReport, firstRunAgentLines, notInstalledWords, npmRegistryOf, withNext, type AgentDetection } from "./agent-detect.js";
 import { agentsReadOf } from "./engine-reads.js";
+import { DIRECT_CHAT_PROVIDERS } from "./agent-thread/providers.js";
+import type { DetectedAgent, DetectedAgentId, DetectedState } from "./agent-detect.js";
 import { agentsReadSchema } from "./contracts/engine-api.js";
 import { answerStandsMs, createConnectionChecker, SIGNED_OUT_RECHECK_MS, signInFacts } from "./provider-connection.js";
 import { codexLimitsPass, codexSignedInNow, readCodexLimits } from "./codex-limits.js";
@@ -590,4 +592,56 @@ test("a task waiting for a missing agent names it as people know it, with its ex
   // Gemini is the agent; Antigravity is named only as the CLI to install.
   expect(notInstalledWords("antigravity")).toEqual({ title: "Gemini isn't installed", sentence: "Gemini isn't installed on this computer: install the Antigravity CLI (`agy`), and the task starts by itself." });
   expect(notInstalledWords("nobody")).toBeNull();
+});
+
+describe("what each agent can be used for (GET /engine/agents chat and build), worked out per agent", () => {
+  const row = (id: DetectedAgentId, state: DetectedState, signIn: string | null = null): DetectedAgent => ({ id, name: id, state, how: null, signIn, ready: false, next: null });
+  const uses = (agent: DetectedAgent, others: DetectedAgent[] = [], acp: Partial<Record<string, readonly string[]>> = {}) =>
+    agentUsesOf(agent, [agent, ...others], { acpModels: provider => acp[provider] ?? null });
+  const short = (use: { ready: boolean; supported: boolean; mark: string | null; fix: string | null }) => [use.supported, use.ready, use.mark, use.fix];
+
+  test.each([
+    // [agent, its state, other rows, ACP checks, chat, build]
+    ["claude signed in", row("claude", "signed-in"), [], {}, [true, true, null, null], [true, true, null, null]],
+    ["claude not installed", row("claude", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"], [true, false, "not installed", "npm install -g @anthropic-ai/claude-code"]],
+    ["codex signed out", row("codex", "signed-out", "codex login"), [], {}, [true, false, "sign in", "codex login"], [true, false, "sign in", "codex login"]],
+    ["pi signed in: chats, doesn't build yet", row("pi", "signed-in"), [], {}, [true, true, null, null], [false, false, "not yet", null]],
+    ["an ACP agent not checked", row("opencode", "signed-in"), [], {}, [false, false, "not yet", null], [true, false, "check it first", AGENT_SETUP.opencode.check]],
+    ["an ACP agent checked with no models", row("opencode", "signed-in"), [], { opencode: [] }, [false, false, "not yet", null], [true, false, "check it first", AGENT_SETUP.opencode.check]],
+    ["an ACP agent checked with models", row("opencode", "unknown"), [], { opencode: ["openrouter/x"] }, [false, false, "not yet", null], [true, true, null, null]],
+    ["an ACP agent signed out, checked", row("grok", "signed-out", "grok login"), [], { grok: ["grok-5"] }, [false, false, "not yet", null], [true, false, "sign in", "grok login"]],
+    ["an ACP agent not installed", row("kiro", "not-installed"), [], { kiro: ["k"] }, [false, false, "not yet", null], [true, false, "not installed", AGENT_SETUP.kiro.install]],
+    // Gemini chat runs on agy (the antigravity install); Gemini builds on the Gemini CLI: each judged on its own install.
+    ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, null, null], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
+    ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy acp --login")], {}, [true, false, "sign in", "agy acp --login"], [true, true, null, null]],
+    ["gemini: agy missing", row("gemini", "signed-in"), [row("antigravity", "not-installed")], {}, [true, false, "not installed", null], [true, true, null, null]],
+    ["antigravity keeps its own id: no chat of its own yet", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [false, false, "not yet", null], [true, true, null, null]],
+    ["openrouter without its key", row("openrouter", "not-installed"), [], {}, [false, false, "not yet", null], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
+  ] as const)("%s", (_name, agent, others, acp, chat, build) => {
+    const got = uses(agent, [...others], acp);
+    expect(short(got.chat)).toEqual(chat);
+    expect(short(got.build)).toEqual(build);
+    // Never ready without a reason when not; never a reason when ready.
+    for (const use of [got.chat, got.build]) expect(use.ready ? use.reason : use.reason !== null).toBe(use.ready ? null : true);
+  });
+
+  test("the roles each may fill: an ACP agent builds and repairs only, Gemini doesn't review, Pi has none yet", () => {
+    const roles = (id: DetectedAgentId) => uses(row(id, "signed-in")).build.roles;
+    expect(roles("claude")).toEqual(["plan", "build", "repair", "review"]);
+    expect(roles("openrouter")).toEqual(["plan", "build", "repair", "review"]);
+    expect(roles("gemini")).toEqual(["plan", "build", "repair"]);
+    expect(roles("antigravity")).toEqual(["build", "repair"]);
+    expect(roles("droid")).toEqual(["build", "repair"]);
+    expect(roles("pi")).toEqual([]);
+  });
+
+  test("chat is offered exactly for the agents Direct Chat runs, and the read keeps every agent under its exact id", () => {
+    expect(Object.keys(DIRECT_CHAT_RUNS_ON).sort()).toEqual([...DIRECT_CHAT_PROVIDERS].sort());
+    const detection: AgentDetection = { agents: [row("gemini", "signed-in"), row("antigravity", "signed-in"), row("pi", "signed-out", "pi /login")], firstTask: null, routed: null, checkedAt: new Date(0).toISOString(), tookMs: 1 };
+    const read = agentsReadSchema.parse(agentsReadOf(detection, "full", null, null, { acpModels: () => ["gemini-4-neon"] }));
+    expect(read.agents.map(one => [one.id, one.chat?.ready, one.build?.ready])).toEqual([["gemini", true, true], ["antigravity", false, true], ["pi", false, false]]);
+    expect(read.agents.find(one => one.id === "pi")?.chat).toMatchObject({ mark: "sign in", fix: "pi /login" });
+    // The summary view still names no agent.
+    expect(agentsReadOf(detection, "summary").agents).toEqual([]);
+  });
 });

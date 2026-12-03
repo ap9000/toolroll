@@ -6,7 +6,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
-import { checkEngineResponse, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, type EngineResponseName } from "./engine-api.js";
+import { agentsReadSchema, checkEngineResponse, directChatsListSchema, ENGINE_API_VERSION, ENGINE_RESPONSES, engineContractDigest, type EngineResponseName } from "./engine-api.js";
+import { DIRECT_CHAT_AGENT_IDS, PROVIDER_ID_VALUES } from "./provider.js";
 
 const DIR = new URL("../../test/fixtures/engine-api/", import.meta.url);
 /** Each fixture file and the response it is. */
@@ -90,4 +91,28 @@ test("the Rust and Swift client models were generated from this contract (node s
   expect(read("tui/crates/toolroll-api/src/contract-digest.txt").trim()).toBe(digest);
   expect(read("tui/crates/toolroll-api/src/models.rs")).toContain(`"${digest}"`);
   expect(read("swift/ToolrollShared/Sources/ToolrollShared/EngineAPIModels.swift")).toContain(`engineContractDigest = "${digest}"`);
+});
+
+describe("agent ids cross the contract exactly: every agent Toolroll knows, as its own string", () => {
+  const listed = fixture("direct-chats-list.json") as { threads: Record<string, unknown>[]; models: Record<string, unknown>[] };
+  const withProvider = (provider: string) => ({ ...listed, threads: listed.threads.map(t => ({ ...t, provider })), models: listed.models.map(m => ({ ...m, provider })) });
+
+  test("the id set is the builders' ids and Pi", () => {
+    expect(DIRECT_CHAT_AGENT_IDS).toEqual([...PROVIDER_ID_VALUES, "pi"]);
+  });
+  test.each(DIRECT_CHAT_AGENT_IDS.map(id => [id]))("%s round-trips unchanged", id => {
+    const parsed = directChatsListSchema.parse(withProvider(id));
+    expect(JSON.parse(JSON.stringify(parsed))).toEqual(withProvider(id));
+  });
+  test("an id outside the set is refused, never relabelled", () => {
+    expect(directChatsListSchema.safeParse(withProvider("other")).success).toBe(false);
+    expect(directChatsListSchema.safeParse(withProvider("Claude")).success).toBe(false);
+  });
+  test("an agents read without the uses (an older console) still parses; with them, they are kept", () => {
+    const agents = fixture("agents.json") as { agents: Record<string, unknown>[] };
+    expect(agentsReadSchema.parse(agents)).toEqual(agents);
+    const use = { supported: true, ready: false, mark: "check it first", reason: "Check OpenCode once before it builds tasks.", fix: "toolroll agents check opencode --model, then one of its models" };
+    const extended = { ...agents, agents: agents.agents.map(one => ({ ...one, chat: { ...use, supported: false, mark: "not yet" }, build: { ...use, roles: ["build", "repair"] } })) };
+    expect(agentsReadSchema.parse(extended)).toEqual(extended);
+  });
 });

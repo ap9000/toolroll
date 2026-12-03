@@ -54,6 +54,7 @@ import { matchTaskPath, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
 import { agentInventoryOf } from "./welcome.js";
+import { acpModelsHere } from "../welcome-facts.js";
 import type { ServerRuntime } from "./runtime.js";
 import { SESSION_COOKIE, sessionWithinLifetime, type Who } from "./session.js";
 
@@ -782,7 +783,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
    * instance operator, who the first task goes to for anyone else's session. */
   const agentsAnswer = (response: JsonResponse, who: Who): void => {
     const view = agentInventoryOf(who, store);
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name)));
+    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
+      view === "full" ? { acpModels: acpModelsHere(store) } : {}));
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

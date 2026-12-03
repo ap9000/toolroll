@@ -29,7 +29,7 @@ import { parseReviewDiff, proofBundleView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
-import { agentSetupOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection } from "./agent-detect.js";
+import { agentSetupOf, agentUsesOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection, type AgentUseFacts } from "./agent-detect.js";
 import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactSecretLines, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
@@ -651,13 +651,16 @@ function setupOf(id: string, home: string | null = null): AgentsRead["agents"][n
  * (not looked for yet) reads as no agents and the "looking" line. */
 export function agentsReadOf(detection: AgentDetection | null, view: "full" | "summary" = "full", home: string | null = null,
   /** Claude's note as this person's own live status for threads (their sign-in, the switch), in place of the setup's. */
-  claudeNote: string | null = null): AgentsRead {
+  claudeNote: string | null = null,
+  /** Toolroll's records an agent's uses read at the moment of the read (an ACP agent's check), not at detection. */
+  facts: AgentUseFacts = {}): AgentsRead {
+  // Every agent under its exact id (`gemini` the Gemini CLI, `antigravity` the agy ACP agent, both shown as Gemini):
+  // a picker finds each one it offers here; a screen that lists agents chooses which to show.
   const rawAgents = detection?.agents ?? [];
-  const hasAntigravity = rawAgents.some(one => one.id === "antigravity");
-  const visibleAgents = hasAntigravity ? rawAgents.filter(one => one.id !== "gemini") : rawAgents;
-  const agents = visibleAgents.map(one => {
+  const agents = rawAgents.map(one => {
     const setup = setupOf(one.id, home);
-    return { id: one.id, name: one.name, state: one.state, how: one.how, signIn: one.signIn, ready: one.ready, next: one.next, setup: one.id === "claude" && claudeNote !== null ? { ...setup, note: claudeNote } : setup };
+    return { id: one.id, name: one.name, state: one.state, how: one.how, signIn: one.signIn, ready: one.ready, next: one.next,
+      setup: one.id === "claude" && claudeNote !== null ? { ...setup, note: claudeNote } : setup, ...agentUsesOf(one, rawAgents, facts) };
   });
   const first = detection?.firstTask ?? null;
   const firstTask = first === null ? null : { id: first, name: agents.find(one => one.id === first)?.name ?? first };
