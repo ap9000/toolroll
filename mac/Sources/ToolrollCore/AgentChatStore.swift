@@ -248,7 +248,7 @@ public extension DirectChatPosture {
         case .gemini:
             return DirectChatPosture(
                 summary: "Runs commands without asking",
-                detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.",
+                detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, inside this chat's isolated clone. Project tools aren't available in this chat.",
                 sandboxed: true
             )
         case .pi:
@@ -411,6 +411,10 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let provider: AgentChatProvider
     public let modelId: String
     public let effort: String?
+    /// The server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs) and the picker entry it
+    /// sits under (`gemini` for an `antigravity` chat). Absent from an older console.
+    public let providerLabel: String?
+    public let pickerProvider: AgentChatProvider?
     public let posture: DirectChatPosture
     public let running: Bool
     public let lastStatus: String?
@@ -428,6 +432,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         provider: AgentChatProvider,
         modelId: String,
         effort: String? = nil,
+        providerLabel: String? = nil,
+        pickerProvider: AgentChatProvider? = nil,
         posture: DirectChatPosture,
         running: Bool,
         lastStatus: String? = nil,
@@ -444,6 +450,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         self.provider = provider
         self.modelId = modelId
         self.effort = effort
+        self.providerLabel = providerLabel
+        self.pickerProvider = pickerProvider
         self.posture = posture
         self.running = running
         self.lastStatus = lastStatus
@@ -657,6 +665,9 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     public var provider: AgentChatProvider
     public var modelId: String
     public var effort: String?
+    /// The server's name for this chat's agent, and the picker entry it sits under (DirectChatSummaryDTO).
+    public var providerLabel: String?
+    public var pickerProvider: AgentChatProvider?
     public var posture: DirectChatPosture
     public var running: Bool
     public var lastStatus: String?
@@ -717,6 +728,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.provider = summary.provider
         self.modelId = summary.modelId
         self.effort = summary.effort
+        self.providerLabel = summary.providerLabel
+        self.pickerProvider = summary.pickerProvider
         self.posture = summary.posture
         self.running = summary.running
         self.lastStatus = summary.lastStatus
@@ -738,6 +751,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.provider = detail.thread.provider
         self.modelId = detail.thread.modelId
         self.effort = detail.thread.effort
+        self.providerLabel = detail.thread.providerLabel
+        self.pickerProvider = detail.thread.pickerProvider
         self.posture = detail.thread.posture
         self.running = detail.thread.running
         self.lastStatus = detail.thread.lastStatus
@@ -752,6 +767,12 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     }
 
     public var room: String { "direct-chat:\(id)" }
+
+    /// The name to show for this chat's agent: the server's, else this app's own words for its id.
+    public var agentName: String { providerLabel.flatMap { $0.isEmpty ? nil : $0 } ?? provider.displayName }
+
+    /// The picker entry this chat sits under: the server's, else its own agent.
+    public var pickerChoice: AgentChatProvider { pickerProvider ?? provider }
 
     public var relativeAge: String {
         let secs = max(0, Int(Date().timeIntervalSince(updatedAt)))

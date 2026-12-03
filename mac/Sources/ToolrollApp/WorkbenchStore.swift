@@ -1183,7 +1183,7 @@ public final class WorkbenchStore {
                 let q = trimmed.lowercased()
                 return thread.title.lowercased().contains(q)
                     || thread.projectName.lowercased().contains(q)
-                    || thread.provider.displayName.lowercased().contains(q)
+                    || thread.agentName.lowercased().contains(q)
             }
             return true
         }
@@ -1345,11 +1345,11 @@ public final class WorkbenchStore {
         let subtitle: String
         if status == "failed" {
             let errText = lastAssistant?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Turn ended with an error."
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — \(String(errText.prefix(100)))"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — \(String(errText.prefix(100)))"
         } else if changedCount > 0 {
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — \(changedCount) file\(changedCount == 1 ? "" : "s") changed · ready to ship"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — \(changedCount) file\(changedCount == 1 ? "" : "s") changed · ready to ship"
         } else {
-            subtitle = "\(thread.provider.displayName) · \(thread.projectName) — finished replying"
+            subtitle = "\(thread.agentName) · \(thread.projectName) — finished replying"
         }
         let alert = DirectChatAlert(
             id: "\(thread.id)-\(Int(Date().timeIntervalSince1970))",
@@ -1807,12 +1807,20 @@ public final class WorkbenchStore {
         }
     }
 
+    /// An agent's name as the server's inventory gives it (a Gemini chat over ACP, `antigravity`, is Gemini), else this
+    /// app's own words for its id.
+    public func agentName(for provider: AgentChatProvider) -> String {
+        provider.displayName(serverLabel: agentsRead.agents.first(where: { $0.id == provider.rawValue })?.name)
+    }
+
     public func updateChatThreadModel(threadId: String, provider: AgentChatProvider, modelId: String, effort: String? = nil) {
         setDefaultChatModel(provider: provider, modelId: modelId, effort: effort)
         let effectiveEffort = effort ?? defaultChatEffort
         if activeProfile.isDemo {
             if let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
                 chatThreads[idx].provider = provider
+                chatThreads[idx].providerLabel = nil
+                chatThreads[idx].pickerProvider = nil
                 chatThreads[idx].modelId = modelId
                 chatThreads[idx].effort = effectiveEffort
                 chatThreads[idx].posture = DirectChatPosture.defaultFor(provider)

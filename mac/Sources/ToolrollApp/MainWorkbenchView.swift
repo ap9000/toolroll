@@ -179,7 +179,7 @@ public struct MainWorkbenchView: View {
 
     private var breadcrumbProject: String? {
         if let chatThread = store.selectedChatThread {
-            return "\(chatThread.provider.displayName) · \(chatThread.projectName)"
+            return "\(chatThread.agentName) · \(chatThread.projectName)"
         }
         guard store.workspaceMode == .workbench else { return nil }
         if store.isComposingNewWork { return store.activeProject ?? store.selectedProject }
@@ -358,7 +358,7 @@ public struct MainWorkbenchView: View {
                             } label: {
                                 HStack {
                                     Text(option.menuTitle)
-                                    if thread.provider == provider && thread.modelId == option.modelId {
+                                    if thread.pickerChoice == provider && thread.modelId == option.modelId {
                                         Image(systemName: "checkmark")
                                     }
                                 }
@@ -369,7 +369,7 @@ public struct MainWorkbenchView: View {
             } label: {
                 HStack(spacing: 5) {
                     ProviderBrandGlyph(provider: thread.provider.rawValue, size: 11, tinted: true, inTile: false)
-                    Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                    Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)
                     Image(systemName: "chevron.up.chevron.down")
@@ -387,13 +387,13 @@ public struct MainWorkbenchView: View {
             .fixedSize()
             .disabled(isRunning)
 
-            let efforts = store.directChatAvailableEfforts(provider: thread.provider, modelId: thread.modelId)
+            let efforts = store.directChatAvailableEfforts(provider: thread.pickerChoice, modelId: thread.modelId)
             let activeEffort = thread.effort ?? (efforts.contains(store.defaultChatEffort) ? store.defaultChatEffort : (efforts.first ?? "high"))
             Menu {
                 Section("Reasoning Effort") {
                     ForEach(efforts, id: \.self) { level in
                         Button {
-                            store.updateChatThreadModel(threadId: thread.id, provider: thread.provider, modelId: thread.modelId, effort: level)
+                            store.updateChatThreadModel(threadId: thread.id, provider: thread.pickerChoice, modelId: thread.modelId, effort: level)
                         } label: {
                             HStack {
                                 Text(DirectChatEffortDisplay.label(for: level))

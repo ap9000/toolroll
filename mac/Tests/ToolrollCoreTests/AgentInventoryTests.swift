@@ -59,6 +59,28 @@ func chatOffersComeFromTheInventory() {
     #expect(read.chatOffer(for: .pi)?.fix == "pi /login")
 }
 
+@Test("A Gemini chat inside Toolroll's sandbox is shown as Gemini and sits under Gemini, as the server says")
+func geminiChatOverAcpIsGemini() throws {
+    var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
+    var thread = try #require((root["threads"] as? [[String: Any]])?.first)
+    thread["provider"] = "antigravity"
+    thread["providerLabel"] = "Gemini"
+    thread["pickerProvider"] = "gemini"
+    var older = thread
+    older.removeValue(forKey: "providerLabel")
+    older.removeValue(forKey: "pickerProvider")
+    root["threads"] = [thread, older]
+    let list = try JSONDecoder().decode(DirectChatsListResponse.self, from: try JSONSerialization.data(withJSONObject: root))
+    let chat = AgentChatThread(summary: try #require(list.threads.first))
+    #expect(chat.provider.rawValue == "antigravity")
+    #expect(chat.agentName == "Gemini")
+    #expect(chat.pickerChoice == .gemini)
+    // From an older console without the fields: its own id, and this app's words for it.
+    let plain = AgentChatThread(summary: try #require(list.threads.last))
+    #expect(plain.pickerChoice.rawValue == "antigravity")
+    #expect(plain.agentName == AgentChatProvider(rawValue: "antigravity").displayName)
+}
+
 @Test("The model picker offers an agent for a role only when the inventory's build says it can: never Pi for build")
 func buildRolesComeFromTheInventory() {
     let read = AgentsReadResponse(agents: [

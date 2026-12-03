@@ -711,7 +711,7 @@ public struct InboxSidebarView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
                     HStack(spacing: 5) {
-                        Text("\(thread.projectName) · \(thread.provider.displayName)")
+                        Text("\(thread.projectName) · \(thread.agentName)")
                             .font(.system(size: 10.5))
                             .foregroundStyle(ToolrollPalette.muted)
                             .lineLimit(1)

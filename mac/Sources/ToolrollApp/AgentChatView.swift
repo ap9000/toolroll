@@ -313,7 +313,7 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
                     Spacer()
-                    Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                    Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
@@ -950,7 +950,7 @@ public struct AgentChatView: View {
                     HStack(spacing: 5) {
                         Image(systemName: "arrow.left.arrow.right")
                             .font(.system(size: 9.5))
-                        Text("Handed off from \(prev.displayName) to \(thread.provider.displayName)")
+                        Text("Handed off from \(store.agentName(for: prev)) to \(thread.agentName)")
                             .font(.system(size: 10.5, weight: .medium))
                     }
                     .foregroundStyle(ToolrollPalette.muted)
@@ -992,7 +992,7 @@ public struct AgentChatView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 6) {
-                        Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                        Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                             .font(.system(size: 12, weight: .semibold))
                             .tracking(-0.1)
                             .foregroundStyle(ToolrollPalette.ink)
@@ -1182,7 +1182,7 @@ public struct AgentChatView: View {
             }
 
             TextField(
-                "Message \(thread.provider.displayName) in \(thread.projectName)…",
+                "Message \(thread.agentName) in \(thread.projectName)…",
                 text: replyTextBinding,
                 axis: .vertical
             )
@@ -1202,12 +1202,12 @@ public struct AgentChatView: View {
                 }
 
                 Button {
-                    switcherTab = store.queuedChatSwitchByThread[thread.id]?.provider ?? thread.provider
+                    switcherTab = store.queuedChatSwitchByThread[thread.id]?.provider ?? thread.pickerChoice
                     isHarnessSwitcherOpen.toggle()
                 } label: {
                     HStack(spacing: 5) {
                         ProviderBrandGlyph(provider: thread.provider.rawValue, size: 12, tinted: true)
-                        Text(store.directChatModelLabel(provider: thread.provider, modelId: thread.modelId))
+                        Text(store.directChatModelLabel(provider: thread.pickerChoice, modelId: thread.modelId))
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
                             .lineLimit(1)
@@ -1236,7 +1236,7 @@ public struct AgentChatView: View {
                         Circle()
                             .fill(ToolrollPalette.live)
                             .frame(width: 5, height: 5)
-                        Text("Switching to \(queued.provider.displayName) after this turn…")
+                        Text("Switching to \(store.agentName(for: queued.provider)) after this turn…")
                             .font(.system(size: 10.5, weight: .medium))
                             .foregroundStyle(ToolrollPalette.muted)
                             .lineLimit(1)
@@ -1295,9 +1295,9 @@ public struct AgentChatView: View {
 
     private var inChatHarnessSwitcherPopover: some View {
         let activeModels = store.directChatModels(for: switcherTab)
-        let selectedModelId = (thread.provider == switcherTab) ? thread.modelId : (activeModels.first?.id ?? switcherTab.defaultModelId)
+        let selectedModelId = (thread.pickerChoice == switcherTab) ? thread.modelId : (activeModels.first?.id ?? switcherTab.defaultModelId)
         let activeEfforts = store.directChatAvailableEfforts(provider: switcherTab, modelId: selectedModelId)
-        let activeEffort = (thread.provider == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
+        let activeEffort = (thread.pickerChoice == switcherTab) ? (thread.effort ?? store.defaultChatEffort) : store.defaultChatEffort
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
@@ -1347,7 +1347,7 @@ public struct AgentChatView: View {
 
             VStack(spacing: 2) {
                 ForEach(activeModels) { option in
-                    let isCurrent = thread.provider == switcherTab && thread.modelId == option.id
+                    let isCurrent = thread.pickerChoice == switcherTab && thread.modelId == option.id
                     Button {
                         store.updateChatThreadModel(
                             threadId: thread.id,
