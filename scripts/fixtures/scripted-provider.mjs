@@ -582,7 +582,7 @@ async function readStdin() {
 async function plain(provider, argv) {
   if (argv[0] === "--version" || argv[0] === "-v") { console.log(provider === "claude" ? "2.1.99 (Claude Code)" : "codex-cli 0.99.0"); return true; }
   if (argv[0] === "--help") { console.log(`Usage: ${provider} [options] (scripted stand-in)\n  --max-budget-usd <amount>`); return true; }
-  if (provider === "claude" && argv[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", email: "journeys@example.invalid", subscriptionType: "max" })); return true; }
+  if (provider === "claude" && argv[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" })); return true; }
   if (provider === "codex" && argv[0] === "login") { console.log("Logged in using ChatGPT"); return true; }
   if (argv[0] === "mcp") { console.log("[]"); return true; }
   if (provider === "codex" && argv[0] === "app-server") {

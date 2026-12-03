@@ -3792,13 +3792,11 @@ const scriptedCodex = (() => { try { return execFileSync("/bin/sh", ["-c", "comm
  */
 function pickerAgents({ bin, home }) {
   const user = JSON.stringify(process.env.USER ?? "");
-  // The scripted stand-ins run on this run's node. A Direct Chat turn's agent writes its output into files its fence
-  // won't let it look at (fstat is refused), and node stops as it starts when it can't fstat its standard streams; a real
-  // Claude Code is no node script. So a stand-in's output (its errors with it) passes through a pipe, copied on by the
-  // shell's own builtins, which only write. Nor can the fence's stand-in write the world's journal: its line rides
+  // The scripted stand-ins run on this run's node, inside a Direct Chat turn's fence (its output reaches the turn's log
+  // through the turn's own pipes: chat-turn.ts). The fence's stand-in can't write the world's journal: its line rides
   // the turn's own output instead (the journey reads the scripted answer in the chat).
   for (const [name, target] of [["claude", realClaude], ["codex", scriptedCodex]]) {
-    writeFileSync(join(bin, name), `#!/bin/bash\nset -o pipefail\nHOME=${JSON.stringify(homedir())} USER=${user} LOGNAME=${user} TOOLROLL_SCRIPTED_UNJOURNALED="a Direct Chat turn's fence" ${JSON.stringify(target)} "$@" 2>&1 | while IFS= read -r line || [ -n "$line" ]; do printf '%s\\n' "$line"; done\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\nHOME=${JSON.stringify(homedir())} USER=${user} LOGNAME=${user} TOOLROLL_SCRIPTED_UNJOURNALED="a Direct Chat turn's fence" exec ${JSON.stringify(target)} "$@"\n`);
     chmodSync(join(bin, name), 0o755);
   }
   for (const name of ["opencode", "qwen", "pi"]) {
