@@ -1658,6 +1658,9 @@ function createBaseline(db: Database, file: string, createdBy?: "laptop"): numbe
       throw new Error(`${file}: refusing to open — a schema version appeared under this fresh open (another process is creating it); this build speaks schema v${SCHEMA_VERSION} and alters nothing it cannot name`);
     }
     db.exec(BASELINE_SCHEMA);
+    // A new v196 database has no older Pi chats to import. Record that here, inside the v196 creation transaction,
+    // so opening an already-current shape never appends a migration receipt to its saved history.
+    dbRun(db, "INSERT INTO direct_chat_pi_import (outcome, file_sha256, threads, at) VALUES ('created', NULL, 0, ?)", new Date().toISOString());
     dbRun(db, "INSERT INTO schema_version (version) VALUES (?)", BASELINE_SCHEMA_VERSION);
     const installedAt = new Date().toISOString();
     dbRun(db, "INSERT INTO installation_fact (key, value, created_at) VALUES ('installed-at', ?, ?)", installedAt, installedAt);

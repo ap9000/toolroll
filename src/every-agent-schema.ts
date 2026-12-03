@@ -186,18 +186,30 @@ export const V196_DIRECT_CHAT_TOOLS_DDL = `CREATE TABLE direct_chat_tool_deliver
  */
 export const V196_PI_IMPORT_DDL = `CREATE TABLE direct_chat_pi_import (
   id          INTEGER PRIMARY KEY,
-  outcome     TEXT NOT NULL CHECK (outcome IN ('migrated', 'imported')),
+  outcome     TEXT NOT NULL CHECK (outcome IN ('created', 'migrated', 'imported')),
   file_sha256 TEXT CHECK (file_sha256 IS NULL OR (length(file_sha256) = 64 AND file_sha256 NOT GLOB '*[^0-9a-f]*')),
   threads     INTEGER NOT NULL DEFAULT 0 CHECK (threads >= 0),
   at          TEXT NOT NULL,
-  CHECK (outcome = 'migrated' OR file_sha256 IS NOT NULL)
+  CHECK (outcome IN ('created', 'migrated') OR file_sha256 IS NOT NULL)
 );
 CREATE UNIQUE INDEX direct_chat_pi_import_migrated ON direct_chat_pi_import (outcome) WHERE outcome = 'migrated'`;
+
+/** Process settlement is independent of a provider's reply. The agent's gated process identity is written before it
+ * can execute; a dead wrapper therefore never loses custody of the agent's separate process group. */
+export const V196_DIRECT_CHAT_CUSTODY_DDL = `CREATE TABLE direct_chat_custody (
+  turn_id TEXT PRIMARY KEY REFERENCES direct_chat_turn(id) ON DELETE CASCADE,
+  agent_pid INTEGER,
+  agent_pgid INTEGER,
+  agent_start TEXT,
+  settled_at TEXT,
+  CHECK ((agent_pid IS NULL AND agent_pgid IS NULL AND agent_start IS NULL)
+    OR (agent_pid > 1 AND agent_pgid = agent_pid AND agent_start IS NOT NULL))
+)`;
 
 /** Each schema object v196's Direct Chat step declares (its spend and its tool deliveries), by name, in the text SQLite
  * keeps, with what can't be recorded when it is missing. */
 const DIRECT_CHAT_SPEND_OBJECTS: readonly (readonly [type: string, name: string, sql: string, what: string])[] = Object.freeze(
-  ([[V196_DIRECT_CHAT_SPEND_DDL, "Direct Chat spend"], [V196_DIRECT_CHAT_TOOLS_DDL, "Direct Chat tool deliveries"], [V196_PI_IMPORT_DDL, "Pi chat import receipts"]] as const).flatMap(([ddl, what]) => ddl.split(/\n(?=CREATE )/).map(sql => {
+  ([[V196_DIRECT_CHAT_SPEND_DDL, "Direct Chat spend"], [V196_DIRECT_CHAT_TOOLS_DDL, "Direct Chat tool deliveries"], [V196_PI_IMPORT_DDL, "Pi chat import receipts"], [V196_DIRECT_CHAT_CUSTODY_DDL, "Direct Chat process custody"]] as const).flatMap(([ddl, what]) => ddl.split(/\n(?=CREATE )/).map(sql => {
     const found = /^CREATE (?:UNIQUE )?(TABLE|INDEX|TRIGGER) (\w+)/.exec(sql);
     if (found === null) throw new Error("direct chat DDL: unnamed statement");
     return [found[1]!.toLowerCase(), found[2]!, sql.replace(/;\s*$/, ""), what] as const;
@@ -221,7 +233,7 @@ export function directChatSpendShapeProblem(db: Database): string | null {
     if (found === undefined) return `the ${name} ${type} is missing (${what} can't be recorded)`;
     if (found["type"] !== type || canonical(String(found["sql"] ?? "")) !== canonical(sql)) return `the ${name} ${type} has an unknown shape (${what} can't be recorded)`;
   }
-  for (const [table, what] of [["direct_chat_spend", "Direct Chat spend"], ["direct_chat_tool_delivery", "Direct Chat tool deliveries"], ["direct_chat_pi_import", "Pi chat import receipts"]] as const) {
+  for (const [table, what] of [["direct_chat_spend", "Direct Chat spend"], ["direct_chat_tool_delivery", "Direct Chat tool deliveries"], ["direct_chat_pi_import", "Pi chat import receipts"], ["direct_chat_custody", "Direct Chat process custody"]] as const) {
     const extra = db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = ? AND type IN ('index', 'trigger') AND sql IS NOT NULL").all(table)
       .map(row => String(row["name"])).filter(name => !DIRECT_CHAT_SPEND_OBJECTS.some(([, known]) => known === name));
     if (extra.length > 0) return `the ${table} table has an unknown ${extra[0]} (${what} can't be recorded)`;
@@ -305,6 +317,7 @@ const damagedWords = (problem: string): string =>
  * nothing; a damaged one changes nothing and is reported. The file stays until removeImportedPiSidecar runs after the
  * new version is committed, so a crash here repeats the step harmlessly. */
 export function importPiThreads(db: Database, databaseFile: string, now: Date = new Date()): void {
+  if (db.prepare("SELECT 1 FROM direct_chat_pi_import WHERE outcome IN ('created', 'migrated')").get() !== undefined) return;
   const read = databaseFile === ":memory:" ? null : readPiSidecar(piSidecarPath(databaseFile));
   if (read !== null && "problem" in read) console.warn(damagedWords(read.problem));
   const imported = read !== null && !("problem" in read) ? read : null;

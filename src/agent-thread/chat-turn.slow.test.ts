@@ -56,7 +56,7 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
   const settled = async (host: DirectChatHost, threadId: string, limitMs = 60_000): Promise<DirectChatTurnRow> => until("the turn to settle", () => {
     host.reconcileRunningTurns();
     const turn = host.getThread("alex", threadId)?.turns.at(-1);
-    return turn !== undefined && turn.status !== "running" ? turn : null;
+    return turn !== undefined && !host.getThread("alex", threadId)?.running ? turn : null;
   }, limitMs);
   const said = (turn: DirectChatTurnRow) => `${turn.status}: ${turn.errorText ?? ""} ${existsSync(turn.stderrPath) ? readFileSync(turn.stderrPath, "utf8").slice(-800) : ""}`;
   const start = (host: DirectChatHost, repo: string, id: string, prompt: string) =>
@@ -111,4 +111,46 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with Codex, inside the fence", () => {
       expect(existsSync(join(w.stateRoot, "direct-chat", "turns", made.thread.id, `${made.turn.id}.owned.json`))).toBe(false);
     } finally { next.close(); w.store.close(); }
   }, 180_000);
+  test("a result cannot launch a queued follow-up while the real agent still owns its home", async () => {
+    const w = world(), host = w.host();
+    try {
+      const made = await start(host, w.repo, "1", "result then wait");
+      if (!made.ok) throw new Error(made.error);
+      await until("the result and live agent", () => existsSync(join(made.thread.clonePath, "waiting")));
+      host.reconcileRunningTurns();
+      expect(host.getThread("alex", made.thread.id)).toMatchObject({ running: true, turns: [{ status: "completed" }] });
+      expect(await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "2".repeat(32), prompt: "Hello", queueIfRunning: true })).toMatchObject({ ok: true, queued: true });
+      host.reconcileRunningTurns();
+      expect(host.getThread("alex", made.thread.id)?.turns).toHaveLength(1);
+      writeFileSync(join(made.thread.clonePath, "go"), "");
+      await until("the queued follow-up to dispatch after settlement", () => { host.reconcileRunningTurns(); return host.getThread("alex", made.thread.id)?.turns.length === 2; });
+      expect((await settled(host, made.thread.id)).status).toBe("completed");
+    } finally { host.close(); w.store.close(); }
+  }, 180_000);
+
+  test("a killed wrapper leaves its real agent in durable custody until the replacement host kills and verifies it", async () => {
+    const w = world(), first = w.host(); let next: DirectChatHost | null = null;
+    try {
+      const made = await start(first, w.repo, "1", "wait for go");
+      if (!made.ok) throw new Error(made.error);
+      await until("the real agent to wait", () => {
+        const path = join(made.thread.clonePath, "waiting"); return existsSync(path) ? Number(readFileSync(path, "utf8")) : null;
+      });
+      const record = w.store.handle.prepare("SELECT agent_pid, agent_pgid, agent_start, settled_at FROM direct_chat_custody WHERE turn_id = ?").get(made.turn.id);
+      expect(record).toMatchObject({ agent_pid: expect.any(Number), agent_pgid: record?.["agent_pid"], agent_start: expect.any(String), settled_at: null });
+      process.kill(made.turn.pid!, "SIGKILL"); first.close();
+      next = w.host();
+      expect(await next.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "2".repeat(32), prompt: "Must wait" })).toMatchObject({ ok: false, status: 409 });
+      // Its home cannot be pruned or seeded while the orphan is still alive.
+      const marker = join(w.stateRoot, "direct-chat", "homes", made.thread.id, "codex", "keep-until-exit"); writeFileSync(marker, "keep");
+      expect(existsSync(marker)).toBe(true);
+      await settled(next, made.thread.id);
+      expect(w.store.handle.prepare("SELECT settled_at FROM direct_chat_custody WHERE turn_id = ?").get(made.turn.id)?.["settled_at"]).not.toBeNull();
+      const sent = await next.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: "3".repeat(32), prompt: "Hello" });
+      if (!sent.ok) throw new Error(sent.error);
+      expect(existsSync(marker)).toBe(false);
+      expect((await settled(next, made.thread.id)).status).toBe("completed");
+    } finally { first.close(); next?.close(); w.store.close(); }
+  }, 180_000);
+
 });

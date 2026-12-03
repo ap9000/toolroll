@@ -461,6 +461,26 @@ describe("provider keys & auth mode, over HTTP", () => {
       redirect: "manual",
     });
 
+  test("forgetting OpenRouter reports a legacy file it could not remove and prevents startup adoption", async () => {
+    const configDir = join(dir, "config"); mkdirSync(configDir);
+    const legacy = join(configDir, "chat-key-openrouter-api");
+    const { saveOpenRouterKey, adoptLeadOpenRouterKey, readOpenRouterKey } = await import("./openrouter-key.js");
+    saveOpenRouterKey("sk-or-v1-synthetic-0000000000000000000000", dir);
+    // A directory at the old key's location cannot be removed as a key file on any platform.
+    mkdirSync(legacy); writeFileSync(join(legacy, "keep"), "synthetic");
+    await w.boot({ configDir }); base = w.base;
+    const cookie = await login(), csrf = await csrfOf(cookie);
+    const response = await fetch(`${base}/settings/provider-key-clear`, {
+      method: "POST", headers: { cookie, origin: base }, redirect: "manual",
+      body: new URLSearchParams({ csrf, provider: "openrouter" }),
+    });
+    expect(response.status).toBe(303);
+    expect(decodeURIComponent(response.headers.get("location") ?? "")).toContain(`Toolroll couldn't remove the old OpenRouter key file at ${legacy}. Delete it by hand.`);
+    rmSync(legacy, { recursive: true }); writeFileSync(legacy, "sk-or-v1-legacy-1111111111111111111111111");
+    adoptLeadOpenRouterKey(null, { home: dir, configDir, env: {} });
+    expect(readOpenRouterKey({ home: dir, env: {} })).toBeNull();
+  });
+
   test("an unchanged blank submission claims NO change (round 5, finding 2)", async () => {
     const cookie = await login();
     const csrf = await csrfOf(cookie);

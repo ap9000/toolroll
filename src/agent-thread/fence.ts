@@ -51,7 +51,7 @@ export type DirectChatAcpFenceFn = (input: DirectChatFenceInput & { provider: Ac
 /** The Direct Chat agents whose turns run as `toolroll internal chat-turn` (chat-turn.ts) inside their builders' fence. */
 export type DirectChatCliProvider = "claude" | "codex" | "openrouter" | "pi";
 /** A Claude, Codex, OpenRouter or Pi chat turn's fence plan, less its network (the turn starts the proxy it owns);
- * `unfenced` only where no OS fence exists here and an instance operator allowed unconfined agents (never for Pi). */
+ * `unfenced` only where no OS fence exists here and an instance operator allowed unconfined agents (never for Pi or OpenRouter). */
 export type DirectChatCliFenceFn = (input: DirectChatFenceInput & { provider: DirectChatCliProvider }) => Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }>;
 
 /**
@@ -62,8 +62,8 @@ export type DirectChatCliFenceFn = (input: DirectChatFenceInput & { provider: Di
  */
 async function planDirectChatFence(store: Store, evidenceRoot: string | null, input: DirectChatFenceInput, provider: string): Promise<{ plan: DirectChatAcpFencePlan } | { problem: string } | { unfenced: true }> {
   const acp = Object.hasOwn(ACP_AGENTS, provider);
-  // An ACP agent and Pi run only inside the OS fence, whatever else is allowed here (invoke.ts): they run commands without asking.
-  if (!macosFenceAvailable() && !linuxFenceAvailable()) return !acp && provider !== "pi" && store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
+  // ACP agents and Pi run commands without asking; OpenRouter holds a key. Each requires the OS fence, whatever else is allowed here.
+  if (!macosFenceAvailable() && !linuxFenceAvailable()) return !acp && provider !== "pi" && provider !== "openrouter" && store.unfencedAgentsAllowed() ? { unfenced: true } : { problem: "This computer can't confine the chat's agent (no macOS sandbox, no working bubblewrap), so nothing was started." };
   const databaseFile = store.databaseFile();
   if (!databaseFile || databaseFile === ":memory:") return { problem: "Direct Chat has no state folder to fence, so nothing was started." };
   let clone: string, gitDir: string, repo: string, home: string | null;

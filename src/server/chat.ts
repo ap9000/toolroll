@@ -709,10 +709,10 @@ export function createChatHandlers(
     }
     const forget = body.get("forget-key") ?? "";
     if (forget === "anthropic-api" || forget === "openrouter-api") {
-      forgetChatKey(forget);
-      return redirect(response, chatReturnWithSaid(back, forget === "openrouter-api"
+      const warning = forgetChatKey(forget);
+      return redirect(response, chatReturnWithSaid(back, warning ?? (forget === "openrouter-api"
         ? "the stored OpenRouter key is removed — builders and Direct Chat used it too (an environment variable, if set, still applies)"
-        : "the stored key file is gone (an environment variable, if set, still applies)"));
+        : "the stored key file is gone (an environment variable, if set, still applies)")));
     }
     const provider = body.get("provider") ?? "";
     const requestedModel = (body.get("model") ?? "").trim();
@@ -1628,19 +1628,20 @@ export function createChatHandlers(
     return { ok: true };
   }
 
-  function forgetChatKey(provider: DirectChatProviderId): void {
+  function forgetChatKey(provider: DirectChatProviderId): string | null {
     if (provider === "openrouter-api") {
-      forgetOpenRouterKey({ home: runtime.providerHome, configDir: options.configDir });
+      const forgotten = forgetOpenRouterKey({ home: runtime.providerHome, configDir: options.configDir });
       runtime.catalogCache = null;
-      return;
+      return forgotten.warning;
     }
-    if (options.configDir === undefined) return;
+    if (options.configDir === undefined) return null;
     try {
       rmFileSync(join(options.configDir, `chat-key-${provider}`));
     } catch {
       // never stored — nothing to forget
     }
     runtime.catalogCache = null;
+    return null;
   }
 
   /** Session-memory hygiene: drafts age out; a filed or dead session frees

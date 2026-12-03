@@ -18,8 +18,8 @@ import { revokeCoordinator } from "./coordinator.js";
 // This is an input byte bound, never an agent/model runtime deadline.
 export const MAX_STAGE_BYTES = 128 * 1024 * 1024;
 const SUPPORTED_SCHEMA = 196;
-const SCHEMA_OBJECT_COUNT = 758;
-const SCHEMA_DIGEST = "6e7e604788d152ed5b654c684e3cfa675fa063bdea0a29180c57d4d38886c8b5";
+const SCHEMA_OBJECT_COUNT = 759;
+const SCHEMA_DIGEST = "56748788adfe6f03fe3adbfb69fe44d64fce40ca9e4d3f6c78d233fe5711278e";
 const INVENTORY = [
   ["person-credentials", "store.ts:revokeApiToken", "credential", true],
   ["lead-credentials", "store.ts:revokeLeadCredentials", "credential", true],

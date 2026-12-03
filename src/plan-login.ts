@@ -12,7 +12,7 @@ import type { Billing } from "./spend.js";
 export async function codexLoginBilling(binary: string, omitEnv: readonly string[], env?: Record<string, string | undefined>, cwd?: string): Promise<Billing | null> {
   try {
     const status = await runCommand(binary, ["login", "status"], { timeoutMs: 15_000, omitEnv, processGroup: true, ...(cwd === undefined ? {} : { cwd }),
-      ...(env === undefined ? {} : { env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) }) });
+      ...(env === undefined ? {} : { envAllowlist: [], env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) }) });
     const said = `${status.stdout}\n${status.stderr}`;
     // Strict: the status line itself, at the start of a line. A line naming both is never read as a plan.
     if (/^Logged in using ChatGPT\s*$/m.test(said) && !/api key|bedrock/i.test(said)) return "subscription";
@@ -34,7 +34,7 @@ export const PLAN_LOGIN_PROVABLE: ReadonlySet<string> = new Set(["claude", "code
 export async function claudeLoginBilling(binary: string, omitEnv: readonly string[], env: Record<string, string | undefined>, cwd?: string): Promise<Billing | null> {
   try {
     const status = await runCommand(binary, ["auth", "status", "--json"], { timeoutMs: 15_000, omitEnv, processGroup: true, ...(cwd === undefined ? {} : { cwd }),
-      env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) });
+      envAllowlist: [], env: Object.fromEntries(Object.entries(env).filter((one): one is [string, string] => one[1] !== undefined)) });
     if (status.code !== 0) return null;
     const read: unknown = JSON.parse(status.stdout);
     if (read === null || typeof read !== "object" || Array.isArray(read)) return null;

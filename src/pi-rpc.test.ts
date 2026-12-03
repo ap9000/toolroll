@@ -398,6 +398,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-pi",
       locateBinary: () => "/fake/pi",
+      testOnlyInProcessLaunch: true,
       spawnTurn: i => {
         capturedArgs = i.args;
         logPath = i.logPath;
@@ -441,6 +442,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-pi",
       locateBinary: () => "/fake/pi",
+      testOnlyInProcessLaunch: true,
       spawnTurn: () => { throw new Error("unused"); },
     });
     try {
@@ -474,6 +476,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-1",
       locateBinary: p => `/fake/${p}`,
+      testOnlyInProcessLaunch: true,
       spawnTurn: i => {
         spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
         mkdirSync(dirname(i.logPath), { recursive: true });
@@ -577,6 +580,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-1",
       locateBinary: p => `/fake/${p}`,
+      testOnlyInProcessLaunch: true,
       spawnTurn: i => {
         spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
         mkdirSync(dirname(i.logPath), { recursive: true });
@@ -654,6 +658,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-1",
       locateBinary: (p: string) => `/fake/${p}`,
+      testOnlyInProcessLaunch: true,
       spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
         spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
         mkdirSync(dirname(i.logPath), { recursive: true });
@@ -717,6 +722,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       bootId: () => "boot-1",
       locateBinary: (p: string) => `/fake/${p}`,
       fenceTurn: async () => { if (gate !== null) await gate; return { unfenced: true as const }; },
+      testOnlyInProcessLaunch: true,
       spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
         spawned.push({ binary: i.binary, args: i.args, logPath: i.logPath });
         mkdirSync(dirname(i.logPath), { recursive: true });
@@ -807,6 +813,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
       custody,
       bootId: () => "boot-1",
       locateBinary: (p: string) => `/fake/${p}`,
+      testOnlyInProcessLaunch: true,
       spawnTurn: (i: { binary: string; args: string[]; logPath: string }) => {
         if (failLaunch) throw new Error("no such file");
         mkdirSync(dirname(i.logPath), { recursive: true });
@@ -887,6 +894,7 @@ describe("Mid-turn in-chat harness switching (Claude -> Codex, Claude -> Pi) & W
         custody,
         bootId: () => "boot-http",
         locateBinary: p => `/fake/${p}`,
+        testOnlyInProcessLaunch: true,
         spawnTurn: i => {
           mkdirSync(dirname(i.logPath), { recursive: true });
           writeFileSync(i.logPath, "", { mode: 0o600 });

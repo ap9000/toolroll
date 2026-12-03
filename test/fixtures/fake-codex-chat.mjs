@@ -30,7 +30,11 @@ const finish = text => {
   out({ type: "turn.completed", usage: { input_tokens: 3, output_tokens: 2 } });
 };
 out({ type: "thread.started", thread_id: "thread-of-the-stand-in" });
-if (prompt.includes("wait for go")) {
+if (prompt.includes("result then wait")) {
+  finish("Result before exit.");
+  writeFileSync("waiting", String(process.pid));
+  const poll = setInterval(() => { if (existsSync("go")) clearInterval(poll); }, 50);
+} else if (prompt.includes("wait for go")) {
   writeFileSync("waiting", String(process.pid));
   const poll = setInterval(() => {
     if (!existsSync("go")) return;

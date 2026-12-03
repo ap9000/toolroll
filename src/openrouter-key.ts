@@ -61,15 +61,22 @@ export function saveOpenRouterKey(value: string, where?: KeyPlaces): { ok: true 
 }
 
 /** Forgets the key: the stored copy and the lead's old file both go, two different keys included, so a restart's fold
- * finds nothing to bring back (an environment variable, if set, still applies). True when either was there. Every place
- * a person forgets the key goes through here (Settings → Agents, Settings → Lead, `toolroll keys clear`). Caches keyed
+ * finds nothing to bring back (an environment variable, if set, still applies). Reports incomplete removal and records
+ * the forget before removing either copy. Every place a person forgets the key goes through here (Settings → Agents, Settings → Lead, `toolroll keys clear`). Caches keyed
  * by the key's identity (the lead's catalogue, Settings → Models) find no key on their next read. */
-export function forgetOpenRouterKey(where?: KeyPlaces): boolean {
+export function forgetOpenRouterKey(where?: KeyPlaces): { removed: boolean; warning: string | null } {
   const { home, configDir } = placesOf(where);
   const lead = configDir !== undefined && existsSync(leadKeyFile(configDir));
+  // Written before removing either copy. Failure here aborts forgetting: a later startup must never readopt a key.
+  mkdirSync(keysDir(home), { recursive: true, mode: 0o700 });
+  writeFileSync(legacyForgottenFile(home), "forgotten\n", { mode: 0o600 });
   const stored = clearProviderKey("openrouter", home);
-  if (lead) removeLeadFile(configDir!);
-  return stored || lead;
+  let warning: string | null = null;
+  if (configDir !== undefined) {
+    try { rmSync(leadKeyFile(configDir), { force: true }); }
+    catch { warning = `Toolroll couldn't remove the old OpenRouter key file at ${leadKeyFile(configDir)}. Delete it by hand.`; }
+  }
+  return { removed: stored || lead, warning };
 }
 
 /** The key's accounting identity: what the lead's spend, sessions and unknown-spend holds are keyed on. Never secret. */
@@ -77,6 +84,7 @@ export function openRouterCredentialKey(key: string): string {
   return credentialKeyOf("openrouter-api", key);
 }
 
+const legacyForgottenFile = (home: string): string => join(keysDir(home), "openrouter.legacy-forgotten");
 const leadKeyFile = (configDir: string): string => join(configDir, LEAD_KEY_FILE);
 
 function readLeadFile(configDir: string | undefined): string | null {
@@ -97,6 +105,7 @@ function storedState(home: string): { kind: "absent" } | { kind: "key"; key: str
 /** Two different OpenRouter keys are saved (the lead's old file and the stored key): Settings asks a person to pick.
  * A read only: it changes nothing. */
 export function openRouterKeyConflict(input: { configDir?: string; home?: string }): boolean {
+  if (existsSync(legacyForgottenFile(input.home ?? homedir()))) return false;
   const lead = readLeadFile(input.configDir);
   if (lead === null) return false;
   const stored = storedState(input.home ?? homedir());
@@ -132,7 +141,7 @@ function carryHolds(store: Store | null, from: readonly (string | null)[], to: s
 export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?: string; home?: string; env?: Env }): { conflict: boolean } {
   const home = input.home ?? homedir();
   const envKey = (input.env ?? process.env)[OPENROUTER_KEY_ENV]?.trim() || null;
-  const lead = readLeadFile(input.configDir);
+  const lead = existsSync(legacyForgottenFile(home)) ? null : readLeadFile(input.configDir);
   // The key the lead used before: the environment first, then its own file (its old order).
   const leadUsed = envKey ?? lead;
   let stored = storedState(home);

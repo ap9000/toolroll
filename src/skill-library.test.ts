@@ -475,6 +475,7 @@ describe("Skill Library (schema v186)", () => {
         writeFileSync(join(gitDir, "config"), "[core]\n");
         return { baseSha: "a".repeat(40), gitDir, configSha256: sha("sha256").update("[core]\n").digest("hex"), mainDirtyFiles: [] };
       },
+      testOnlyInProcessLaunch: true,
       spawnTurn: (input) => {
         const provider: DirectChatProvider = input.binary.endsWith("claude") ? "claude" : input.binary.endsWith("codex") ? "codex" : "gemini";
         const skillsDir = input.env["TOOLROLL_SKILLS_DIR"];

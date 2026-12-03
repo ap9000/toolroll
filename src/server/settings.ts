@@ -2452,15 +2452,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!isKeyedProvider(provider)) return refuse(response, who, 400, `${ownSignInOf(provider).name} signs in its own way — Toolroll keeps no key for it`, "/settings");
     if (op === "clear") {
       // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
-      const cleared = provider === "openrouter" ? forgetOpenRouterKey({ home: providerHome, configDir: options.configDir }) : clearProviderKey(provider, providerHome);
+      const forgotten = provider === "openrouter" ? forgetOpenRouterKey({ home: providerHome, configDir: options.configDir }) : null;
+      const cleared = forgotten?.removed ?? clearProviderKey(provider, providerHome);
       if (provider === "openrouter") runtime.catalogCache = null;
       const clearedMode = readAuthMode(provider, providerHome);
       return redirect(response, `/settings/agents?said=${encodeURIComponent(
-        !cleared
+        forgotten?.warning ?? (!cleared
           ? "no stored key to remove"
           : clearedMode === "subscription"
             ? `the ${provider} key is removed — ${provider} uses its own login, so builds are unaffected`
-            : `the ${provider} key is removed — an environment variable, if one exists, takes over`,
+            : `the ${provider} key is removed — an environment variable, if one exists, takes over`),
       )}#providers`);
     }
     // Validate EVERYTHING before mutating anything (Codex round 5,

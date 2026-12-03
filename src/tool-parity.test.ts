@@ -102,6 +102,18 @@ describe("builder parity: the same project tools for every harness", () => {
     expect(geminiMachineSettings(join(dir, "absent.json"))).toEqual({ settings: {} });
   });
 
+  test("Codex's stdio launch files use the sandbox relay, even without an ACP offer", () => {
+    const privateDir = join(dir, "codex-tools"); mkdirSync(privateDir);
+    const file = join(privateDir, "linear.json"), from = "http://127.0.0.1:40123/";
+    writeFileSync(file, JSON.stringify({ spec: { transport: "http", url: `${from}mcp/linear` }, values: { token: "synthetic-broker-token" } }));
+    const args: ToolLaunchArgs = { argv: ["-c", `mcp_servers.linear.args=${JSON.stringify(["launcher.js", file])}`], env: {}, omitEnv: [], cleanup: () => {}, privateDir, brokerPort: 40123 };
+    expect(args.acpMcpOffer).toBeUndefined();
+    relayToolAddresses(args, from, "http://127.0.0.1:1080/");
+    const text = readFileSync(file, "utf8");
+    expect(text).toContain("http://127.0.0.1:1080/mcp/linear");
+    expect(text).not.toContain(from); expect(text).toContain("synthetic-broker-token");
+  });
+
   test("an ACP agent's stdio launch files hold the broker's address and token, never a tool's own sign-in; Linux's relay moves every address", async () => {
     const args = await deliverTools("opencode", LAUNCH, {});
     try {
@@ -406,6 +418,7 @@ describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launch
     const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/agent",
       // A plan's sign-in, and Pi's model named: nothing here reads the person's own Pi folder.
       billingSource: () => "subscription",
+      testOnlyInProcessLaunch: true,
       spawnTurn: i => { spawned.push({ args: i.args, env: i.env }); const pid = fakePid(next++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` }; } });
     try {
       for (const [n, provider] of [[1, "claude"], [2, "codex"], [3, "pi"]] as const) {
@@ -449,6 +462,7 @@ describe("Direct Chat parity through the host: Claude's, Codex's and Pi's launch
     const spawned: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
     let next = 500;
     const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/pi", billingSource: () => "subscription",
+      testOnlyInProcessLaunch: true,
       spawnTurn: i => { spawned.push({ args: i.args, env: i.env }); const pid = fakePid(next++); custody.add(pid, pid, `s-${pid}`); return { pid, pgid: pid, startIdentity: `s-${pid}` }; } });
     const endTurn = async () => { custody.kill([...custody.rows.keys()].at(-1)!); host.reconcileRunningTurns(); await host.drainPendingCleanups(); };
     try {

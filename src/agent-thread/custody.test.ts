@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fakePid } from "../../test/fake-pid.js";
 import {
-  THREAD_AUTHORITY_WORDS, custodySettled, observeCustody, realCustodyIO, scanCustody,
+  THREAD_AUTHORITY_WORDS, assessProcessCustody, custodySettled, observeCustody, realCustodyIO, scanCustody,
   startIdentityOf, stopCustody, trustedPython, type CustodyIO, type LaunchCustody, type ProcRow,
   type ProcessWitness, type SignalResult,
 } from "./custody.js";
@@ -59,6 +59,11 @@ const pids = (rows: readonly { pid: number }[]) => rows.map(o => o.pid);
 
 describe("custody scan, identity-bound stopping, trustedPython, and real process trees", () => {
   afterEach(() => cleanTempDirs(tempDirs));
+
+  test("a surviving orphaned group is unsettled even after its recorded leader exits", () => {
+    const { io } = fakeOS([row(P(501), { pgid: P(500), start: "s1001" })]);
+    expect(assessProcessCustody({ pid: P(500), bootId: BOOT, startIdentity: "s1000", currentBootId: BOOT, tableSnapshot: io.table(), custody: io })).toEqual({ state: "unknown", members: [] });
+  });
 
   test("members, PID reuse, Linux namespaces, holders, scan errors, freeze-before-kill, races, boot-change & trustedPython", async () => {
     const { io } = fakeOS([

@@ -45,7 +45,7 @@ describe("one Gemini in Direct Chat", () => {
       dirs.push(temp);
       return { plan: { launch: { kind: "build", fence: ["/denied"], fenceGrants: NO_GRANTS, confinement: "required" }, temp, policy: { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" }, socketRoots: [input.clone, temp] } };
     };
-    const host = new DirectChatHost(store, {
+    const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true,
       stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/agy", acpFence,
       spawnTurn: i => {
         const at = i.args.indexOf("--spec");

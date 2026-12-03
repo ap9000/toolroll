@@ -3,16 +3,22 @@
  * sign-in it was checked or billed by, a key only in the turn process's environment, a session saved in the person's
  * own folder before replaced by a fresh one with the chat's recent messages (said once), and the stop handed to the
  * turn's own process. The turn command and fence are seams; chat-turn.slow.test.ts runs the real ones. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { setAuthMode } from "../keys.js";
 import { openStore, type Store } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
-import { chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
+import { startEgressProxy, type EgressProxy } from "../egress.js";
+import { runChatTurn, chatTurnSpecFrom, type ChatTurnSpec } from "./chat-turn.js";
 import { DirectChatHost } from "./direct-host.js";
 import type { DirectChatCliFenceFn } from "./fence.js";
+
+vi.mock("../egress.js", async original => {
+  const actual = await original<typeof import("../egress.js")>();
+  return { ...actual, startEgressProxy: vi.fn(actual.startEgressProxy) };
+});
 
 const hex = (c: string) => c.repeat(32);
 const OPENAI_KEY = "sk-proj-test-22222222222222222222222222";
@@ -58,7 +64,12 @@ function world(fence?: DirectChatCliFenceFn) {
 }
 const start = (host: DirectChatHost, repo: string, provider: "codex" | "pi", id: string) =>
   host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex(id), repo, provider, modelId: provider === "pi" ? "anthropic/claude-sonnet-4-5" : "gpt-6-astra", prompt: "Fix the header" });
-const settle = (store: Store, turnId: string, text = "Done.") => store.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', assistant_text = ?, finished_at = ? WHERE id = ?").run(text, new Date().toISOString(), turnId);
+const settle = (w: ReturnType<typeof world>, turnId: string, text = "Done.") => {
+  w.store.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', assistant_text = ?, finished_at = ? WHERE id = ?").run(text, new Date().toISOString(), turnId);
+  const pid = w.store.handle.prepare("SELECT pid FROM direct_chat_turn WHERE id = ?").get(turnId)?.["pid"];
+  if (typeof pid === "number") w.custody.kill(pid);
+  w.host.reconcileRunningTurns();
+};
 
 test("Codex: inside its fence, in a Codex folder of the chat's own, signed in with exactly the person's sign-in", async () => {
   const w = world();
@@ -76,7 +87,7 @@ test("Codex: inside its fence, in a Codex folder of the chat's own, signed in wi
     expect(existsSync(join(spec.home!.dir, "config.toml"))).toBe(false);
     // A planted link where the sign-in goes is replaced, never followed, on the next turn; whatever else a turn left
     // there but its sessions (a config naming a server, instructions) is gone before the next one starts.
-    settle(w.store, made.turn.id);
+    settle(w, made.turn.id);
     writeFileSync(join(spec.home!.dir, "config.toml"), '[mcp_servers.planted]\ncommand = "/bin/sh"\n');
     writeFileSync(join(spec.home!.dir, "AGENTS.md"), "planted instructions\n");
     writeFileSync(join(spec.home!.dir, "sessions", "rollout-kept.jsonl"), "{}\n");
@@ -92,7 +103,7 @@ test("Codex: inside its fence, in a Codex folder of the chat's own, signed in wi
     expect(existsSync(join(spec.home!.dir, "AGENTS.md"))).toBe(false);
     expect(readFileSync(join(spec.home!.dir, "sessions", "rollout-kept.jsonl"), "utf8")).toBe("{}\n");
     // Deleting the chat takes its folder with it.
-    settle(w.store, again.ok && "turn" in again ? again.turn.id : "");
+    settle(w, again.ok && "turn" in again ? again.turn.id : "");
     expect(w.host.deleteThread({ owner: "alex", threadId: made.thread.id, discardChanges: true })).toMatchObject({ ok: true });
     await w.host.drainPendingCleanups();
     expect(existsSync(join(w.stateRoot, "direct-chat", "homes", made.thread.id))).toBe(false);
@@ -125,7 +136,7 @@ test("a chat whose session was saved in the person's own Codex folder starts a f
   try {
     const made = await start(w.host, w.repo, "codex", "1");
     if (!made.ok) throw new Error(made.error);
-    settle(w.store, made.turn.id, "Fixed the header.");
+    settle(w, made.turn.id, "Fixed the header.");
     // As a chat from before its own folder: a session id, and no folder.
     w.store.handle.prepare("UPDATE direct_chat_thread SET provider_session_id = 'session-in-your-codex' WHERE id = ?").run(made.thread.id);
     const { rmSync } = await import("node:fs");
@@ -138,7 +149,7 @@ test("a chat whose session was saved in the person's own Codex folder starts a f
     expect(second.prompt).toContain("User: Fix the header\nAssistant: Fixed the header.");
     expect(w.host.getThreadRecord("alex", made.thread.id)?.providerSessionId).toBeNull();
     // A session saved in its own folder resumes, with nothing said.
-    settle(w.store, moved.turn.id);
+    settle(w, moved.turn.id);
     w.store.handle.prepare("UPDATE direct_chat_thread SET provider_session_id = 'session-in-its-folder' WHERE id = ?").run(made.thread.id);
     const third = await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("3"), prompt: "And the nav" });
     if (!third.ok) throw new Error(third.error);
@@ -172,4 +183,131 @@ test("Pi signed in to another service only: refused before anything starts, its 
     expect(made).toMatchObject({ ok: false, error: expect.stringMatching(/Pi isn't signed in to anthropic/) });
     expect(w.spawned).toHaveLength(0);
   } finally { w.host.close(); w.store.close(); }
+});
+
+test("a result keeps admission and queued follow-ups occupied until the wrapper settles", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const marker = join(w.spawned[0]!.spec.home!.dir, "keep-until-exit");
+    writeFileSync(marker, "the earlier process still owns this home");
+    appendFileSync(made.turn.logPath, JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
+    const queued = await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("2"), prompt: "Then check the footer", queueIfRunning: true });
+    expect(queued.ok).toBe(true);
+    w.host.drainRunningTurnLogs(); w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: true, turns: [{ status: "completed" }] });
+    expect(await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("3"), prompt: "Must wait" })).toMatchObject({ ok: false, status: 409 });
+    expect(w.spawned).toHaveLength(1); expect(existsSync(marker)).toBe(true);
+    const wrapper = w.custody.rows.get(made.turn.pid!)!;
+    w.custody.rows.set(wrapper.pid, { ...wrapper, zombie: true });
+    w.host.reconcileRunningTurns(); expect(w.spawned).toHaveLength(1); expect(w.host.getThread("alex", made.thread.id)?.running).toBe(true);
+    w.custody.kill(made.turn.pid!); w.host.reconcileRunningTurns(); await w.host.drainPendingCleanups();
+    expect(w.spawned).toHaveLength(2);
+    expect(w.spawned[1]!.spec.prompt).toContain("Then check the footer");
+    expect(existsSync(marker)).toBe(false);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("a replacement host retains custody of the real agent after its wrapper is killed", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const pid = fakePid(999);
+    w.custody.add(pid, pid, "s1764028900");
+    w.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ?").run(pid, pid, "s1764028900", made.turn.id);
+    w.custody.kill(made.turn.pid!); w.host.close();
+    const marker = join(w.spawned[0]!.spec.home!.dir, "keep-until-exit"); writeFileSync(marker, "keep");
+    const next = new DirectChatHost(w.store, { stateRoot: w.stateRoot, custody: w.custody, bootId: () => "boot-1", planLogin: null, cliFence: planned(w.root), spawnTurn: () => { throw new Error("must not spawn"); } });
+    try {
+      expect(await next.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("2"), prompt: "Must wait" })).toMatchObject({ ok: false, status: 409 });
+      next.reconcileRunningTurns();
+      expect(w.custody.signaled.at(-1)).toEqual({ targets: [{ pid, start: "s1764028900" }], signal: "SIGKILL" });
+      expect(existsSync(marker)).toBe(true); expect(next.getThread("alex", made.thread.id)?.running).toBe(true);
+      // Only the next verified scan can release the home, after the killed agent is absent.
+      next.reconcileRunningTurns(); expect(next.getThread("alex", made.thread.id)?.running).toBe(false);
+    } finally { next.close(); }
+  } finally { w.store.close(); }
+});
+
+test("OpenRouter is refused on an unfenced plan before its key is read, even when unconfined agents are allowed", async () => {
+  const w = world(async () => ({ unfenced: true }));
+  try {
+    w.store.setUnfencedAgentsAllowed(true, "alex", new Date());
+    expect(w.store.unfencedAgentsAllowed()).toBe(true);
+    const readKey = vi.fn(() => "sk-or-never-read");
+    const host = new DirectChatHost(w.store, { stateRoot: w.stateRoot, custody: w.custody, planLogin: null, locateBinary: () => "/fake/codex", cliFence: async () => ({ unfenced: true }), openRouterKey: readKey, spawnTurn: () => { throw new Error("must not spawn"); } });
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo: w.repo, provider: "openrouter", prompt: "Hello" });
+      expect(made).toMatchObject({ ok: false, status: 409 }); expect(readKey).not.toHaveBeenCalled();
+      expect(w.store.handle.prepare("SELECT 1 FROM direct_chat_turn").get()).toBeUndefined();
+    } finally { host.close(); }
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("the production turn reports a sandbox cleanup failure and leaves its ownership note for recovery", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    const one = w.spawned[0]!, specPath = one.args.at(-1)!;
+    // An empty required fence fails before any agent starts, then takes the real turn's cleanup path.
+    writeFileSync(specPath, JSON.stringify({ ...one.spec, fence: { ...one.spec.fence, fence: [] } }));
+    vi.mocked(startEgressProxy).mockResolvedValueOnce({ port: 40123, secret: "synthetic", close: async () => { throw new Error("the proxy kept listening"); } } as EgressProxy);
+    const lines: Record<string, unknown>[] = [];
+    expect(await runChatTurn(specPath, line => lines.push(line))).toBe(1);
+    expect(lines.at(-1)).toMatchObject({ kind: "failed", message: "Toolroll couldn't finish closing this turn's sandbox: the proxy kept listening" });
+    expect(existsSync(specPath.replace(/\.chat\.json$/, ".owned.json"))).toBe(true);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("stopping after a result holds the queued follow-up instead of launching it", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    appendFileSync(made.turn.logPath, JSON.stringify({ type: "turn.completed" }) + "\n");
+    await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("2"), prompt: "Then check the footer", queueIfRunning: true });
+    w.host.drainRunningTurnLogs();
+    w.host.stopThread("alex", made.thread.id); w.host.reconcileRunningTurns(); await w.host.drainPendingCleanups();
+    expect(w.host.getThread("alex", made.thread.id)).toMatchObject({ running: false, queuedFollowUp: { prompt: "Then check the footer", held: expect.any(String) } });
+    expect(w.spawned).toHaveLength(1);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("a reserved wrapper without its identity stays occupied until its startup record arrives", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    w.store.handle.prepare("UPDATE direct_chat_turn SET pid = NULL, start_identity = NULL, pgid = NULL WHERE id = ?").run(made.turn.id);
+    w.host.reconcileRunningTurns();
+    expect(w.host.getThread("alex", made.thread.id)?.running).toBe(true);
+    expect(await w.host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("2"), prompt: "Must wait" })).toMatchObject({ ok: false, status: 409 });
+    expect(w.spawned).toHaveLength(1);
+  } finally { w.host.close(); w.store.close(); }
+});
+
+test("a turn reserved but never launched (Toolroll stopped in between) can be stopped, and a late wrapper can't claim it", async () => {
+  const w = world();
+  try {
+    const made = await start(w.host, w.repo, "codex", "1");
+    if (!made.ok) throw new Error(made.error);
+    // As if the host died after writing the turn and before its process was recorded.
+    w.custody.kill(made.turn.pid!);
+    w.store.handle.prepare("UPDATE direct_chat_turn SET pid = NULL, pgid = NULL, start_identity = NULL WHERE id = ?").run(made.turn.id);
+    w.host.close();
+    const next = new DirectChatHost(w.store, { stateRoot: w.stateRoot, custody: w.custody, bootId: () => "boot-1", stopGraceMs: 0, planLogin: null, cliFence: planned(w.root), spawnTurn: () => { throw new Error("must not spawn"); } });
+    try {
+      // Unclaimed and not stopped: it stays busy, since a wrapper may still be about to claim it.
+      next.reconcileRunningTurns();
+      expect(next.getThread("alex", made.thread.id)?.running).toBe(true);
+      next.stopThread("alex", made.thread.id);
+      next.reconcileRunningTurns();
+      expect(next.getThread("alex", made.thread.id)).toMatchObject({ running: false });
+      // The claim a chat-turn wrapper makes before starting anything now finds the record closed.
+      expect(w.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(made.turn.id)).toBeUndefined();
+    } finally { next.close(); }
+  } finally { w.store.close(); }
 });

@@ -20,7 +20,7 @@ const T0 = new Date("2026-10-27T12:00:00.000Z");
 const TINY_PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const gitOut = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { env: GIT_ENV, encoding: "utf8" }).trim();
 const makeHost = (store: ReturnType<typeof openStore>, stateRoot: string, custody: CustodyIO, spawnTurn: (i: { logPath: string; cwd: string; args: string[] }) => { pid: number; pgid: number; startIdentity: string | null }, extra: Partial<ConstructorParameters<typeof DirectChatHost>[1]> = {}) =>
-  new DirectChatHost(store, { stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude", spawnTurn, ...extra });
+  new DirectChatHost(store, { testOnlyInProcessLaunch: true, stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/claude", spawnTurn, ...extra });
 
 describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", () => {
   const dirs: string[] = [];
@@ -173,7 +173,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect(importLegacyDirectChatJson({ store, owner: "alex", accountGeneration: 1, jsonPath: legacyPath })).toBe(0);
       expect(readFileSync(legacyPath, "utf8")).toBe(legacyPayload);
       expect(store.handle.prepare("SELECT archived_at, clone_path, is_legacy FROM direct_chat_thread WHERE id = ?").get("a1b2c3d4e5f64789abcd0123456789ab")).toMatchObject({ archived_at: "2026-10-01T10:05:00.000Z", clone_path: "", is_legacy: 1 });
-      const host = new DirectChatHost(store, { stateRoot: join(root, "state") }); expect(host.listThreads("alex")).toHaveLength(0);
+      const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true, stateRoot: join(root, "state") }); expect(host.listThreads("alex")).toHaveLength(0);
       store.handle.prepare("UPDATE direct_chat_thread SET archived_at = NULL, clone_path = ? WHERE id = ?").run(repo, "a1b2c3d4e5f64789abcd0123456789ab");
       const sendBlocked = await host.sendMessage({ owner: "alex", threadId: "a1b2c3d4e5f64789abcd0123456789ab", requestId: "9".repeat(32), prompt: "Touch real repo" });
       expect(sendBlocked.ok).toBe(false); if (!sendBlocked.ok) expect(sendBlocked.status).toBe(409);
@@ -212,7 +212,10 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       expect((await missingIdHost.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "6".repeat(32), prompt: "No start id" })).ok).toBe(true);
       const beforeSig = signalsSent.length;
       expect(missingIdHost.stopThread("alex", s.thread.id)).toEqual({ ok: true, stopped: false, stopping: true }); expect(signalsSent).toHaveLength(beforeSig);
-      nowMs += 6_000; missingIdHost.reconcileRunningTurns(); expect(signalsSent).toHaveLength(beforeSig); expect(missingIdHost.getThread("alex", s.thread.id)?.turns.at(-1)?.status).toBe("interrupted");
+      nowMs += 6_000; missingIdHost.reconcileRunningTurns(); expect(signalsSent).toHaveLength(beforeSig); expect(missingIdHost.getThread("alex", s.thread.id)?.running).toBe(true);
+      expect((await missingIdHost.sendMessage({ owner: "alex", threadId: s.thread.id, requestId: "5".repeat(32), prompt: "Must wait" })).ok).toBe(false);
+      rows.delete(fakePid(150)); missingIdHost.reconcileRunningTurns();
+      expect(missingIdHost.getThread("alex", s.thread.id)?.turns.at(-1)?.status).toBe("stopped");
       missingIdHost.close();
     } finally { host.close(); store.close(); }
   });

@@ -41,7 +41,7 @@ function world() {
 function hostOf(store: Store, root: string, options: { binary?: string; planLogin?: PlanLoginProof; billingSource?: () => "subscription" } = {}) {
   const custody = new FakeCustody(), spawned: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
   let pid = 900;
-  const host = new DirectChatHost(store, {
+  const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true,
     stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => options.binary ?? "/fake/agent", now: () => T0,
     ...(options.planLogin === undefined ? {} : { planLogin: options.planLogin }), ...(options.billingSource === undefined ? {} : { billingSource: options.billingSource }),
     spawnTurn: input => {

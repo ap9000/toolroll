@@ -98,6 +98,7 @@ async function openDirectChatWorld(): Promise<TestWorld> {
       custody,
       bootId: () => "boot-http",
       locateBinary: () => "/fake/claude",
+      testOnlyInProcessLaunch: true,
       spawnTurn: input => {
         mkdirSync(dirname(input.logPath), { recursive: true });
         writeFileSync(

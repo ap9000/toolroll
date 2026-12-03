@@ -1,9 +1,14 @@
 /** The one OpenRouter key (openrouter-key.ts): read, write and forget under the configured home, 0600; the one precedence
  * rule (stored, then environment); folding the lead's old key file in (one file, equal, different — never overwritten,
  * Settings asks); a person's pick; and the lead's unknown-spend holds following the key it uses. */
+import * as fs from "node:fs";
+vi.mock("node:fs", async original => {
+  const actual = await original<typeof import("node:fs")>();
+  return { ...actual, rmSync: vi.fn(actual.rmSync) };
+});
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanTempDirs, mkTempDir } from "./agent-thread/_test-kit.js";
 import { keyFileFor } from "./keys.js";
 import { adoptLeadOpenRouterKey, forgetOpenRouterKey, keepOpenRouterKey, openRouterCredentialKey, openRouterKeyConflict, readOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
@@ -42,8 +47,8 @@ describe("read, write, forget and the one precedence rule", () => {
     expect(readOpenRouterKey({ home, env: { OPENROUTER_API_KEY: ENV } })).toEqual({ key: BUILDER, source: "stored" });
     // Another home holds nothing: the configured home is the one read.
     expect(readOpenRouterKey({ home: world().home, env: {} })).toBeNull();
-    expect(forgetOpenRouterKey(home)).toBe(true);
-    expect(forgetOpenRouterKey(home)).toBe(false);
+    expect(forgetOpenRouterKey(home)).toEqual({ removed: true, warning: null });
+    expect(forgetOpenRouterKey(home)).toEqual({ removed: false, warning: null });
     expect(readOpenRouterKey({ home, env: { OPENROUTER_API_KEY: ENV } })).toEqual({ key: ENV, source: "environment" });
   });
 
@@ -164,20 +169,20 @@ describe("forgetting and saving reach both copies, so a restart brings nothing b
     for (const lead of [LEAD, BUILDER]) {
       const { home, configDir, leadFile } = world();
       saveOpenRouterKey(BUILDER, home); writeLead(leadFile, lead);
-      expect(forgetOpenRouterKey({ home, configDir })).toBe(true);
+      expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: true, warning: null });
       expect(existsSync(keyFileFor("openrouter", home))).toBe(false);
       expect(existsSync(leadFile)).toBe(false);
       // The restart: the fold runs again and no key comes back.
       expect(adoptLeadOpenRouterKey(null, { configDir, home, env: {} })).toEqual({ conflict: false });
       expect(readOpenRouterKey({ home, env: {} })).toBeNull();
-      expect(forgetOpenRouterKey({ home, configDir })).toBe(false);
+      expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: false, warning: null });
     }
   });
 
   test("only the lead's old file: forgetting removes it too", () => {
     const { home, configDir, leadFile } = world();
     writeLead(leadFile, LEAD);
-    expect(forgetOpenRouterKey({ home, configDir })).toBe(true);
+    expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: true, warning: null });
     adoptLeadOpenRouterKey(null, { configDir, home, env: {} });
     expect(readOpenRouterKey({ home, env: {} })).toBeNull();
   });
@@ -194,4 +199,22 @@ describe("forgetting and saving reach both copies, so a restart brings nothing b
     expect(saveOpenRouterKey("nope", { home, configDir })).toEqual({ ok: false, reason: "implausible" });
     expect(existsSync(leadFile)).toBe(true);
   });
+});
+
+test("a failed legacy deletion reports its location and a restart never adopts the forgotten key", () => {
+  const { home, configDir, leadFile } = world();
+  saveOpenRouterKey(BUILDER, home); writeLead(leadFile, LEAD);
+  const remove = vi.mocked(fs.rmSync).getMockImplementation()!;
+  const blocked = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
+    if (String(file) === leadFile) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    return remove(file, options);
+  });
+  try {
+    expect(forgetOpenRouterKey({ home, configDir })).toEqual({ removed: true, warning: `Toolroll couldn't remove the old OpenRouter key file at ${leadFile}. Delete it by hand.` });
+    expect(readFileSync(leadFile, "utf8").trim()).toBe(LEAD);
+  } finally { blocked.mockRestore(); }
+  // Deletion remains failed, but its durable forget record survives a new startup.
+  expect(adoptLeadOpenRouterKey(null, { home, configDir, env: {} })).toEqual({ conflict: false });
+  expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+  expect(existsSync(leadFile)).toBe(true);
 });

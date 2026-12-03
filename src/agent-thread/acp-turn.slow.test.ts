@@ -73,8 +73,9 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
   /** The turn once it settled, read through the host as the page does. */
   const settled = async (host: DirectChatHost, threadId: string, limitMs = 60_000): Promise<DirectChatTurnRow> => until("the turn to settle", () => {
     host.reconcileRunningTurns();
-    const turn = host.getThread("alex", threadId)?.turns.at(-1);
-    return turn !== undefined && turn.status !== "running" ? turn : null;
+    // Settled is the process gone, not just its reply written: the chat is free only then.
+    const thread = host.getThread("alex", threadId), turn = thread?.turns.at(-1);
+    return turn !== undefined && turn.status !== "running" && thread?.running === false ? turn : null;
   }, limitMs);
   const said = (turn: DirectChatTurnRow) => `${turn.status}: ${turn.errorText ?? ""} ${existsSync(turn.stderrPath) ? readFileSync(turn.stderrPath, "utf8").slice(-800) : ""}`;
   const leftovers = (stateRoot: string, threadId: string) => readdirSync(join(stateRoot, "direct-chat", "turns", threadId)).filter(n => /\.(acp|owned)\.json$/.test(n));

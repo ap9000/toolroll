@@ -5200,14 +5200,15 @@ async function keysCommand(
   if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
     // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
-    const cleared = provider === "openrouter" ? forgetOpenRouterKey({ configDir: dirname(context.databaseFile) }) : clearProviderKey(provider);
+    const forgotten = provider === "openrouter" ? forgetOpenRouterKey({ configDir: dirname(context.databaseFile) }) : null;
+    const cleared = forgotten?.removed ?? clearProviderKey(provider);
     const mode = readAuthMode(provider);
-    return succeed(write, json, "keys clear", { provider, cleared, mode }, () => [
-      !cleared
+    return succeed(write, json, "keys clear", { provider, cleared, mode, warning: forgotten?.warning ?? null }, () => [
+      forgotten?.warning ?? (!cleared
         ? "No stored key to remove."
         : mode === "subscription"
           ? `The ${provider} key is removed. ${provider} uses its own login (subscription mode), so builds are unaffected.`
-          : `The ${provider} key is removed — an environment variable, if one exists, takes over.`,
+          : `The ${provider} key is removed — an environment variable, if one exists, takes over.`),
     ]);
   }
   if (action === "verify") {

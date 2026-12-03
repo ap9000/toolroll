@@ -26,7 +26,7 @@ import { toolRefusal } from "./policy.js";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { isProtectedEnvName } from "./protected-storage.js";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -1292,13 +1292,9 @@ export async function piToolArgs(launch: ToolLaunch, options: ToolLaunchOptions 
 /** A launch's tool addresses moved to where the build reaches the broker (Linux's relayed port): its files and its ACP offer. */
 export function relayToolAddresses(tools: ToolLaunchArgs, from: string, to: string): void {
   if (tools.privateDir !== undefined) {
-    for (const name of ["mcp.json", "gemini-settings.json", PI_TOOLS_FILE]) {
-      const list = join(tools.privateDir, name);
-      if (existsSync(list)) writeFileSync(list, readFileSync(list, "utf8").replaceAll(from, to), { mode: 0o600 });
-    }
-    for (const one of tools.acpMcpOffer?.stdio ?? []) {
-      const file = one.args[1];
-      if (file !== undefined && existsSync(file)) writeFileSync(file, readFileSync(file, "utf8").replaceAll(from, to), { mode: 0o600 });
+    // Codex passes the stdio bridge's launch file in argv; it has no acpMcpOffer. Rewrite that file too.
+    for (const file of readdirSync(tools.privateDir).filter(name => name.endsWith(".json")).map(name => join(tools.privateDir!, name))) {
+      writeFileSync(file, readFileSync(file, "utf8").replaceAll(from, to), { mode: 0o600 });
     }
   }
   if (tools.acpMcpOffer !== undefined) {

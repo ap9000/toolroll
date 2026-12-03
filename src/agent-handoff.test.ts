@@ -373,6 +373,7 @@ describe("HTTP/Engine handoff & universal coordinator endpoints", () => {
           return { baseSha: "1".repeat(40), gitDir, configSha256: "2".repeat(64), mainDirtyFiles: [] };
         },
         readDiff: () => ({ changedFiles: ["src/widget.ts"], diffText: "+export const ok = true;\n", dirty: true }),
+        testOnlyInProcessLaunch: true,
         spawnTurn: input => {
           spawnedPrompts.push(input.args.at(-1) ?? "");
           return { pid: 999999, pgid: 999999, startIdentity: null };

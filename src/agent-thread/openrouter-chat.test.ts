@@ -2,7 +2,7 @@
  * the environment only; its models are OpenRouter's tool-using ones, each with its price; a turn is priced with the
  * prices pinned at admission; a resumed Codex session's running total is charged only by what each turn added, across
  * a restart; and a refusal says why before anything starts. Fake agents, as the other host tests use. */
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
@@ -10,6 +10,8 @@ import { adapterFor, ALL_CREDENTIAL_ENV, openRouterCodexArgs, OPENROUTER_ENV_KEY
 import { openStore, type Store } from "../store.js";
 import { adoptLeadOpenRouterKey, openRouterCredentialKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
+import type { ChatTurnSpec } from "./chat-turn.js";
+import { directChatCapArgs } from "./chat-spend.js";
 import { DirectChatHost } from "./direct-host.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel, openRouterChatModelOptions, openRouterChatModels } from "./openrouter-chat.js";
 import { buildProviderCommand, directChatPostureOf, parseDirectChatLine } from "./providers.js";
@@ -37,8 +39,11 @@ function hostOf(store: Store, root: string, key: () => string | null = () => KEY
   let pid = 700;
   const host = new DirectChatHost(store, {
     stateRoot: join(root, "state"), custody, bootId: () => "boot-1", locateBinary: () => "/fake/codex", now: () => T0, openRouterKey: key,
+    cliFence: async () => ({ plan: { launch: { kind: "build", fence: [], fenceGrants: { readable: [], readOnly: [], lookup: [] }, confinement: "required" }, temp: mkTempDir(dirs, "so-net-"), policy: { version: 1, mode: "allowlist", hosts: [], loopback: "proxy-only" } as never, socketRoots: [] } }),
     spawnTurn: input => {
-      spawned.push({ args: input.args, env: input.env, logPath: input.logPath });
+      const spec = JSON.parse(readFileSync(input.args.at(-1)!, "utf8")) as ChatTurnSpec;
+      const args = directChatCapArgs(spec.provider, buildProviderCommand({ provider: spec.provider, modelId: spec.model, prompt: spec.prompt, sessionId: spec.sessionId, fenced: true }), spec.capMicrousd)!;
+      spawned.push({ args, env: { ...spec.env, ...input.env }, logPath: input.logPath });
       mkdirSync(dirname(input.logPath), { recursive: true }); writeFileSync(input.logPath, "", { mode: 0o600 });
       const id = fakePid(pid++); custody.add(id, id, `s-${id}`); return { pid: id, pgid: id, startIdentity: `s-${id}` };
     },
@@ -77,7 +82,7 @@ describe("the launch", () => {
 
   test("through the host: the key rides only the turn's environment, as a build's does, and no other credential", async () => {
     const { root, repo, store } = world();
-    const { host, spawned } = hostOf(store, root);
+    const { host, spawned, custody } = hostOf(store, root);
     try {
       const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("1"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "Fix the header" });
       expect(made.ok).toBe(true); if (!made.ok) return;
@@ -114,7 +119,7 @@ describe("its models", () => {
   test("a chat on a model without tools, or with no key, is refused before anything starts and leaves nothing behind", async () => {
     for (const [model, key] of [["some/text-only", KEY], ["deepseek/deepseek-v4", null]] as const) {
       const { root, repo, store } = world();
-      const { host, spawned } = hostOf(store, root, () => key);
+      const { host, spawned, custody } = hostOf(store, root, () => key);
       try {
         const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("2"), repo, provider: "openrouter", modelId: model, prompt: "Fix it" });
         expect(made).toMatchObject({ ok: false, status: 409 });
@@ -142,7 +147,7 @@ describe("billing", () => {
     // Today's price changing after admission doesn't move the charge.
     store.handle.prepare("UPDATE model_seen SET input_usd = 99 WHERE id = 'deepseek/deepseek-v4'").run();
     appendFileSync(spawned[0]!.logPath, `${started("sess-1")}\n${done(10_000, 1_000)}\n`);
-    host.drainRunningTurnLogs();
+    host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
     expect(charge(store, first)).toMatchObject({ state: "settled", cost_basis: "estimated", tokens_in: 10_000, tokens_out: 1_000, settled_microusd: Math.round(10_000 * 0.3 + 1_000 * 1.2), session_id: "sess-1", session_in: 10_000, session_out: 1_000 });
 
     // The second turn resumes the session; Codex reports the session's running total, and only what it added is charged.
@@ -151,7 +156,7 @@ describe("billing", () => {
     expect(spawned[1]!.args.slice(0, 3)).toEqual(["exec", "resume", "sess-1"]);
     expect(charge(store, second.turn.id)).toMatchObject({ resumed_session: "sess-1", price_in_usd: 99 });
     appendFileSync(spawned[1]!.logPath, `${started("sess-1")}\n${done(16_000, 1_500)}\n`);
-    host.drainRunningTurnLogs();
+    host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
     expect(charge(store, second.turn.id)).toMatchObject({ state: "settled", tokens_in: 6_000, tokens_out: 500, session_in: 16_000, session_out: 1_500, settled_microusd: 6_000 * 99 + 500 * 1.2 });
 
     // A third turn's whole log is written while Toolroll is down; the next host settles it once, from the database.
@@ -173,20 +178,20 @@ describe("billing", () => {
 
   test("never under-counted: no earlier total known, or a total that started again, charges the whole total; no new usage is unknown spend", async () => {
     const { root, repo, store } = world();
-    const { host, spawned } = hostOf(store, root);
+    const { host, spawned, custody } = hostOf(store, root);
     try {
       const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("6"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "One" });
       expect(made.ok).toBe(true); if (!made.ok) return;
       // The first turn stops without usage: unknown spend at its reservation, and no total is recorded for the session.
       appendFileSync(spawned[0]!.logPath, `${started("sess-9")}\n${JSON.stringify({ type: "turn.completed" })}\n`);
-      host.drainRunningTurnLogs();
+      host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", session_in: null });
       store.handle.prepare("UPDATE direct_chat_spend SET acknowledged_at = ?, acknowledged_by = 'alex', settled_microusd = reserved_microusd WHERE turn_id = ?").run(T0.toISOString(), made.turn.id);
       const next = async (id: string, input: number, output: number) => {
         const sent = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex(id), prompt: `turn ${id}` });
         if (!sent.ok || !("turn" in sent)) throw new Error("not sent");
         appendFileSync(spawned.at(-1)!.logPath, `${started("sess-9")}\n${done(input, output)}\n`);
-        host.drainRunningTurnLogs();
+        host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
         return charge(store, sent.turn.id);
       };
       // No earlier total for the session: the whole running total.
@@ -202,7 +207,7 @@ describe("billing", () => {
     const { root, repo, store } = world();
     const OTHER = "sk-or-v1-chat-other-111111111111111111111";
     let key = KEY;
-    const { host, spawned } = hostOf(store, root, () => key);
+    const { host, spawned, custody } = hostOf(store, root, () => key);
     const lead = (k: string) => store.openChatTurn({ approver: "alex", credentialKey: openRouterCredentialKey(k), provider: "openrouter-api", model: "deepseek/deepseek-v4", reservedMicrousd: 1, dailyTurns: 50, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
     const leadHold = (k: string) => Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
       VALUES ('bea', ?, 'openrouter-api', 'openai/gpt-6', 'failed', ?, 500000, 1, 'unknown-spend')`).run(openRouterCredentialKey(k), T0.toISOString()).lastInsertRowid);
@@ -211,7 +216,7 @@ describe("billing", () => {
       const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("a"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "One" });
       expect(made.ok).toBe(true); if (!made.ok) return;
       appendFileSync(spawned[0]!.logPath, `${JSON.stringify({ type: "turn.completed" })}\n`);
-      host.drainRunningTurnLogs();
+      host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", credential_key: openRouterCredentialKey(KEY) });
       // The lead on the same key is held; on another key it isn't.
       expect(lead(KEY)).toEqual({ ok: false, reason: "latched" });

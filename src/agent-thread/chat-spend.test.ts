@@ -36,7 +36,7 @@ function world(prefix = "dc-spend-") {
 function hostOf(store: Store, root: string, source: (provider: string) => DirectChatSource, custody = new FakeCustody(), stateRoot = join(root, "state")) {
   const spawned: { args: string[]; logPath: string }[] = [];
   let pid = 400 + spawned.length;
-  const host = new DirectChatHost(store, {
+  const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true,
     stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/agent", now: () => T0,
     billingSource: thread => source(thread.provider),
     spawnTurn: input => {
@@ -309,7 +309,7 @@ describe("Direct Chat through the host", () => {
 
   test("an agent that never started releases its charge", async () => {
     const { root, repo, store } = world();
-    const host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody: new FakeCustody(), bootId: () => "boot-1", locateBinary: () => "/fake/agent", now: () => T0,
+    const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true, stateRoot: join(root, "state"), custody: new FakeCustody(), bootId: () => "boot-1", locateBinary: () => "/fake/agent", now: () => T0,
       billingSource: () => "api-key", spawnTurn: () => { throw new Error("no such file"); } });
     try {
       const made = await start(host, repo, "codex", "gpt-6-astra", "b");
@@ -339,4 +339,24 @@ describe("two turns racing for the last of a budget", () => {
       expect(charges(b)).toBe(1);
     } finally { a.close(); b.close(); }
   });
+});
+
+test("another host cannot admit a turn until the earlier reply's process custody settles", async () => {
+  const { root, repo, file, store } = world();
+  const { host, custody } = hostOf(store, root, () => "subscription");
+  const other = openStore(file);
+  try {
+    const made = await start(host, repo, "codex", "gpt-6-astra", "1");
+    if (!made.ok) throw new Error(made.error);
+    // The production child handoff owns a custody row, independently of its conversational result.
+    store.handle.prepare("INSERT INTO direct_chat_custody (turn_id) VALUES (?)").run(made.turn.id);
+    store.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', assistant_text = 'Done.' WHERE id = ?").run(made.turn.id);
+    const write = vi.fn();
+    const input = { turnId: hex("2"), threadId: made.thread.id, person: "alex", repo, now: T0, billing: { kind: "subscription" as const } };
+    expect(admitDirectChatTurn(other, input, write)).toMatchObject({ ok: false, reason: "turn-running" });
+    expect(write).not.toHaveBeenCalled();
+    custody.kill(made.turn.pid!); host.reconcileRunningTurns();
+    expect(admitDirectChatTurn(other, input, write)).toEqual({ ok: true, charge: null });
+    expect(write).toHaveBeenCalledOnce();
+  } finally { host.close(); other.close(); store.close(); }
 });

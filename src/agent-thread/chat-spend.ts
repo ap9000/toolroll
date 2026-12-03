@@ -149,7 +149,7 @@ export function directChatLaunchSource(agent: string): DirectChatSource {
 
 /** What a turn admitted on a paid or untrusted source carries to its launch. */
 type DirectChatCharge = { turnId: string; trust: "priced" | "untrusted"; capMicrousd: number | null; reservedMicrousd: number };
-type DirectChatRefusal = "held-unknown" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
+type DirectChatRefusal = "turn-running" | "held-unknown" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
 export type DirectChatAdmission = { ok: true; charge: DirectChatCharge | null } | { ok: false; reason: DirectChatRefusal; message: string };
 
 /** What an uncapped priced turn reserves against the budgets until it settles (clamped to what is left of them). */
@@ -168,8 +168,11 @@ const sourceWords = (billing: Extract<DirectChatBilling, { kind: "priced" }>): s
  */
 export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null }, write: () => void): DirectChatAdmission {
   const { now } = input;
-  if (typeof input.billing !== "function" && input.billing.kind === "subscription") { write(); return { ok: true, charge: null }; }
   return store.transact((): DirectChatAdmission => {
+    // The home is reserved in the same transaction as the turn and its charge, across hosts too.
+    if (store.handle.prepare("SELECT 1 FROM direct_chat_turn t WHERE t.thread_id = ? AND (t.status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = t.id AND c.settled_at IS NULL)) LIMIT 1").get(input.threadId) !== undefined) {
+      return { ok: false, reason: "turn-running", message: "A turn is already running or stopping in this chat." };
+    }
     const billing = typeof input.billing === "function" ? input.billing() : input.billing;
     if (billing.kind === "subscription") { write(); return { ok: true, charge: null }; }
     // The month as it is now: another process's reservation a moment ago counts (the write lock is held from here on).

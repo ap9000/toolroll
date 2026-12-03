@@ -19,6 +19,8 @@ import { join } from "node:path";
 import type { FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
 import { ACP_PIPES_AFTER_EXIT_MS, confined } from "../exec.js";
+import { openStoreNoMigrate } from "../store.js";
+import { defaultCustodyIO, lookupProcessSpawn } from "./custody.js";
 import { carryBackPiRenewal } from "../pi-build.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
 import { removeAcpTurnOwned } from "./acp-chat.js";
@@ -120,18 +122,46 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   try { spec = chatTurnSpecFrom(JSON.parse(readFileSync(specPath, "utf8")) as unknown); } catch { spec = null; }
   // Read once: the spec carries the prompt, and nothing reads it again.
   try { rmSync(specPath, { force: true }); } catch {}
-  // A key handed for this turn moves from this process's environment to the agent's alone.
-  const secrets: Record<string, string> = {};
-  for (const name of spec?.secretEnv ?? []) { const value = process.env[name]; delete process.env[name]; if (value !== undefined && value !== "") secrets[name] = value; }
   if (spec === null) { out({ kind: "failed", message: "Toolroll couldn't read this turn's setup, so the agent didn't start." }); return 1; }
+  if (spec.provider === "openrouter" && spec.fence === null) {
+    for (const name of spec.secretEnv) delete process.env[name];
+    out({ kind: "failed", message: "OpenRouter needs Toolroll's sandbox on this computer. Nothing was started." }); return 1;
+  }
+  // A key handed for this turn moves from this process's environment to the agent's alone, after the fence check.
+  const secrets: Record<string, string> = {};
+  for (const name of spec.secretEnv) { const value = process.env[name]; delete process.env[name]; if (value !== undefined && value !== "") secrets[name] = value; }
   const turn = spec, name = NAMES[turn.provider];
+  // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
+  // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
+  if (turn.tools !== null) {
+    const opened = openStoreNoMigrate(turn.databaseFile);
+    if (!opened.ok) { out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
+    try {
+      opened.store.transact(() => {
+        const row = opened.store.handle.prepare("SELECT t.pid FROM direct_chat_turn t JOIN direct_chat_custody c ON c.turn_id = t.id WHERE t.id = ? AND c.settled_at IS NULL").get(turn.tools!.turnId);
+        if (row === undefined) throw new Error("This turn's process record is no longer open. Nothing was started.");
+        if (row["pid"] === null) {
+          const identity = lookupProcessSpawn(defaultCustodyIO(), process.pid);
+          if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("Toolroll couldn't identify this turn's process. Nothing was started.");
+          opened.store.handle.prepare("UPDATE direct_chat_turn SET pid = ?, pgid = ?, start_identity = ? WHERE id = ? AND pid IS NULL").run(identity.pid, identity.pgid, identity.startIdentity, turn.tools!.turnId);
+        }
+      });
+    } catch (error) { out({ kind: "failed", message: error instanceof Error ? error.message : String(error) }); return 1; }
+    finally { opened.store.close(); }
+  }
   const ownedPath = `${specPath.replace(/\.chat\.json$/, "")}.owned.json`;
   const pi = piSignInOf(turn);
   let proxy: EgressProxy | null = null, tools: ToolLaunchArgs | null = null, child: ChildProcess | null = null, stopping = false;
   const end = async (line: Line | null, code: number, provenGone = false): Promise<number> => {
     // Its tools first: the broker closes and the turn's own sign-ins are revoked before anything else goes.
-    try { tools?.cleanup(); } catch {}
-    try { await proxy?.close(); } catch {}
+    const failures: string[] = [];
+    try { tools?.cleanup(); } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
+    try { await proxy?.close(); } catch (error) { failures.push(error instanceof Error ? error.message : String(error)); }
+    if (failures.length > 0) {
+      // Leave the ownership note for recovery. A resource still listening keeps this wrapper alive and the home busy.
+      out({ kind: "failed", message: `Toolroll couldn't finish closing this turn's sandbox: ${failures.join("; ")}` });
+      return 1;
+    }
     // A renewed Pi sign-in goes back only once nothing of the agent is left to change it.
     if (provenGone && pi !== null && turn.home !== null) { try { carryBackPiRenewal(pi.provider, pi.copied, turn.home.dir, turn.home.personHome); } catch {} }
     removeAcpTurnOwned(turn.owned, turn.stateRoot);
@@ -181,13 +211,13 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   // The agent in a process group of its own, its output into pipes this process copies to the turn's log.
   const started = await new Promise<{ code: number | null; error: string | null; pgid: number | null }>(done => {
     let spawned: ChildProcess;
-    try { spawned = spawn(launch.file, launch.args, { cwd: turn.cwd, env: { ...env, ...launch.env }, detached: true, stdio: ["ignore", "pipe", "pipe"] }); }
+    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: { ...env, ...launch.env }, detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     child = spawned;
     spawned.stdout?.on("data", (chunk: Buffer) => { try { writeSync(1, chunk); } catch {} });
     spawned.stderr?.on("data", (chunk: Buffer) => { try { writeSync(2, chunk); } catch {} });
-    let exitCode: number | null = null, finished = false;
-    const finish = (error: string | null) => { if (finished) return; finished = true; done({ code: exitCode, error, pgid: spawned.pid ?? null }); };
+    let exitCode: number | null = null, finished = false, identityError: string | null = null;
+    const finish = (error: string | null) => { if (finished) return; finished = true; done({ code: exitCode, error: identityError ?? error, pgid: spawned.pid ?? null }); };
     spawned.on("error", error => { if (spawned.pid === undefined) finish(error.message); });
     spawned.on("exit", (code, signal) => {
       exitCode = code ?? (signal === null ? 1 : 128);
@@ -197,10 +227,38 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
       setTimeout(() => { for (const pipe of [spawned.stdout, spawned.stderr]) { try { pipe?.destroy(); } catch {} } finish(null); }, ACP_PIPES_AFTER_EXIT_MS).unref();
     });
     spawned.on("close", () => finish(null));
-    if (stopping) onStop();
+    // The fixed shell waits on our pipe. Persist its identity before opening that gate; exec keeps its pid and group.
+    // If the wrapper dies first, EOF shuts the gate without running the agent.
+    spawned.stdin?.on("error", () => {});
+    try {
+      if (spawned.pid === undefined || turn.tools === null) throw new Error("the agent has no process record");
+      const identity = lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
+      if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
+      const opened = openStoreNoMigrate(turn.databaseFile);
+      if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
+      try {
+        const wrote = opened.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")
+          .run(identity.pid, identity.pgid, identity.startIdentity, turn.tools.turnId);
+        if (Number(wrote.changes) !== 1) throw new Error("the agent's process record changed");
+      } finally { opened.store.close(); }
+      if (stopping) spawned.stdin?.end(); else spawned.stdin?.end("start\n");
+    } catch (error) {
+      identityError = error instanceof Error ? error.message : String(error);
+      spawned.stdin?.end();
+      if (spawned.pid !== undefined) { try { process.kill(-spawned.pid, "SIGKILL"); } catch {} }
+    }
   });
   if (started.error !== null) return end({ kind: "failed", message: `Couldn't start ${name}: ${started.error}` }, 1);
-  const provenGone = started.pgid !== null && groupGone(started.pgid);
+  // Keep resources and custody until the whole agent group is gone, even if its leader already closed its output.
+  const io = defaultCustodyIO();
+  const gone = () => {
+    const rows = io.table();
+    return started.pgid !== null && (rows === null ? groupGone(started.pgid) : !rows.some(r => r.pgid === started.pgid && !r.zombie));
+  };
+  if (!gone()) await new Promise<void>(done => {
+    const timer = setInterval(() => { if (gone()) { clearInterval(timer); done(); } }, 50);
+  });
+  const provenGone = gone();
   // A person's stop ends the turn with no words of its own: the host settles it as stopped.
   return end(null, stopping ? 0 : (started.code ?? 1), provenGone);
 }
