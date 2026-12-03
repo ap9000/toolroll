@@ -361,7 +361,7 @@ describe("through the gateway", () => {
   });
 
   test.each([
-    { label: "a Claude build without the macOS sandbox", platform: "darwin", bubblewrap: false, method: "claude-rules", reason: "This build has no macOS sandbox, so it could read this tool's sign-in details. Toolroll didn't start it." },
+    { label: "a Claude build without the macOS sandbox", platform: "darwin", bubblewrap: false, method: "claude-rules", reason: "This agent runs without the macOS sandbox here, so it could read this tool's sign-in details. Toolroll didn't start it." },
     { label: "a Linux Claude build inside bubblewrap", platform: "linux", bubblewrap: true, method: "linux-bubblewrap", reason: "Toolroll doesn't start tools with sign-in details on Linux: a build there could read them from the running tool." },
     { label: "a Linux Claude build with no fence helper", platform: "linux", bubblewrap: false, method: "claude-rules", reason: "Toolroll doesn't start tools with sign-in details on Linux: a build there could read them from the running tool." },
   ] as const)("$label never starts a secret-bearing stdio tool, and the run says why", async ({ label, platform, bubblewrap, method, reason }) => {

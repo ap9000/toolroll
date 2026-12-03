@@ -832,7 +832,7 @@ export function secretToolRefusal(provider: ProviderId, containment: ToolContain
   // the OS fence, as Claude does, and takes Claude's rule below.
   if ((provider === "codex" || provider === "openrouter") && containment.fence !== "macos-sandbox") return "This tool needs a Claude build to protect its sign-in details.";
   if (containment.platform === "linux") return "Toolroll doesn't start tools with sign-in details on Linux: a build there could read them from the running tool.";
-  if (containment.platform !== "darwin" || containment.fence !== "macos-sandbox") return "This build has no macOS sandbox, so it could read this tool's sign-in details. Toolroll didn't start it.";
+  if (containment.platform !== "darwin" || containment.fence !== "macos-sandbox") return "This agent runs without the macOS sandbox here, so it could read this tool's sign-in details. Toolroll didn't start it.";
   return null;
 }
 

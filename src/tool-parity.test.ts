@@ -262,7 +262,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
    * Pi's chats resume the person's own sessions, so they aren't fenced): the same rule their unfenced builds would take. */
   const UNFENCED: Readonly<Partial<Record<DirectChatProvider, string>>> = {
     codex: "This tool needs a Claude build to protect its sign-in details.",
-    pi: "This build has no macOS sandbox, so it could read this tool's sign-in details. Toolroll didn't start it.",
+    pi: "This agent runs without the macOS sandbox here, so it could read this tool's sign-in details. Toolroll didn't start it.",
   };
   let seq = 0;
   const turnOf = (agent: DirectChatProvider, person = "alex") => ({ turnId: (++seq).toString(16).padStart(32, "0"), threadId: "a".repeat(32), person, repo, agent });
