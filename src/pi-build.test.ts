@@ -388,8 +388,16 @@ describe("the fence around Pi's own folder", () => {
         const said = underSandbox(attempt, own.fence, own.fenceGrants, worktree, home);
         expect(said.stdout.trim().split("\n"), `pi ${workspace ? "workspace" : "anywhere"}: ${said.stderr}`).toEqual([...targets.map(() => "denied"), "written", "read"]);
         const other = launch("claude", workspace);
-        const theirs = underSandbox(attempt, other.fence, other.fenceGrants, worktree, home);
-        expect(theirs.stdout.trim().split("\n"), `claude ${workspace ? "workspace" : "anywhere"}: ${theirs.stderr}`).toEqual([...targets.map(() => "denied"), "denied", "unread"]);
+        const before = readFileSync(mine, "utf8");
+        const theirs = underSandbox(`${attempt}\ncat ${JSON.stringify(mine)} 2>/dev/null`, other.fence, other.fenceGrants, worktree, home);
+        const lines = theirs.stdout.trim().split("\n");
+        expect(lines.slice(0, targets.length), `claude ${workspace ? "workspace" : "anywhere"}: ${theirs.stderr}`).toEqual(targets.map(() => "denied"));
+        // The Pi build's own folder is neither written nor read by another launch. On a Mac the sandbox refuses both; on
+        // Linux the runtime masks a read-denied folder with an empty one of the sandbox's own, so the write and the read
+        // there reach only that mask: the real sign-in copy is unchanged and none of it is seen.
+        expect(readFileSync(mine, "utf8"), `claude ${workspace ? "workspace" : "anywhere"}`).toBe(before);
+        expect(theirs.stdout, `claude ${workspace ? "workspace" : "anywhere"}`).not.toContain(before.trim());
+        if (process.platform === "darwin") expect(lines.slice(targets.length)).toEqual(["denied", "unread"]);
       }
     } finally { piHome.cleanup(); }
     for (const name of ["auth.json", "settings.json", "mcp.json"]) expect(readFileSync(join(agent, name), "utf8")).toBe(name === "auth.json" ? AUTH_OF_TEST : "original\n");

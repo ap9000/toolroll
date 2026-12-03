@@ -4,13 +4,14 @@
 // | double-answer (a second, conflicting answer with no newline, then exit) | pipe-holder (a stray in its group keeps
 // stdout open) | escaped-pipe-holder (the same, in a group of its own) | ignore-term (answers, then ignores EOF and
 // SIGTERM) | silent-init (never answers initialize) | permission (asks to run a command, then finishes) | bad-permission
-// (asks with two options under one id) | wait-go (finishes once a file named "go" appears in its working directory).
+// (asks with two options under one id) | wait-go (finishes once a file named "go" appears in its working directory,
+// first calling its first offered tool's broker and writing the status to broker.status).
 // With no FAKE_ACP it reads the prompt instead (Direct Chat hands an agent no environment of the test's): "sleep 120",
 // "ask permission", "bad permission" and "wait for go" choose those modes. A permission answer is written to
 // permission.answer in its working directory.
 // It writes what it was asked into $FAKE_ACP_LOG, and touches $FAKE_ACP_RAN when it starts. The MCP servers a session is
 // offered at session/new, when there are any, are written to mcp.servers.json in its working directory.
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { join } from "node:path";
 // With no FAKE_ACP, it does what the prompt asks, as an agent would: "sleep 120" is the slow mode, else ok.
@@ -60,8 +61,16 @@ process.stdin.on("data", chunk => {
         const poll = setInterval(() => {
           if (!existsSync(join(cwd, "go"))) return;
           clearInterval(poll);
-          update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went." } });
-          send({ id: prompt, result: { stopReason: "end_turn" } });
+          const answer = () => {
+            update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Went." } });
+            send({ id: prompt, result: { stopReason: "end_turn" } });
+          };
+          // Its first tool's broker, at the address it was handed, from inside its sandbox: the status goes to broker.status.
+          if (!existsSync(join(cwd, "mcp.servers.json"))) { answer(); return; }
+          const launchFile = JSON.parse(readFileSync(join(cwd, "mcp.servers.json"), "utf8"))[0].args[1];
+          const url = JSON.parse(readFileSync(launchFile, "utf8")).spec.url;
+          fetch(url, { method: "POST" }).then(r => String(r.status), e => `failed: ${e?.cause?.code ?? e}`)
+            .then(status => { writeFileSync(join(cwd, "broker.status"), status); answer(); });
         }, 50);
         continue;
       }

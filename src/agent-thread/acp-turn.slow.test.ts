@@ -142,18 +142,23 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
     expect(offered[0]!.args[1]!.startsWith(`${owned.tools}/`)).toBe(true);
     const broker = (JSON.parse(readFileSync(offered[0]!.args[1]!, "utf8")) as { spec: { url: string } }).spec.url;
     expect(directChatTools(w.store, made.turn.id)).toEqual({ agent: "opencode", tools: [{ name: "linear", digest: expect.any(String) }], skipped: [] });
-    // The host restarted, and the turn's broker still answers (a key it doesn't hold is turned away).
-    expect((await fetch(broker, { method: "POST" })).status).toBe(401);
+    // The host restarted, and the turn's broker still answers (a key it doesn't hold is turned away). On a Mac the
+    // address the agent was handed is the broker's own port, reachable from here too; on Linux it is the sandbox's relay,
+    // which only the agent inside reaches (its answer is below).
+    const outside = process.platform === "darwin";
+    if (outside) expect((await fetch(broker, { method: "POST" })).status).toBe(401);
     const next = w.host();
     try {
       writeFileSync(join(made.thread.clonePath, "go"), "");
       const turn = await settled(next, made.thread.id);
       expect(turn.status, said(turn)).toBe("completed");
       expect(turn.assistantText).toBe("Went.");
+      // From inside its sandbox, after the restart, the agent reached its broker at the address it was handed.
+      expect(readFileSync(join(made.thread.clonePath, "broker.status"), "utf8")).toBe("401");
       expect(existsSync(owned.temp)).toBe(false);
       // Ended with the turn: its launch folder removed and its broker gone.
       expect(existsSync(owned.tools)).toBe(false);
-      await expect(fetch(broker, { method: "POST" })).rejects.toThrow();
+      if (outside) await expect(fetch(broker, { method: "POST" })).rejects.toThrow();
     } finally { next.close(); w.store.close(); }
   }, 120_000);
 
@@ -178,11 +183,15 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       const grants = { ...launch.fenceGrants, network: { mode: "allowlist" as const, proxyPort: 9, brokerPorts: [], loopback: "proxy-only" as const, socketRoots: made.plan.socketRoots, token: "t" } };
       let reach: string[];
       try {
+        const fenced = withChatTools(grants, tools);
+        // The broker as the agent is handed it (its launch file): its own port on a Mac; on Linux the sandbox's second
+        // relay, which leads to it (withChatTools moves the address there).
+        const broker = (JSON.parse(readFileSync(join(tools.privateDir!, "linear.json"), "utf8")) as { spec: { url: string } }).spec.url;
         reach = await inTurnSandboxAsync([
           `cat "${join(tools.privateDir!, "linear.json")}" >/dev/null 2>&1 && echo launch-file-read`,
-          `curl -s -o /dev/null -m 5 --noproxy '*' -w 'broker-%{http_code}\\n' -X POST http://127.0.0.1:${tools.brokerPort}/mcp/linear`,
+          `curl -s -o /dev/null -m 5 --noproxy '*' -w 'broker-%{http_code}\\n' -X POST ${broker}`,
           `curl -s -m 5 --noproxy '*' http://127.0.0.1:${otherPort}/ >/dev/null 2>&1 && echo other-local-reached || echo other-local-refused`,
-        ].join("\n"), launch.fence, withChatTools(grants, tools), mine.thread.clonePath, temp);
+        ].join("\n"), launch.fence, fenced, mine.thread.clonePath, temp);
       } finally { tools.cleanup(); service.close(); }
       expect(reach).toEqual(["launch-file-read", "broker-401", "other-local-refused"]);
       const seen = inTurnSandbox([
