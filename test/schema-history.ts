@@ -5,7 +5,7 @@
  */
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
-import { V196_WIDENED } from "../src/every-agent-schema.js";
+import { V196_DIRECT_CHAT_SPEND_DDL, V196_WIDENED } from "../src/every-agent-schema.js";
 import type { DatabaseSync } from "node:sqlite";
 
 type Widened = readonly (readonly [table: string, before: string, after: string])[];
@@ -24,8 +24,15 @@ function narrowSchema(schema: string, widened: Widened): string {
   return out;
 }
 
+/** `schema` without the statements v196 added (it must hold them exactly once). */
+function withoutAdded(schema: string, added: string): string {
+  const statement = `${added};\n`;
+  if (schema.split(statement).length !== 2) throw new Error("the schema does not hold v196's added statements once");
+  return schema.replace(statement, "");
+}
+
 /** The v195 and v194 baselines, as those releases made a new file. */
-export const v195Schema = (): string => narrowSchema(BASELINE_SCHEMA, V196_WIDENED);
+export const v195Schema = (): string => narrowSchema(withoutAdded(BASELINE_SCHEMA, V196_DIRECT_CHAT_SPEND_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
 /** schemaShape of each, as 0.9.132 (v194) and the v195 build shipped it. */
 export const V194_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";

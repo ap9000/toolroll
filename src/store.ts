@@ -22,7 +22,7 @@ import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAtta
 import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
 import { adoptPhoneApprovals, phoneApprovalsShapeProblem, V193_STEPS } from "./phone-approvals-schema.js";
 import { acpProvidersShapeProblem, adoptAcpProviders, V195_STEPS } from "./acp-providers-schema.js";
-import { adoptEveryAgent, everyAgentShapeProblem, importPiThreads, removeImportedPiSidecar, V196_STEPS } from "./every-agent-schema.js";
+import { adoptDirectChatSpend, adoptEveryAgent, directChatSpendShapeProblem, everyAgentShapeProblem, importPiThreads, removeImportedPiSidecar, V196_STEPS } from "./every-agent-schema.js";
 import { endThreadAuthorityFor } from "./agent-thread/custody.js";
 import { relayCancel } from "./agent-thread/guards.js";
 import { endLapsedFlexible } from "./agent-thread/guards.js";
@@ -1589,7 +1589,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(file);
@@ -1629,6 +1629,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   // A file whose v196 step already committed (an interrupted -195) is past v195: its build CHECKs carry v196's lists.
   const pastV195 = (d: Database) => everyAgentShapeProblem(d) === null;
   runStep("acp-providers", d => { if (!pastV195(d)) adoptAcpProviders(d); }, d => pastV195(d) ? null : acpProvidersShapeProblem(d), true);
+  runStep("direct-chat-spend", adoptDirectChatSpend, directChatSpendShapeProblem);
   runStep("every-agent", adoptEveryAgent, everyAgentShapeProblem, true);
   runStep("pi-threads", d => importPiThreads(d, file), everyAgentShapeProblem);
   reclaimDatabase(db, "migration");
@@ -16989,3 +16990,8 @@ function dbMapOne<T>(db: Database, sql: string, map: (row: Record<string, unknow
 function dbMapAll<T>(db: Database, sql: string, map: (row: Record<string, unknown>) => T, ...params: unknown[]): T[] {
   return db.prepare(sql).all(...params).map(map);
 }
+
+/** Drops a store's cached month (monthSpendCached): a write that changes what a budget counts (a Direct Chat charge)
+ * calls it, and so does an admission that must read the month as it is now, not as it was a few seconds ago. A
+ * top-level function, appended, so the reviewed functions above keep their ordinals (password-freshness.test.ts). */
+export function forgetSpendCache(store: Store): void { store["spendCache"] = null; }

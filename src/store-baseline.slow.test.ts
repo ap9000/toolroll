@@ -101,7 +101,7 @@ function snapshot(file: string) {
   }
 }
 
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "every-agent", "pi-threads"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads"];
 
 describe("schema v196 baseline & v190..v196 live compatibility", () => {
   test("BASELINE_SCHEMA executes cleanly to v196 digest without unused eval tables", () => {
@@ -121,7 +121,7 @@ describe("schema v196 baseline & v190..v196 live compatibility", () => {
       );
       expect(tables).not.toContain("eval_baseline_pin");
       expect(tables).not.toContain("eval_debt");
-      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(372);
+      expect(tables.filter(name => !name.startsWith("memory_search_"))).toHaveLength(373);
     } finally {
       db.close();
     }
@@ -219,6 +219,7 @@ describe("schema v196 baseline & v190..v196 live compatibility", () => {
     const raw = new DatabaseSync(file);
     try {
       // Narrow v196's and then v195's CHECKs back: the file is then the v194 baseline's shape, byte for byte in its catalog.
+      raw.exec("DROP TABLE direct_chat_spend");
       narrowFile(raw as never, V196_WIDENED);
       narrowFile(raw as never, V195_WIDENED);
       raw.prepare("UPDATE schema_version SET version = 194").run();

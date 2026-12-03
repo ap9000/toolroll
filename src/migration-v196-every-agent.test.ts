@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, readSchemaVersion, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, updateSafeSchema, type ChatProviderId, type SubscriptionChatProviderId } from "./store.js";
 import { BASELINE_SCHEMA, BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
-import { everyAgentShapeProblem, LAZY_CHAT_CONFIG, piSidecarPath, V196_CHAT_PROVIDERS, V196_DIRECT_CHAT_AGENTS, V196_PROVIDERS, V196_STEPS, V196_WIDENED } from "./every-agent-schema.js";
+import { directChatSpendShapeProblem, everyAgentShapeProblem, LAZY_CHAT_CONFIG, piSidecarPath, V196_CHAT_PROVIDERS, V196_DIRECT_CHAT_AGENTS, V196_PROVIDERS, V196_STEPS, V196_WIDENED } from "./every-agent-schema.js";
 import { V195_ACP_PROVIDERS } from "./acp-providers-schema.js";
 import { DIRECT_CHAT_AGENT_IDS, PROVIDER_ID_VALUES } from "./contracts/provider.js";
 import { subscriptionCredentialKey } from "./converse.js";
@@ -226,7 +226,7 @@ describe("v196: every agent in the provider CHECKs", () => {
     const steps: string[] = [];
     expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(new RegExp(`refusing to open — the ${table} table has an unknown shape`));
     // The build tables are v195's too: its own step refuses them first.
-    expect(steps).toEqual(ALL_STEPS.slice(0, table.startsWith("p") ? -3 : -2));
+    expect(steps).toEqual(ALL_STEPS.slice(0, table.startsWith("p") ? -4 : -2));
     const after = new DatabaseSync(file, { readOnly: true });
     try {
       expect(readSchemaVersion(after)).toEqual({ ok: true, version: -195 });
@@ -255,6 +255,48 @@ describe("v196: every agent in the provider CHECKs", () => {
     const store = openStore(file);
     try { expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256); } finally { store.close(); }
     expect(held(file)).toEqual(before);
+  });
+});
+
+describe("v196: Direct Chat spend is recorded in its own table", () => {
+  test("a file already holding a direct_chat_spend of another shape refuses to open, and nothing is changed", () => {
+    const file = v195File();
+    const raw = new DatabaseSync(file);
+    seed(raw);
+    raw.exec("CREATE TABLE direct_chat_spend (turn_id TEXT PRIMARY KEY, cost REAL)");
+    raw.close();
+    const before = held(file);
+    const steps: string[] = [];
+    expect(() => openStore(file, { migrationStep: step => steps.push(step) })).toThrow(/refusing to open — the direct_chat_spend table has an unknown shape/);
+    expect(steps).toEqual(ALL_STEPS.slice(0, -3));
+    const after = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(readSchemaVersion(after)).toEqual({ ok: true, version: -195 });
+      expect(after.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'direct_chat_spend'").all()).toEqual([{ name: "direct_chat_spend" }, { name: "sqlite_autoindex_direct_chat_spend_1" }]);
+    } finally { after.close(); }
+    expect(held(file)).toEqual(before);
+  });
+
+  test("a crash at the spend step leaves no table (the epoch marked); the next open finishes; a v196 file without it refuses", () => {
+    const file = v195File();
+    expect(() => openStore(file, { migrationStep: step => { if (step === "direct-chat-spend") throw new Error("crash-spend"); } })).toThrow(/crash-spend/);
+    const half = new DatabaseSync(file, { readOnly: true });
+    try {
+      expect(readSchemaVersion(half)).toEqual({ ok: true, version: -195 });
+      expect(half.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'direct_chat_spend'").all()).toEqual([]);
+    } finally { half.close(); }
+    const steps: string[] = [];
+    const store = openStore(file, { migrationStep: step => steps.push(step) });
+    try {
+      expect(steps).toEqual(ALL_STEPS);
+      expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
+      expect(directChatSpendShapeProblem(store.handle)).toBeNull();
+    } finally { store.close(); }
+    // A v196 stamp is a promise the table is there, with its trigger: one without it is refused, never recreated.
+    const raw = new DatabaseSync(file);
+    raw.exec("DROP TRIGGER direct_chat_spend_settles_once");
+    raw.close();
+    expect(() => openStore(file)).toThrow(/refusing to open — the direct_chat_spend_settles_once trigger is missing/);
   });
 });
 

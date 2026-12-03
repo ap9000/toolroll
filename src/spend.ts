@@ -58,6 +58,8 @@ export function claudeMachineBilling(db: Database): Billing {
 
 /** Providers whose own output says what a turn cost (Claude's total_cost_usd; OpenRouter's usage.cost). */
 const REPORTS_COST = new Set(["claude", "openrouter", "anthropic-api", "openrouter-api"]);
+/** Whether a provider's own output says what its work cost. */
+export const reportsCost = (provider: string): boolean => REPORTS_COST.has(provider);
 /** Whether API work on this provider can be priced: it reports its cost, or the catalogue has its prices. */
 export function canPrice(db: Database, provider: string): boolean {
   return REPORTS_COST.has(provider) || ceilingPriceFor(db, provider) !== null;
@@ -87,7 +89,7 @@ export function priceFor(db: Database, provider: string, model: string | null): 
 
 /** The provider's highest listed price, for API work whose model the catalogue doesn't list (or that ran the CLI's
  * default): a budget that stops work must never see it as free. */
-function ceilingPriceFor(db: Database, provider: string): Price | null {
+export function ceilingPriceFor(db: Database, provider: string): Price | null {
   const source = catalogSource(provider);
   if (source === null) return null;
   const row = db.prepare(`SELECT MAX(input_usd) AS input_usd, MAX(output_usd) AS output_usd FROM model_seen WHERE source = ? AND input_usd IS NOT NULL AND output_usd IS NOT NULL
@@ -198,7 +200,8 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
       EXISTS(SELECT 1 FROM side_spend WHERE at >= ?1 AND at < ?2) AS side,
       EXISTS(SELECT 1 FROM flow_step_run WHERE kind = 'sort' AND started_at >= ?1 AND started_at < ?2) AS sort,
       EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_turn') AS threads,
-      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_relay_pending') AS reservations`).get(from, to) ?? {};
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_relay_pending') AS reservations,
+      EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'direct_chat_spend') AS direct`).get(from, to) ?? {};
   const any = (key: string) => Number(has[key]) === 1;
   let filers: ReturnType<typeof subagentFilers> | null = null;
   const subagentOf: ReturnType<typeof subagentFilers> = (repo, filedBy, kind) => (filers ??= subagentFilers(db))(repo, filedBy, kind);
@@ -285,6 +288,22 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
         source: billing === "subscription" ? "subscription" : blind ? "unpriced" : row["cost_basis"] === "measured" ? "reported" : "estimated",
         project: String(row["repo"]), person: String(row["owner"]), subagent: null, provider: String(row["provider"]), model: text(row["model"]),
         tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null, authMode: billing });
+    }
+  }
+  // v196: Direct Chat turns on a paid or untrusted source (agent-thread/chat-spend.ts), by when they were admitted,
+  // toward their chat's project and person. A turn still running, or one that ended without its usage (unknown spend),
+  // counts at what it reserved; a settled one at what it cost; one the agent never started at nothing. An untrusted
+  // turn (an agent's own sign-in) is unpriced, never free. A subscription turn has no row: it costs nothing extra.
+  if (any("direct")) {
+    for (const row of db.prepare(`SELECT admitted_at, person, repo, agent, trust, ledger_provider, model, state, cost_basis, reserved_microusd, settled_microusd, tokens_in, tokens_out
+        FROM direct_chat_spend WHERE state <> 'released' AND admitted_at >= ? AND admitted_at < ? ORDER BY admitted_at, turn_id`).all(from, to)) {
+      const untrusted = row["trust"] === "untrusted";
+      const settled = row["state"] === "settled";
+      const microusd = untrusted || (settled && row["cost_basis"] === "unpriced") ? null : settled ? Number(row["settled_microusd"]) : count(row["settled_microusd"]) ?? Number(row["reserved_microusd"]);
+      const source: PriceSource = microusd === null ? "unpriced" : settled && row["cost_basis"] === "reported" ? "reported" : "estimated";
+      items.push({ at: String(row["admitted_at"]), kind: "chat", microusd, source, project: String(row["repo"]), person: String(row["person"]), subagent: null,
+        provider: String(row["ledger_provider"]), model: text(row["model"]), tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null,
+        authMode: untrusted ? "agent-login" : "api-key" });
     }
   }
   return items;

@@ -17,6 +17,7 @@ import type { Store } from "../store.js";
 import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
 import { directChatFence, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatPostureOf, emptyUsage, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
@@ -86,6 +87,8 @@ export type DirectChatHostSeams = {
   prepareClone?: (input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) => Promise<{ baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] }> | { baseSha: string; gitDir: string; configSha256: string; mainDirtyFiles: string[] };
   readDiff?: (input: { binding: TrustedCloneBinding; baseSha: string }) => DirectChatDiffSummary;
   onNotify?: (note: DirectChatNotification) => void;
+  /** Where a thread's turns bill (chat-spend.ts): by default what its launch really uses (directChatLaunchSource). */
+  billingSource?: (thread: DirectChatThreadRow) => DirectChatSource;
 };
 
 async function defaultPrepareCloneAsync(input: { stateRoot: string; repo: string; clonePath: string; gitDir: string; branch: string }) {
@@ -164,6 +167,7 @@ export class DirectChatHost {
   private readonly turnFences = new Map<string, () => Promise<void>>(); private readonly turnSkillDirs = new Map<string, string>();
   private readonly prepareCloneFn: NonNullable<DirectChatHostSeams["prepareClone"]>; private readonly readDiffFn: NonNullable<DirectChatHostSeams["readDiff"]>;
   private readonly hasCustomReadDiff: boolean; private readonly onNotify: (note: DirectChatNotification) => void;
+  private readonly billingSourceFn: (thread: DirectChatThreadRow) => DirectChatSource; private chargesSwept = false;
   private readonly sawTerminalByTurn = new Set<string>(); private readonly resetOnNextTextDelta = new Set<string>(); private readonly leadNotifiedTurnIds = new Set<string>();
   private readonly pendingSwitchFrom = new Map<string, DirectChatProvider>(); private readonly pendingHandoffPrompt = new Map<string, string>(); private readonly threadRelayChains = new Map<string, string[]>(); private readonly preTurnImages = new Map<string, WorkspaceImageSnapshot>(); private readonly preTurnTreeSha = new Map<string, string>();
   private readonly queuedSwitchByThread = new Map<string, DirectChatQueuedSwitch>(); private readonly queuedFollowUpByThread = new Map<string, DirectChatQueuedFollowUp>();
@@ -179,6 +183,7 @@ export class DirectChatHost {
     this.prepareCloneFn = seams.prepareClone ?? defaultPrepareCloneAsync;
     this.hasCustomReadDiff = seams.readDiff !== undefined; this.readDiffFn = seams.readDiff ?? defaultReadDiff;
     this.onNotify = seams.onNotify ?? (() => {});
+    this.billingSourceFn = seams.billingSource ?? (thread => directChatLaunchSource(thread.provider));
   }
   private qGet = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
   private qAll = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).all(...a) as Record<string, unknown>[];
@@ -358,7 +363,16 @@ export class DirectChatHost {
     const modelId = input.modelId?.trim() || defaultModelForProvider(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
     this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
     const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt });
-    return !started.ok ? started : { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", threadId)!), turn: started.turn, created: true };
+    if (!started.ok) {
+      // Refused before its first turn was written (a budget, a fence): nothing is left behind, so a retry starts clean.
+      if (this.loadTurns(threadId).length === 0) {
+        this.qRun("DELETE FROM direct_chat_thread WHERE id = ? AND NOT EXISTS (SELECT 1 FROM direct_chat_turn WHERE thread_id = ?)", threadId, threadId);
+        // The paths this host made for it (under its own state folder), never ones read back from the clone.
+        for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(p);
+      }
+      return started;
+    }
+    return { ok: true, thread: this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", threadId)!), turn: started.turn, created: true };
   }
   private prepareTurnSkills(repo: string, label: string): { dir: string | null; prompt: string; manifest: SkillsManifest | null } {
     try { const snap = effectiveSkillsForRepo(this.store, repo); if (snap.packages.length === 0) return { dir: null, prompt: "", manifest: null }; const m = materializeProjectSkills(snap, join(this.stateRoot, "direct-chat", "skills"), label); return { dir: m.directory, prompt: formatSkillsBrief(m.catalog, "Skills supplied for this Direct Chat. "), manifest: m.manifest }; }
@@ -426,18 +440,30 @@ export class DirectChatHost {
     const turnSkills = prebuiltSkills ?? this.prepareTurnSkills(thread.repo, `dc-${turnId.slice(0, 12)}`);
     const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
     const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: !thread.providerSessionId, priorTurns: priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== ""), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}) });
-    const args = buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
-    const stamp = this.now().toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
-    this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
+    const uncapped = buildProviderCommand({ provider: thread.provider, modelId: thread.modelId, effort: thread.effort, prompt, sessionId: thread.providerSessionId });
+    const dropTurnSkills = () => { if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} } };
+    const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
+    // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
+    // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
+    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: thread.modelId, source: this.billingSourceFn(thread) });
+    const admitted = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now }, () =>
+      this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp));
+    if (!admitted.ok) { dropTurnSkills(); return { ok: false, status: 409, error: admitted.message }; }
+    const args = directChatCapArgs(thread.provider, uncapped, admitted.charge?.capMicrousd ?? null);
     let launched: { pid: number; pgid: number; startIdentity: string | null };
     try {
+      if (args === null) throw new Error("this agent can't hold the spending cap this chat needs");
       const childEnv: NodeJS.ProcessEnv = { ...buildSanitizedChildEnv(thread.provider), ...identityEnv(cloneCommitIdentity(binding)) };
       if (turnSkills.dir !== null) childEnv["TOOLROLL_SKILLS_DIR"] = turnSkills.dir;
       launched = this.spawnTurnFn({ binary, args, cwd: managed.realClone, env: childEnv, logPath, stderrPath, ...(fence === null ? {} : { fence }) });
     } catch (e) {
-      if (prebuiltSkills === null && turnSkills.dir !== null) { try { rmSync(turnSkills.dir, { recursive: true, force: true }); } catch {} }
+      dropTurnSkills();
       const msg = `Could not launch ${thread.provider}: ${e instanceof Error ? e.message : String(e)}`;
-      this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
+      // The agent never started: its charge is released, in the same write that fails the turn.
+      this.store.transact(() => {
+        this.qRun("UPDATE direct_chat_turn SET status = 'failed', error_text = ?, finished_at = ? WHERE id = ?", msg, this.now().toISOString(), turnId);
+        endDirectChatCharge(this.store, turnId, "released", "The agent didn't start.", this.now());
+      });
       return { ok: false, status: 500, error: msg };
     }
     // The queued messages this turn carries leave the queue once it is running (newer ones stay queued); a launch that
@@ -605,6 +631,8 @@ export class DirectChatHost {
     return { ok: true, removedClone };
   }
   private finalizeSettledTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, settled: DirectChatTurnRow, captureArtifacts: boolean, notifyLead: boolean, diffOverride?: DirectChatDiffSummary | null): void {
+    // A charge its agent's final usage didn't settle (stopped, crashed, interrupted, failed without usage) is unknown spend.
+    if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
     this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
     if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.assistantText, settled.errorText, diff, this.now());
@@ -683,6 +711,7 @@ export class DirectChatHost {
     }
   }
   reconcileRunningTurns(): void {
+    if (!this.chargesSwept) { this.chargesSwept = true; sweepDirectChatCharges(this.store, this.now()); }
     const pairs = this.runningTurnPairs(); if (pairs.length === 0) return;
     const tableSnapshot = this.custody.table();
     for (const { thread, turn } of pairs) this.reconcileSingleTurn(thread, turn, tableSnapshot);
@@ -730,7 +759,7 @@ export class DirectChatHost {
     if (consumed === 0) return false;
     const nextOffset = turn.byteOffset + consumed, stamp = this.now().toISOString();
     let changed = nextOffset !== turn.byteOffset, assistantText = turn.assistantText, turnUsage = turn.usage ? { ...turn.usage } : null;
-    let usageUpdated = false, nextStatus = turn.status, errorText = turn.errorText, finishedAt = turn.finishedAt, nextSessionId: string | null = null, ordCounter = turn.tools.length;
+    let usageUpdated = false, terminalNow = false, nextStatus = turn.status, errorText = turn.errorText, finishedAt = turn.finishedAt, nextSessionId: string | null = null, ordCounter = turn.tools.length;
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
@@ -744,17 +773,23 @@ export class DirectChatHost {
           case "usage": turnUsage = accumulateUsage(turnUsage ?? emptyUsage(defaultContextWindowFor(thread.provider, thread.modelId)), ev.usage, ev.cumulative === true, defaultContextWindowFor(thread.provider, thread.modelId)); usageUpdated = true; break;
           case "tool": { const ex = this.qGet("SELECT ordinal FROM direct_chat_tool WHERE turn_id = ? AND id = ?", turn.id, ev.id); this.qRun("INSERT INTO direct_chat_tool (id, turn_id, ordinal, name, detail, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id, id) DO UPDATE SET name = excluded.name, detail = excluded.detail, status = excluded.status, updated_at = excluded.updated_at", ev.id, turn.id, typeof ex?.["ordinal"] === "number" ? ex["ordinal"] : ++ordCounter, sanitizeLine(ev.name), sanitizeLine(ev.detail), ev.status, stamp); break; }
           case "tool_status": this.qRun("UPDATE direct_chat_tool SET status = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, stamp, turn.id, ev.id); break;
-          case "completed": this.sawTerminalByTurn.add(turn.id); nextStatus = "completed"; finishedAt = stamp; this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id); break;
-          case "failed": this.sawTerminalByTurn.add(turn.id); nextStatus = "failed"; errorText = sanitizeDisplay(ev.message); finishedAt = stamp; break;
+          case "completed": this.sawTerminalByTurn.add(turn.id); terminalNow = true; nextStatus = "completed"; finishedAt = stamp; this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id); break;
+          case "failed": this.sawTerminalByTurn.add(turn.id); terminalNow = true; nextStatus = "failed"; errorText = sanitizeDisplay(ev.message); finishedAt = stamp; break;
         }
       }
     }
     if (changed) {
-      this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
-      const threadUsageJson = usageUpdated ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
-      if (nextSessionId !== null) { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
-      if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
-      this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
+      const write = () => {
+        this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
+        const threadUsageJson = usageUpdated ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
+        if (nextSessionId !== null) { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
+        if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
+        this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
+        // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
+        // offset past it, so a replay of the log or a restart can't settle it twice.
+        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now());
+      };
+      if (terminalNow && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
     }
     return changed;
   }
