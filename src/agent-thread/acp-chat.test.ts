@@ -120,6 +120,32 @@ describe("Direct Chat with an ACP agent: the host", () => {
     } finally { host.close(); w.store.close(); }
   });
 
+  test("billing as the operator declared it for the checked agent, runner and model: a plan chats under a hard budget; undeclared or metered doesn't", async () => {
+    const w = world(), host = w.host();
+    try {
+      check(w, ["fake/model", "fake/other"]);
+      w.store.setBudget({ scope: "person", key: "alex", limitMicrousd: 50_000_000, hardStop: true }, "alex", T0);
+      const charges = () => Number(w.store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_spend").get()!["n"]);
+      // Undeclared: untrusted, so the hard budget holds it.
+      const undeclared = await ask(host, w.repo, "1", "Hello", "fake/model");
+      expect(undeclared).toMatchObject({ ok: false, error: expect.stringMatching(/doesn't report what its chats cost, and alex's budget covers this chat/) });
+      // A plan declared for another model, or on another runner, pays for nothing here.
+      w.store.declareAcpBilling({ provider: "opencode", runner: "laptop", model: "fake/other", kind: "plan", by: "alex" }, T0);
+      w.store.declareAcpBilling({ provider: "opencode", runner: "elsewhere", model: "fake/model", kind: "plan", by: "alex" }, T0);
+      expect((await ask(host, w.repo, "2", "Hello", "fake/model")).ok).toBe(false);
+      // Declared plan for exactly this agent, runner and model: it chats under the budget, as its builds run, with no charge.
+      w.store.declareAcpBilling({ provider: "opencode", runner: "laptop", model: "fake/model", kind: "plan", by: "alex" }, T0);
+      const plan = await ask(host, w.repo, "3", "Hello", "fake/model");
+      if (!plan.ok) throw new Error(plan.error);
+      expect(charges()).toBe(0);
+      finish(w, host, "Hi.");
+      // Declared metered again: the next turn is held by the budget.
+      w.store.declareAcpBilling({ provider: "opencode", runner: "laptop", model: "fake/model", kind: "metered", by: "alex" }, T0);
+      const metered = await host.sendMessage({ owner: "alex", threadId: plan.thread.id, requestId: "4".repeat(32), prompt: "Again" });
+      expect(metered).toMatchObject({ ok: false, error: expect.stringMatching(/doesn't report what its chats cost/) });
+    } finally { host.close(); w.store.close(); }
+  });
+
   test("the turn spec asks for the chat's tools by its project and person, and carries no tool's secret", async () => {
     const w = world(), host = w.host(), secret = ["notes", "secret", "3c".repeat(16)].join("-"), secrets = join(w.root, "secrets");
     try {

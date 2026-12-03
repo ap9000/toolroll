@@ -20,7 +20,7 @@ import type { Store } from "../store.js";
 import { buildHandoffPacket, renderHandoffPrompt, summarizeHandoffPacket, type HandoffPacket, type HandoffPacketSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO, type ProcRow } from "./custody.js";
-import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { openRouterCredentialKey, readOpenRouterKey } from "../openrouter-key.js";
@@ -571,8 +571,12 @@ export class DirectChatHost {
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
-    // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both.
-    const billing = directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source: this.billingSourceFn(thread), credentialKey: openRouterKey === null ? null : openRouterCredentialKey(openRouterKey) });
+    // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both. An ACP agent
+    // bills as the operator declared for its admitted check's exact agent, runner and model (as an ACP build does,
+    // store.ts acpBillingFor), read inside the admission's own transaction, so the declaration admitted is the one used.
+    const source = this.billingSourceFn(thread), credentialKey = openRouterKey === null ? null : openRouterCredentialKey(openRouterKey);
+    const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, credentialKey,
+      ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession }, () =>
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp));

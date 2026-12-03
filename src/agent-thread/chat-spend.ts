@@ -145,12 +145,15 @@ const sourceWords = (billing: Extract<DirectChatBilling, { kind: "priced" }>): s
 /**
  * Admits one turn: decides, reserves and writes in one transaction, and `write` (the turn's own row) runs inside it, so
  * a refused turn writes nothing and an admitted one can't exist without its charge. A subscription turn is written as
- * before, with no charge.
+ * before, with no charge. `billing` given as a function is decided inside that transaction, from records read there (an
+ * ACP agent's billing declaration): a declaration changed a moment before can't stand in for the one admitted.
  */
-export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling; now: Date; resumedSession?: string | null }, write: () => void): DirectChatAdmission {
-  const { billing, now } = input;
-  if (billing.kind === "subscription") { write(); return { ok: true, charge: null }; }
+export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null }, write: () => void): DirectChatAdmission {
+  const { now } = input;
+  if (typeof input.billing !== "function" && input.billing.kind === "subscription") { write(); return { ok: true, charge: null }; }
   return store.transact((): DirectChatAdmission => {
+    const billing = typeof input.billing === "function" ? input.billing() : input.billing;
+    if (billing.kind === "subscription") { write(); return { ok: true, charge: null }; }
     // The month as it is now: another process's reservation a moment ago counts (the write lock is held from here on).
     forgetSpendCache(store);
     const month = monthOf(now).name;
