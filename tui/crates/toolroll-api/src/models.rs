@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "9bb018b0ec1452cd1bc427ce2bfd4393230f0f97c8a393622188917eab85ba49";
+    "bceac93df77ba6cf9ecdd3a5b03f2ed8a5856c37f46dce9973f6e9180484bc5f";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1404,6 +1404,12 @@ pub struct DirectChatSummary {
     pub provider: String,
     pub model_id: String,
     pub effort: Option<String>,
+    /// How the chat's agent is named (a Gemini chat is Gemini whichever way it runs), and the picker entry it sits
+    /// under (`gemini` for an `antigravity` chat). Absent from an older console.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picker_provider: Option<String>,
     pub posture: DirectChatPosture,
     pub running: bool,
     pub last_status: Option<String>,

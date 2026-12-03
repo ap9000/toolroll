@@ -964,7 +964,8 @@ export type BrowserDirectChatsListView = {
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];
   requestId?: string;
-  threads: { id: string; title: string; project: string; provider: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
+  /** `providerLabel`: the server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs). */
+  threads: { id: string; title: string; project: string; provider: string; providerLabel?: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
 };
 
 export type BrowserDirectChatDetailView = {
@@ -973,12 +974,14 @@ export type BrowserDirectChatDetailView = {
   title: string;
   project: string;
   provider?: string;
+  /** The picker entry the chat sits under (server: agent-thread/gemini-chat.ts directChatPickerProvider). */
+  pickerProvider?: string;
   providerLabel: string;
   modelId: string;
   effort?: string | null;
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];
-  queuedSwitch?: { provider: string; providerLabel: string; modelId: string; effort: string | null } | null;
+  queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null } | null;
   queuedFollowUp?: { prompt: string; queuedAt: string; held?: string | null } | null;
   running: boolean;
   isLegacy: boolean;

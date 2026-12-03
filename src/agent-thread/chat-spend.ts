@@ -19,6 +19,7 @@
  * OAuth login is a subscription; anything else of Pi's (an API key, no sign-in, a model with no provider part) is
  * untrusted. Its "default" model is the provider its own settings name as default.
  */
+import { ACP_AGENTS, isAcpProvider } from "../acp-agents.js";
 import { isProviderId, MONEY_CAPABILITIES } from "../provider.js";
 import { readAuthModeStrict } from "../keys.js";
 import { budgetLabel, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
@@ -134,7 +135,8 @@ export type DirectChatAdmission = { ok: true; charge: DirectChatCharge | null } 
 const DIRECT_CHAT_RESERVE_MICROUSD = 2_000_000;
 
 const AGENT_WORDS: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", openrouter: "OpenRouter", pi: "Pi" };
-const agentWords = (agent: string): string => AGENT_WORDS[agent] ?? agent.charAt(0).toUpperCase() + agent.slice(1);
+// An ACP agent by the name a person knows it by (a Gemini chat over ACP is Gemini, never the CLI's id).
+const agentWords = (agent: string): string => AGENT_WORDS[agent] ?? (isAcpProvider(agent) ? ACP_AGENTS[agent].name : agent.charAt(0).toUpperCase() + agent.slice(1));
 const sourceWords = (billing: Extract<DirectChatBilling, { kind: "priced" }>): string => billing.source === "openrouter" ? "your OpenRouter key" : `your ${agentWords(billing.agent)} API key`;
 
 /**

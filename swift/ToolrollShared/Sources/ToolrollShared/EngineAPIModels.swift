@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "9bb018b0ec1452cd1bc427ce2bfd4393230f0f97c8a393622188917eab85ba49"
+    public static let engineContractDigest = "bceac93df77ba6cf9ecdd3a5b03f2ed8a5856c37f46dce9973f6e9180484bc5f"
     public static let engineAPIVersion = 1
 }
 
@@ -2546,6 +2546,8 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let provider: DirectChatProvider
     public let modelId: String
     public let effort: String?
+    public let providerLabel: String?
+    public let pickerProvider: String?
     public let posture: DirectChatPosture
     public let running: Bool
     public let lastStatus: DirectChatTurnStatus?
@@ -2555,7 +2557,7 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let createdAt: String
     public let updatedAt: String
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
         self.id = id
         self.title = title
         self.project = project
@@ -2563,6 +2565,8 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
         self.provider = provider
         self.modelId = modelId
         self.effort = effort
+        self.providerLabel = providerLabel
+        self.pickerProvider = pickerProvider
         self.posture = posture
         self.running = running
         self.lastStatus = lastStatus

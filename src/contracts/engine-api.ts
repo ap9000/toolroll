@@ -785,6 +785,11 @@ export const directChatSummarySchema = z.object({
   provider: directChatProviderSchema,
   modelId: z.string(),
   effort: z.string().nullable(),
+  /** How the chat's agent is named (a Gemini chat is Gemini whichever way it runs), and the picker entry it sits under
+   * (agent-thread/gemini-chat.ts directChatPickerProvider: `gemini` for an `antigravity` chat). Optional on the wire so
+   * either side reads the other's older shape. */
+  providerLabel: z.string().optional(),
+  pickerProvider: directChatProviderSchema.optional(),
   posture: directChatPostureSchema,
   running: z.boolean(),
   lastStatus: z.enum(["running", "completed", "stopped", "failed", "interrupted"]).nullable(),

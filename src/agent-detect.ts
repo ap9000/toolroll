@@ -480,7 +480,8 @@ export type AgentUseFacts = {
 
 /**
  * Direct Chat's own agents (agent-thread/providers.ts), each with the detected install its turns run on: Gemini chat
- * runs on the Antigravity CLI (`agy -p`, providers.ts locateDirectChatBinary), not the Gemini CLI. OpenRouter chats on
+ * runs on the Antigravity CLI (over ACP once checked here, else `agy -p`: agent-thread/gemini-chat.ts), not the Gemini
+ * CLI, so both ways are judged on the agy install. OpenRouter chats on
  * Codex with its key (chatUseOf). Every ACP agent chats too, through its checked launch (agent-thread/acp-chat.ts); any
  * other agent reads "not yet" for chat.
  */
@@ -512,6 +513,9 @@ const signInUse = (agent: DetectedAgent, name: string, words?: string | null): A
  * checked on this computer with models it offered (the check is enforced at every turn's start, not only here). */
 function chatUseOf(agent: DetectedAgent, all: readonly DetectedAgent[], facts: AgentUseFacts): AgentUse {
   const name = agentNameOf(agent.id);
+  // One Gemini in every chat picker (agent-thread/gemini-chat.ts): a Gemini chat runs on agy over ACP once that's
+  // checked here, else on `agy -p`; either way a person picks Gemini (the `gemini` row), never this row.
+  if (agent.id === "antigravity") return { supported: false, ready: false, mark: null, reason: "Chats with it are Gemini chats: choose Gemini.", fix: null };
   if (isAcpProvider(agent.id)) {
     if (agent.state === "not-installed") return notInstalledUse(agent.id);
     if (agent.state === "signed-out") return signInUse(agent, name);

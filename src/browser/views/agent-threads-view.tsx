@@ -596,7 +596,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
                 <li key={t.id} className="k-row" data-direct-chat={t.id}>
                   <a className="k-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}><b>{t.title || "Direct Chat"}</b></a>{" "}
                   <span className="k-note">
-                    {t.project} · {agentLabel(agents, t.provider)}
+                    {t.project} · {t.providerLabel ?? agentLabel(agents, t.provider)}
                     {t.running ? " · Working" : t.statusLabel !== null ? ` · ${t.statusLabel}` : ""}
                     {t.changedFilesCount > 0 ? ` · ${t.changedFilesCount} ${t.changedFilesCount === 1 ? "file" : "files"} changed` : ""}
                   </span>
@@ -614,9 +614,10 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
   const agents = chatAgentsOf(view.agents, models);
-  const activeProvider = view.provider ?? "claude";
+  // The picker shows the entry the chat sits under (a Gemini chat's is Gemini's, whichever way it runs).
+  const activeProvider = view.pickerProvider ?? view.provider ?? "claude";
   const initialQueued = view.queuedSwitch ?? null;
-  const [selectedProvider, setSelectedProvider] = useState<string>(initialQueued?.provider ?? activeProvider);
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialQueued?.pickerProvider ?? initialQueued?.provider ?? activeProvider);
   const [selectedModel, setSelectedModel] = useState(initialQueued?.modelId ?? view.modelId);
   const [selectedEffort, setSelectedEffort] = useState(initialQueued?.effort ?? view.effort ?? "high");
   const [queuedSwitch, setQueuedSwitch] = useState(initialQueued);
@@ -648,7 +649,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
         said?: string;
         error?: string;
         queued?: boolean;
-        queuedSwitch?: { provider: string; modelId: string; effort: string | null } | null;
+        queuedSwitch?: { provider: string; providerLabel?: string; modelId: string; effort: string | null } | null;
       };
       if (!res.ok || !data.ok) {
         setSwitchError(data.error ?? "Could not switch harness.");
@@ -657,7 +658,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       if (data.queued && data.queuedSwitch) {
         setQueuedSwitch({
           provider: data.queuedSwitch.provider,
-          providerLabel: agentLabel(agents, data.queuedSwitch.provider),
+          providerLabel: data.queuedSwitch.providerLabel ?? agentLabel(agents, data.queuedSwitch.provider),
           modelId: data.queuedSwitch.modelId,
           effort: data.queuedSwitch.effort,
         });

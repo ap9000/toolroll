@@ -53,7 +53,8 @@ import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { readVerifiedArtifact, readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
-import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, isDirectChatProvider } from "./agent-thread/direct-host.js";
+import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
+import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
 import { directChatLaunchSource } from "./agent-thread/chat-spend.js";
 import { directChatShipReadiness } from "./agent-thread/ship.js";
 import { limitsView, usageChipOf } from "./settings-data.js";
@@ -2462,10 +2463,16 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       if (op === "set_model") {
         if (directChatRunning(ctx.store, chatId)) return { ok: false, message: "Stop the running Direct Chat before switching its model." };
-        const currentProvider = String(row["provider"]), nextProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
-        if (!isDirectChatProvider(nextProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
-        const providerChanged = nextProvider !== currentProvider;
-        const nextModel = typeof args["model"] === "string" && args["model"].trim() !== "" ? args["model"].trim() : (providerChanged ? defaultModelForProvider(nextProvider) : String(row["model_id"]));
+        const currentProvider = String(row["provider"]), askedProvider = args["provider"] === undefined ? currentProvider : String(args["provider"]);
+        if (!isDirectChatProvider(askedProvider)) return { ok: false, message: `Choose one of: ${DIRECT_CHAT_PROVIDERS.join(", ")}.` };
+        const askedModel = typeof args["model"] === "string" ? args["model"].trim() : "";
+        if (askedModel.length > 120 || hasForbiddenControls(askedModel)) return { ok: false, message: "Invalid model identifier." };
+        // Gemini runs the way a new Gemini chat would, on a model of that way's (agent-thread/gemini-chat.ts), as the
+        // chat's own picker does.
+        const target = directChatTargetOf(ctx.store, askedProvider, askedModel, isDirectChatProvider(currentProvider) ? currentProvider : null);
+        if (!target.ok) return { ok: false, message: target.error };
+        const nextProvider = target.provider, providerChanged = nextProvider !== currentProvider;
+        const nextModel = askedModel === "" && !providerChanged ? String(row["model_id"]) : target.modelId !== "" ? target.modelId : defaultModelForProvider(nextProvider);
         if (nextModel.length > 120 || hasForbiddenControls(nextModel)) return { ok: false, message: "Invalid model identifier." };
         // A chat on a paid source (OpenRouter, an API key: what chat-spend.ts prices) spends the person's money, and its
         // agent and model decide how much: a model never chooses that. Into, out of, or within one, the person changes
@@ -2478,10 +2485,10 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           : (args["effort"] === null ? null : normalizeDirectChatEffort(String(args["effort"]), nextProvider));
         ctx.store.handle.prepare(
           "UPDATE direct_chat_thread SET provider = ?, model_id = ?, effort = ?, provider_session_id = CASE WHEN ? THEN NULL ELSE provider_session_id END, updated_at = ? WHERE id = ? AND owner = ?",
-        ).run(nextProvider, nextModel, nextEffort, providerChanged ? 1 : 0, nowIso, chatId, ctx.who.name);
+        ).run(nextProvider, nextModel, nextEffort ?? "", providerChanged ? 1 : 0, nowIso, chatId, ctx.who.name);
         logAction({ provider: nextProvider, model: nextModel, effort: nextEffort });
         ctx.publishDirectChat?.(chatId);
-        return { ok: true, body: { chat: chatId, operation: op, said: `Switched Direct Chat to ${nextProvider} ${nextModel}${nextEffort === null ? "" : ` (${nextEffort} effort)`} for the next message.` } };
+        return { ok: true, body: { chat: chatId, operation: op, said: `Switched Direct Chat to ${directChatProviderLabel(nextProvider)} ${nextModel}${nextEffort === null ? "" : ` (${nextEffort} effort)`} for the next message.` } };
       }
       return { ok: false, message: "Choose stop, archive, unarchive, set_model, or rename." };
     },

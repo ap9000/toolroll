@@ -618,7 +618,10 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     ["gemini: agy signed in, Gemini CLI missing", row("gemini", "not-installed"), [row("antigravity", "signed-in")], {}, [true, true, null, null], [true, false, "not installed", "npm install -g @google/gemini-cli"]],
     ["gemini: agy signed out", row("gemini", "signed-in"), [row("antigravity", "signed-out", "agy acp --login")], {}, [true, false, "sign in", "agy acp --login"], [true, true, null, null]],
     ["gemini: agy missing", row("gemini", "signed-in"), [row("antigravity", "not-installed")], {}, [true, false, "not installed", null], [true, true, null, null]],
-    ["antigravity keeps its own id: it chats over ACP once checked", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [true, true, null, null], [true, true, null, null]],
+    // One Gemini in a chat picker: agy over ACP is how a Gemini chat runs once checked, never a second entry; it builds.
+    ["antigravity checked: chats as Gemini, not listed itself", row("antigravity", "signed-in"), [], { antigravity: ["gemini-4-neon"] }, [false, false, null, null], [true, true, null, null]],
+    ["antigravity not checked: not listed for chat either", row("antigravity", "signed-in"), [], {}, [false, false, null, null], [true, false, "check it first", AGENT_SETUP.antigravity.check]],
+    ["gemini with agy checked here: ready (it chats inside Toolroll's sandbox)", row("gemini", "signed-in"), [row("antigravity", "signed-in")], { antigravity: ["gemini-4-neon"] }, [true, true, null, null], [true, true, null, null]],
     // OpenRouter chats are Codex on the shared key: Codex missing says so with its install; the key missing, with the fix.
     ["openrouter without Codex", row("openrouter", "not-installed"), [], {}, [true, false, "not installed", "npm install -g @openai/codex"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
     ["openrouter without its key", row("openrouter", "not-installed"), [row("codex", "signed-in")], {}, [true, false, "add a key", "toolroll keys set openrouter < key.txt"], [true, false, "not set up", "toolroll keys set openrouter < key.txt"]],
@@ -648,6 +651,12 @@ describe("what each agent can be used for (GET /engine/agents chat and build), w
     // Checked for builds on some runner, but not on this computer: antigravity doesn't chat yet.
     const read = agentsReadSchema.parse(agentsReadOf(detection, "full", null, null, { acpModels: () => ["gemini-4-neon"], acpChatModels: () => null }));
     expect(read.agents.map(one => [one.id, one.chat?.ready, one.build?.ready])).toEqual([["gemini", true, true], ["antigravity", false, true], ["pi", false, false]]);
+    // One Gemini for chat whether or not agy is checked here: the `gemini` row, never `antigravity` (a build id still).
+    for (const acpChatModels of [() => null, () => ["gemini-4-neon"]]) {
+      const listed = agentsReadSchema.parse(agentsReadOf(detection, "full", null, null, { acpModels: () => ["gemini-4-neon"], acpChatModels }));
+      expect(listed.agents.filter(one => one.chat?.supported).map(one => one.id)).toEqual(["gemini", "pi"]);
+      expect(listed.agents.filter(one => one.build?.supported).map(one => one.id)).toEqual(["gemini", "antigravity", "pi"]);
+    }
     expect(read.agents.find(one => one.id === "pi")?.build).toMatchObject({ supported: true, mark: "sign in", roles: ["build", "repair"] });
     expect(read.agents.find(one => one.id === "pi")?.chat).toMatchObject({ mark: "sign in", fix: "pi /login" });
     // The summary view still names no agent.

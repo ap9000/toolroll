@@ -22,6 +22,8 @@
       "provider": "claude",
       "modelId": "claude-sonnet-4-6",
       "effort": "high",
+      "providerLabel": "Claude",
+      "pickerProvider": "claude",
       "posture": {
         "summary": "Runs commands without asking",
         "detail": "Claude runs inside this chat's isolated local clone with auto-approved tools and no remote configured.",

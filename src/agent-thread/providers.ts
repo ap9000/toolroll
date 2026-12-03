@@ -369,12 +369,16 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
       ["gpt-6.2-sol", "GPT-6.2 Sol", 500_000, true], ["gpt-6.2-astra", "GPT-6.2 Astra", 272_000, true],
       ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
     ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
-  const geminiModels: DirectChatModelOption[] = cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
+  const piModels = readPiConfiguredModels(homeDir);
+  return [...claudeModels, ...codexModels, ...geminiAgyModels(), ...piModels];
+}
+/** The models Direct Chat's own Gemini (`agy -p`) offers: agy's catalogue as last read (warmAgyCatalog), else the
+ * known list. Ids are base ids; a turn adds the effort (resolveAgyModelForEffort). */
+export function geminiAgyModels(): DirectChatModelOption[] {
+  return cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
     ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
   ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
-  const piModels = readPiConfiguredModels(homeDir);
-  return [...claudeModels, ...codexModels, ...geminiModels, ...piModels];
 }
 export function defaultContextWindowFor(provider: DirectChatProvider, modelId: string, homeDir = homedir()): number | null {
   const lower = modelId.trim().toLowerCase();
@@ -415,7 +419,9 @@ export const directChatPostureOf = (p: DirectChatProvider): DirectChatPosture =>
   // environment, and its commands can read it.
   : p === "openrouter" ? { summary: "Runs commands without asking", detail: "Runs Codex on your OpenRouter key, with Codex's workspace-write sandbox, inside this chat's isolated clone. Commands Codex runs can read that key.", sandboxed: true }
   : p === "pi" ? { summary: "Runs commands without asking", detail: "Uses Pi coding agent in JSON/RPC mode inside this chat's isolated clone (no OS sandbox).", sandboxed: false }
-  : { summary: "Runs commands without asking", detail: "Uses Antigravity auto mode with sandbox inside this chat's isolated clone.", sandboxed: true };
+  // Gemini outside Toolroll's sandbox: the Antigravity CLI's own (macOS can't nest one sandbox in another), no project
+  // tools (chat-tools.ts). A Gemini chat inside Toolroll's sandbox is `antigravity` above (gemini-chat.ts).
+  : { summary: "Runs commands without asking", detail: "Runs Gemini in the Antigravity CLI's own sandbox, not Toolroll's, inside this chat's isolated clone. Project tools aren't available in this chat.", sandboxed: true };
 /** An ACP agent has no default of Toolroll's: its model is one its check recorded (acp-chat.ts acpChatDefaultModel); an
  * OpenRouter chat's is one from OpenRouter's catalogue (openrouter-chat.ts). */
 export const defaultModelForProvider = (p: DirectChatProvider): string => isAcpProvider(p) || p === "openrouter" ? "" : p === "claude" ? "opus" : p === "codex" ? "gpt-6-astra" : p === "pi" ? "default" : "gemini-4-neon-high";

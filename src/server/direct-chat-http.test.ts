@@ -369,11 +369,15 @@ describe("Direct Chat HTTP + SSE routes", () => {
     // List threads returns the created thread with plain-English posture.
     const listRes = await world.send("/engine/direct-chats", "GET", { cookie: world.cookie });
     expect(listRes.status).toBe(200);
-    const list = JSON.parse(listRes.body) as { available: boolean; threads: Array<{ id: string; posture: { summary: string } }> };
+    const list = JSON.parse(listRes.body) as { available: boolean; models: Array<{ provider: string }>; threads: Array<{ id: string; providerLabel: string; pickerProvider: string; posture: { summary: string } }> };
     expect(list.available).toBe(true);
     expect(list.threads).toHaveLength(1);
     expect(list.threads[0]?.id).toBe(started.threadId);
     expect(list.threads[0]?.posture.summary).toBe("Runs commands without asking");
+    // The server names the agent and the picker entry it sits under; one Gemini, nothing listed under antigravity.
+    expect([list.threads[0]?.providerLabel, list.threads[0]?.pickerProvider]).toEqual(["Claude", "claude"]);
+    expect(list.models.some(m => m.provider === "gemini")).toBe(true);
+    expect(list.models.filter(m => m.provider === "antigravity")).toEqual([]);
 
     // Detail returns the thread, turn, and diff.
     const detailRes = await world.send(`/engine/direct-chats/${started.threadId}`, "GET", { cookie: world.cookie });

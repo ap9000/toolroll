@@ -29,6 +29,7 @@ import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import type { ToolLaunchArgs } from "../project-tools.js";
 import { directChatAcpFence, directChatFence, type DirectChatAcpFenceFn, type DirectChatAcpFencePlan, type DirectChatFenceFn, type DirectChatTurnFence } from "./fence.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
+import { directChatTargetOf } from "./gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
 
 export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatPosture, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage };
@@ -58,9 +59,9 @@ export type DirectChatSwitchModelResult =
   | { ok: true; thread: DirectChatThreadRow; queued: boolean; queuedSwitch: DirectChatQueuedSwitch | null }
   | { ok: false; status: number; error: string };
 
-/** How a chat's agent is named. Gemini over ACP (`agy acp`) is told apart from Direct Chat's own Gemini (`agy -p`). */
+/** How a chat's agent is named: Gemini whichever way it runs (gemini-chat.ts); its posture says which. */
 export const directChatProviderLabel = (p: DirectChatProvider): string =>
-  isAcpChatProvider(p) ? (p === "antigravity" ? "Gemini (ACP)" : ACP_AGENTS[p].name) : p === "claude" ? "Claude" : p === "codex" ? "Codex" : p === "openrouter" ? "OpenRouter" : p === "pi" ? "Pi" : "Gemini";
+  isAcpChatProvider(p) ? ACP_AGENTS[p].name : p === "claude" ? "Claude" : p === "codex" ? "Codex" : p === "openrouter" ? "OpenRouter" : p === "pi" ? "Pi" : "Gemini";
 
 const HEX32 = /^[0-9a-f]{32}$/, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_DIFF_BYTES = 40_000, DEFAULT_STOP_GRACE_MS = 5_000;
 const EMPTY_DIFF: DirectChatDiffSummary = Object.freeze({ changedFiles: [], diffText: "", dirty: false });
@@ -398,9 +399,13 @@ export class DirectChatHost {
     const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
     try { return await work; } finally { this.inFlightCreates.delete(key); }
   }
-  private async createThreadImpl(input: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
-    const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", input.owner, input.requestId);
+  private async createThreadImpl(asked: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+    const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", asked.owner, asked.requestId);
     if (existing) { const t = this.mapThread(existing), turns = this.loadTurns(t.id); if (turns[0]) return { ok: true, thread: t, turn: turns[0], created: false }; }
+    // A Gemini chat runs inside Toolroll's sandbox when its check stands here, else on agy -p (gemini-chat.ts).
+    const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "");
+    if (!target.ok) return { ok: false, status: 400, error: target.error };
+    const input = { ...asked, provider: target.provider, modelId: target.modelId };
     // An ACP agent is admitted by its check here (acp-chat.ts), before anything is cloned; the others by their CLI.
     if (isAcpChatProvider(input.provider)) { const admitted = admitAcpChat(this.store, input.provider, input.modelId?.trim() || this.defaultModelOf(input.provider)); if (!admitted.ok) return { ok: false, status: 409, error: admitted.error }; }
     else if (this.locateBinary(input.provider) === null) return { ok: false, status: 409, error: input.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${input.provider} CLI is not installed on this computer.` };
@@ -699,10 +704,14 @@ export class DirectChatHost {
     });
     return this.mapThread(this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id)!);
   }
-  switchModel(input: { owner: string; threadId: string; provider: DirectChatProvider; modelId: string; effort?: string | null }): DirectChatSwitchModelResult {
-    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
+  switchModel(asked: { owner: string; threadId: string; provider: DirectChatProvider; modelId: string; effort?: string | null }): DirectChatSwitchModelResult {
+    const found = this.lookupOwned(asked.owner, asked.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
     if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    // Switching to Gemini takes the way a new Gemini chat would (gemini-chat.ts); a model from the other way's list is refused.
+    const target = directChatTargetOf(this.store, asked.provider, asked.modelId, thread.provider);
+    if (!target.ok) return { ok: false, status: 400, error: target.error };
+    const input = { ...asked, provider: target.provider, modelId: target.modelId };
     const nextModelId = input.modelId.trim() || this.defaultModelOf(input.provider);
     const nextEffort = input.effort !== undefined
       ? normalizeDirectChatEffort(input.effort, input.provider)
@@ -732,12 +741,15 @@ export class DirectChatHost {
     });
     return { ok: true, thread: updated, queued: false, queuedSwitch: null };
   }
-  handoffThread(input: { owner: string; threadId: string; toAgent: DirectChatProvider; toModel?: string | null; effort?: string | null; note?: string | null }):
+  handoffThread(asked: { owner: string; threadId: string; toAgent: DirectChatProvider; toModel?: string | null; effort?: string | null; note?: string | null }):
     | { ok: true; thread: DirectChatThreadRow; fromAgent: DirectChatProvider; toAgent: DirectChatProvider; toModel: string; relayChain: string[]; packet: HandoffPacket; packetSummary: HandoffPacketSummary }
     | { ok: false; status: number; error: string } {
-    const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
+    const found = this.lookupOwned(asked.owner, asked.threadId); if ("error" in found) return { ok: false, ...found };
     const thread = found.thread;
     if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history." };
+    const target = directChatTargetOf(this.store, asked.toAgent, asked.toModel ?? "", thread.provider);
+    if (!target.ok) return { ok: false, status: 400, error: target.error };
+    const input = { ...asked, toAgent: target.provider, toModel: target.modelId };
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "Stop the running turn before handing off this chat." };
     const fromAgent = thread.provider;
     const toModel = input.toModel?.trim() || this.defaultModelOf(input.toAgent);

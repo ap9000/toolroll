@@ -7,6 +7,7 @@ import { agentUsesOf, type AgentDetection, type AgentUseFacts } from "../agent-d
 import { DIRECT_CHAT_PROVIDERS, DirectChatHost, directChatPostureOf, directChatProviderLabel, importLegacyDirectChatJson, isDirectChatProvider, type DirectChatHostSeams, type DirectChatProvider, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { acpChatModelOptions, listDirectChatSubscriptionModels } from "../agent-thread/providers.js";
 import { openRouterChatModelOptions } from "../agent-thread/openrouter-chat.js";
+import { directChatPickerProvider, oneGeminiModels } from "../agent-thread/gemini-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
@@ -68,7 +69,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   const { store, liveCeiling, managedRepos } = runtime;
   // An ACP agent chats on a check standing on this computer (agent-thread/acp-chat.ts), read at each request.
   const chatFacts: AgentUseFacts = { acpChatModels: acpChatModels(store) };
-  const chatModels = () => [...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acpChatModels(store))];
+  // One Gemini: its models are the way a new Gemini chat runs (agent-thread/gemini-chat.ts).
+  const chatModels = () => { const acp = acpChatModels(store); return oneGeminiModels([...listDirectChatSubscriptionModels(store), ...openRouterChatModelOptions(store), ...acpChatModelOptions(acp)], acp); };
   const dbFile = store.databaseFile();
   const stateRoot = deps.seams?.stateRoot ?? (dbFile && dbFile !== ":memory:" ? dirname(dbFile) : join(tmpdir(), "toolroll-direct-chat"));
   const host = new DirectChatHost(store, {
@@ -165,6 +167,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
 
   const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }) => ({
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
+    providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),
     posture: directChatPostureOf(row.provider), running: row.running, lastStatus: row.lastStatus, changedFilesCount: row.changedFilesCount,
     mainDirtyFiles: row.mainDirtyFiles, usage: row.usage, createdAt: row.createdAt, updatedAt: row.updatedAt,
   });
@@ -273,7 +276,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
         changedFilesCount: res.thread.diffCache.changedFiles.length,
       }),
       queued: res.queued,
-      queuedSwitch: res.queuedSwitch,
+      queuedSwitch: res.queuedSwitch === null ? null : { ...res.queuedSwitch, providerLabel: directChatProviderLabel(res.queuedSwitch.provider) },
     }));
   }
 
@@ -415,6 +418,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
             title: t.title || "Direct Chat",
             project: t.project,
             provider: t.provider,
+            providerLabel: directChatProviderLabel(t.provider),
             running: t.running,
             statusLabel: t.lastStatus === null ? null : STATUS_WORDS[t.lastStatus] ?? t.lastStatus,
             changedFilesCount: t.changedFilesCount,
@@ -468,12 +472,13 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           title: thread.title || "Direct Chat",
           project: thread.project,
           provider: thread.provider,
+          pickerProvider: directChatPickerProvider(thread.provider),
           providerLabel,
           modelId: thread.modelId ?? "",
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts),
-          queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort } : null,
+          queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort } : null,
           queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,
           isLegacy: thread.isLegacy,
