@@ -6087,6 +6087,9 @@ export class Store {
        * TIGHTEN the inherited ceiling; its escalated posture may apply only when the source already
        * permits full access (or no source scope exists). */
       coverage?: { defaultBudgetMicrousd: number | null; escalated: boolean } | null;
+      /** When true (repair drafts), pin the child to the source build run's provider and model so repair always stays
+       * on the agent that built the work (owner decision 5). */
+      pinToSourceRun?: boolean;
     },
     now: Date,
   ): { ok: true; id: string; artifactId: number; terms: RevisionTerms } | { ok: false; reason: RevisionRefusal; detail: string } {
@@ -6160,6 +6163,28 @@ export class Store {
           }
           // THE TERMS, from the source rows this transaction just proved.
           const terms = revisionTermsOf(sourceRef, sourceScope, args.coverage ?? null, this.permissionDefault().mode, this.qualityDefault().mode);
+          let childAgentPin = terms.agentPin;
+          let childOverridesJson = terms.routeOverridesJson;
+          if (args.pinToSourceRun === true && sourceRun.role === "builder") {
+            const sourceRoute = routeFromJson(sourceScope?.approvedRouteJson ?? sourceScope?.proposedRouteJson ?? null);
+            const sourceBuildLeg = sourceRoute === null ? null : legOf(sourceRoute, "build");
+            const pinModel = sourceRun.model ?? (sourceBuildLeg?.provider === sourceRun.provider ? sourceBuildLeg.model : null);
+            const exactPin = exactPinOf(sourceRun.provider, pinModel, "build");
+            if (exactPin.ok && exactPin.pin !== null) {
+              childAgentPin = exactPin.pin;
+              const existingOverrides = (childOverridesJson === null ? [] : (overridesFromJson(childOverridesJson) ?? []))
+                .filter(one => (one.phase !== "build" && one.phase !== "repair") || one.provider === exactPin.pin!.provider);
+              const repo = sourceRef.repo;
+              const repairRow = (repo === null ? null : this.phaseConfig(repo, "repair")) ?? this.phaseConfig("installation", "repair");
+              const repairStrongRow = (repo === null ? null : this.phaseTierConfig(repo, "repair", "strong")) ?? this.phaseTierConfig("installation", "repair", "strong");
+              const repairConflicts = (repairRow !== null && repairRow.provider !== exactPin.pin.provider)
+                || (repairStrongRow !== null && repairStrongRow.provider !== exactPin.pin.provider);
+              const nextOverrides = repairConflicts && !existingOverrides.some(one => one.phase === "repair")
+                ? [...existingOverrides, { phase: "repair" as const, provider: exactPin.pin.provider, model: exactPin.pin.model, by: "toolroll", at: now.toISOString(), reason: "repair stays on the build's agent" }]
+                : existingOverrides;
+              childOverridesJson = nextOverrides.length === 0 ? null : canonicalOverridesJson(nextOverrides);
+            }
+          }
           const goal = `${terms.fromScope ? terms.goal : `revise ${args.source.task}`} — ${args.child.repair}`;
           // Only the newly authored repair/title face new-request limits.
           // Inherited bytes came from the source rows proved above. This
@@ -6171,7 +6196,7 @@ export class Store {
             {
               id: this.#nextRevisionId(ancestry.chain.at(-1) ?? args.source.task), title: args.child.title, ...(sourceRef.repo === null ? {} : { repo: sourceRef.repo }), goal,
               outOfScope: terms.outOfScope, touches: terms.touches, acceptance: terms.acceptance, budgetMicrousd: terms.budgetMicrousd, permissionMode: terms.permissionMode,
-              qualityMode: terms.qualityMode, routeOverridesJson: terms.routeOverridesJson, agentPin: terms.agentPin, planPin: terms.planPin,
+              qualityMode: terms.qualityMode, routeOverridesJson: childOverridesJson, agentPin: childAgentPin, planPin: terms.planPin,
               ...(terms.escalated ? { posture: "escalated" as const } : {}), filedVia: "revision", filedBy: filerFor(args.requestedBy),
             },
             now,
@@ -6482,7 +6507,7 @@ export class Store {
               return { ok: false as const, reason: "source-terms" as const, detail: "the automatic repair authority is absent, changed, or spent" };
             }
           } else if (args.modeDigest !== null) return { ok: false as const, reason: "source-terms" as const, detail: "a human repair draft cannot carry an automatic approval basis" };
-          const sealed = this.sealRevision({ source: args.source, brief: args.brief, child: args.child, commentIds: null }, now);
+          const sealed = this.sealRevision({ source: args.source, brief: args.brief, child: args.child, commentIds: null, pinToSourceRun: true }, now);
           if (!sealed.ok) return sealed;
           // The chain row rides the same savepoint as the seal: a second
           // drafter of the same source run trips `source_run UNIQUE` here,
@@ -11811,7 +11836,12 @@ export class Store {
   /** What one attempt launched with (first launch of the run wins its record; a resumed turn updates it). */
   recordRunTools(run: number, toolsJson: string, now: Date): void {
     this.runSql(`INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, ?, ?) ON CONFLICT (run) DO UPDATE SET tools_json =
-      CASE WHEN json_extract(tools_json, '$.fence') IS NULL THEN excluded.tools_json ELSE json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence'))) END`, run, toolsJson, now.toISOString());
+      CASE
+        WHEN json_extract(tools_json, '$.fence') IS NULL AND json_extract(tools_json, '$.acp') IS NULL THEN excluded.tools_json
+        WHEN json_extract(tools_json, '$.fence') IS NOT NULL AND json_extract(tools_json, '$.acp') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')), '$.acp', json(json_extract(tools_json, '$.acp')))
+        WHEN json_extract(tools_json, '$.fence') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')))
+        ELSE json_set(excluded.tools_json, '$.acp', json(json_extract(tools_json, '$.acp')))
+      END`, run, toolsJson, now.toISOString());
   }
 
   /** How one attempt was kept away from Toolroll's own secrets (the agent fence), kept beside its tools. */
@@ -17056,4 +17086,63 @@ export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCr
     .run(toCredentialKey, fromCredentialKey).changes)
     + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
       .run(toCredentialKey, fromCredentialKey).changes));
+}
+
+/**
+ * Bind an open builder run on a repair draft task to its source build run's session, in one transaction: the attempt
+ * is open, a builder, and unparented; the task is genuinely a repair draft for `sourceRunId`; `sourceRunId` is a
+ * builder run on the same provider carrying exactly `sessionId`; and this repair task has not already tried resuming
+ * it (at most one resume try per repair task, so a dead session falls back on retry). Appended so reviewed functions
+ * above keep their ordinals (password-freshness.test.ts).
+ */
+export function bindRepairResume(store: Store, runId: number, sourceRunId: number, sessionId: string): { ok: true } | { ok: false; problem: string } {
+  return store.transact(() => {
+    const attempt = store.getRun(runId);
+    const source = store.getRun(sourceRunId);
+    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    if (attempt.parentRun !== null) return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
+    const taskId = store.externalIdFor(attempt.taskRef);
+    const rev = store.revisionSourceOf(attempt.taskRef);
+    const chain = taskId === null ? null : store.repairChainForDraft(taskId);
+    if (rev === null || chain === null || rev.sourceRun !== sourceRunId || chain.sourceRun !== sourceRunId) {
+      return { ok: false as const, problem: `run #${runId} is not a repair draft for run #${sourceRunId}` };
+    }
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a matching builder run on ${attempt.provider}` };
+    }
+    if (source.sessionId === null || source.sessionId !== sessionId) {
+      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    }
+    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
+    const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL").run(sourceRunId, sessionId, runId);
+    if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
+    return { ok: true as const };
+  });
+}
+
+/** Undo an unstarted resume binding (when an ACP agent refused `initialize` with `resume-unsupported` before any
+ * prompt ran and `withdrawProviderStart` cleared `provider_started_at`): allows the fallback fresh session on the
+ * same open run without ever mutating a started or finished run. Appended to keep ordinals stable. */
+export function clearUnstartedResume(store: Store, runId: number): boolean {
+  const changed = store.handle.prepare("UPDATE run SET parent_run = NULL, session_id = NULL WHERE id = ? AND outcome IS NULL AND provider_started_at IS NULL").run(runId);
+  return Number(changed.changes) === 1;
+}
+
+/** ACP capabilities observed during an attempt's `initialize` handshake (kept beside its fence and network). Appended
+ * to keep ordinals stable. */
+export function recordRunAcpCapabilities(store: Store, run: number, capabilities: { loadSession: boolean }, now: Date): void {
+  const json = JSON.stringify({ loadSession: capabilities.loadSession === true });
+  store.handle.prepare("INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, json_object('acp', json(?)), ?) ON CONFLICT (run) DO UPDATE SET tools_json = json_set(tools_json, '$.acp', json(?))")
+    .run(run, json, now.toISOString(), json);
+}
+
+/** Read ACP capabilities recorded for a run during `initialize`, or null if none. Appended to keep ordinals stable. */
+export function runAcpCapabilities(store: Store, run: number): { loadSession: boolean } | null {
+  const row = store.handle.prepare("SELECT json_extract(tools_json, '$.acp') AS acp FROM run_tool WHERE run = ?").get(run) as Record<string, unknown> | undefined;
+  if (row === undefined || row["acp"] === null) return null;
+  try {
+    const parsed = JSON.parse(String(row["acp"])) as Record<string, unknown>;
+    return typeof parsed?.["loadSession"] === "boolean" ? { loadSession: parsed["loadSession"] } : null;
+  } catch { return null; }
 }

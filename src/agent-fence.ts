@@ -170,12 +170,16 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     try { mkdirSync(backups, { mode: 0o700 }); } catch { /* name and target remain denied */ }
     fence.add(backups);
     fence.add(real(backups));
-    // Each task's kept Codex sessions (provider-home.ts): copied into a launch's own home and back by Toolroll, never
-    // reached by any launch, so no run reads or writes another task's session.
+    // Each task's kept Codex and Pi sessions (provider-home.ts, pi-build.ts): copied into a launch's own home and back
+    // by Toolroll, never reached by any launch, so no run reads or writes another task's session.
     const codexSessions = join(state, CODEX_SESSIONS_DIR);
     try { mkdirSync(codexSessions, { mode: 0o700 }); } catch { /* name and target remain denied */ }
     fence.add(codexSessions);
     fence.add(real(codexSessions));
+    const piSessions = join(state, PI_SESSIONS_DIR);
+    try { mkdirSync(piSessions, { mode: 0o700 }); } catch { /* name and target remain denied */ }
+    fence.add(piSessions);
+    fence.add(real(piSessions));
     // Where Toolroll writes what it hands one launch to read (coding sessions' skills, builds' code maps): denied by
     // path, whatever the state folder is called, so no launch reaches another's files there (a launch's own files are
     // granted back one by one). Made first (owner-only), like the folders above, so a launch never creates them.
@@ -806,6 +810,8 @@ export function operatorCodexHomes(home: string, worktree: string | null = null,
 /** Where each task's Codex sessions are kept between its launches, beside the database (agentFence denies the
  * folder to every launch). */
 export const CODEX_SESSIONS_DIR = "codex-sessions";
+/** Where each task family's Pi sessions are kept between launches, beside the database (denied to every launch). */
+export const PI_SESSIONS_DIR = "pi-sessions";
 /** The kept-sessions folder's name for one task: its database's own workspace id (random, made with the database, so a
  * database recreated in the same folder never matches), its recovery generation (rotated by every restore, which can
  * bring back row ids handed out after the backup), and the task's row id (AUTOINCREMENT: never reused within one
@@ -816,6 +822,13 @@ export function codexSessionsName(workspaceId: string, recoveryGeneration: strin
 export function codexSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
   if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;
   return join(dirname(real(databaseFile)), CODEX_SESSIONS_DIR, codexSessionsName(identity.id, identity.recoveryGeneration, taskRef));
+}
+export function piSessionsName(workspaceId: string, recoveryGeneration: string, taskRef: number): string {
+  return createHash("sha256").update(`pi-sessions:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
+}
+export function piSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
+  if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;
+  return join(dirname(real(databaseFile)), PI_SESSIONS_DIR, piSessionsName(identity.id, identity.recoveryGeneration, taskRef));
 }
 
 const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;

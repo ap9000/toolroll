@@ -485,3 +485,82 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
   });
 });
 
+describe("session/load resume (ACP repair continuation)", () => {
+  test("when initialize advertises loadSession and resumeSession is set, sends session/load, suppresses history replay, confirms model, and prompts", () => {
+    const conversation = createAcpConversation({
+      cwd: "<work>", prompt: "Fix the failed check.", model: "google/gemini-2.5-flash",
+      expect: OPENCODE, resumeSession: opencode["sessionId"],
+    });
+    const [init] = sent(conversation.start());
+    const afterInit = conversation.receive(answer(init!.id, opencode["initialize"]));
+    expect(conversation.loadSession()).toBe(true);
+    const [load] = sent(afterInit.send);
+    expect(load).toMatchObject({ method: "session/load", params: { sessionId: opencode["sessionId"], cwd: "<work>", mcpServers: [] } });
+
+    // Replayed session/update notifications during session/load must not pollute finalMessage or live stream.
+    const replayed = conversation.receive(update(opencode["sessionId"], { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Old build message." } }));
+    expect(replayed.live).toEqual([]);
+    expect(conversation.failure()).toBeNull();
+
+    const afterLoad = conversation.receive(answer(load!.id, { sessionId: opencode["sessionId"], configOptions: opencode["session/new"].configOptions }));
+    const [choose] = sent(afterLoad.send);
+    expect(choose).toMatchObject({ method: "session/set_config_option", params: { sessionId: opencode["sessionId"], value: "google/gemini-2.5-flash" } });
+    const [prompt] = sent(conversation.receive(answer(choose!.id, opencode["set_config_option"])).send);
+    expect(prompt).toMatchObject({ method: "session/prompt", params: { sessionId: opencode["sessionId"], prompt: [{ type: "text", text: "Fix the failed check." }] } });
+
+    const liveChunk = conversation.receive(update(opencode["sessionId"], { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Fixed check." } }));
+    expect(liveChunk.live).toHaveLength(1);
+    conversation.receive(answer(prompt!.id, { stopReason: "end_turn" }));
+    expect(acpParse(conversation.retained())).toMatchObject({
+      initObserved: true,
+      promptConsumed: true,
+      sessionId: opencode["sessionId"],
+      loadSession: true,
+      sessionLoaded: true,
+      finalMessage: "Fixed check.",
+      failureKind: null,
+      protocolError: null,
+    });
+  });
+
+  test("when initialize does not advertise loadSession and resumeSession is set, fails with resume-unsupported before any session or prompt", () => {
+    const noLoadInit = { ...opencode["initialize"], agentCapabilities: { sessionCapabilities: { close: {} } } };
+    const conversation = createAcpConversation({
+      cwd: "<work>", prompt: "Fix it.", model: "google/gemini-2.5-flash",
+      expect: OPENCODE, resumeSession: opencode["sessionId"],
+    });
+    const [init] = sent(conversation.start());
+    const afterInit = conversation.receive(answer(init!.id, noLoadInit));
+    expect(afterInit.send).toEqual([]);
+    expect(conversation.loadSession()).toBe(false);
+    expect(conversation.failure()).toMatchObject({ kind: "resume-unsupported" });
+    expect(acpParse(conversation.retained())).toMatchObject({
+      initObserved: false,
+      promptConsumed: false,
+      loadSession: false,
+      sessionLoaded: false,
+      failureKind: "resume-unsupported",
+      terminal: { failed: true, code: "resume-unsupported" },
+    });
+  });
+
+  test("a session/load RPC error fails closed with session-load-failed before any prompt", () => {
+    const conversation = createAcpConversation({
+      cwd: "<work>", prompt: "Fix it.", model: "google/gemini-2.5-flash",
+      expect: OPENCODE, resumeSession: "ses_missing",
+    });
+    const [init] = sent(conversation.start());
+    const [load] = sent(conversation.receive(answer(init!.id, opencode["initialize"])).send);
+    expect(load).toMatchObject({ method: "session/load", params: { sessionId: "ses_missing" } });
+    const failed = conversation.receive(failWith(load!.id, { code: -32004, message: "session not found" }));
+    expect(failed.send).toEqual([]);
+    expect(conversation.failure()).toMatchObject({ kind: "session-load-failed" });
+    expect(acpParse(conversation.retained())).toMatchObject({
+      promptConsumed: false,
+      sessionLoaded: false,
+      failureKind: "session-load-failed",
+      terminal: { failed: true, code: "session-load-failed" },
+    });
+  });
+});
+

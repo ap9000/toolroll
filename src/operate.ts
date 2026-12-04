@@ -373,7 +373,8 @@ import { sweepOrphanedReleases } from "./release-resume.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
-import { proposeNetworkChanges, routeChangeOf, routeLegacyPlans } from "./route-change.js";
+import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rerouteWaitingTasks, routeChangeOf, routeLegacyPlans } from "./route-change.js";
+import { ownerMode } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
 import { effectiveConcurrency, maySlotTake, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, ProjectPasses, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
@@ -1107,8 +1108,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "revoke",
   // task merge: merge without waiting for the full check (Quick or Off results).
   "anyway",
-  // config set/clear: another provider's candidate on the same tier.
-  "also",
+  // config set/clear: another provider's candidate on the same tier, or re-route waiting tasks in Secure mode.
+  "also", "reroute",
   // tokens: the person's password, piped (never an argument).
   "password-stdin",
   // task steer: pause the running Claude build, then send the note.
@@ -5703,9 +5704,45 @@ async function configCommand(
   const proof = { actor: acting.name, generation: provedGeneration, method: verified.method };
   const written = (slot: Slot | null, to: ModelChange["to"], extra: ExtraWrite[] = []) => writeModelRow(store, proof, scope, () => projectKnown, slot, to, clock(), extra);
   // A configuration still missing a role's model is saved, and said (JSON: `incomplete`).
+  // Waiting tasks (unapproved, or approved and unclaimed) follow the change automatically in Fast mode; in Secure
+  // mode they stay put unless `--reroute` is passed (and the reply offers it).
+  const fast = ownerMode(store, clock()) === "fast";
+  const askReroute = flag(flags, "reroute");
   const said = (command: string, result: ApplyResult, payload: Record<string, unknown>, lines: () => string[]) => {
     const incomplete = result.ok ? result.unresolved : null;
-    return succeed(write, json, command, { ...payload, ...(incomplete === null ? {} : { incomplete }) }, () => [...lines(), ...(incomplete === null ? [] : [`  ! new tasks can't be filed here yet: ${incomplete}`])]);
+    const changedSlots = result.ok && result.diff.length > 0 ? result.diff.map(one => one.slot) : undefined;
+    const changed = result.ok && (result.diff.length > 0 || result.extra > 0);
+    let reroutePayload: Record<string, unknown> = {};
+    const rerouteLines: string[] = [];
+    if (result.ok && ((fast && changed) || askReroute)) {
+      const moved = rerouteWaitingTasks(store, scope, clock(), changedSlots === undefined ? {} : { changedSlots });
+      const words = rerouteReplyWords(moved);
+      if (words !== null) {
+        reroutePayload = {
+          rerouted: {
+            count: moved.moved.length,
+            tasks: moved.moved.map(one => one.taskId),
+            replanned: moved.replanned,
+            agent: moved.agentLabel,
+          },
+        };
+        rerouteLines.push(`  ${words}`);
+      } else if (askReroute) {
+        reroutePayload = { rerouted: { count: 0, tasks: [], replanned: 0, agent: moved.agentLabel } };
+        rerouteLines.push("  No waiting tasks needed re-routing.");
+      }
+    } else if (result.ok && !fast && !askReroute && changed) {
+      const eligible = eligibleModelChangeTasks(store, scope, clock(), changedSlots === undefined ? {} : { changedSlots });
+      if (eligible.length > 0) {
+        reroutePayload = { reroutable: { count: eligible.length, tasks: eligible.map(one => one.taskId) } };
+        rerouteLines.push(`  Re-route ${eligible.length} task${eligible.length === 1 ? "" : "s"} to match: re-run with --reroute (or use Settings → Models).`);
+      }
+    }
+    return succeed(write, json, command, { ...payload, ...reroutePayload, ...(incomplete === null ? {} : { incomplete }) }, () => [
+      ...lines(),
+      ...rerouteLines,
+      ...(incomplete === null ? [] : [`  ! new tasks can't be filed here yet: ${incomplete}`]),
+    ]);
   };
 
   // Another provider's candidate on the same tier (`--also`): one per provider, and at filing the one whose plan

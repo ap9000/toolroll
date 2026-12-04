@@ -25,7 +25,7 @@ import { homedir, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { dirname, join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { validModelId } from "./provider.js";
+import { MODEL_ID } from "./contracts/provider.js";
 
 /** The operator's own choices a no-model build keeps. */
 export type ProviderDefaults = { model?: string; alwaysThinking?: boolean; effort?: string };
@@ -47,7 +47,7 @@ export function claudeDefaults(configDir: string): ProviderDefaults {
   if (settings === null || typeof settings !== "object" || Array.isArray(settings)) return {};
   const { model, alwaysThinkingEnabled } = settings as Record<string, unknown>;
   return {
-    ...(typeof model === "string" && model !== "" && validModelId(model) ? { model } : {}),
+    ...(typeof model === "string" && model !== "" && MODEL_ID.test(model) ? { model } : {}),
     ...(typeof alwaysThinkingEnabled === "boolean" ? { alwaysThinking: alwaysThinkingEnabled } : {}),
   };
 }
@@ -70,7 +70,7 @@ export function codexDefaults(codexHome: string): ProviderDefaults {
   const model = profile["model"] ?? top["model"];
   const effort = profile["model_reasoning_effort"] ?? top["model_reasoning_effort"];
   return {
-    ...(model !== undefined && model !== "" && validModelId(model) ? { model } : {}),
+    ...(model !== undefined && model !== "" && MODEL_ID.test(model) ? { model } : {}),
     ...(effort !== undefined && EFFORT.test(effort) ? { effort } : {}),
   };
 }
@@ -185,7 +185,10 @@ function provenFolder(path: string, expected: string): boolean {
  * caller proved; each folder on the walk is proven a real folder at its own place before and after it is listed (a
  * folder swapped for a link in between is caught and skipped whole), and each file is read only as provenFile reads it.
  */
-function copyTree(root: string, to: string): void {
+/** A name Pi gives a session file or folder (`--Users-foo--/session.jsonl`): allows leading `-`, never `.` or `..`. */
+export const PI_SESSION_NAME = /^(?!\.\.?$)[A-Za-z0-9_-][A-Za-z0-9._-]{0,200}$/;
+
+function copyTree(root: string, to: string, namePattern: RegExp = SESSION_NAME): void {
   let entries = 0, bytes = 0;
   const walk = (dir: string, depth: number): void => {
     if (depth > SESSIONS_MAX_DEPTH) return;
@@ -195,7 +198,7 @@ function copyTree(root: string, to: string): void {
     try { names = readdirSync(here); } catch { return; }
     if (!provenFolder(here, here)) return;
     for (const name of names) {
-      if (!SESSION_NAME.test(name) || ++entries > SESSIONS_MAX_ENTRIES) continue;
+      if (!namePattern.test(name) || ++entries > SESSIONS_MAX_ENTRIES) continue;
       const rel = join(dir, name);
       let held: import("node:fs").Stats;
       try { held = lstatSync(join(root, rel)); } catch { continue; }
@@ -215,16 +218,16 @@ function copyTree(root: string, to: string): void {
 }
 
 /** A task's kept sessions into a launch's own sessions folder. */
-function copySessions(kept: string, into: string): void {
+export function copySessions(kept: string, into: string, namePattern: RegExp = SESSION_NAME): void {
   let root: string;
   try { root = realpathSync(kept); } catch { return; }
   if (!provenFolder(kept, root)) return;
-  copyTree(root, into);
+  copyTree(root, into, namePattern);
 }
 
 /** A launch's sessions, after its run, as its task's kept sessions: copied (never moved: the launch's folder may still
  * be written by what it left running) into a fresh folder of Toolroll's own, then put in place of the earlier ones. */
-function keepSessions(from: string, home: string, kept: string): void {
+export function keepSessions(from: string, home: string, kept: string, namePattern: RegExp = SESSION_NAME): void {
   // The sessions folder must still be the one made in the launch's own home: a run that swapped it (or the home) for
   // a link to anything else gets nothing kept, rather than Toolroll copying what the link leads to.
   const expected = join(home, "sessions");
@@ -236,7 +239,7 @@ function keepSessions(from: string, home: string, kept: string): void {
   const old = `${kept}.old-${tag}`;
   mkdirSync(next, { mode: 0o700 });
   try {
-    copyTree(expected, next);
+    copyTree(expected, next, namePattern);
     let had = false;
     try { renameSync(kept, old); had = true; } catch { had = false; }
     renameSync(next, kept);

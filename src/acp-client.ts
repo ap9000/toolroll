@@ -54,7 +54,11 @@ type AcpFailureKind =
   /** The sealed model is not offered, or the agent did not make it current. */
   | "model-unavailable"
   /** The agent wants a sign-in. */
-  | "auth-required";
+  | "auth-required"
+  /** The caller asked to resume a session, and `initialize` did not advertise `loadSession`. */
+  | "resume-unsupported"
+  /** `session/load` was answered with an error. */
+  | "session-load-failed";
 
 type AcpFailure = { kind: AcpFailureKind; text: string };
 
@@ -81,6 +85,8 @@ export type AcpConversationOptions = {
   /** The project's tools, each in both ACP spellings: http, for an agent whose `initialize` says it reads them, and the
    * stdio form every agent must read otherwise. Takes the place of `mcpServers` when given. */
   mcpOffer?: AcpMcpOffer;
+  /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
+  resumeSession?: string | null;
 };
 
 /** One launch's project tools as an ACP agent is offered them (project-tools.ts acpToolArgs). */
@@ -118,11 +124,13 @@ export type AcpConversation = {
   mechanism(): AcpModelMechanism | null;
   /** The models the agent offered, as it listed them. */
   offered(): string[];
+  /** Whether `initialize` advertised `loadSession: true`. */
+  loadSession(): boolean;
   /** The synthetic record `acpParse` reads. */
   retained(): string;
 };
 
-type Pending = "initialize" | "authenticate" | "session/new" | "model" | "prompt" | "close";
+type Pending = "initialize" | "authenticate" | "session/new" | "session/load" | "model" | "prompt" | "close";
 
 function bounded(text: string, cap: number): string {
   return text.length <= cap ? text : text.slice(0, cap);
@@ -400,6 +408,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   let sessionId: string | null = null;
   let agent: { name: string; version: string } | null = null;
   let canClose = false;
+  let canLoadSession = false;
+  let replaying = false;
   let readsHttp = false;
   let closeId: number | null = null;
   let closeDone = false;
@@ -441,7 +451,21 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
 
   const promptLine = (): string => {
     phase = "prompt";
+    message = "";
     return request("session/prompt", { sessionId, prompt: [{ type: "text", text: options.prompt }] }, "prompt");
+  };
+
+  const openSession = (): AcpReaction => {
+    const resumeId = typeof options.resumeSession === "string" && options.resumeSession.trim() !== "" ? options.resumeSession.trim() : null;
+    if (resumeId !== null) {
+      if (!canLoadSession) return fail("resume-unsupported", "this agent does not advertise loadSession");
+      sessionId = resumeId;
+      replaying = true;
+      phase = "session";
+      return { send: [request("session/load", { sessionId: resumeId, cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/load")], live: [] };
+    }
+    phase = "session";
+    return { send: [request("session/new", { cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/new")], live: [] };
   };
 
   const onResult = (purpose: Pending, result: unknown, error: Record<string, unknown> | null): AcpReaction => {
@@ -472,14 +496,37 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       return { send: [], live: [] };
     }
     if (error !== null) {
+      if (purpose === "session/load") replaying = false;
       if (errorCode === AUTH_REQUIRED || purpose === "authenticate") return fail("auth-required", errorText);
+      if (purpose === "session/load") return fail("session-load-failed", `session/load: ${errorText}`);
       return fail(purpose === "model" ? "model-unavailable" : "protocol", `${purpose}: ${errorText}`);
     }
     if (purpose === "authenticate") {
       if (result !== null && (!isRecord(result) || !meta(result))) return fail("protocol", "authenticate: the answer was not an object");
       keep({ type: "acp.auth", methodId: options.authMethod ?? "" });
-      phase = "session";
-      return { send: [request("session/new", { cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/new")], live: [] };
+      return openSession();
+    }
+    if (purpose === "session/load") {
+      replaying = false;
+      message = "";
+      const resumeId = sessionId!;
+      if (result !== null) {
+        if (!isRecord(result)) return fail("protocol", "session/load: the answer was not an object");
+        if (result["sessionId"] !== undefined && result["sessionId"] !== resumeId) return fail("protocol", "the loaded session had a different id");
+        if (!wellFormedNewSession(result)) return fail("protocol", "session/load was answered with fields the protocol doesn't allow");
+      }
+      keep({ type: "acp.session", sessionId: resumeId, loaded: true });
+      const offer = result !== null && isRecord(result) ? modelOffer(result) : null;
+      if (offer !== null) {
+        mechanism = offer.mechanism;
+        offered = offer.offered.filter(one => one.length <= 200).slice(0, ACP_OFFERED_CAP);
+        if (offer.offered.includes(options.model) && !offered.includes(options.model)) offered.push(options.model);
+        keep({ type: "acp.offered", models: offered });
+        if (offer.mechanism !== "config-option") return fail("model-unavailable", "the agent can't confirm which model it uses (it offers only session/set_model)");
+        if (!offer.offered.includes(options.model)) return fail("model-unavailable", `the agent doesn't offer ${options.model}`);
+      }
+      phase = "model";
+      return { send: [request("session/set_config_option", { sessionId: resumeId, configId: "model", value: options.model }, "model")], live: [] };
     }
     if (!isRecord(result)) return fail("protocol", `${purpose}: the answer was not an object`);
     if (purpose === "initialize") {
@@ -494,9 +541,11 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       const capabilities = result["agentCapabilities"];
       const sessions = isRecord(capabilities) ? capabilities["sessionCapabilities"] : undefined;
       canClose = isRecord(sessions) && isRecord(sessions["close"]);
+      canLoadSession = isRecord(capabilities) && capabilities["loadSession"] === true;
       const mcp = isRecord(capabilities) ? capabilities["mcpCapabilities"] : undefined;
       readsHttp = isRecord(mcp) && mcp["http"] === true;
       keep({ type: "acp.agent", name: agent.name, version: agent.version });
+      keep({ type: "acp.capabilities", loadSession: canLoadSession });
       const authMethod = typeof options.authMethod === "string" && options.authMethod !== "" ? options.authMethod : null;
       if (authMethod !== null) {
         const methods = result["authMethods"];
@@ -508,8 +557,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
           return { send: [request("authenticate", { methodId: authMethod }, "authenticate")], live: [] };
         }
       }
-      phase = "session";
-      return { send: [request("session/new", { cwd: options.cwd, mcpServers: sessionMcpServers(options, readsHttp) }, "session/new")], live: [] };
+      return openSession();
     }
     if (purpose === "session/new") {
       const id = result["sessionId"];
@@ -534,6 +582,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     if (!meta(result) || !wellFormedConfigOptions(result["configOptions"])) return fail("model-unavailable", "the model choice was answered with malformed config options");
     const chosen = modelOffer(result);
     if (chosen === null || chosen.mechanism !== "config-option" || chosen.current !== options.model) return fail("model-unavailable", `the agent did not make ${options.model} current`);
+    if (mechanism === null) mechanism = chosen.mechanism;
     keep({ type: "acp.model", model: options.model, mechanism });
     return { send: [promptLine()], live: [] };
   };
@@ -546,6 +595,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     if (typeof kind !== "string" || kind === "" || kind.length > 64) return fail("protocol", "a session update without a kind");
     if (!meta(update) || !meta(params)) return fail("protocol", "a session update whose _meta isn't an object");
     if (!wellFormedUpdate(kind, update)) return fail("protocol", `a malformed ${kind} update`);
+    // History replayed during `session/load` is validated above and never mixed into the new turn's live output or final message.
+    if (replaying) return { send: [], live: [] };
     if (kind === "agent_message_chunk") {
       const content = update["content"];
       if (isRecord(content) && content["type"] === "text" && typeof content["text"] === "string" && message.length < MESSAGE_CAP) {
@@ -689,6 +740,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     agent: () => agent,
     mechanism: () => mechanism,
     offered: () => offered.slice(),
+    loadSession: () => canLoadSession,
     retained: () => {
       // The agent's own usage accounts ride every outcome — a failure spent too.
       const usage = promptUsage === null && usageUpdate === null ? [] : [line({ type: "acp.reported", usage: bounded(JSON.stringify({ prompt: promptUsage, update: usageUpdate }), USAGE_CAP) })];
@@ -720,12 +772,20 @@ export type AcpEnvelope = {
   /** How the agent's process ended, as the runner saw it: on its own after stdin closed, or by our SIGTERM or kill;
    * and whether anything of its group was still alive at the reap. Null when the runner wrote none. */
   exit: { how: "eof" | "term" | "kill" | "self" | "error"; leftover: boolean; timedOut: boolean } | null;
+  /** Whether `initialize` advertised `loadSession: true` (null when initialize never completed). */
+  loadSession: boolean | null;
+  /** Whether this conversation resumed a prior session via `session/load`. */
+  sessionLoaded: boolean;
+  /** Typed conversation failure kind, when one occurred. */
+  failureKind: string | null;
 };
 
 /** Read a conversation's retained record. Lines not typed `acp.*` are ignored. */
 export function acpParse(stdout: string): AcpEnvelope {
   let agentSeen = false;
   let sessionId: string | null = null;
+  let sessionLoaded = false;
+  let loadSession: boolean | null = null;
   let conflict = false;
   let finalMessage: string | null = null;
   let reportedUsage: string | null = null;
@@ -749,10 +809,12 @@ export function acpParse(stdout: string): AcpEnvelope {
     if (type === "acp.agent") {
       agentSeen = true;
       if (agent === null && typeof event["name"] === "string" && typeof event["version"] === "string") agent = { name: event["name"], version: event["version"] };
-    }
-    else if (type === "acp.session" && typeof event["sessionId"] === "string") {
+    } else if (type === "acp.capabilities" && typeof event["loadSession"] === "boolean") {
+      loadSession = event["loadSession"];
+    } else if (type === "acp.session" && typeof event["sessionId"] === "string") {
       if (sessionId === null) sessionId = event["sessionId"];
       else if (sessionId !== event["sessionId"]) conflict = true;
+      if (event["loaded"] === true) sessionLoaded = true;
     } else if (type === "acp.message" && typeof event["content"] === "string") finalMessage = event["content"];
     else if (type === "acp.reported" && typeof event["usage"] === "string") reportedUsage = event["usage"];
     else if (type === "acp.terminal") {
@@ -799,6 +861,9 @@ export function acpParse(stdout: string): AcpEnvelope {
     exit,
     agent,
     stop: terminals === 1 ? stop : null,
+    loadSession,
+    sessionLoaded,
+    failureKind: failure?.kind ?? null,
   };
 }
 

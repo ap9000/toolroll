@@ -130,7 +130,7 @@ describe("an ACP agent's identity and terms", () => {
       expect(PROVIDER_IDS).toContain(id);
       expect(readAuthMode(id)).toBe("agent-login");
       expect(readAuthModeStrict(id)).toEqual({ ok: true, mode: "agent-login" });
-      expect(auditOf(id)).toMatchObject({ transport: "acp-jsonrpc", terminalContract: "required", resume: "none", sessionIdentity: "announced" });
+      expect(auditOf(id)).toMatchObject({ transport: "acp-jsonrpc", terminalContract: "required", resume: "native", sessionIdentity: "announced" });
       expect(MONEY_CAPABILITIES[id]).toEqual({ incrementalUsage: false, nativeDollarCapFlag: null, usageSemantics: "per-invocation" });
       expect(validateSpec({ provider: id, model: null })).toMatchObject({ ok: false, problem: expect.stringMatching(/explicit model/) });
       expect(validateSpec({ provider: id, model: "some/model" })).toEqual({ ok: true });
