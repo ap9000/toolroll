@@ -1583,8 +1583,10 @@ export type AcpRun = {
   onControl?: (control: AcpControl) => void;
   /** Each handshake step's deadline (ACP_HANDSHAKE_MS unless a test shortens it). */
   handshakeMs?: number;
-  /** The launch's project tools, offered at session/new (project-tools.ts acpToolArgs). */
+  /** The launch's project tools, offered at session/new or session/load (project-tools.ts acpToolArgs). */
   mcpOffer?: AcpMcpOffer;
+  /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
+  resumeSession?: string | null;
 };
 
 /** What a caller (the conformance check) may do with a running ACP conversation. */
@@ -1711,7 +1713,7 @@ export function runAcpSession(
     const { child, container, attach } = started;
     if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }) });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";
@@ -1749,7 +1751,7 @@ export function runAcpSession(
       const limit = acp.handshakeMs ?? ACP_HANDSHAKE_MS;
       later(limit, () => {
         if (settled || conversation.phase() !== phase) return;
-        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? "session/new" : "the model choice";
+        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? (acp.resumeSession ? "session/load" : "session/new") : "the model choice";
         conversation.refuse(`the agent took more than ${limit / 1000} s to answer ${stepName}`);
         forceKill();
       });

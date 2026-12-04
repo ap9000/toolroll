@@ -197,7 +197,7 @@ export const CONSOLE_FORMS = {
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
   // preset or switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to",
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to", "reroute",
     "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "review", "review-strong"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
   // password for accepting, keeping and switching suggestions on.

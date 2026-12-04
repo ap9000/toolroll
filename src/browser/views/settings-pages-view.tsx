@@ -429,6 +429,7 @@ export function ModelsPageView({
 }): React.ReactElement {
   const [query, setQuery] = useState("");
   const [applyPw, setApplyPw] = useState("");
+  const [reroutePw, setReroutePw] = useState("");
   const [rolesPw, setRolesPw] = useState("");
   const [acceptPw, setAcceptPw] = useState("");
   const [suggestPw, setSuggestPw] = useState("");
@@ -591,6 +592,21 @@ export function ModelsPageView({
             </KFormRow>
           ) : null}
           {view.unresolved !== null ? <KNotice>{`New tasks can't be filed here yet: ${view.unresolved}`}</KNotice> : null}
+          {manage && view.reroutable !== undefined && !view.reroutable.fast && view.reroutable.count > 0 ? (() => {
+            const r = view.reroutable;
+            const replanCount = r.replanCount;
+            return (
+              <HiddenPostForm id="models-reroute" className="models-editor" action="/settings/models/apply" hiddenFields={{ scope: view.scope.value, reroute: "1" }}>
+                <KInfoLine>
+                  {`${r.count} waiting task${r.count === 1 ? "" : "s"} still use earlier models. Moving ${r.count === 1 ? "it" : "them"} to ${r.agentLabel} needs your approval again${replanCount > 0 ? ` and re-plans ${replanCount} drafted plan${replanCount === 1 ? "" : "s"}` : ""}.`}
+                </KInfoLine>
+                <StepUpField proof="models-apply" id="models-reroute-pw" value={reroutePw} onChange={setReroutePw} />
+                <KActs>
+                  <KButton type="submit" label={`Re-route ${r.count} task${r.count === 1 ? "" : "s"}`} />
+                </KActs>
+              </HiddenPostForm>
+            );
+          })() : null}
           {manage ? (
             <form method="get" action="/settings/models" className="models-presets" id="models-preset">
               {view.scope.value !== "installation" ? <input type="hidden" name="scope" value={view.scope.value} /> : null}
@@ -649,7 +665,11 @@ export function ModelsPageView({
                     {tierRoles.map(renderRoleSelect)}
                   </>
                 ) : null}
-                <KNote>Approved and waiting tasks keep the models they were filed with.</KNote>
+                <KNote>
+                  {view.reroutable?.fast
+                    ? "Waiting tasks move to these models and need your approval again. Running and claimed tasks keep theirs."
+                    : "Waiting, running and claimed tasks keep the models they were filed with until you re-route them."}
+                </KNote>
                 <StepUpField proof="models-agent" id="models-agent-pw" value={rolesPw} onChange={setRolesPw} />
                 <KActs>
                   <KButton type="submit" label="Save models" />
@@ -682,8 +702,8 @@ export function ModelsPageView({
               />
               <p>{view.routing}</p>
               <p>
-                Changing a model never re-sizes or re-routes a task that was already filed. One exception: an older build review saved without its own route
-                uses the reviewer set here now.
+                Changing a model never re-sizes a task, and running or claimed tasks keep their sealed route. One exception: an older build review saved without
+                its own route uses the reviewer set here now.
               </p>
               {view.waiting.length > 0 ? (
                 <p>

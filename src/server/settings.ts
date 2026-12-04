@@ -148,7 +148,7 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,isNewModel,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,type ModelAuthority,type ModelChange } from "../model-choices.js";
+import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,verifyModelAuthority,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
 import { RISKY_MEANS,SIZE_MEANS,SIZING_CLAUDE_MODEL } from "../task-sizing.js";
 import { CHAT_APPROVE_ALL,CHECK_REPAIR_LIMIT,MODE_MAX_DAYS,modeDigestOf,modeTermsJson,modeWords,presetTerms,type ModeName,type ModeTerms } from "../modes.js";
@@ -210,7 +210,7 @@ import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../
 import type { EdgeContext } from './handler-context.js';
 import { chatReturnWithSaid,goOutside } from "./http.js";
 import { loginHelpOf } from "./login-help.js";
-import { migrateFastModeNetworks, proposeNetworkChanges } from "../route-change.js";
+import { eligibleModelChangeTasks, migrateFastModeNetworks, proposeNetworkChanges, rerouteAgentLabel, rerouteReplyWords, rerouteWaitingTasks } from "../route-change.js";
 
 /** The five operations of each chat app's settings (Slack, Teams, Discord). */
 type ChatAppAction = "connect" | "pair" | "unpair" | "disconnect" | "alerts";
@@ -2827,6 +2827,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
     const capital = (words: string) => `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const alsoSet = store.listPhaseTierAlternates(INSTALLATION_SCOPE).length + (repo === null ? 0 : store.listPhaseTierAlternates(repo).length) > 0;
+    const reroutableTasks = canManage ? eligibleModelChangeTasks(store, scope, now) : [];
+    const reroutable = canManage
+      ? {
+          count: reroutableTasks.length,
+          replanCount: reroutableTasks.filter(one => one.wouldReplan).length,
+          tasks: reroutableTasks.slice(0, 10).map(one => ({ taskId: one.taskId, title: one.title, replan: one.wouldReplan })),
+          agentLabel: rerouteAgentLabel(reroutableTasks.map(one => ({ changedPhases: one.changedPhases, route: one.nextRoute }))),
+          fast: ownerMode(store, now) === "fast",
+        }
+      : undefined;
     return {
       runtimes, watch: watchState(store), roles, csrf, canManage, said, problem,
       chat: chat === null ? null : { words: `Leads and chat use ${chatName} · ${modelWords(store, chat.provider, chat.model)}` },
@@ -2844,6 +2854,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         chosen: one.chosen === null ? "its default" : /^(opus|sonnet|haiku|fable)$/.test(one.chosen) ? `${one.chosen} (latest)` : one.chosen,
         ranOn: one.ranOn ?? "not reported" })),
       waiting: canManage ? store.scopesAwaitingApproval(null, 10, admissionList()).map(one => ({ taskId: one.taskId, title: one.title })) : [],
+      ...(reroutable === undefined ? {} : { reroutable }),
       suggested: suggestedView(repo, projects, query.get("suggestion"), now),
       acpCheck: (() => {
         const activeRunners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
@@ -3303,8 +3314,19 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // and repair-strong along in the same transaction.
     const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo), followRepair: true }, modelsAuthority(who, proved.method), now);
     const said = modelsSaid(result, scope === INSTALLATION_SCOPE ? "All projects" : projectName(scope));
-    const follows = result.ok && (result.repairFollowed?.length ?? 0) > 0;
-    return back(said.key, follows ? `${said.words} Repairs now follow the builder.` : said.words);
+    const parts = [said.words];
+    if (result.ok && (result.repairFollowed?.length ?? 0) > 0) parts.push("Repairs now follow the builder.");
+    if (result.ok && result.diff.length > 0) {
+      const changedSlots = result.diff.map(one => one.slot);
+      if (ownerMode(store, now) === "fast") {
+        const movedWords = rerouteReplyWords(rerouteWaitingTasks(store, scope, now, { changedSlots }));
+        if (movedWords !== null) parts.push(movedWords);
+      } else {
+        const waitingCount = eligibleModelChangeTasks(store, scope, now, { changedSlots }).length;
+        if (waitingCount > 0) parts.push(`Re-route ${waitingCount} task${waitingCount === 1 ? "" : "s"} below to match.`);
+      }
+    }
+    return back(said.key, parts.join(" "));
   }
   /** A preset or a switch, applied exactly as previewed: the change's own digest rides the form. */
   async function modelsApply(ctx: HandlerContext): Promise<void> {
@@ -3313,16 +3335,37 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const body = readForm(posted, CONSOLE_FORMS.modelsChange);
     const scope = body.get("scope") ?? INSTALLATION_SCOPE;
     const back = modelsBack(response, scope);
-    if (["scope", "password", "digest", "preset", "switch", "to", "change"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    if (["scope", "password", "digest", "preset", "switch", "to", "change", "reroute"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
+    if (body.get("reroute") === "1") {
+      const rerouted = store.transact(() => {
+        if (!verifyModelAuthority(store, modelsAuthority(who, proved.method))) return "authority" as const;
+        if (scope !== INSTALLATION_SCOPE && !consoleProjects().includes(scope)) return "unknown-project" as const;
+        return rerouteWaitingTasks(store, scope, now);
+      });
+      if (rerouted === "authority") return back("problem", "Only an instance operator, signed in now, can re-route waiting tasks.");
+      if (rerouted === "unknown-project") return back("problem", "That isn't a project here.");
+      return back("said", rerouteReplyWords(rerouted) ?? "No waiting tasks needed re-routing.");
+    }
     const preset = body.get("preset"), from = body.get("switch"), to = body.get("to");
     const change = isPresetName(preset) ? presetChange(preset, { store, scope })
       : from !== null && to !== null && exactModelId(from) && exactModelId(to) ? switchChange(store, scope, from, to) : null;
     if (change === null) return back("problem", "Choose a preset or a newer model. Nothing changed.");
     const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "", change: body.get("change") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo) }, modelsAuthority(who, proved.method), now);
     const said = modelsSaid(result, isPresetName(preset) ? PRESETS[preset].label : `Switched to ${to}`);
-    return back(said.key, said.words);
+    const parts = [said.words];
+    if (result.ok && result.diff.length > 0) {
+      const changedSlots = result.diff.map(one => one.slot);
+      if (ownerMode(store, now) === "fast") {
+        const movedWords = rerouteReplyWords(rerouteWaitingTasks(store, scope, now, { changedSlots }));
+        if (movedWords !== null) parts.push(movedWords);
+      } else {
+        const waitingCount = eligibleModelChangeTasks(store, scope, now, { changedSlots }).length;
+        if (waitingCount > 0) parts.push(`Re-route ${waitingCount} task${waitingCount === 1 ? "" : "s"} below to match.`);
+      }
+    }
+    return back(said.key, parts.join(" "));
   }
   // Easy-start C5: turning local mode off (Settings → People and sign-in), from a full session only: an instance
   // operator's step-up, proved and written in one transaction. It bumps local mode's generation, so every local-owner

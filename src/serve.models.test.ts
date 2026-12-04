@@ -12,13 +12,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
-import { addApprover, authenticateApprover, freshFacts, type FreshFacts } from "./scope.js";
+import { addApprover, approve, approvalOf, authenticateApprover, freshFacts, propose, type FreshFacts } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
 import { INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
 import { applyModelChoices, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
-import { recommendRoute, routeProblems } from "./phase-routing.js";
+import { legOf, recommendRoute, routeFromJson, routeProblems } from "./phase-routing.js";
 import { approveSetup, previewSetup } from "./control-setup.js";
+import { setOwnerMode } from "./owner-mode.js";
+import { runOperate } from "./operate.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string, password: string;
 
@@ -233,4 +235,112 @@ test("Settings -> Models project save with mixed tiers (build=antigravity, build
     });
     expect(routeProblems(route), `http settings size=${size}`).toEqual([]);
   }
+});
+
+test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and CLI); Secure mode offers Re-route N tasks (button and --reroute)", async () => {
+  const cookie = await login("alex", password);
+  const now = new Date();
+  for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig(INSTALLATION_SCOPE, phase, "claude", SONNET, "alex", now);
+
+  const fileApproved = (id: string) => {
+    store.createTask({ id, title: `Waiting ${id}` }, now);
+    const ref = store.refFor("built-in", id).id;
+    store.placeTask(ref, repo, {}, now);
+    const sc = propose(store, { taskId: id, goal: `Goal ${id}`, touches: ["a.ts"], acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["check"] }], now });
+    const yes = approve(store, id, "alex", now, sc.digest, password);
+    if (!yes.ok) throw new Error(`approve ${id}: ${yes.reason}`);
+    return ref;
+  };
+
+  // --- Secure mode: saving in Settings -> Models does NOT auto-reroute; shows "Re-route N tasks" button ---
+  setOwnerMode(store, "secure", "alex", now);
+  fileApproved("t-sec-1");
+  fileApproved("t-sec-2");
+
+  const secBefore = await page(cookie);
+  const secSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf: field(secBefore, "csrf"),
+    digest: field(secBefore, "digest"),
+    scope: INSTALLATION_SCOPE,
+    password,
+    plan: `claude|${SONNET}`,
+    build: `claude|${OPUS}`,
+    review: `claude|${SONNET}`,
+  }));
+  expect(secSave.location).toMatch(/said=.*Re-route 2 tasks below to match/);
+  // Tasks stayed on sonnet and still approved.
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    expect(approvalOf(store.getScope(id)).approved).toBe(true);
+    expect(legOf(routeFromJson(store.getScope(id)!.approvedRouteJson!)!, "build").model).toBe(SONNET);
+  }
+  // Settings -> Models renders the "Re-route 2 tasks" form button.
+  const secAfter = await page(cookie);
+  expect(secAfter).toContain("Re-route 2 tasks");
+  expect(secAfter).toContain('name="reroute" value="1"');
+
+  // Clicking "Re-route 2 tasks" requires step-up auth in Secure mode, then re-routes them and requires re-approval.
+  const badReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
+    csrf: field(secAfter, "csrf"),
+    scope: INSTALLATION_SCOPE,
+    reroute: "1",
+    password: "wrong",
+  }));
+  expect(badReroute.location).toMatch(/problem=Enter your Toolroll password/);
+  expect(approvalOf(store.getScope("t-sec-1")).approved).toBe(true);
+
+  const okReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
+    csrf: field(secAfter, "csrf"),
+    scope: INSTALLATION_SCOPE,
+    reroute: "1",
+    password,
+  }));
+  expect(okReroute.location).toMatch(/said=2 waiting tasks moved to Claude .*they need your approval again/);
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    const sc = store.getScope(id)!;
+    expect(approvalOf(sc).approved).toBe(false);
+    expect(legOf(routeFromJson(sc.proposedRouteJson!)!, "build").model).toBe(OPUS);
+  }
+  // Once re-routed, the "Re-route N tasks" button disappears.
+  expect(await page(cookie)).not.toContain('name="reroute" value="1"');
+
+  // --- Secure mode CLI `config set`: offers `--reroute`, moves when `--reroute` is passed ---
+  const dbPath = join(dir, "orders.db");
+  const runCli = async (argv: string[]) => {
+    const out: string[] = [];
+    const code = await runOperate("config", argv, line => out.push(line), { databaseFile: dbPath });
+    return { code, text: out.join("\n") };
+  };
+  const secCli1 = await runCli(["set", "build", "--provider", "claude", "--model", HAIKU, "--as", "alex", "--token", password]);
+  expect(secCli1.code).toBe(0);
+  expect(secCli1.text).toContain("Re-route 2 tasks to match: re-run with --reroute");
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(OPUS);
+
+  const secCli2 = await runCli(["set", "build", "--provider", "claude", "--model", HAIKU, "--reroute", "--as", "alex", "--token", password]);
+  expect(secCli2.code).toBe(0);
+  expect(secCli2.text).toMatch(/2 waiting tasks moved to Claude .*they need your approval again/);
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(HAIKU);
+
+  // --- Fast mode: both Settings -> Models save and CLI `config set` auto-reroute immediately ---
+  setOwnerMode(store, "fast", "alex", now);
+  const fastBefore = await page(cookie);
+  const fastSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf: field(fastBefore, "csrf"),
+    digest: field(fastBefore, "digest"),
+    scope: INSTALLATION_SCOPE,
+    password,
+    plan: `claude|${SONNET}`,
+    build: `claude|${OPUS}`,
+    review: `claude|${SONNET}`,
+  }));
+  expect(fastSave.location).toMatch(/said=.*2 waiting tasks moved to Claude .*they need your approval again/);
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    expect(legOf(routeFromJson(store.getScope(id)!.proposedRouteJson!)!, "build").model).toBe(OPUS);
+    expect(approvalOf(store.getScope(id)).approved).toBe(false);
+  }
+
+  // Fast mode CLI `config set`: auto-reroutes without needing `--reroute`.
+  const fastCli = await runCli(["set", "build", "--provider", "claude", "--model", SONNET, "--as", "alex", "--token", password]);
+  expect(fastCli.code).toBe(0);
+  expect(fastCli.text).toMatch(/2 waiting tasks moved to Claude .*they need your approval again/);
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(SONNET);
 });

@@ -33,7 +33,7 @@ import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js"
 import { run as runCommand, runOwnerTag, streamsInput } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { currentContainment } from "./containment.js";
-import { recordCheckStamp, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
 import type { RunOptions } from "./exec.js";
 import { witnessedRunner } from "./process-custody.js";
 import { underStopWatch } from "./task-control.js";
@@ -56,7 +56,7 @@ import { noConfinementWords, sandboxRuntimeWords } from "./sandbox-runtime.js";
 import { canonicalJson } from "./canonical-json.js";
 import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
-import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
@@ -512,11 +512,16 @@ export async function invokeAgent(
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's private Codex home could not be created; check access to its sign-in and sessions folders, then retry." };
     }
   }
-  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses, nothing else of
-  // the operator's Pi folder, which no build writes.
+  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses and this task
+  // family's own sessions (so repairs resume with `--session <id>`), nothing else of the operator's Pi folder.
   let piHome: PiHome | null = null;
   if (spec.provider === "pi" && invocation.phase !== "review") {
-    try { piHome = isolatedPiHome(piSnapshot!, keyHome ?? homedir()); }
+    try {
+      const piSessions = keptPiSessions(store, run.taskRef);
+      piHome = piSessions === null
+        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null })
+        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions }));
+    }
     catch {
       tools?.cleanup();
       codexHome?.cleanup();
@@ -732,8 +737,8 @@ export async function invokeAgent(
     },
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
-    // One ACP conversation: the brief, the sealed model, its auth method (when needed), and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    // One ACP conversation: the brief, the sealed model, its auth method (when needed), optional resume session, and who the check says the agent is.
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -951,7 +956,23 @@ export async function invokeAgent(
   recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");
 
   const envelope = adapter.parse(result.stdout);
+  if (envelope.acp?.loadSession != null) {
+    try { recordRunAcpCapabilities(store, runId, { loadSession: envelope.acp.loadSession }, clock()); } catch { /* observational */ }
+  }
   store.stampAgentReportedUsage(runId, envelope.agentReportedUsage ?? null);
+  // An ACP agent that did not advertise `loadSession` failed right at `initialize` before sending any prompt: withdraw
+  // the start stamp and return the typed capability refusal so the caller can fall back to a full-transcript session.
+  if (envelope.acp?.failureKind === "resume-unsupported") {
+    store.withdrawProviderStart(runId);
+    return {
+      kind: "refused",
+      reason: "provider-protocol",
+      providerVersion: acpAttestation?.agent.version ?? attested?.version ?? null,
+      diagnostic: envelope.diagnostic ?? "this agent does not advertise loadSession",
+      finalMessage: envelope.finalMessage,
+      acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) },
+    };
+  }
   // An installed CLI too old for a build's own setup refuses its flags
   // before it starts: nothing ran, and the run says what to update.
   const unsupported = result.code !== 0 && envelope.initObserved !== true && invocation.phase !== "review" ? isolationUnsupported(spec.provider, result.stderr) : null;
@@ -1694,6 +1715,46 @@ export function keptCodexSessions(store: Store, taskRef: number): string | null 
       WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
         AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
     pruneCodexSessions(dirname(folder), new Set(open.map(row => codexSessionsName(identity.id, identity.recoveryGeneration, Number(row["ref"])))));
+  });
+  return folder;
+}
+
+/** Resolve the family root task_ref for a task (walking revision_of up to the root) so repair drafts share their source
+ * build's kept Pi sessions folder. */
+function familyRootRef(store: Store, taskRef: number): number {
+  let current = taskRef;
+  const seen = new Set<number>([current]);
+  for (let depth = 0; depth < 64; depth++) {
+    const row = store.handle.prepare(
+      "SELECT p.id AS parent_id FROM task_ref c JOIN task_ref p ON p.backend = c.backend AND p.external_id = c.revision_of AND p.repo IS c.repo WHERE c.id = ?",
+    ).get(current);
+    const parent = row?.["parent_id"] == null ? null : Number(row["parent_id"]);
+    if (parent === null || !Number.isSafeInteger(parent) || seen.has(parent)) break;
+    seen.add(parent);
+    current = parent;
+  }
+  return current;
+}
+
+/**
+ * This task family's kept Pi sessions folder (agent-fence.ts piSessionsFolder), keyed on the family root so a repair
+ * draft task inherits its source build's saved Pi sessions, and pruned once every task in the family is closed with no
+ * live runs.
+ */
+export function keptPiSessions(store: Store, taskRef: number): string | null {
+  const databaseFile = store.databaseFile();
+  let identity: { id: string; recoveryGeneration: string };
+  try { identity = store.workspaceIdentity(); } catch { return null; }
+  const rootRef = familyRootRef(store, taskRef);
+  const folder = piSessionsFolder(databaseFile, identity, rootRef);
+  if (folder === null) return null;
+  withCodexSessionsLock(dirname(folder), () => {
+    const open = store.handle.prepare(`SELECT r.id AS ref FROM task_ref r LEFT JOIN task t ON r.backend = 'built-in' AND t.id = r.external_id
+      WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
+        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
+    const keep = new Set<string>([piSessionsName(identity.id, identity.recoveryGeneration, rootRef)]);
+    for (const row of open) keep.add(piSessionsName(identity.id, identity.recoveryGeneration, familyRootRef(store, Number(row["ref"]))));
+    pruneCodexSessions(dirname(folder), keep);
   });
   return folder;
 }

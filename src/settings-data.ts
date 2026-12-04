@@ -407,6 +407,7 @@ export type ModelsView = {
   routing: string;
   recent: { taskId: string; runId: number; role: string; chosen: string; ranOn: string }[];
   waiting: { taskId: string; title: string }[];
+  reroutable?: { count: number; replanCount: number; tasks: { taskId: string; title: string; replan: boolean }[]; agentLabel: string; fast: boolean };
   facts?: ApprovalFacts;
   suggested?: SuggestedView;
   acpCheck?: AcpCheckSectionView;

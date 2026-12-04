@@ -210,6 +210,12 @@ export type ParsedEnvelope = {
   acp?: { offered: string[]; exit: { how: "eof" | "term" | "kill" | "self" | "error"; leftover: boolean; timedOut: boolean } | null; agent: { name: string; version: string } | null; stop: string | null;
     /** The conversation broke the protocol (acpParse's protocolError), or null. */
     protocolError: string | null;
+    /** Whether `initialize` advertised `loadSession: true` (null when initialize never completed). */
+    loadSession?: boolean | null;
+    /** Whether this conversation resumed a prior session via `session/load`. */
+    sessionLoaded?: boolean;
+    /** Typed conversation failure kind (e.g. "resume-unsupported"), when one occurred. */
+    failureKind?: string | null;
     /** The plane's isolation probes for a check's first step (invoke.ts), when it ran them. */
     isolation?: { fileDenied: boolean; envClear: boolean } };
 };
@@ -1067,7 +1073,7 @@ function acpEnvelope(stdout: string): ParsedEnvelope {
     diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic),
     structuralTerminal: read.terminal === null ? null : { failed: true, text: read.terminal.text === null ? null : safeDiagnostic(read.terminal.text), code: read.terminal.code.slice(0, 128) },
     agentReportedUsage: read.reportedUsage,
-    acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError },
+    acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, failureKind: read.failureKind },
   };
 }
 
@@ -1152,7 +1158,7 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   },
   pi: {
     binary: PI_AGENT.binary,
-    argv: invocation => piBuildArgv({ brief: invocation.brief, model: invocation.model, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) }),
+    argv: invocation => piBuildArgv({ brief: invocation.brief, model: invocation.model, resumeSession: invocation.resumeSession, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) }),
     env: () => ({ ...PI_BUILD_ENV }),
     parse: piParse,
     defaultRunner: runPiStreamJsonl,
@@ -1277,13 +1283,13 @@ const AUDITS: Record<ProviderId, ProviderAudit> = withAcp<NativeProviderId, Prov
   },
   pi: {
     transport: "streaming-jsonl",
-    // Every build is a fresh session that is never saved (--no-session): a repair starts again.
-    resume: "none",
+    // Sessions persist in the launch's own isolated PI_CODING_AGENT_DIR/sessions/ and repairs resume with `--session <id>`.
+    resume: "native",
     initSignal: "init-event",
     sessionIdentity: "announced",
     // Exit 0 is believed only with the session header seen and the last answer ending cleanly (pi-build.ts).
     terminalContract: "required",
-    isolation: { flag: PI_BUILD_ISOLATION_ARGV.join(" "), resumeSafe: null, enforced: true },
+    isolation: { flag: PI_BUILD_ISOLATION_ARGV.join(" "), resumeSafe: true, enforced: true },
     configSurface: [
       "the project's named tools (Settings → Tools), through Toolroll's own Pi extension",
       "repository AGENTS.md (and CLAUDE.md)",
@@ -1293,12 +1299,14 @@ const AUDITS: Record<ProviderId, ProviderAudit> = withAcp<NativeProviderId, Prov
   },
 }, agent => ({
   // One ACP conversation per build: the prompt's answer is the only success (acp-client.ts), so exit 0 alone is never believed.
+  // Repairs continue the build session via `session/load` when `initialize` advertises `loadSession`, and fall back to a
+  // fresh session carrying the full build transcript when an agent does not advertise it.
   transport: "acp-jsonrpc",
-  resume: "none",
+  resume: "native",
   initSignal: "acp-session",
   sessionIdentity: "announced",
   terminalContract: "required",
-  isolation: { flag: agent.argv.filter(one => one.startsWith("--") && one !== "--acp").join(" ") || null, resumeSafe: null, enforced: agent.argv.some(one => one.startsWith("--") && one !== "--acp") },
+  isolation: { flag: agent.argv.filter(one => one.startsWith("--") && one !== "--acp").join(" ") || null, resumeSafe: true, enforced: agent.argv.some(one => one.startsWith("--") && one !== "--acp") },
   configSurface: [...agent.configSurface],
 }));
 
