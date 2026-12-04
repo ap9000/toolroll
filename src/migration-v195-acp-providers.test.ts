@@ -24,7 +24,7 @@ const T0 = "2026-12-01T00:00:00.000Z";
 const NEW_AGENTS = ["grok", "copilot", "kiro", "amp", "droid"] as const;
 const TABLES = V195_WIDENED.map(([table]) => table);
 /** Every step an upgrade from v194 runs (v196's follow v195's). */
-const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo"];
+const ALL_STEPS = ["epoch", "chat-attachments", "phone-via", "phone-approvals", "companion-push-tokens", "acp-providers", "direct-chat-spend", "every-agent", "pi-threads", "plugin-bundles", "acp-check-repo", "fast-owner"];
 
 /** A file exactly as the v194 baseline made it, stamped v194: this build's baseline with v196's and v195's clauses
  * narrowed back (its shape is held to the one 0.9.132 shipped). */

@@ -9,7 +9,7 @@ import { spawn } from "node:child_process";
 import { closeSync, lstatSync, mkdirSync, openSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ENV_PREFIX } from "./names.js";
+import { ENV_PREFIX, withoutLeadTokenEnv } from "./names.js";
 import { projectName } from "./project.js";
 import type { Store } from "./store.js";
 
@@ -66,7 +66,7 @@ function startDetachedRelease(plan: ReleaseStartPlan, cli: string): void {
   try {
     const child = spawn(process.execPath, [cli, ...plan.args], {
       cwd: plan.cwd,
-      env: { ...process.env, [`${ENV_PREFIX}DB`]: plan.database },
+      env: withoutLeadTokenEnv({ ...process.env, [`${ENV_PREFIX}DB`]: plan.database }),
       detached: true,
       stdio: ["ignore", out, out],
     });
