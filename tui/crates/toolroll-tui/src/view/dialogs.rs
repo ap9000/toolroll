@@ -1484,9 +1484,11 @@ pub(super) fn draw_send_review(f: &mut Frame, app: &mut App, area: Rect) {
         || {
             let mut body: Vec<Line<'static>> = vec![];
             if pin.build_now {
-                body.push(Line::raw(
-                    "Builds again on the same terms with these notes.",
-                ));
+                body.extend(
+                    wrap("Builds again on the same terms with these notes.", inner_w)
+                        .into_iter()
+                        .map(Line::raw),
+                );
                 body.push(Line::raw(""));
             }
             for part in text.split('\n') {

@@ -54,7 +54,7 @@ export function builderRevisionContext(store: Store, evidenceRoot: string, taskR
   let attachments: SkillsManifest | null = null;
   if (images.size > 0) {
     const state = realpathSync(dirname(store.databaseFile() ?? evidenceRoot));
-    const root = join(realpathSync(tmpdir()), "toolroll-revision-attachments");
+    const root = join(realpathSync(tmpdir()), `toolroll-revision-attachments-${process.getuid?.() ?? "user"}`);
     const evidence = realpathSync(evidenceRoot);
     if (root === state || within(root, state) || root === evidence || within(root, evidence)) throw Error("Feedback attachments must be outside state and evidence.");
     mkdirSync(root, { mode: 0o700, recursive: true });

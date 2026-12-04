@@ -7,7 +7,7 @@
  * everyday work); this only says whether to offer it, and whether to try.
  */
 import { currentLocalOwner, withLocalAct } from "../local-owner.js";
-import { approve, approvalOf, canonicalProfileJson, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
+import { agentChangeToolsUnchanged, approve, approvalOf, canonicalProfileJson, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
 import type { Store } from "../store.js";
 
 /** `preview`: asked from a page (a GET) about the act its form posts to: for whether to show the box, never to authorise. */
@@ -34,7 +34,10 @@ export function revisionApproval(store: Store, by: string, now: Date): ((child: 
               || source.approvedRouteJson !== scope.proposedRouteJson || source.approvalKind === "chain"
               || source.budgetMicrousd !== scope.budgetMicrousd || source.qualityMode !== scope.qualityMode
               || source.riskLevel !== scope.riskLevel || source.candidate !== scope.candidate
-              || source.releaseTerms != null || source.releaseCheck != null) throw REVISION_NOT_SEALED;
+              || source.releaseTerms != null || source.releaseCheck != null
+              // A fallback chain or project tools added since the source's yes were never shown either.
+              || scope.proposedChainJson != null || source.approvedDigest == null
+              || !agentChangeToolsUnchanged(store, ref!.revisionOf!, source.approvedDigest)) throw REVISION_NOT_SEALED;
           if (scope === null || approvalOf(scope).approved) throw REVISION_NOT_SEALED;
           const yes = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => approve(store, child, by, now, scope.digest, "")), result => !result.ok);
           if (!yes.ok) throw REVISION_NOT_SEALED;

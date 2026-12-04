@@ -805,7 +805,7 @@ pub(super) fn layout_steps(
                         .iter()
                         .flatten()
                         .find(|c| c.key == "build")
-                        .and_then(|c| c.runs.last().copied())
+                        .and_then(|c| c.runs.iter().copied().max())
                 })
     }) {
         if let Some(report) = &result.report {
