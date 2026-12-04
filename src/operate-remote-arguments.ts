@@ -25,7 +25,7 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   // --person and --token-name are names compared inside the reader's own view; --token stays a refused credential.
   ['audit', args('', 'person token-name source since limit cursor')],
   ['outbox list', args('', 'all')],
-  ['task add', args('title*', 'key report checks', { id: 'refused', replaces: 'task' })],
+  ['task add', args('title*', 'key report checks goal body plan just-code', { id: 'refused', backend: 'refused', replaces: 'task' })],
   ['task ask', args('id:task', 'person why')],
   ['task checks', args('task:task', 'level')],
   ['task ship', args('task:task')],

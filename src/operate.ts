@@ -350,7 +350,7 @@ import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
-import { fileTaskProposal, validateTaskText } from "./proposal.js";
+import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
@@ -364,7 +364,7 @@ import { requestMissingRechecks } from "./check-only.js";
 import { checkRepairOfRun, resumeParkedRepairs, startCheckRepair } from "./check-repair.js";
 import { capturesCommand, evidenceCommand, failingFirstCommand, findingCommand, handoverCommand, type FollowThroughContext } from "./follow-through-cli.js";
 import { recordBuilderWish } from "./builder-restart.js";
-import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
+import { expireFastStarts, fastAcceptance, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
 import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
@@ -515,6 +515,25 @@ export type OperateOptions = {
 export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "interactive" | "confirm" | "findRepo" | "checkConnection" | "pullRequests" | "youiyoux">>;
 
 const STATES: readonly TaskState[] = ["queued", "running", "done", "failed", "cancelled"];
+
+/** Filing options for `toolroll task add --help`, without opening the database. */
+export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
+
+  --goal <text>       what the task should accomplish (--body is an alias)
+  --plan              request a plan before coding
+  --just-code         skip planning
+  --repo <folder>     the task's repository
+  --id <id>           choose the task id
+  --replaces <id>     replace an earlier task
+  --checks quick|full|off
+  --report            deliver a report instead of a branch
+  --backend <name>    file in an external tracker (title only)
+  --key <key>         retry the same filing safely
+  --as <name> --token <token>
+  --db <file> --json --help
+
+Choose at most one of --plan and --just-code. A goal also becomes a manual-review acceptance criterion.
+Filing does not approve the scope.`;
 
 /** Focused help for `toolroll task --help` (and bare `toolroll task`), keeping the task loop scannable. */
 export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tasks
@@ -713,7 +732,7 @@ External trackers — build what a tracker nominates, under local approvals
                                         commands as you on this computer can
                                         reset it, as they could read the
                                         saved first password
-  toolroll task scope <id> --goal <what success is>
+  toolroll task scope <id> --goal <what success is> --acceptance "<statement>|<evidence,kinds>"
       [--not <text>] [--touches a,b] [--budget-usd <n>]
   toolroll task approve <id>         the yes — interactive, or
       --yes --digest <d> --terms <key> --as <you> --token <t>
@@ -1070,6 +1089,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "despite",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  "plan", "just-code",
   // task accept --finish: the person's Accept, exactly task complete's exact-receipt completion.
   "finish",
   // task new --preview: the terminal UI's own, the exact terms with nothing started.
@@ -1220,8 +1240,8 @@ async function runOperateLocal(
   // findings 2/7).
   if (flags.has("help")) {
     const helpText =
-      command === "task" && positional.length === 0
-        ? TASK_HELP
+      command === "task" && (positional.length === 0 || positional[0] === "add")
+        ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
         : command === "plugin"
           ? "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>\nAdd --json for a machine-readable envelope."
         : command === "flows"
@@ -9736,18 +9756,29 @@ async function addTask(
   fromNew = false,
 ): Promise<number> {
   const { store, write, json, now } = context;
+  if (!fromNew) {
+    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "json", "db", "key", "as", "token"]);
+    for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
+  }
   const title = positional.join(" ").trim();
   if (title === "") return fail(write, json, "task add", "usage", "a task needs a title", EXIT.usage);
+  if (flags.has("plan") && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --plan or --just-code", EXIT.usage);
+  if (flags.has("goal") && flags.has("body")) return fail(write, json, "task add", "usage", "--body is an alias for --goal; use one", EXIT.usage);
+  const goal = text(flags, "goal") ?? text(flags, "body");
+  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code")
+    ? { ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }), planning: flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto" }
+    : undefined;
   // --checks quick|full|off: this task's checks, overriding the project's level.
   const checks = text(flags, "checks");
   if (checks !== undefined && !isCheckLevel(checks)) return fail(write, json, "task add", "usage", "--checks is quick, full or off", EXIT.usage);
   // The same text rules every filing door applies (Codex adoption review,
   // finding 7): the bare CLI path must not accept a title the console or a
   // template would refuse.
-  const badText = validateTaskText({ title });
+  const badText = validateTaskText({ title, ...(goal === undefined ? {} : { goal }) });
   if (badText !== null) return fail(write, json, "task add", badText.reason, badText.message, EXIT.usage);
 
   const backendName = text(flags, "backend") ?? BUILT_IN;
+  if (proposal !== undefined && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "--goal, --body, --plan and --just-code require the built-in backend", EXIT.usage);
   // A scout task lives in the built-in backend (v4 review, finding 2):
   // the deliverable is a column on OUR task_ref, stamped in the same
   // transaction as the filing — a tracker's item has no such promise.
@@ -9821,13 +9852,18 @@ async function addTask(
       // The deliverable rides the SAME transaction as the filing (v4
       // review, finding 2): a crash can never leave a scout ask as a
       // branch task.
-      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now });
+      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now, ...(proposal === undefined ? {} : { proposal }) });
+      if (proposal !== undefined) {
+        const filed = fileTaskProposal(store, { id, title, ...proposal, ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }), ...(flags.has("report") ? { deliverable: "report" as const } : {}), filedVia: "cli" }, now);
+        return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
+      }
       return { ok: true as const, task: store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now) };
     },
     result => result.ok,
   );
 
   if (!outcome.ok) {
+    if ("reason" in outcome && "message" in outcome && typeof outcome.message === "string") return fail(write, json, "task add", outcome.reason, outcome.message, EXIT.usage);
     if ("reason" in outcome) return fail(write, json, "task add", outcome.reason,
       outcome.reason === "recovery-held" ? "This task can't be replaced while earlier check execution is unverified after recovery." : "The replacement couldn't be filed. Nothing was changed.", EXIT.refused);
     return fail(write, json, "task add", "exists", `\`${id}\` already exists`, EXIT.refused);
@@ -9848,7 +9884,7 @@ async function addTask(
   // Placement is explicit, never inferred from where the command happened to
   // run: a task filed from the wrong directory would silently bind to it.
   const placedIn = text(flags, "repo");
-  if (placedIn !== undefined && replaces === undefined) {
+  if (placedIn !== undefined && replaces === undefined && proposal === undefined) {
     const placed = store.placeTask(store.refFor(BUILT_IN, filedId).id, canonicalProject(placedIn) ?? resolve(placedIn));
     if (typeof placed === "object" && !placed.ok) return fail(write, json, "task add", "scoped", "this task already has a scope — placement is immutable once somebody could have approved it", EXIT.refused);
   }
@@ -9870,11 +9906,8 @@ async function addTask(
       if (agentless !== null) noAgent = `${NO_AGENT_TITLE}. Run \`${agentless.command}\` so it can be planned.`;
     } catch { noAgent = null; }
   }
-  // Nothing is planned until a plan is asked for, and filing from a shell never asks: `task add` carries no credential
-  // (a coding agent may run it) and a plan dispatches an agent that spends. So the reply says where to ask: one line,
-  // the same for everyone. `task add` is unauthenticated, so nothing about accounts or passwords may change its reply.
-  // Words only; who may ask is unchanged.
-  const next = filedRef !== null && filedRef.repo !== null && filedRef.plan === null && !flags.has("report")
+  // Bare-title filing keeps its existing next step. Explicit filing choices use the shared proposal policy.
+  const next = proposal === undefined && filedRef !== null && filedRef.repo !== null && filedRef.plan === null && !flags.has("report")
     ? `Next: run \`toolroll\`, select it and press p to ask for a plan.${fromNew ? "" : " To build without a plan, file it with `toolroll task new` instead."}` : null;
   return succeed(
     write,
@@ -16059,15 +16092,17 @@ export function shipOutcomeWord(ship: string | null): string {
 
 // Replacement helpers stay at EOF: existing password-proof function ordinals must not move.
 class BuiltinReplacementRefused extends Error { constructor(readonly reason: string) { super(reason); } }
-function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date }):
+function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> }):
   { ok: true; task: ReturnType<Store["createTask"]> } | { ok: false; reason: string } {
   try {
     return store.transact(() => store.savepoint(() => {
       if (store.getTask(input.replaces) === null) return { ok: false as const, reason: "unknown-task" };
-      const task = store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now);
+      const filed = input.proposal === undefined ? null : fileTaskProposal(store, { id: input.id, title: input.title, ...input.proposal, ...(input.repo === null ? {} : { repo: input.repo }), ...(input.report ? { deliverable: "report" as const } : {}), filedVia: "cli" }, input.now);
+      if (filed !== null && !filed.ok) return filed;
+      const task = filed === null ? store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now) : store.getTask(input.id)!;
       const ref = store.refFor(BUILT_IN, task.id).id;
       store.stampFiledVia(ref, "cli");
-      if (input.repo !== null) {
+      if (input.repo !== null && filed === null) {
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");
       }

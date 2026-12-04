@@ -4,6 +4,35 @@ import Testing
 
 @Suite("ToolrollClient task acts")
 struct ClientRequestTests {
+    @Test("Remote filing sends the goal and explicit planning choice", arguments: [true, false])
+    func remoteFilingPreservesGoalAndPlanning(planFirst: Bool) async throws {
+        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0,"message":"Task filed."}"#) }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
+        let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        let goal = "Preserve the user's goal.\nKeep the planning choice too."
+        let reply = try await client.fileTask(title: "Fix remote filing", project: "/repo", body: goal, planFirst: planFirst)
+        #expect(reply.message == "Task filed.")
+        #expect(server.requests.count == 1)
+        let request = try #require(server.requests.first)
+        #expect(request.method == "POST")
+        #expect(request.path == "/api/cli")
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", "--repo", "/repo", "--goal", goal, planFirst ? "--plan" : "--just-code"])
+    }
+
+    @Test("Remote title-only filing still sends the explicit planning choice", arguments: [true, false])
+    func remoteTitleOnlyFiling(planFirst: Bool) async throws {
+        let server = StubServer { _, _ in .json(200, #"{"ok":true,"exit":0}"#) }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice", token: "tok", label: "Remote")
+        let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        _ = try await client.fileTask(title: "Fix remote filing", project: nil, body: "", planFirst: planFirst)
+        let request = try #require(server.requests.first)
+        let payload = try #require(JSONSerialization.jsonObject(with: Data(request.body.utf8)) as? [String: Any])
+        #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code"])
+    }
+
     private func client(_ server: StubServer) -> (ToolrollClient, Int) {
         let port = StubRegistry.register(server)
         return (ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session()), port)
