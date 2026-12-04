@@ -7,6 +7,8 @@
  *  - task.link.read {project, url}         a GitHub issue or pull request read through this Mac's own gh, quoted
  *  - task.create {project, title, description?, planFirst, link?, idempotencyKey}
  *  - task.revise {task, run, source, comments, note?, idempotencyKey}
+ *  - task.replan {task, note, idempotencyKey}  request a new plan with feedback; never approves or starts a build
+ *  - task.decline {task, note, idempotencyKey} cancel an unstarted, unapproved task with a reason (500 chars max)
  *
  * Authority (Gate 1 + approver, as the console's own doors):
  *  - Filing is the console's `tasks.add` (route-table.ts: scope `act`, no step-up, no password freshness): an approver's
@@ -26,6 +28,7 @@
  * tap: its key and the request's hash are claimed and settled in the same transaction as the filing, so a replay with
  * the same words returns the same task and the same key with other words is refused.
  */
+import { withActor } from "../actor.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { closedQuestionWords, hasForbiddenControls, validateNote } from "../decision.js";
 import { resultDiffOf, resultRunsOf } from "../engine-reads.js";
@@ -36,6 +39,7 @@ import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
 import { createResultRevision } from "../result-actions.js";
+import { approvalOf } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
@@ -442,7 +446,24 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return answered;
   }
 
-  // ---- task controls (work.v2): unhold, requeue, plan, steer, stop -------------------------------------------------
+  // ---- task controls (work.v2): unhold, requeue, plan, replan, decline, steer, stop ---------------------------------
+
+  /** Decision-card acts stop at the first build or approval. Checked inside taskControl's write transaction. */
+  function unstartedTask(task: string, ref: TaskRef, now: Date): void {
+    const state = store.getTask(task)?.state;
+    if (state === "running" || store.hasLiveClaim(ref.id, now)) refuse("refused", "This task is running. Only an unstarted task can be replanned or declined.");
+    if (state === "done" || state === "cancelled") refuse("refused", "This task has already ended.");
+    if (state !== "queued" || store.runsFor(ref.id).some(run => run.role === "builder")) refuse("refused", "This task has already started. Only an unstarted task can be replanned or declined.");
+    const scope = store.getScope(task);
+    if (scope !== null && approvalOf(scope).approved) refuse("refused", "This task is already approved. Only an unapproved task can be replanned or declined.");
+  }
+
+  function decisionNote(params: Record<string, unknown>): string {
+    const checked = validateNote(stringOf(params, "note", true)!);
+    const note = checked.ok ? checked.note : refuse("invalid_note", checked.problem);
+    noSecrets(note);
+    return note;
+  }
 
   /**
    * One task control from the phone: its parameters first (`parse`, whose fields the request's identity hashes, in
@@ -522,6 +543,38 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         if (!done.ok) refuse(done.reason === "stale" ? "stale_task" : "refused", done.message);
         return { task, planned: true };
       });
+    },
+    "task.replan": (principal, params) => {
+      let note = "";
+      return taskControl(principal, params, "task.replan", ["note"], () => ({ note: note = decisionNote(params) }), ({ who, task, ref, now }) => withActor({ account: who.name, lead: false }, () => {
+        unstartedTask(task, ref, now);
+        const filed = store.fileSteerNote(task, verifiedAuthor(who.name), note, now);
+        if (!filed.ok) refuse("refused", "Couldn't save the note for the planner.");
+        // Reuse the console's planning transitions, retaining this task and its history. A draft starts a new
+        // generation; a task with no plan takes requestPlan's own guards. Nothing authorizes the new plan.
+        if (ref.plan === null) {
+          const asked = store.requestPlan(ref.id, now);
+          if (!asked.ok) refuse("refused", `Couldn't request a new plan: ${asked.reason}.`);
+        } else if (!store.restartPlanning(ref.id, now)) {
+          refuse("refused", "This plan changed. Refresh and try again.");
+        }
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: null, action: "plan sent back from iPhone", outcome: "requested", source: "work", detail: `device ${principal.deviceId}` });
+        return { task, planning: true, noteId: filed.id };
+      }));
+    },
+    "task.decline": (principal, params) => {
+      let note = "";
+      return taskControl(principal, params, "task.decline", ["note"], () => {
+        note = decisionNote(params);
+        if (note.length > 500) refuse("invalid_note", "Keep the reason for declining to 500 characters.");
+        return { note };
+      }, ({ who, task, ref, now }) => withActor({ account: who.name, lead: false }, () => {
+        unstartedTask(task, ref, now);
+        const cancelled = store.cancelTask(task, now, note);
+        if (!cancelled.ok) refuse("refused", `Couldn't decline this task (${cancelled.reason}).`);
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: null, action: "declined from iPhone", outcome: "cancelled", source: "work", detail: JSON.stringify({ device: principal.deviceId, note }) });
+        return { task, declined: true };
+      }));
     },
     "task.steer": (principal, params) => {
       let runId: number | null = null, note = "";

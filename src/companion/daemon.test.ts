@@ -310,6 +310,10 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2"] } });
     expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
     expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
-    expect(seen).toEqual(["owner:task.projects", "owner:task.create"]);
+    for (const method of ["task.replan", "task.decline"]) {
+      expect(await s.call(method, { task: "t-plan", note: "Please reconsider.", idempotencyKey: "00000000-0000-4000-8000-000000000001" }))
+        .toMatchObject({ ok: true, result: { ok: method } });
+    }
+    expect(seen).toEqual(["owner:task.projects", "owner:task.create", "owner:task.replan", "owner:task.decline"]);
   });
 });
