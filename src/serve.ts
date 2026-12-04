@@ -171,7 +171,7 @@ rowVisible
 import { noteSignInProbe,signInNotices } from "./provider-auth.js";
 import { createConnectionChecker,type ProviderConnection } from "./provider-connection.js";
 import { detectAgents,type AgentDetection } from "./agent-detect.js";
-import { acpCheckedHere,firstTaskRouted } from "./welcome-facts.js";
+import { acpCheckedHere, acpCheckEvidenceHere, firstTaskRouted } from "./welcome-facts.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS,givenRepos,statusProbe } from "./status-probe.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { hstsFor,LOOPBACK_PEERS,plainHttpRefusal,requestFromThisComputer,transportOf } from "./public-access.js";
@@ -1406,7 +1406,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         // included); every other agent's come from the check's cache.
         const held: Partial<Record<ProviderId, ProviderConnection>> = { ...(claudeSeen ? { claude: claudeSeen } : {}), ...(codexSeen ? { codex: codexSeen } : {}) };
         const check = (provider: ProviderId, again?: boolean): Promise<ProviderConnection> => { const kept = held[provider]; return kept !== undefined ? Promise.resolve(kept) : checkConnection(provider, again); };
-        localAgents = await detectAgents({ check, home: providerHome, clock, routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store) });
+        localAgents = await detectAgents({
+          check,
+          home: providerHome,
+          clock,
+          routed: firstTaskRouted(store),
+          acpChecked: acpCheckedHere(store, { runner: options.localRunner, home: providerHome }),
+          acpCheckEvidence: acpCheckEvidenceHere(store, { runner: options.localRunner }),
+        });
         const pick = localAgents.firstTask;
         if ((pick === "claude" || pick === "codex") && options.leadByDefault === true && !store.isDemo()) fillDefaultRouting(store, pick, "toolroll", { kind: "detected" }, clock());
       })

@@ -9,6 +9,7 @@
 import { spawnSync } from "node:child_process";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** Whether asking is even possible: a human on both ends of the pipe. */
 export function interactive(): boolean {
@@ -29,7 +30,7 @@ function ancestorPrograms(): string[] {
   const names: string[] = [];
   let pid = process.ppid;
   for (let depth = 0; depth < 12 && pid > 1; depth++) {
-    const answered = spawnSync("/bin/ps", ["-o", "ppid=,args=", "-p", String(pid)], { encoding: "utf8", timeout: 2000 });
+    const answered = spawnSync("/bin/ps", ["-o", "ppid=,args=", "-p", String(pid)], { encoding: "utf8", timeout: 2000, env: withoutLeadTokenEnv(process.env) });
     const found = answered.status === 0 ? /^\s*(\d+)\s+(.*)$/.exec(answered.stdout.trim()) : null;
     if (!found) break;
     const words = found[2]!.split(/\s+/);

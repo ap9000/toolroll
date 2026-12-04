@@ -19,6 +19,7 @@
 import { mkdirSync, openSync, closeSync, writeSync, rmSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { spawn } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** Strict, onboarding-only (finding 5/18): exactly owner/name, bounded
  * ASCII, alnum-leading, no leading dash or dot, `.`/`..` refused. The two
@@ -95,7 +96,7 @@ function runGhTree(
         windowsHide: true,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
-        env: { ...process.env, ...GH_ENV },
+        env: withoutLeadTokenEnv({ ...process.env, ...GH_ENV }),
       });
     } catch (error) {
       resolve({ code: 1, stdout: "", stderr: String(error), timedOut: false, notFound: false, treeGone: true });

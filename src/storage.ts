@@ -11,6 +11,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { lstatSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { DEPS_FOLDER, sharedCopies } from "./shared-deps.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import type { Store } from "./store.js";
 import { checkoutCleanupSchema, checkoutIdleSchema, type CheckoutCleanup, type CheckoutIdle } from "./contracts/storage.js";
 
@@ -87,7 +88,7 @@ export function diskBytes(paths: readonly string[]): Map<string, number> {
     for (let at = 0; at < paths.length; at += 200) {
       const batch = paths.slice(at, at + 200);
       // Bounded: a slow disk leaves the rest unmeasured rather than holding everything up.
-      const du = spawnSync("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000 });
+      const du = spawnSync("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) });
       for (const line of (du.stdout ?? "").split("\n")) {
         const match = /^(\d+)\t(.+)$/.exec(line);
         if (match !== null && batch.includes(match[2]!)) sizes.set(match[2]!, Number(match[1]) * 1024);
@@ -171,6 +172,6 @@ export async function diskBytesAsync(paths: readonly string[], run: typeof duOnc
 /** `du -sk` over a batch, its output whatever it managed (a slow disk or a failure answers what it has, or nothing). */
 function duOnce(batch: readonly string[]): Promise<string> {
   return new Promise(resolve => {
-    execFile("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000 }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
+    execFile("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
   });
 }

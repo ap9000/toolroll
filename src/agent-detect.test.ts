@@ -6,9 +6,10 @@
  */
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { delimiter, join, relative } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { launchOf } from "./acp-attest.js";
 import { AGENT_SETUP, agentUsesOf, DETECT_TIMEOUT_MS, DIRECT_CHAT_RUNS_ON, detectAgents, detectionLines, detectionReport, firstRunAgentLines, notInstalledWords, npmRegistryOf, withNext, type AgentDetection } from "./agent-detect.js";
 import { agentsReadOf } from "./engine-reads.js";
 import { DIRECT_CHAT_PROVIDERS } from "./agent-thread/providers.js";
@@ -16,9 +17,11 @@ import type { DetectedAgent, DetectedAgentId, DetectedState } from "./agent-dete
 import { agentsReadSchema } from "./contracts/engine-api.js";
 import { answerStandsMs, createConnectionChecker, SIGNED_OUT_RECHECK_MS, signInFacts } from "./provider-connection.js";
 import { codexLimitsPass, codexSignedInNow, readCodexLimits } from "./codex-limits.js";
+import { register } from "./runner.js";
 import { openStore } from "./store.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS, statusProbe } from "./status-probe.js";
 import { boundedAcl } from "./trusted-path.js";
+import { acpCheckedHere, acpCheckEvidenceHere } from "./welcome-facts.js";
 
 const TOKEN = "sk-ant-oat01-DETECTION-MUST-NEVER-ECHO-THIS";
 const CODEX_TOKEN = "sk-proj-ALSO-NEVER-ECHOED-0123456789";
@@ -257,6 +260,120 @@ describe("the other agents: looked at, never run", () => {
     const checked = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS, acpChecked: id => id === "antigravity" });
     expect(checked.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "signed-in", how: "checked on this runner", signIn: null });
     expect(existsSync(join(dir, "executed"))).toBe(false);
+  });
+
+  test("Antigravity signed-in requires this computer's own runner, matching current launch, and no later failed check", async () => {
+    const T0 = new Date("2026-12-01T12:00:00.000Z");
+    const T1 = new Date("2026-12-02T09:00:00.000Z");
+    const T2 = new Date("2026-12-03T10:00:00.000Z");
+    stub("agy", "echo v1");
+    const agyReal = realpathSync(join(bin, "agy"));
+    const launchV1 = launchOf(agyReal, bin);
+    if ("problem" in launchV1) throw new Error(launchV1.problem);
+
+    const store = openStore(":memory:");
+    try {
+      const localHost = hostname();
+      register(store, { name: "local-mac", host: localHost, capacity: 2, repos: ["/repo"], now: T0, newToken: () => "tok-local" });
+      register(store, { name: "remote-mac", host: "other-mac.example.invalid", capacity: 2, repos: ["/repo"], now: T0, newToken: () => "tok-remote" });
+
+      const runDetect = (pathDir = bin) => detectAgents({
+        env: { PATH: pathDir, HOME: home },
+        home,
+        timeoutMs: SLACK_MS,
+        acpChecked: acpCheckedHere(store, { host: localHost, env: { PATH: pathDir, HOME: home }, home }),
+        acpCheckEvidence: acpCheckEvidenceHere(store, { host: localHost }),
+      });
+
+      // 1. Another runner's passing check never marks this computer signed in.
+      store.recordAcpAttestation({
+        provider: "antigravity", runner: "remote-mac", launch: launchV1,
+        agent: { name: "Antigravity", version: "1.5" }, cliVersion: "1.5",
+        models: ["gemini-4-neon-high"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T0);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin, HOME: home }, home })("antigravity")).toBe(false);
+      const fromOtherRunner = await runDetect();
+      expect(fromOtherRunner.agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "unknown",
+        how: "unknown — run Check agent",
+        signIn: "agy acp --login",
+      });
+      expect(detectionReport(fromOtherRunner).join("\n")).toContain("unknown — run Check agent");
+
+      // 2. Passing check on THIS computer's own runner for the currently resolved launch -> signed in.
+      store.recordAcpAttestation({
+        provider: "antigravity", runner: "local-mac", launch: launchV1,
+        agent: { name: "Antigravity", version: "1.5" }, cliVersion: "1.5",
+        models: ["gemini-4-neon-high"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T0);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin, HOME: home }, home })("antigravity")).toBe(true);
+      const valid = await runDetect();
+      expect(valid.agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "signed-in",
+        how: "checked on this runner",
+        signIn: null,
+      });
+
+      // 3a. Changed binary path on PATH invalidates signed-in -> "checked before (date) — check again".
+      const bin2 = join(dir, "bin2");
+      mkdirSync(bin2);
+      writeFileSync(join(bin2, "agy"), "#!/bin/sh\necho v1\n");
+      chmodSync(join(bin2, "agy"), 0o755);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin2, HOME: home }, home })("antigravity")).toBe(false);
+      const differentPath = await runDetect(bin2);
+      expect(differentPath.agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "unknown",
+        how: "checked before (2026-12-01) — check again",
+        signIn: "agy acp --login",
+      });
+      expect(detectionReport(differentPath).join("\n")).toContain("checked before (2026-12-01) — check again");
+
+      // 3b. Changed binary bytes / launch digest at the same path invalidates signed-in.
+      writeFileSync(agyReal, "#!/bin/sh\necho v2-modified\n");
+      chmodSync(agyReal, 0o755);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin, HOME: home }, home })("antigravity")).toBe(false);
+      const modifiedBinary = await runDetect(bin);
+      expect(modifiedBinary.agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "unknown",
+        how: "checked before (2026-12-01) — check again",
+        signIn: "agy acp --login",
+      });
+
+      // Re-attest the updated binary so launch matches again -> signed in again.
+      const launchV2 = launchOf(agyReal, bin);
+      if ("problem" in launchV2) throw new Error(launchV2.problem);
+      store.recordAcpAttestation({
+        provider: "antigravity", runner: "local-mac", launch: launchV2,
+        agent: { name: "Antigravity", version: "1.6" }, cliVersion: "1.6",
+        models: ["gemini-4-neon-high"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T0);
+      expect((await runDetect(bin)).agents.find(one => one.id === "antigravity")?.state).toBe("signed-in");
+
+      // 4. A later failed check on this computer's runner invalidates signed-in -> "checked before (date) — check again".
+      const failedId = store.requestAcpCheck({ provider: "antigravity", runner: "local-mac", model: "gemini-4-neon-high", by: "alex" }, T1);
+      expect(store.failAcpCheck(failedId, "session-ok: not authenticated", T1)).toBe(true);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin, HOME: home }, home })("antigravity")).toBe(false);
+      const afterFailure = await runDetect(bin);
+      expect(afterFailure.agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "unknown",
+        how: "checked before (2026-12-01) — check again",
+        signIn: "agy acp --login",
+      });
+
+      // 5. A newer passing check after that failure restores signed-in.
+      store.recordAcpAttestation({
+        provider: "antigravity", runner: "local-mac", launch: launchV2,
+        agent: { name: "Antigravity", version: "1.6" }, cliVersion: "1.6",
+        models: ["gemini-4-neon-high"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T2);
+      expect((await runDetect(bin)).agents.find(one => one.id === "antigravity")).toMatchObject({
+        state: "signed-in",
+        how: "checked on this runner",
+        signIn: null,
+      });
+    } finally {
+      store.close();
+    }
   });
 
   test("Gemini CLI and OpenRouter: key presence (or Gemini's own login file), never run", async () => {

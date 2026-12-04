@@ -345,6 +345,11 @@ function withRepairFollowing(store: Store, scope: string, change: readonly Model
     const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
     return idx >= 0 ? out[idx]!.to : rowAt(store, scope, slot);
   };
+  const effectiveBefore = (slot: Slot): Pair | null => {
+    const own = rowAt(store, scope, slot);
+    if (own !== null) return own;
+    return scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+  };
   const effective = (slot: Slot): Pair | null => {
     const own = planned(slot);
     if (own !== null) return own;
@@ -357,42 +362,68 @@ function withRepairFollowing(store: Store, scope: string, change: readonly Model
     followed.push({ slot, to, effective: effectivePair });
   };
 
-  const buildRoutine = out.find(one => one.slot.phase === "build" && one.slot.tier === "routine")?.to;
-  const buildStrong = out.find(one => one.slot.phase === "build" && one.slot.tier === "strong")?.to;
+  const buildSlot: Slot = { phase: "build", tier: "routine" };
+  const buildStrongSlot: Slot = { phase: "build", tier: "strong" };
+  const repairSlot: Slot = { phase: "repair", tier: "routine" };
+  const repairStrongSlot: Slot = { phase: "repair", tier: "strong" };
 
-  if (buildRoutine != null) {
+  const beforeRoutine = effectiveBefore(buildSlot);
+  const beforeStrong = effectiveBefore(buildStrongSlot);
+  const effBuildRoutine = effective(buildSlot);
+  const effBuildStrong = effective(buildStrongSlot);
+
+  const builderProviderChanged =
+    (beforeRoutine?.provider ?? "claude") !== (effBuildRoutine?.provider ?? "claude")
+    || (beforeStrong?.provider ?? null) !== (effBuildStrong?.provider ?? null);
+  const repairExplicitlyChanged =
+    !samePair(rowAt(store, scope, repairSlot), planned(repairSlot))
+    || !samePair(rowAt(store, scope, repairStrongSlot), planned(repairStrongSlot));
+
+  // If no builder moved providers and the caller explicitly edited a repair row, leave their choice for validation
+  // rather than silently undoing an invalid cross-provider repair edit.
+  if (!builderProviderChanged && repairExplicitlyChanged) {
+    return { change: out, followed };
+  }
+
+  // 1. Reconcile routine repair against the effective resulting routine builder (including unchanged or inherited).
+  const buildRoutine = effBuildRoutine ?? { provider: "claude", model: null };
+  {
     const X = buildRoutine.provider;
-    const effRepair = effective({ phase: "repair", tier: "routine" });
+    const effRepair = effective(repairSlot);
     if (effRepair !== null && effRepair.provider !== X) {
-      const inheritedRepair = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" });
-      const target: Pair | null = inheritedRepair !== null && inheritedRepair.provider !== X ? { provider: X, model: buildRoutine.model } : null;
-      upsert({ phase: "repair", tier: "routine" }, target, buildRoutine);
-    }
-    const effBuildStrong = effective({ phase: "build", tier: "strong" });
-    if (effBuildStrong === null) {
-      const effRepairStrong = effective({ phase: "repair", tier: "strong" });
-      if (effRepairStrong !== null && effRepairStrong.provider !== X) {
-        const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" });
-        const target: Pair | null = inheritedRepairStrong !== null && inheritedRepairStrong.provider !== X && buildRoutine.model !== null
-          ? { provider: X, model: buildRoutine.model }
-          : null;
-        upsert({ phase: "repair", tier: "strong" }, target, buildRoutine);
-      }
+      const inheritedRepair = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, repairSlot);
+      const target: Pair | null = inheritedRepair !== null && inheritedRepair.provider !== X
+        ? { provider: X, model: buildRoutine.model }
+        : null;
+      const effAfter: Pair = target ?? (inheritedRepair !== null && inheritedRepair.provider === X ? inheritedRepair : buildRoutine);
+      upsert(repairSlot, target, effAfter);
     }
   }
 
-  if (buildStrong != null) {
-    const Xs = buildStrong.provider;
-    const effRepairStrong = effective({ phase: "repair", tier: "strong" });
-    const effRepairRoutine = effective({ phase: "repair", tier: "routine" });
-    const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" });
+  // 2. Reconcile repair-strong against the effective resulting strong builder (or routine builder when no strong
+  //    builder is configured), even when that builder is unchanged or inherited from the installation.
+  const strongBuilder = effBuildStrong ?? effBuildRoutine;
+  if (strongBuilder !== null) {
+    const Xs = strongBuilder.provider;
+    const effRepairStrong = effective(repairStrongSlot);
+    const effRepairRoutine = effective(repairSlot);
+    const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, repairStrongSlot);
     if (effRepairStrong !== null && effRepairStrong.provider !== Xs) {
-      const needsExplicit = (inheritedRepairStrong !== null && inheritedRepairStrong.provider !== Xs)
-        || (effRepairRoutine !== null && effRepairRoutine.provider !== Xs);
-      const target: Pair | null = needsExplicit ? { provider: Xs, model: buildStrong.model } : null;
-      upsert({ phase: "repair", tier: "strong" }, target, buildStrong);
-    } else if (effRepairStrong === null && effRepairRoutine !== null && effRepairRoutine.provider !== Xs) {
-      upsert({ phase: "repair", tier: "strong" }, { provider: Xs, model: buildStrong.model }, buildStrong);
+      const fallbackProvider = inheritedRepairStrong !== null ? inheritedRepairStrong.provider : effRepairRoutine?.provider ?? null;
+      const needsExplicit = fallbackProvider !== null && fallbackProvider !== Xs;
+      const target: Pair | null = needsExplicit && strongBuilder.model !== null
+        ? { provider: Xs, model: strongBuilder.model }
+        : null;
+      const effAfter: Pair = target
+        ?? (inheritedRepairStrong !== null && inheritedRepairStrong.provider === Xs ? inheritedRepairStrong
+          : effRepairRoutine !== null && effRepairRoutine.provider === Xs ? effRepairRoutine
+          : strongBuilder);
+      upsert(repairStrongSlot, target, effAfter);
+    } else if (effRepairStrong === null && effRepairRoutine !== null && effRepairRoutine.provider !== Xs && strongBuilder.model !== null) {
+      // No strong repair row exists, so large/risky tasks would fall back to routine repair on another provider.
+      // Write an explicit repair-strong row on the effective strong builder's provider.
+      const target: Pair = { provider: Xs, model: strongBuilder.model };
+      upsert(repairStrongSlot, target, target);
     }
   }
 

@@ -38,6 +38,7 @@ import { createScheduledFlow } from "./flow-schedule.js";
 import { fileTaskProposal } from "./proposal.js";
 import { storeEvidence, budgetedStatJson, imageDimensions, type DiffStat } from "./evidence.js";
 import { parseProof, adjudicate } from "./proof.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { HANDOFF_VERSION, readHandoffArtifact, type HandoffArtifact } from "./contracts/handoff.js";
 import { parseExecutionPlanDocument, milestonesOf } from "./plan.js";
@@ -719,7 +720,7 @@ export function makeDemoRepos(root: string): { api: string; web: string } {
     }
     try {
       for (const args of [["init", "-q", "-b", "main"], ["add", "-A"], ["-c", "user.email=demo@localhost", "-c", "user.name=demo", "commit", "-q", "-m", "seed"]]) {
-        execFileSync("git", args, { cwd: dir, stdio: "ignore", timeout: 30_000 });
+        execFileSync("git", args, { cwd: dir, stdio: "ignore", timeout: 30_000, env: withoutLeadTokenEnv(process.env) });
       }
     } catch {
       // No git on PATH: a plain directory still serves the demo.

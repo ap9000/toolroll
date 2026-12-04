@@ -10,7 +10,8 @@ import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { runAcpChecks } from "./acp-check.js";
 import { acquire } from "./claim.js";
-import type { LaunchNetwork } from "./invoke.js";
+import { intersectNetworks, type NetworkProfile } from "./egress.js";
+import type { InvokeResult, LaunchNetwork } from "./invoke.js";
 import { register } from "./runner.js";
 import { MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
@@ -199,6 +200,153 @@ test("antigravity check on darwin uses the project's network: loopback='any' rea
       expect(seenNetworks.length).toBe(1);
       expect(seenNetworks[0]).toMatchObject({ policy: { mode: "allowlist", loopback: "any" } });
       expect(fileStore.acpCheck(okId)?.repo).toBe(repoA);
+    } finally {
+      fileStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("intersectNetworks returns the narrowest network allowed by both policies (never widens mode, hosts or loopback)", () => {
+  const openAny = { version: 1 as const, mode: "open" as const, hosts: [], loopback: "any" as const };
+  const allowAny = { version: 1 as const, mode: "allowlist" as const, hosts: ["*.sub.example.com", "api.a.com"], loopback: "any" as const };
+  const allowProxy = { version: 1 as const, mode: "allowlist" as const, hosts: ["api.a.com", "x.sub.example.com", "only-b.com"], loopback: "proxy-only" as const };
+
+  expect(intersectNetworks(openAny, allowAny)).toEqual(allowAny);
+  expect(intersectNetworks(allowAny, openAny)).toEqual(allowAny);
+  expect(intersectNetworks(allowAny, allowProxy)).toEqual({
+    version: 1,
+    mode: "allowlist",
+    hosts: ["api.a.com", "x.sub.example.com"],
+    loopback: "proxy-only",
+  });
+  expect(intersectNetworks(
+    { version: 1, mode: "allowlist", hosts: ["*.example.com"], loopback: "any" },
+    { version: 1, mode: "allowlist", hosts: ["*.sub.example.com", "other.org"], loopback: "any" },
+  )).toEqual({
+    version: 1,
+    mode: "allowlist",
+    hosts: ["*.sub.example.com"],
+    loopback: "any",
+  });
+});
+
+test("acp-check re-reads the bound project's network before each spawn: tightening open → allowlist during checkout or between steps narrows the next spawn, and widening never widens", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-recheck-net-")));
+  const repoA = join(dir, "my-app");
+  const bin = join(dir, "bin");
+  try {
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repoA, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repoA, "README.md"), "hi\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    copyFileSync(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs"), join(bin, "agy"));
+    chmodSync(join(bin, "agy"), 0o755);
+
+    const fileStore = openStore(join(dir, "state.db"));
+    try {
+      const now = new Date();
+      register(fileStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA], now, newToken: () => "tok" });
+      expect(fileStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60 * 60_000, now).ok).toBe(true);
+      const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+
+      const passStep1 = (opts?: Parameters<typeof import("./invoke.js").invokeAgent>[4]): InvokeResult => {
+        if (opts?.cwd) writeFileSync(join(opts.cwd, "done.txt"), "ok\n");
+        opts?.onStreamEvent?.({ acp: { sessionUpdate: "tool_call", toolCallId: "tc-1", kind: "edit", status: "completed" } });
+        return {
+          kind: "ran",
+          outcome: {
+            code: 0, stderr: "", timedOut: false, notFound: false, sessionId: "s1", finalMessage: "ok",
+            usage: { tokensIn: 1, tokensOut: 1, costUsd: 0 }, initFailed: false,
+            acp: {
+              agent: { name: "Antigravity", version: "1.5" }, offered: ["gemini-4-neon"],
+              isolation: { fileDenied: true, envClear: true }, stop: "end_turn", exit: { how: "eof", leftover: false, timedOut: false }, protocolError: null,
+            },
+          },
+        };
+      };
+
+      // Case 1: open → allowlist between step 1 and step 2. Step 1 gets open; step 2 gets allowlist.
+      fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
+      fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const seenCase1: Array<LaunchNetwork | undefined> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          seenCase1.push(opts?.network);
+          if (seenCase1.length === 1) {
+            // Tighten project from open → allowlist before step 2 runs.
+            fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: ["api.example.com"], loopback: "any" }, "alex", now);
+            return passStep1(opts);
+          }
+          return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "stop step spy" };
+        },
+      });
+      expect(seenCase1).toHaveLength(2);
+      expect((seenCase1[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "open", loopback: "any" });
+      expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+      expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("api.example.com");
+
+      // Case 2: open → allowlist + loopback:"proxy-only" between step 1 and step 2 on darwin refuses step 2 without spawning.
+      fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
+      const id2 = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const seenCase2: Array<LaunchNetwork | undefined> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          seenCase2.push(opts?.network);
+          fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: [], loopback: "proxy-only" }, "alex", now);
+          return passStep1(opts);
+        },
+      });
+      expect(seenCase2).toHaveLength(1);
+      expect(fileStore.acpCheck(id2)?.state).toBe("failed");
+      expect(fileStore.acpCheck(id2)?.result).toContain("allow local services for this project in Settings → Projects → Network");
+
+      // Case 3: open → allowlist during checkout creation (pool.lease) narrows step 1 immediately.
+      fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
+      fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const realLease = pool.lease.bind(pool);
+      pool.lease = async opts => {
+        fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: [], loopback: "any" }, "alex", now);
+        return realLease(opts);
+      };
+      const seenCase3: Array<LaunchNetwork | undefined> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          seenCase3.push(opts?.network);
+          return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "stop step 1 spy" };
+        },
+      });
+      pool.lease = realLease;
+      expect(seenCase3).toHaveLength(1);
+      expect((seenCase3[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+
+      // Case 4: allowlist → open between step 1 and step 2 never widens beyond original allowlist.
+      fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: ["keep.example.com"], loopback: "any" }, "alex", now);
+      fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const seenCase4: Array<LaunchNetwork | undefined> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          seenCase4.push(opts?.network);
+          if (seenCase4.length === 1) {
+            fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
+            return passStep1(opts);
+          }
+          return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "stop step 2 spy" };
+        },
+      });
+      expect(seenCase4).toHaveLength(2);
+      expect((seenCase4[0] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+      expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
+      expect((seenCase4[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("keep.example.com");
     } finally {
       fileStore.close();
     }

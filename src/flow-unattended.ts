@@ -38,6 +38,7 @@ import { MODE_MAX_DAYS } from "./modes.js";
 import { accountReachesSql } from "./project-access.js";
 import type { FlowRow, FlowTriggerRow, Store } from "./store.js";
 import { canonicalJson } from "./canonical-json.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** The fixed acceptance criteria a flow's work zones file with: the same for every card, so a grant can freeze them. */
 export const FLOW_ACCEPTANCE: { report: AcceptanceCriterion[]; task: AcceptanceCriterion[] } = {
@@ -291,7 +292,7 @@ process.stdout.write(JSON.stringify(JSON.parse(readFileSync(0, "utf8")).map(([sp
 
 async function resolveAsNode(pairs: readonly [string, string][]): Promise<{ esm: string | null; cjs: string | null }[] | null> {
   return new Promise(resolve => {
-    const child = spawn(process.execPath, ["--preserve-symlinks", "--experimental-import-meta-resolve", "--no-warnings", "--input-type=module", "-e", NODE_RESOLVER], { stdio: ["pipe", "pipe", "ignore"] });
+    const child = spawn(process.execPath, ["--preserve-symlinks", "--experimental-import-meta-resolve", "--no-warnings", "--input-type=module", "-e", NODE_RESOLVER], { stdio: ["pipe", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
     let output = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (part: string) => { output += part; if (output.length > 16 * 1024 * 1024) child.kill(); });

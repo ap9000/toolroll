@@ -156,7 +156,7 @@ class LocalServer {
       if (why !== null) { this.refusal = why; return null; }
     }
     const { file, args, env: sandboxEnv } = wrap === null ? { file: this.tool.spec.command!, args: [...this.tool.spec.args], env: undefined } : wrap(this.tool.spec.command!, this.tool.spec.args, this.options.cwd);
-    const child = spawn(file, args, { env: { ...env, ...sandboxEnv }, ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
+    const child = spawn(file, args, { env: withoutLeadTokenEnv({ ...env, ...sandboxEnv }), ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
     this.child = child;
     this.initialized = false;
     child.stdout?.setEncoding("utf8");

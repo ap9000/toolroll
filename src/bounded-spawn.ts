@@ -16,6 +16,7 @@ import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { processGroupId, processGroupRss, processIdentity, sameProcess } from "./process-identity.js";
 import { createContainer, effectiveContainment, probeContainmentCapability, type Container, type EffectiveContainment } from "./containment.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 type BoundedStart = { pid: number; pgid: number; startedAt: string | null };
 export type BoundedOptions = {
@@ -96,7 +97,7 @@ export const boundedRun: BoundedRunner = async (file, args, options) => {
   const target = windows ? { file, args: [...args] } : { file: "/bin/sh", args: ["-c", PRELUDE, "so-bounded", options.fileBytes === undefined ? "none" : String(options.fileBytes), file, ...args] };
   const launch = container?.launch(target.file, target.args) ?? null;
   const child = spawn(launch?.file ?? target.file, launch?.args ?? target.args, {
-    cwd: options.cwd, env: options.env, shell: false, windowsHide: true, detached: !windows,
+    cwd: options.cwd, env: withoutLeadTokenEnv(options.env), shell: false, windowsHide: true, detached: !windows,
     stdio: ["pipe", "pipe", "pipe", ...(launch?.extraStdio ?? [])],
   });
   const stdout: Buffer[] = [];

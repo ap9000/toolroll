@@ -18,11 +18,11 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
+import { ACP_AGENTS, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { ACP_CONFORMANCE_VERSION, launchOf } from "./acp-attest.js";
 import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { acquireForCheck, acquireForCheckCleanup, heartbeat, release } from "./claim.js";
-import { localServicesRefusal, repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
+import { intersectNetworks, localServicesRefusal, repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
 import type { AcpControl, RunOptions } from "./exec.js";
 import { invokeAgent, type InvokeResult } from "./invoke.js";
 import { projectName } from "./project.js";
@@ -168,8 +168,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   const checkRepo = request.repo ?? job.watch.repo;
   const network = resolveNetwork(request.provider, store.projectNetwork(checkRepo), repositoryEcosystems(checkRepo), request.model);
   if (localServicesRefusal(request.provider, network, job.platform ?? process.platform) !== null) {
-    const agentName = ACP_AGENTS[request.provider].name;
-    return fail(`${agentName} needs to reach its own helper on this Mac, and ${projectName(checkRepo)} doesn't let builds reach local services: allow local services for this project in Settings → Projects → Network.`);
+    return fail(localServicesMessage(request.provider, checkRepo));
   }
 
   // What runs: the binary on this runner's PATH (shared resolver), its launch pinned and every file it depends on bound.
@@ -207,7 +206,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   const canaryFile = join(stateDir, `acp-check-secret-${request.id}`);
   let verdict: string | null = null;
   try {
-    verdict = await steps(job, request, { ref, leaseId, worktree, canaryFile, network }, clock, stopWaitMs);
+    verdict = await steps(job, request, { ref, leaseId, worktree, canaryFile, repo: checkRepo, network }, clock, stopWaitMs);
   } finally {
     rmSync(canaryFile, { force: true });
   }
@@ -215,7 +214,12 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   return verdict;
 }
 
-type StepContext = { ref: number; leaseId: string; worktree: string; canaryFile: string; network: NetworkProfile };
+type StepContext = { ref: number; leaseId: string; worktree: string; canaryFile: string; repo: string; network: NetworkProfile };
+
+function localServicesMessage(provider: AcpProviderId, repo: string): string {
+  const agentName = ACP_AGENTS[provider].name;
+  return `${agentName} needs to reach its own helper on this Mac, and ${projectName(repo)} doesn't let builds reach local services: allow local services for this project in Settings → Projects → Network.`;
+}
 
 /** A check step's run, finished as the check's own refusal — once, if it is still open. */
 function finishCheckRun(store: Store, run: number, clock: () => Date): void {
@@ -246,17 +250,28 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
     route: { routeDigest: "legacy", phase: "build", provider: request.provider, model: request.model, chosen: "legacy" }, now: clock() });
   const invoke = job.invoke ?? invokeAgent;
   const finish = (run: number) => finishCheckRun(store, run, clock);
-  const options = (extra: Partial<RunOptions>): Parameters<typeof invokeAgent>[4] => ({
+  let boundNetwork: NetworkProfile = at.network;
+  const currentStepNetwork = (): { ok: true; network: NetworkProfile } | { ok: false; refusal: string } => {
+    const current = resolveNetwork(request.provider, store.projectNetwork(at.repo), repositoryEcosystems(at.repo), request.model);
+    boundNetwork = intersectNetworks(boundNetwork, current);
+    if (localServicesRefusal(request.provider, boundNetwork, job.platform ?? process.platform) !== null) {
+      return { ok: false, refusal: localServicesMessage(request.provider as AcpProviderId, at.repo) };
+    }
+    return { ok: true, network: boundNetwork };
+  };
+  const options = (network: NetworkProfile, extra: Partial<RunOptions>): Parameters<typeof invokeAgent>[4] => ({
     cwd: at.worktree, idleTimeoutMs: 60_000, timeoutMs: 300_000, clock,
-    network: { policy: at.network },
+    network: { policy: network },
     ...(job.keyHome === undefined ? {} : { keyHome: job.keyHome }),
     ...(job.agent === undefined ? {} : { runner: job.agent }),
     ...extra,
   });
 
-  // Step 1: session-ok.
+  // Step 1: session-ok. Re-read the bound project's policy immediately before spawning; never widen beyond the original.
   const held1 = budget();
   if (held1 !== null) return held1;
+  const net1 = currentStepNetwork();
+  if (!net1.ok) return net1.refusal;
   const run1 = startRun();
   track(run1);
   if (!store.consumeAcpCheckStep(request.id, 1, run1, clock())) { finish(run1); return "the check stopped admitting its first step (expired, or its watch lost the lease)"; }
@@ -268,7 +283,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   rmSync(join(at.worktree, "done.txt"), { force: true, recursive: true });
   /** The tool calls the runner saw, by id: their kind, and whether they completed. */
   const calls = new Map<string, { kind: string | null; done: boolean }>();
-  const first = await invoke(store, run1, spec, ask(CHECK_PROMPTS.ok), options({
+  const first = await invoke(store, run1, spec, ask(CHECK_PROMPTS.ok), options(net1.network, {
     env: { ANTHROPIC_API_KEY: envValue },
     acpCheck: { requestId: request.id, step: 1, isolation: { file: at.canaryFile, fileCanary, envValue } },
     onStreamEvent: event => {
@@ -286,15 +301,17 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   if (one.verdict !== null) return `session-ok: ${one.verdict}`;
   if (!store.passAcpCheckStep(request.id, 1, run1, clock())) return "the check stopped admitting its first step's result";
 
-  // Step 2: session-stop.
+  // Step 2: session-stop. Re-read the bound project's policy again immediately before spawning.
   const held2 = budget();
   if (held2 !== null) return held2;
+  const net2 = currentStepNetwork();
+  if (!net2.ok) return net2.refusal;
   const run2 = startRun();
   track(run2);
   if (!store.consumeAcpCheckStep(request.id, 2, run2, clock())) { finish(run2); return "the check stopped admitting its second step"; }
   let witnessed: { pid: number; group: number }[] = [];
   let started = false;
-  const second = await invoke(store, run2, spec, ask(CHECK_PROMPTS.stop), options({
+  const second = await invoke(store, run2, spec, ask(CHECK_PROMPTS.stop), options(net2.network, {
     acpCheck: { requestId: request.id, step: 2 },
     onStreamEvent: event => {
       const update = event["acp"] as Record<string, unknown> | undefined;

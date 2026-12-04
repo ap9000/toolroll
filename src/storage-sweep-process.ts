@@ -4,6 +4,7 @@ import { existsSync } from "node:fs";
 import { setPriority } from "node:os";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutLeadTokenEnv } from "./names.js";
 import type { SweepRecord } from "./storage-sweep.js";
 
 export type SweepRequest = { version: 1; databaseFile: string; poolRoot: string | null; tempRoots: string[]; actor: string; at: string };
@@ -52,17 +53,20 @@ function sweepBackground(pid: number, platform: NodeJS.Platform = process.platfo
 }
 
 /** In the child: the background policy from now on. Without it the sweep still runs, at the nice its parent set. */
-export function enterSweepBackground(run: (file: string, args: string[]) => void = (file, args) => { execFileSync(file, args, { stdio: "ignore", timeout: 5_000 }); }): boolean {
+export function enterSweepBackground(run: (file: string, args: string[]) => void = (file, args) => { execFileSync(file, args, { stdio: "ignore", timeout: 5_000, env: withoutLeadTokenEnv(process.env) }); }): boolean {
   const command = sweepBackground(process.pid);
   if (command === null) return false;
   try { run(command.file, command.args); return true; } catch { return false; }
 }
 
 /** Only source checkouts need tsx; installed builds use the sibling child and the same Node. */
-function forkSweep(): ChildProcess {
+export function forkSweep(modulePath?: string): ChildProcess {
   const source = import.meta.url.endsWith(".ts");
-  const child = fork(fileURLToPath(new URL(source ? "./storage-sweep-child.ts" : "./storage-sweep-child.js", import.meta.url)), [], {
-    execArgv: source ? ["--import", "tsx"] : [], stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true,
+  const entry = modulePath ?? fileURLToPath(new URL(source ? "./storage-sweep-child.ts" : "./storage-sweep-child.js", import.meta.url));
+  const useTsx = modulePath === undefined ? source : modulePath.endsWith(".ts");
+  const child = fork(entry, [], {
+    execArgv: useTsx ? ["--import", "tsx"] : [], stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true,
+    env: withoutLeadTokenEnv(process.env),
   });
   // Before the request is sent, so every rm/du the child starts inherits it.
   if (child.pid !== undefined) { try { setPriority(child.pid, SWEEP_NICE); } catch { /* the default priority still works */ } }

@@ -31,6 +31,7 @@
  * deploy; only a fully checked copy is recorded (live-backup.ts noteQuickCopy).
  */
 import { Worker } from "node:worker_threads";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** A copy's check: SQLite's full integrity_check, or its quick_check. */
 export type LiveCheck = "integrity" | "quick";
@@ -136,7 +137,7 @@ try {
 /** The database's marker now, on a worker thread (reads only). */
 export function markerOffThread(source: string): Promise<{ ok: true; marker: string } | { ok: false; problem: string }> {
   return new Promise(done => {
-    const thread = new Worker(MARKER_THREAD, { eval: true, workerData: { source } });
+    const thread = new Worker(MARKER_THREAD, { eval: true, workerData: { source }, env: withoutLeadTokenEnv(process.env) });
     let settled = false;
     const finish = (answer: { ok: true; marker: string } | { ok: false; problem: string }): void => { if (!settled) { settled = true; done(answer); } };
     thread.once("message", (message: { ok: boolean; marker?: string; problem?: string }) => finish(message.ok && typeof message.marker === "string"

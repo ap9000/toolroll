@@ -13,6 +13,7 @@ import { scanPatchForSecrets } from "../evidence.js";
 import { run, type ExecResult } from "../exec.js";
 import { DIRECT_CHAT_IDENTITY, identityEnv, identityFrom, identityValues, projectGitIdentity, THREAD_IDENTITY, type GitIdentity } from "../git-identity.js";
 import { withCheckoutLock } from "../git-views.js";
+import { withoutLeadTokenEnv } from "../names.js";
 import { processMayBeAlive } from "../process-liveness.js";
 import { PROOF_LIMITS } from "../proof.js";
 import { ENV, ENV_ALLOWLIST } from "../remote-main.js";
@@ -976,7 +977,7 @@ const checkNmEntry = (repo: string, clonePath: string, relPath: string, result: 
   if (problem !== null) { result.skipped.push({ path: relPath, reason: problem }); return null; }
   return { src, dst };
 };
-const nmCopyCmd = (s: string, d: string, fn?: (a: string, b: string) => void) => (fn ? fn(s, d) : execFileSync("/bin/cp", ["-cR", s, d], { timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }));
+const nmCopyCmd = (s: string, d: string, fn?: (a: string, b: string) => void) => (fn ? fn(s, d) : execFileSync("/bin/cp", ["-cR", s, d], { timeout: 15_000, stdio: ["ignore", "pipe", "pipe"], env: withoutLeadTokenEnv(process.env) }));
 export function cloneSafeNodeModules(input: { repo: string; clonePath: string; platform?: NodeJS.Platform; copyCoW?: (src: string, dst: string) => void }): CloneNodeModulesResult {
   const result: CloneNodeModulesResult = { cloned: [], skipped: [] };
   if ((input.platform ?? process.platform) !== "darwin") return result;
@@ -992,7 +993,7 @@ export async function cloneSafeNodeModulesAsync(input: { repo: string; clonePath
   const result: CloneNodeModulesResult = { cloned: [], skipped: [] };
   if ((input.platform ?? process.platform) !== "darwin") return result;
   let dirs: string[] = []; try { dirs = parseNodeModulesDirs(await runHardenedMainGitAsync(["ls-files", "-o", "-i", "--exclude-standard", "--directory"], input.repo)); } catch {}
-  const copyFn = input.copyCoW ?? (async (s: string, d: string) => { await execFileAsync("/bin/cp", ["-cR", s, d], { timeout: 15_000 }); });
+  const copyFn = input.copyCoW ?? (async (s: string, d: string) => { await execFileAsync("/bin/cp", ["-cR", s, d], { timeout: 15_000, env: withoutLeadTokenEnv(process.env) }); });
   for (const relPath of dirs) {
     const pair = checkNmEntry(input.repo, input.clonePath, relPath, result); if (!pair) continue;
     const scan = await scanNodeModulesSafetyAsync(pair.src, { repoRoot: input.repo });

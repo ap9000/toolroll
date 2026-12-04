@@ -141,7 +141,7 @@ import { DEFAULT_CLEANUP, DEFAULT_IDLE, cleanupWords, idleWords, type CheckoutCl
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
-import { configBase, envValue, namedPath, headWithin } from "./names.js";
+import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
 import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
@@ -15305,7 +15305,7 @@ export function releaseIssuerGone(op: ReleaseOperation): boolean {
 function processStartedAt(pid: number): number | null {
   if (process.platform === "win32") return null;
   try {
-    const raw = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024, timeout: 1_000, killSignal: "SIGKILL" })
+    const raw = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", env: withoutLeadTokenEnv({ ...process.env, LC_ALL: "C", TZ: "UTC" }), stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024, timeout: 1_000, killSignal: "SIGKILL" })
       .trim().replace(/ +/g, " ");
     const match = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(raw);
     if (match === null) return null;

@@ -6,14 +6,19 @@
  * Reads only: the project registry beside the database, the store, and each agent CLI's own sign-in check (no model,
  * nothing spent).
  */
+import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
+import type { AcpProviderId } from "./acp-agents.js";
+import { launchOf, verifyLaunch, type AcpLaunch } from "./acp-attest.js";
+import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { builderReadyFor, firstRunBuilderRepo, modelsEverChosen } from "./dispatch.js";
 import { SAMPLE_FIRST_TASKS, SAMPLE_PROJECT_NAME, GENERIC_FIRST_TASKS, welcomeModel, type WelcomeAgentId, type WelcomeModel } from "./first-run.js";
+import { sameMachineHost } from "./machine-identity.js";
 import type { ConnectionChecker, ProviderConnection } from "./provider-connection.js";
-import { detectAgents, type AgentDetection, type DetectedState } from "./agent-detect.js";
+import { detectAgents, type AcpLocalCheck, type AgentDetection, type DetectedState } from "./agent-detect.js";
 import { loadProjectRegistry } from "./repos.js";
-import type { Store } from "./store.js";
+import type { AcpCheckRequest, Store } from "./store.js";
 
 const AGENT_OF: Readonly<Record<string, WelcomeAgentId>> = { "claude-subscription": "claude", "codex-subscription": "codex" };
 
@@ -32,8 +37,15 @@ export async function welcomeHere(store: Store, databaseFile: string, now: Date,
   const sample = root === null ? null : `${root.replace(/\/+$/, "")}/${SAMPLE_PROJECT_NAME}`;
   const build = resolvePhaseAgent(store, "build", repo, {});
   const routed = firstTaskRouted(store, repo);
-  const detection = await detectAgents({ ...(options.check === undefined ? {} : { check: options.check }), routed, clock: () => now, acpChecked: acpCheckedHere(store),
-    store, untrusted: () => repos });
+  const detection = await detectAgents({
+    ...(options.check === undefined ? {} : { check: options.check }),
+    routed,
+    clock: () => now,
+    acpChecked: acpCheckedHere(store),
+    acpCheckEvidence: acpCheckEvidenceHere(store),
+    store,
+    untrusted: () => repos,
+  });
   const stateOf = (id: WelcomeAgentId) => CONNECTION_OF[detection.agents.find(one => one.id === id)?.state ?? "unknown"];
   const model = welcomeModel({
     agents: { claude: stateOf("claude"), codex: stateOf("codex") },
@@ -64,10 +76,91 @@ export function firstTaskRouted(store: Store, repo: string | null = null): strin
   return modelsEverChosen(store) ? "claude" : null;
 }
 
-/** Whether an ACP agent passed its one-time check on a runner of this installation (store.acpAttestationFor). */
-export function acpCheckedHere(store: Store): (provider: import("./acp-agents.js").AcpProviderId) => boolean {
-  const runners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
-  return provider => runners.some(name => store.acpAttestationFor(provider, name) !== null);
+function launchMatchesCurrent(attested: AcpLaunch, realpath: string, path: string): boolean {
+  const launcher = attested.bindings[0];
+  if (launcher === undefined || launcher.role !== "launcher" || launcher.path !== realpath) return false;
+  if (!verifyLaunch(attested).ok) return false;
+  const current = launchOf(realpath, path);
+  if ("problem" in current) return false;
+  if (current.file !== attested.file || current.prefix.length !== attested.prefix.length) return false;
+  if (!current.prefix.every((one, i) => one === attested.prefix[i])) return false;
+  if (current.bindings.length !== attested.bindings.length) return false;
+  return current.bindings.every((b, i) => {
+    const a = attested.bindings[i]!;
+    return b.role === a.role && b.path === a.path && b.sha256 === a.sha256;
+  });
+}
+
+function failedAfterAttestation(checks: readonly AcpCheckRequest[], recordedAt: string): boolean {
+  const attMs = Date.parse(recordedAt);
+  const latestPassed = checks.find(one => one.state === "passed");
+  return checks.some(one => {
+    if (one.state !== "failed") return false;
+    const failedMs = Date.parse(one.finishedAt ?? one.requestedAt);
+    if (Number.isFinite(failedMs) && Number.isFinite(attMs)) {
+      if (failedMs > attMs) return true;
+      if (failedMs < attMs) return false;
+    }
+    return latestPassed === undefined ? true : one.id > latestPassed.id;
+  });
+}
+
+export type LocalCheckOptions = {
+  host?: string | undefined;
+  runner?: string | undefined;
+  env?: Readonly<Record<string, string | undefined>> | undefined;
+  home?: string | undefined;
+};
+
+/**
+ * Local-runner, launch-bound conformance check evidence for this computer.
+ * Counts only a passing attestation from this computer's own runner for the currently resolved binary path and launch
+ * digest, with no later failed check on that runner. Another runner's pass never counts.
+ */
+export function acpCheckEvidenceHere(
+  store: Store,
+  options: Pick<LocalCheckOptions, "host" | "runner"> = {},
+): (provider: AcpProviderId, resolved: { realpath: string; path: string }) => AcpLocalCheck {
+  const here = options.host ?? hostname();
+  return (provider, resolved) => {
+    const localRunners = store.listRunners().filter(
+      one => one.retiredAt === null
+        && sameMachineHost(one.host, here)
+        && (options.runner === undefined || one.name === options.runner),
+    );
+    const checks = store.acpChecksFor(provider, 50);
+    let stale: { recordedAt: string; reason: "changed-launch" | "failed-since" } | null = null;
+    for (const runner of localRunners) {
+      const att = store.acpAttestationFor(provider, runner.name);
+      if (att === null) continue;
+      const runnerChecks = checks.filter(one => one.runner === runner.name);
+      if (failedAfterAttestation(runnerChecks, att.recordedAt)) {
+        if (stale === null || att.recordedAt > stale.recordedAt) stale = { recordedAt: att.recordedAt, reason: "failed-since" };
+        continue;
+      }
+      if (!launchMatchesCurrent(att.launch, resolved.realpath, resolved.path)) {
+        if (stale === null || att.recordedAt > stale.recordedAt) stale = { recordedAt: att.recordedAt, reason: "changed-launch" };
+        continue;
+      }
+      return { kind: "valid", recordedAt: att.recordedAt };
+    }
+    return stale === null ? { kind: "none" } : { kind: "stale", recordedAt: stale.recordedAt, reason: stale.reason };
+  };
+}
+
+/** Whether an ACP agent has a valid, current passing check on this computer's own runner. */
+export function acpCheckedHere(store: Store, options: LocalCheckOptions = {}): (provider: AcpProviderId) => boolean {
+  const evidence = acpCheckEvidenceHere(store, options);
+  const pathOpts = { ...(options.env === undefined ? {} : { env: options.env }), ...(options.home === undefined ? {} : { home: options.home }) };
+  const path = runnerPathOf(pathOpts);
+  return provider => {
+    const seen = resolveAcpAgentForRunner(provider, {
+      env: { ...(options.env ?? process.env), PATH: path },
+      ...(options.home === undefined ? {} : { home: options.home }),
+    });
+    if (!seen.found) return false;
+    return evidence(provider, { realpath: seen.realpath, path }).kind === "valid";
+  };
 }
 
 /** The models each ACP agent offered when it passed its check on a live runner here (every runner's, together); null

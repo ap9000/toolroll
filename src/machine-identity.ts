@@ -29,6 +29,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { withoutLeadTokenEnv } from "./names.js";
 
 export type MachineIdentity =
   | { ok: true; id: string; source: "darwin-platform-uuid" | "linux-machine-id" | "win32-machine-guid" | "injected" }
@@ -41,7 +42,7 @@ export type MachineIdentityReaders = {
   run?: (file: string, args: string[]) => string;
 };
 
-const defaultRun = (file: string, args: string[]) => execFileSync(file, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
+const defaultRun = (file: string, args: string[]) => execFileSync(file, args, { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
 
 /** The stored form of a raw OS id: hashed under a Toolroll-only prefix, so the record never holds the raw id. */
 export function hashMachineId(source: string, raw: string): string {

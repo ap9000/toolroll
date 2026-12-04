@@ -26,6 +26,7 @@ import { proveConsoleReadOnly } from "./quick-start.js";
 import { backgroundAsked, installationCreatedBy, localModeCandidate, localModeOf, openStore, openStoreReadOnly, recordBackgroundAsked } from "./store.js";
 import { underAgent } from "./prompt.js";
 import { savedLoginFile } from "./login-secrets.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import type { TuiExit, TuiSession } from "./tui-contract.js";
 
 /** How often a starting console is looked for (easy start): a proof costs a few milliseconds. */
@@ -400,6 +401,7 @@ export function spawnOwnedUp(args: readonly string[], options: { cwd: string; da
   if (entry === undefined) throw Error("can't find Toolroll's own command to start it");
   const child = spawn(process.execPath, [...process.execArgv, entry, "up", ...args, "--db", options.databaseFile], {
     cwd: options.cwd,
+    env: withoutLeadTokenEnv(process.env),
     // An IPC channel: if this process ends without stopping it, `up` sees its parent go and drains (operate.ts).
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });

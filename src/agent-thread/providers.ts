@@ -16,7 +16,7 @@ import { currentBootId } from "../boot-identity.js";
 import { createContainer, currentContainment, type Container } from "../containment.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
-import { recordAgyCatalog } from "../model-catalog.js";
+import { parseAgyCatalog, recordAgyCatalog } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
 import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -260,7 +260,7 @@ export function warmAgyCatalog(homeDir = homedir()): void {
     const parsed = parseAgyModelsOutput(stdout);
     if (parsed.models.length > 0) {
       cachedAgy = { fetchedAt: Date.now(), parsed };
-      recordAgyCatalog(parsed.models.map(m => ({ id: m.id, label: m.label })));
+      recordAgyCatalog(parseAgyCatalog(stdout));
     }
   });
 }
