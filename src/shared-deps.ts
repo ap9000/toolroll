@@ -22,6 +22,7 @@ import { rm } from "node:fs/promises";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { markNeverIndex } from "./never-index.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { QUARANTINE_NOTE, quarantine, quarantineEntries, claimQuarantine, releaseQuarantine, restoreQuarantine, deleteQuarantine, type Quarantine } from "./sweep-quarantine.js";
 
 export const DEPS_FOLDER = "deps";
@@ -236,7 +237,7 @@ export function detachShared(worktree: string, root: string): boolean {
 
 function writable(path: string, on: boolean): void {
   if (process.platform === "win32") return;
-  spawnSync("chmod", ["-R", on ? "u+w" : "a-w", path], { timeout: 120_000 });
+  spawnSync("chmod", ["-R", on ? "u+w" : "a-w", path], { timeout: 120_000, env: withoutLeadTokenEnv(process.env) });
 }
 
 /**
@@ -265,8 +266,8 @@ export function linkInto(worktree: string, shared: string): "link" | "clone" | n
     rmSync(at, { recursive: true, force: true });
   }
   if (readyCopy(root, key) !== shared) return null;
-  const cloned = process.platform === "darwin" ? spawnSync("cp", ["-c", "-R", shared, at], { timeout: 600_000 })
-    : process.platform === "linux" ? spawnSync("cp", ["--reflink=always", "-R", shared, at], { timeout: 600_000 })
+  const cloned = process.platform === "darwin" ? spawnSync("cp", ["-c", "-R", shared, at], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
+    : process.platform === "linux" ? spawnSync("cp", ["--reflink=always", "-R", shared, at], { timeout: 600_000, env: withoutLeadTokenEnv(process.env) })
     : null;
   if (cloned !== null && cloned.status === 0) { writable(at, true); touch(dirname(shared)); return "clone"; }
   try { writable(at, true); rmSync(at, { recursive: true, force: true }); } catch { /* a partial clone stays for a person */ }
@@ -452,6 +453,6 @@ const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 
 /** removeShared without holding the event loop: chmod and rm run off it. */
 async function removeSharedLater(path: string): Promise<void> {
-  if (process.platform !== "win32") await new Promise<void>(resolve => execFile("chmod", ["-R", "u+w", path], { timeout: 120_000 }, () => resolve()));
+  if (process.platform !== "win32") await new Promise<void>(resolve => execFile("chmod", ["-R", "u+w", path], { timeout: 120_000, env: withoutLeadTokenEnv(process.env) }, () => resolve()));
   await rm(path, { recursive: true, force: true });
 }

@@ -9,6 +9,7 @@
  * shell (the machine id is checked against its grammar first). Bonjour being unavailable never fails the listener.
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { withoutLeadTokenEnv } from "../names.js";
 
 const BONJOUR_SERVICE = "_toolroll._tcp";
 const MACHINE_ID = /^[a-z2-7]{26}$/;
@@ -37,7 +38,7 @@ export function startBonjour(opts: { port: number; machineId: string; log?: (lin
   if (argv === null) return { argv: null, stop: () => {} };
   let child: ChildProcess | null = null;
   try {
-    child = (opts.spawn ?? nodeSpawn)(argv[0]!, argv.slice(1), { shell: false, stdio: "ignore", detached: false });
+    child = (opts.spawn ?? nodeSpawn)(argv[0]!, argv.slice(1), { shell: false, stdio: "ignore", detached: false, env: withoutLeadTokenEnv(process.env) });
   } catch (error) {
     log(`phone access: not advertising on the local network (${error instanceof Error ? error.message : String(error)})`);
     return { argv, stop: () => {} };

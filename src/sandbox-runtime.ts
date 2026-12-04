@@ -24,6 +24,7 @@ import type { FsReadRestrictionConfig, FsWriteRestrictionConfig } from "@anthrop
 import { linuxSandboxTools, sandboxToolExclusions, sandboxToolsRepair, type LinuxSandboxTools, type LinuxSandboxToolsVerdict, type ToolExclusions } from "./sandbox-tools.js";
 import { trustRepairLines } from "./trust-repair.js";
 import { shownText } from "./shown-text.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { installLine, packageSystem, type PackageSystem } from "./linux-packages.js";
 
 const require = createRequire(import.meta.url);
@@ -99,7 +100,7 @@ export function sandboxRuntimeDiagnosis(platform: NodeJS.Platform = process.plat
 function diagnose(platform: NodeJS.Platform, io: SandboxIo): SandboxDiagnosis {
   if (platform === "darwin") {
     if (!existsSync(SANDBOX_EXEC)) return { ok: false, kind: "missing-tool", why: "this Mac has no sandbox-exec" };
-    const probe = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+    const probe = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", env: withoutLeadTokenEnv(process.env) });
     return probe.status === 0 ? { ok: true } : { ok: false, kind: "sandbox-denied", why: "sandbox-exec can't start a sandbox here (is this already inside one?)", detail: bounded(probe.stderr ?? "") };
   }
   if (platform === "linux") {
@@ -118,9 +119,9 @@ function diagnose(platform: NodeJS.Platform, io: SandboxIo): SandboxDiagnosis {
     if (checked.errors.length > 0) return { ok: false, kind: "launch-error", why: checked.errors.join("; ") };
     if (!getLinuxDependencyStatus(paths).hasSeccompApply) return { ok: false, kind: "unsupported-arch", why: "the sandbox runtime's seccomp helper isn't available for this processor" };
     // The runtime finds nested protected names (a subfolder's .git/hooks, .vscode, shell profiles) with ripgrep.
-    if (spawnSync(tools.rg.real, ["--version"], { timeout: 5_000, stdio: "ignore" }).status !== 0) return { ok: false, kind: "launch-error", why: `ripgrep (${tools.rg.real}) doesn't run` };
+    if (spawnSync(tools.rg.real, ["--version"], { timeout: 5_000, stdio: "ignore", env: withoutLeadTokenEnv(process.env) }).status !== 0) return { ok: false, kind: "launch-error", why: `ripgrep (${tools.rg.real}) doesn't run` };
     // The probe runs as this user, with Toolroll's own checked bubblewrap: what a launch needs (a user and pid namespace).
-    const probe = spawnSync(tools.bwrap.real, ["--ro-bind", "/", "/", "--unshare-pid", "--unshare-user", "--proc", "/proc", "--new-session", "--", "true"], { timeout: 5_000, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024 });
+    const probe = spawnSync(tools.bwrap.real, ["--ro-bind", "/", "/", "--unshare-pid", "--unshare-user", "--proc", "/proc", "--new-session", "--", "true"], { timeout: 5_000, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8", maxBuffer: 64 * 1024, env: withoutLeadTokenEnv(process.env) });
     if (probe.status === 0) return { ok: true };
     const detail = bounded(probe.stderr ?? "");
     const code = (probe.error as NodeJS.ErrnoException | undefined)?.code;

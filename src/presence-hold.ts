@@ -16,6 +16,7 @@
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { withoutLeadTokenEnv } from "./names.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -103,10 +104,12 @@ async function probeMacPresence(platform: NodeJS.Platform = process.platform): P
     execFileAsync("/usr/sbin/ioreg", ["-c", "IOHIDSystem"], {
       timeout: PROBE_TIMEOUT_MS,
       maxBuffer: 2 * 1024 * 1024,
+      env: withoutLeadTokenEnv(process.env),
     }),
     execFileAsync("/usr/sbin/ioreg", ["-n", "Root", "-d1"], {
       timeout: PROBE_TIMEOUT_MS,
       maxBuffer: 1024 * 1024,
+      env: withoutLeadTokenEnv(process.env),
     }),
   ]);
 

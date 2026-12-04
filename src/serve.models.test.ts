@@ -15,8 +15,9 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, authenticateApprover, freshFacts, type FreshFacts } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import { INSTALLATION_SCOPE } from "./agentconfig.js";
-import { applyModelChoices, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
+import { INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
+import { applyModelChoices, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
+import { recommendRoute, routeProblems } from "./phase-routing.js";
 import { approveSetup, previewSetup } from "./control-setup.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string, password: string;
@@ -189,4 +190,47 @@ test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports
   expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
   expect(store.phaseConfig(INSTALLATION_SCOPE, "repair")).toBeNull();
   expect(store.phaseTierConfig(INSTALLATION_SCOPE, "repair", "strong")).toBeNull();
+});
+
+test("Settings -> Models project save with mixed tiers (build=antigravity, build-strong=clear/inherit claude) writes explicit repair-strong and passes routeProblems for small and large tasks", async () => {
+  const cookie = await login("alex", password);
+  const now = new Date();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
+
+  const html = await page(cookie, `/settings/models?scope=${encodeURIComponent(repo)}`);
+  const csrf = field(html, "csrf"), digest = field(html, "digest");
+
+  const save = new URLSearchParams({
+    csrf, digest, scope: repo, password,
+    plan: "clear",
+    "plan-strong": "clear",
+    "build-light": "clear",
+    build: "antigravity|gemini-4-neon",
+    "build-strong": "clear",
+    repair: "clear",
+    review: "clear",
+    "review-strong": "clear",
+  });
+  const res = await post({ cookie }, "/settings/models/agent", save);
+  expect(res.location).toMatch(/said=.*Repairs now follow the builder/);
+  expect(store.phaseConfig(repo, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseTierConfig(repo, "build", "strong")).toBeNull();
+  expect(store.phaseConfig(repo, "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseTierConfig(repo, "repair", "strong")).toMatchObject({ provider: "claude", model: OPUS });
+
+  const candidates = resolveRouteCandidates(store, repo);
+  expect(candidates.ok).toBe(true);
+  if (!candidates.ok) throw new Error(candidates.problem);
+  for (const size of ["small", "large"] as const) {
+    const route = recommendRoute({
+      qualityMode: "default", evidence: [], publication: "none", overrides: [],
+      candidates: candidates.candidates,
+      size: { size, risky: false, source: "heuristic", reason: "" },
+    });
+    expect(routeProblems(route), `http settings size=${size}`).toEqual([]);
+  }
 });

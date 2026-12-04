@@ -27,7 +27,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, constants as fsC
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isLeadTokenEnvName } from "./names.js";
+import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 
 /** One app's storage, relative to the home folder, per platform. */
 export type ProtectedApp = { app: string; darwin: readonly string[]; linux: readonly string[] };
@@ -394,7 +394,7 @@ export function spawnLook(command: string, args: readonly string[], limitMs: num
     const finish = (outcome: SpawnedLook["outcome"], detail: string) => { if (settled) return; settled = true; clearTimeout(timer); settle({ stdout, outcome, detail }); };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+      child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }) });
     } catch (error) { settle({ stdout: "", outcome: "failed", detail: error instanceof Error ? error.message : String(error) }); return; }
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, limitMs);
     child.stdout?.setEncoding("utf8");

@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readMonitoring } from "./monitoring-settings.js";
-import { configBase, existingFolders } from "./names.js";
+import { configBase, existingFolders, withoutLeadTokenEnv } from "./names.js";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
@@ -1069,7 +1069,7 @@ export function macosFenceAvailable(platform: NodeJS.Platform = process.platform
   };
   if (probe !== undefined) return works(probe);
   seatbeltWorks ??= works(() => {
-    const ran = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, encoding: "utf8" });
+    const ran = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, encoding: "utf8", env: withoutLeadTokenEnv(process.env) });
     return { status: ran.status, stderr: ran.stderr ?? "" };
   });
   return seatbeltWorks;

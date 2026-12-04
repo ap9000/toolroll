@@ -190,7 +190,10 @@ export async function invokeAgent(
      * launch's files rechecked, then granted file by file. */
     skills?: LaunchSkills | null;
     /** Custom evidence folder for this launch (denied by path even when no skills are supplied). */
-    evidenceRoot?: string | null },
+    evidenceRoot?: string | null;
+    /** Read again after every await, right before the spawn: why the network this launch was prepared with no longer
+     * holds (the project narrowed it during setup), or null. A non-null answer starts nothing. */
+    networkStillHolds?: () => string | null },
 ): Promise<InvokeResult> {
   const clock = options.clock ?? (() => new Date());
   if (options.accumulateUsage && (invocation.phase !== "review" || invocation.resumeSession === null)) {
@@ -866,6 +869,11 @@ export async function invokeAgent(
       }
       const verified = verifyLaunch(acpCheckLaunch);
       if (!verified.ok) return { kind: "refused", reason: "provider-unattested", providerVersion: null, diagnostic: verified.problem };
+    }
+    // The network is read again here, after every await: a project narrowed during setup starts nothing wider.
+    const networkProblem = options.networkStillHolds?.() ?? null;
+    if (networkProblem !== null) {
+      return { kind: "refused", reason: "containment", providerVersion: attested === null ? null : attested.version, diagnostic: networkProblem };
     }
     if (acpAttestation !== null) {
       // The record is read again here, after every await: a check revoked or replaced during setup starts nothing.

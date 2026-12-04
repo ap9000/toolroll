@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { isDeployed } from "./deploy-phase.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { quarantine, quarantineEntries, claimQuarantine, releaseQuarantine, restoreQuarantine, deleteQuarantineSync, type Quarantine } from "./sweep-quarantine.js";
 import { processCensus, type ProcessRow } from "./run-closeout.js";
 
@@ -137,7 +138,7 @@ export function runtimeScriptPaths(stateDir: string, onlyPids?: readonly number[
       for (let at = 0; at < pids.length; at += 200) {
         try {
           collect(execFileSync("/bin/ps", ["-ww", "-p", pids.slice(at, at + 200).join(","), "-o", "args="], {
-            encoding: "utf8", timeout: 5_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
+            encoding: "utf8", timeout: 5_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env),
           }));
         } catch (error) {
           // ps exits 1 when every requested process has just gone. Any other failure keeps stages.

@@ -21,7 +21,7 @@ function tempDir(prefix: string): string {
 }
 
 describe("ACP and Antigravity model catalog options", () => {
-  test("parseAgyCatalog parses tab and space output, strips ANSI, collapses effort variants, and skips partner models", () => {
+  test("parseAgyCatalog preserves exact listed model IDs (never invents unlisted base IDs), strips ANSI, and skips partner models", () => {
     const out = [
       "Fetching available models...",
       "\x1b[32mgemini-4-neon-low\tGemini 4 Neon (Low)\x1b[0m",
@@ -30,9 +30,22 @@ describe("ACP and Antigravity model catalog options", () => {
       "claude-sonnet-4-5\tClaude Sonnet 4.5",
     ].join("\n");
     expect(parseAgyCatalog(out)).toEqual([
-      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
       { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
     ]);
+
+    // Even when two variants share the same un-suffixed label, never emit an unlisted base ID like "gemini-4-neon".
+    const sharedLabel = [
+      "gemini-4-neon-low\tGemini 4 Neon",
+      "gemini-4-neon-high\tGemini 4 Neon",
+    ].join("\n");
+    const parsed = parseAgyCatalog(sharedLabel);
+    expect(parsed).toEqual([
+      { id: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+      { id: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+    ]);
+    expect(parsed.map(one => one.id)).not.toContain("gemini-4-neon");
   });
 
   test("modelOptions returns captured agy models first, else passing check models, and passing check models for other ACP agents", async () => {
@@ -71,30 +84,34 @@ describe("ACP and Antigravity model catalog options", () => {
         { value: "gemini-4-preview", label: "gemini-4-preview", isNew: false },
       ]);
 
-      // checkModels captures `agy models` output; modelOptions then lists those with human labels + any extra attested models.
+      // checkModels captures `agy models` output; modelOptions then lists exact listed IDs + any extra attested models.
       await checkModels(store, T0, {
         path: binDir,
         fetcher: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch,
         runner: async (cmd, args) => {
           if (cmd.endsWith("/agy") && args[0] === "models") {
-            return { code: 0, stdout: "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-carbon\tGemini 4 Carbon\n", stderr: "" };
+            return { code: 0, stdout: "gemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-carbon\tGemini 4 Carbon\n", stderr: "" };
           }
           return { code: 1, stdout: "", stderr: "" };
         },
       });
       expect(modelOptions(store, "antigravity", T0)).toEqual([
-        { value: "gemini-4-neon", label: "Gemini 4 Neon", isNew: false },
+        { value: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)", isNew: false },
+        { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)", isNew: false },
         { value: "gemini-4-carbon", label: "Gemini 4 Carbon", isNew: false },
+        { value: "gemini-4-neon", label: "gemini-4-neon", isNew: false },
         { value: "gemini-4-preview", label: "gemini-4-preview", isNew: false },
       ]);
     } finally {
       store.close();
     }
 
-    // Reopening the database still reads the persisted agy models cache.
+    // Reopening the database still reads the persisted exact agy model IDs.
     const reopened = openStore(dbPath);
     try {
-      expect(modelOptions(reopened, "antigravity", T0).map(one => one.value)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-preview"]);
+      expect(modelOptions(reopened, "antigravity", T0).map(one => one.value)).toEqual([
+        "gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-carbon", "gemini-4-neon", "gemini-4-preview",
+      ]);
     } finally {
       reopened.close();
     }

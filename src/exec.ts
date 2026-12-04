@@ -245,12 +245,11 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
   return { file, args: [...args], env: {} };
 }
 
-/** A spawn's environment with what its sandbox needs added (nothing added: the caller's, as it was, less any lead token). */
-export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> | undefined {
+/** A spawn's environment with what its sandbox needs added (always stripped of lead-token variables). */
+export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> {
   // A fenced launch never gets a chat, vault or lead-token variable (protected-storage.ts), whoever made its environment.
   if (fenced) return withoutProtectedEnv({ ...(env ?? process.env), ...added });
-  const base = env === undefined ? undefined : withoutLeadTokenEnv(env);
-  return Object.keys(added).length === 0 ? base : withoutLeadTokenEnv({ ...(base ?? process.env), ...added });
+  return withoutLeadTokenEnv({ ...(env ?? process.env), ...added });
 }
 
 /** A spawn callback refused custody AFTER the child existed: the caller
@@ -321,7 +320,7 @@ function spawnContained(
       detached: spawnOptions.detached,
       stdio: [...spawnOptions.stdio, ...(launch === null ? [] : launch.extraStdio)],
       ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
-      ...(spawnOptions.env === undefined ? {} : { env: spawnOptions.env }),
+      env: spawnOptions.env ?? withoutLeadTokenEnv(process.env),
     });
   } catch (error) {
     // The OS spawn itself threw: this invocation made no target process.
@@ -503,7 +502,7 @@ function killGroup(child: import("node:child_process").ChildProcess): void {
     // with it instead of writing to the worktree after "stopped". Untested
     // on physical Windows, like the daemon — stated, not hidden.
     try {
-      spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+      spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, env: withoutLeadTokenEnv(process.env) }).on("error", () => {});
     } catch {
       // taskkill missing or refused — the direct kill below still runs.
     }
@@ -770,7 +769,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             encoding: "utf8",
             shell: false,
             windowsHide: true,
-            ...((env => env === undefined ? {} : { env }))(withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0)),
+            env: withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0),
           },
           (error, stdout, stderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
@@ -1608,7 +1607,7 @@ type ProcessRow = { pid: number; parent: number; group: number; state: string; n
 /** One process listing: ids, group, state and command name only (never arguments — they can carry a brief). */
 function processRows(): ProcessRow[] | null {
   try {
-    return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024 })
+    return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) })
       .split("\n").flatMap(line => {
         const parts = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
         return parts === null ? [] : [{ pid: Number(parts[1]), parent: Number(parts[2]), group: Number(parts[3]), state: parts[4]!, name: parts[5]!.trim() }];

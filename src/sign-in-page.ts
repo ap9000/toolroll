@@ -17,6 +17,7 @@ import { spawn as spawnChild, type ChildProcess, type SpawnOptions } from "node:
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { SIGN_IN_LINK_MS } from "./server/session.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import type { Store } from "./store.js";
 
 /** How the opener is started (child_process.spawn). Tests hand in their own to see exactly what it was given. */
@@ -102,7 +103,7 @@ export function openSignInPage(file: string, spawn: SignInOpener = spawnChild, p
       resolve(opened);
     };
     let child: ChildProcess;
-    try { child = spawn(command, [file], { detached: true, stdio: "ignore" }); } catch { end(false); return; }
+    try { child = spawn(command, [file], { detached: true, stdio: "ignore", env: withoutLeadTokenEnv(process.env) }); } catch { end(false); return; }
     // A program that isn't there is reported here, after spawn returned: never an uncaught error.
     child.on("error", () => end(false));
     child.once("exit", code => end(code === 0));

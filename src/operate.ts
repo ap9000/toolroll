@@ -5132,8 +5132,9 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
     // first task goes to — the same lines the first-run screens show. Nothing here makes a model call or prints a token.
     const { detectAgents, detectionReport } = await import("./agent-detect.js");
     const { agentsReadOf } = await import("./engine-reads.js");
-    const { acpCheckedHere, firstTaskRouted } = await import("./welcome-facts.js");
-    const detection = await detectAgents({ env: { ...process.env, PATH: runnerPath }, routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
+    const { acpCheckedHere, acpCheckEvidenceHere, firstTaskRouted } = await import("./welcome-facts.js");
+    const agentEnv = { ...process.env, PATH: runnerPath };
+    const detection = await detectAgents({ env: agentEnv, routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store, { env: agentEnv }), acpCheckEvidence: acpCheckEvidenceHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
     const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
     const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });

@@ -227,6 +227,24 @@ export function resolveNetwork(provider: string, project: ProjectNetwork, ecosys
   return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...hosts].sort(), loopback: project.loopback };
 }
 
+function hostEntryAdmittedBy(entry: string, allowed: readonly string[]): boolean {
+  if (allowed.includes(entry)) return true;
+  const bare = entry.startsWith("*.") ? entry.slice(2) : entry;
+  return allowed.some(rule => rule.startsWith("*.") && bare.endsWith(rule.slice(1)));
+}
+
+/** The narrowest network policy allowed by BOTH `a` and `b`: never widens mode, hosts or loopback beyond either side. */
+export function intersectNetworks(a: NetworkProfile, b: NetworkProfile): NetworkProfile {
+  const loopback: LoopbackMode = a.loopback === "any" && b.loopback === "any" ? "any" : "proxy-only";
+  if (a.mode === "open" && b.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "open", hosts: [], loopback };
+  if (a.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...b.hosts].sort(), loopback };
+  if (b.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...a.hosts].sort(), loopback };
+  const hosts = new Set<string>();
+  for (const one of a.hosts) if (hostEntryAdmittedBy(one, b.hosts)) hosts.add(one);
+  for (const one of b.hosts) if (hostEntryAdmittedBy(one, a.hosts)) hosts.add(one);
+  return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...hosts].sort(), loopback };
+}
+
 /** The network of a launch nothing sealed one for (a planner, a check): its provider's own hosts and nothing else. */
 export function providerOnlyNetwork(provider: string, model: string | null = null): NetworkProfile {
   return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...new Set(providerHostsOf(provider, model))].sort(), loopback: "proxy-only" };

@@ -41,7 +41,7 @@ import { installLaunchdService, launchdPlist, stopLaunchdService, writeFileDurab
 import { LAPTOP_LABEL_DARWIN, LAPTOP_LABEL_LINUX, unitFlag } from "./laptop-service.js";
 import { processGone, readRunnerProcessRecord, realProcessProbe, recordStandsFor, RUNNER_PROCESS_DIR, type ProcessProbe, type RunnerProcess } from "./runner-process.js";
 import type { Runner } from "./runner.js";
-import { NAME } from "./names.js";
+import { NAME, withoutLeadTokenEnv } from "./names.js";
 import { updateSafeSchema } from "./store.js";
 import { isNewer, REGISTRY } from "./releases.js";
 import { markNeverIndex } from "./never-index.js";
@@ -1091,7 +1091,7 @@ export function markWhatsNewSeen(stateDir: string): void {
 
 type Exec = (command: string, args: string[], options?: { cwd?: string; timeout?: number; input?: string }) => { status: number | null; stdout: string; stderr: string };
 const exec: Exec = (command, args, options = {}) =>
-  spawnSync(command, args, { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
+  spawnSync(command, args, { encoding: "utf8", timeout: options.timeout ?? 300_000, maxBuffer: 16 * 1024 * 1024, env: withoutLeadTokenEnv(process.env), ...(options.cwd ? { cwd: options.cwd } : {}), ...(options.input !== undefined ? { input: options.input } : {}) });
 const LABELS = ["com.toolroll.browser", "com.standing-orders.browser", LAPTOP_LABEL_DARWIN];
 
 export function currentRuntime(version: string): RuntimeRef {
@@ -1355,7 +1355,7 @@ export async function launchRuntimeUpdate(args: { databaseFile: string; id: stri
   }
   const { spawn } = await import("node:child_process");
   const out = openSync(log, "a", 0o600);
-  spawn(command[0]!, command.slice(1), { detached: true, stdio: ["ignore", out, out], cwd: stateDir }).unref();
+  spawn(command[0]!, command.slice(1), { detached: true, stdio: ["ignore", out, out], cwd: stateDir, env: withoutLeadTokenEnv(process.env) }).unref();
 }
 
 /** The job's last act: its definition goes, so nothing can start it again. Only the definition for this id. */

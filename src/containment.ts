@@ -39,7 +39,7 @@ import { captureCgroupIdentity, cgroupEmptiness, containerEmptiness } from "./co
 import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { envValue } from "./names.js";
+import { envValue, withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
 
 export const CONTAINMENT_POLICIES = ["observed", "preferred", "required"] as const;
@@ -400,7 +400,7 @@ export function cgroup2Container(capability: ContainmentCapability, label: strin
     return state === "empty" ? false : state === "populated" ? true : null;
   };
   const killNow = (): void => { try { writeFileSync(join(dir, "cgroup.kill"), "1"); } catch {} };
-  const janitor = spawn("/bin/sh", ["-c", CGROUP2_JANITOR, "so-janitor", dir], { detached: true, stdio: ["pipe", "pipe", "ignore"] });
+  const janitor = spawn("/bin/sh", ["-c", CGROUP2_JANITOR, "so-janitor", dir], { detached: true, stdio: ["pipe", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
   const ready = new Promise<boolean>(resolve => {
     const timer = setTimeout(() => resolve(false), 5_000);
     const done = (ok: boolean): void => { clearTimeout(timer); resolve(ok); };

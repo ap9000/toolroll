@@ -11,7 +11,7 @@ import { execFile } from "node:child_process";
 import { openStore, BUILT_IN, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { INSTALLATION_SCOPE, resolveAgentAuthority, resolveRouteCandidates } from "./agentconfig.js";
-import { recommendRoute } from "./phase-routing.js";
+import { recommendRoute, routeProblems } from "./phase-routing.js";
 import { applyModelChoices, checkScope, fillDefaultRouting, FIRST_TASK_AGENT_FACT, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, rowAt, SONNET, stateDigest, switchChange, type ApplyInput, type ModelAuthority, type ModelChange } from "./model-choices.js";
 import { runOperate, writeModelRow } from "./operate.js";
 import { setPasswordless } from "./passwordless.js";
@@ -471,5 +471,90 @@ describe("switching the builder brings repair along (G1)", () => {
     expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toBeNull();
     expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" })).toBeNull();
     expect(checkScope(store, null)).toEqual({ kind: "ok" });
+  });
+
+  test("mixed-tier project switch: installation claude routine+strong build and claude routine repair (no strong repair); project switches only routine build to antigravity", async () => {
+    store.createTask({ id: "t-proj", title: "Project task" }, T0);
+    store.placeTask(store.refFor(BUILT_IN, "t-proj").id, REPO);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", T0);
+
+    // 1. CLI path: `config set build --repo REPO --provider antigravity --model gemini-4-neon`
+    const switched = await cli(["set", "build", "--repo", REPO, "--provider", "antigravity", "--model", "gemini-4-neon", "--as", "alex", "--token", token, "--json"]);
+    expect(switched.code, switched.out).toBe(0);
+    expect(JSON.parse(switched.out)).toMatchObject({
+      ok: true,
+      repairFollowed: [
+        { slot: "repair", provider: "antigravity", model: "gemini-4-neon" },
+        { slot: "repair-strong", provider: "claude", model: OPUS },
+      ],
+    });
+    expect(rowAt(store, REPO, { phase: "build", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(rowAt(store, REPO, { phase: "build", tier: "strong" })).toBeNull();
+    expect(rowAt(store, REPO, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(rowAt(store, REPO, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS });
+    expect(checkScope(store, REPO)).toEqual({ kind: "ok" });
+
+    const candidates = resolveRouteCandidates(store, REPO);
+    expect(candidates.ok).toBe(true);
+    if (!candidates.ok) throw new Error(candidates.problem);
+    for (const size of ["small", "medium", "large"] as const) {
+      const route = recommendRoute({
+        qualityMode: "default", evidence: [], publication: "none", overrides: [],
+        candidates: candidates.candidates,
+        size: { size, risky: false, source: "heuristic", reason: "" },
+      });
+      expect(routeProblems(route), `size=${size}`).toEqual([]);
+      if (size === "large") {
+        expect(route.legs.find(l => l.phase === "build")).toMatchObject({ provider: "claude", model: OPUS });
+        expect(route.legs.find(l => l.phase === "repair")).toMatchObject({ provider: "claude", model: OPUS });
+      } else {
+        expect(route.legs.find(l => l.phase === "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+        expect(route.legs.find(l => l.phase === "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+      }
+    }
+
+    // 2. Settings save path with strong-builder field set to "inherit" (to: null) on a fresh project.
+    const repo2 = "/repo/other";
+    const saved = applyModelChoices(
+      store,
+      {
+        scope: repo2,
+        change: [
+          { slot: { phase: "plan", tier: "routine" }, to: null },
+          { slot: { phase: "plan", tier: "strong" }, to: null },
+          { slot: { phase: "build", tier: "light" }, to: null },
+          { slot: { phase: "build", tier: "routine" }, to: { provider: "antigravity", model: "gemini-4-neon" } },
+          { slot: { phase: "build", tier: "strong" }, to: null }, // "inherit"
+          { slot: { phase: "repair", tier: "routine" }, to: null }, // "inherit"
+          { slot: { phase: "review", tier: "routine" }, to: null },
+          { slot: { phase: "review", tier: "strong" }, to: null },
+        ],
+        expected: { state: stateDigest(store, repo2) },
+        strict: true,
+        knownProject: r => r === REPO || r === repo2,
+        followRepair: true,
+      },
+      operator(),
+      T0,
+    );
+    expect(saved).toMatchObject({ ok: true });
+    expect(rowAt(store, repo2, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(rowAt(store, repo2, { phase: "repair", tier: "strong" })).toEqual({ provider: "claude", model: OPUS });
+    expect(checkScope(store, repo2)).toEqual({ kind: "ok" });
+    const cand2 = resolveRouteCandidates(store, repo2);
+    expect(cand2.ok).toBe(true);
+    if (!cand2.ok) throw new Error(cand2.problem);
+    for (const size of ["small", "large"] as const) {
+      const route = recommendRoute({
+        qualityMode: "default", evidence: [], publication: "none", overrides: [],
+        candidates: cand2.candidates,
+        size: { size, risky: false, source: "heuristic", reason: "" },
+      });
+      expect(routeProblems(route), `settings size=${size}`).toEqual([]);
+    }
   });
 });

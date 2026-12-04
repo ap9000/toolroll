@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { availableParallelism } from 'node:os';
+import { withoutLeadTokenEnv } from './names.js';
 import type { Database, Store } from './store.js';
 import { WorkIndexCursorError, type WorkIndexOptions, type WorkIndexPage, type WorkProjectCounts } from './work-index.js';
 import type { BrowserProjectState } from './browser-workspace.js';
@@ -190,8 +191,8 @@ export class ReadExecutor {
   #spawn(): Slot {
     // The installed server runs the built sibling; tests run the TypeScript source through tsx.
     const worker = import.meta.url.endsWith('.ts')
-      ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL('./read-executor-worker.ts', import.meta.url).href)}); });`, { eval: true, workerData: { file: this.#file } })
-      : new Worker(new URL('./read-executor-worker.js', import.meta.url), { workerData: { file: this.#file } });
+      ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL('./read-executor-worker.ts', import.meta.url).href)}); });`, { eval: true, workerData: { file: this.#file }, env: withoutLeadTokenEnv(process.env) })
+      : new Worker(new URL('./read-executor-worker.js', import.meta.url), { workerData: { file: this.#file }, env: withoutLeadTokenEnv(process.env) });
     const slot: Slot = { worker, busy: null };
     this.#slots.push(slot);
     worker.on('message', (reply: ReadReply) => {

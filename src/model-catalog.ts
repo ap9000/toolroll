@@ -243,7 +243,7 @@ function compareVersions(a: string, b: string): number {
 const versionIn = (text: string) => /\b(\d+\.\d+\.\d+)\b/.exec(text)?.[1] ?? null;
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, ...(options.env === undefined ? {} : { env: options.env }) }, (error, stdout, stderr) => {
+  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -325,7 +325,7 @@ export async function updateRuntime(store: Store, tool: RuntimeTool, by: string,
   if (busy > 0) return { ok: false, message: `Work is running (${busy} item${busy === 1 ? "" : "s"}). Update ${state.name} when it finishes.` };
   const runner = seams.runner ?? defaultRunner;
   const [command, ...args] = state.updateCommand;
-  const env = { ...process.env };
+  const env = withoutLeadTokenEnv({ ...process.env });
   delete env["NODE_OPTIONS"];
   const ran = await runner(command!, args, { timeoutMs: 300_000, env });
   const after = (await checkRuntimes(store, now, seams)).find(one => one.tool === tool);
@@ -393,7 +393,15 @@ export type AgyCatalogModel = { id: string; label: string };
 const agyCatalogByStore = new WeakMap<Store, AgyCatalogModel[]>();
 let liveAgyCatalog: AgyCatalogModel[] | null = null;
 
-/** Parse `agy models` stdout into exact base model ids and human labels (strips ANSI, collapses effort variants). */
+const AGY_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+/** Parse `agy models` stdout into exact listed model ids and human labels (strips ANSI; never invents unlisted ids). */
 export function parseAgyCatalog(stdout: string): AgyCatalogModel[] {
   const cleaned = stdout.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
   const byId = new Map<string, string>();
@@ -405,13 +413,18 @@ export function parseAgyCatalog(stdout: string): AgyCatalogModel[] {
     const rawId = (parts[0] ?? "").trim();
     const rawLabel = (parts[1] ?? "").trim();
     if (rawId === "" || /\s/.test(rawId) || rawId.startsWith("claude-") || /^(model|id)$/i.test(rawId)) continue;
-    const eff = /^(.+)-(low|medium|high|xhigh|max)$/.exec(rawId);
-    const baseId = eff ? eff[1]! : rawId;
-    if (!MODEL_ID.test(baseId)) continue;
-    const label = (rawLabel || baseId).replace(/\s*\((?:Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim() || baseId;
-    if (!byId.has(baseId)) {
-      byId.set(baseId, label.slice(0, 120));
-      order.push(baseId);
+    if (!MODEL_ID.test(rawId)) continue;
+    let label = rawLabel || rawId;
+    if (rawLabel !== "") {
+      const eff = /^.+-(low|medium|high|xhigh|max)$/i.exec(rawId);
+      const tier = eff ? AGY_EFFORT_LABELS[eff[1]!.toLowerCase()] : undefined;
+      if (tier !== undefined && !new RegExp(`\\(${tier}\\)$`, "i").test(rawLabel)) {
+        label = `${rawLabel} (${tier})`;
+      }
+    }
+    if (!byId.has(rawId)) {
+      byId.set(rawId, label.slice(0, 120));
+      order.push(rawId);
     }
   }
   return order.map(id => ({ id, label: byId.get(id)! }));

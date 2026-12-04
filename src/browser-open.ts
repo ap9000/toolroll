@@ -11,6 +11,7 @@
  * Sign-in links never come here: sign-in-page.ts opens those with the platform's own opener and its own checks.
  */
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 
 type Env = Readonly<Record<string, string | undefined>>;
 export type Spawner = (command: string, args: readonly string[], options: SpawnOptions) => ChildProcess;
@@ -64,7 +65,7 @@ export function openAddress(url: string, options: { env?: Env; platform?: NodeJS
 export function startOpener(command: string, args: readonly string[], options: { env?: Env; platform?: NodeJS.Platform; spawn?: Spawner } = {}): boolean {
   if (noBrowserReason(options.env, options.platform) !== null) return false;
   try {
-    const child = (options.spawn ?? spawn)(command, [...args], { detached: true, stdio: "ignore" });
+    const child = (options.spawn ?? spawn)(command, [...args], { detached: true, stdio: "ignore", env: withoutLeadTokenEnv(options.env ?? process.env) });
     // ENOENT (no xdg-open) and other start failures arrive here, after spawn returned.
     child.on("error", () => {});
     child.unref();

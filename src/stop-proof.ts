@@ -25,6 +25,7 @@ import { existsSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { hostname } from "node:os";
 import { sep } from "node:path";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { closeoutTargets, processCensus, protectedProcesses, stopProcesses, stoppedWords, type ProcessRow, type StopOptions, type Witness } from "./run-closeout.js";
 import { localWitnessSql, recordStopProofBlocked, settleRunStopByObservation, type Store, type StopProofCause } from "./store.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
@@ -100,7 +101,7 @@ function processFolders(): { pid: number; cwd: string }[] {
   }
   if (process.platform !== "darwin") throw new Error("this computer's process folders can't be listed");
   let text: string;
-  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
   catch (error) {
     // lsof exits 1 when some process can't be inspected (another user's) yet still lists every one it can.
     // A timeout, a signal or an overflow leaves a partial listing, which is no answer at all.
@@ -120,7 +121,7 @@ function processFolders(): { pid: number; cwd: string }[] {
 /** Every process's command line, by pid. Read to match a folder's path in memory only; never stored or shown. */
 function processCommandLines(): Map<number, string> {
   if (process.platform === "win32") throw new Error("command lines can't be read here");
-  const text = execFileSync("/bin/ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+  const text = execFileSync("/bin/ps", ["-axww", "-o", "pid=,args="], { encoding: "utf8", timeout: 10_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
   const lines = new Map<number, string>();
   for (const line of text.split("\n")) {
     const match = /^\s*(\d+)\s+(.*)$/.exec(line);

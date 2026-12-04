@@ -21,6 +21,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { canvasCacheRoot, imageMime, repoHash, webSlug } from "./canvas-reads.js";
 import { gitStateKey } from "./canvas-state-key.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 export type CanvasCaptureState = "idle" | "running" | "done" | "failed";
 
@@ -51,6 +52,10 @@ export interface CanvasCaptureRunnerDeps {
   home?: () => string;
   consoleUrl?: () => string | null;
   onUpdated?: () => void;
+  /** Test seam: override headless browser resolution. */
+  browser?: () => string | null;
+  /** Test seam: override HTTP readiness probe for local dev servers. */
+  probe?: (url: string) => Promise<boolean>;
   /** Test seam: override actual web/app capture execution. */
   execute?: (input: CanvasCaptureStartInput, progress: (line: string) => void) => Promise<number>;
 }
@@ -240,16 +245,16 @@ function probeHttp(url: string, timeoutMs = 1500): Promise<boolean> {
   });
 }
 
-async function waitForUrl(url: string, deadlineMs: number): Promise<boolean> {
+async function waitForUrl(url: string, deadlineMs: number, probe: (u: string) => Promise<boolean> = probeHttp): Promise<boolean> {
   while (Date.now() < deadlineMs) {
-    if (await probeHttp(url, 1200)) return true;
+    if (await probe(url)) return true;
     await new Promise(r => setTimeout(r, 400));
   }
   return false;
 }
 
 function resolveExecutableOnPath(cmd: string): string {
-  const dirs = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", ...(process.env["PATH"] ?? "").split(":")];
+  const dirs = [...(process.env["PATH"] ?? "").split(":"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"];
   for (const d of dirs) {
     if (!d) continue;
     const candidate = join(d, cmd);
@@ -272,7 +277,7 @@ async function captureUrlWithBrowser(browser: string, url: string, width: number
       `--screenshot=${tmpPath}`,
       url,
     ];
-    const child = spawn(browser, args, { stdio: "ignore", env: { ...process.env, HOME: homedir() } });
+    const child = spawn(browser, args, { stdio: "ignore", env: withoutLeadTokenEnv({ ...process.env, HOME: homedir() }) });
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, CHROME_SHOT_TIMEOUT_MS);
     child.on("error", () => {
       clearTimeout(timer);
@@ -304,7 +309,7 @@ function runIosCaptureScript(scriptPath: string, repo: string, surface: string, 
   return new Promise((resolveRun, rejectRun) => {
     const child = spawn("/bin/bash", [scriptPath, "--repo", repo, "--surface", surface], {
       cwd: repo,
-      env: { ...process.env, HOME: homedir() },
+      env: withoutLeadTokenEnv({ ...process.env, HOME: homedir() }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* ignore */ } }, IOS_SCRIPT_TIMEOUT_MS);
@@ -336,6 +341,8 @@ function runIosCaptureScript(scriptPath: string, repo: string, surface: string, 
 /** Manages bounded remote Canvas captures on this Mac (at most one active capture at a time). */
 export class CanvasCaptureManager {
   private readonly home: () => string;
+  private readonly browserResolver: (() => string | null) | undefined;
+  private readonly probeUrl: (url: string) => Promise<boolean>;
   private readonly consoleUrl: () => string | null;
   private readonly onUpdated: (() => void) | undefined;
   private readonly executeOverride: CanvasCaptureRunnerDeps["execute"] | undefined;
@@ -344,6 +351,8 @@ export class CanvasCaptureManager {
 
   constructor(deps: CanvasCaptureRunnerDeps = {}) {
     this.home = deps.home ?? homedir;
+    this.browserResolver = deps.browser;
+    this.probeUrl = deps.probe ?? probeHttp;
     this.consoleUrl = deps.consoleUrl ?? (() => null);
     this.onUpdated = deps.onUpdated;
     this.executeOverride = deps.execute;
@@ -451,7 +460,7 @@ export class CanvasCaptureManager {
   }
 
   private async captureWeb(repo: string, progress: (line: string) => void): Promise<number> {
-    const browser = findHeadlessBrowser(this.home());
+    const browser = this.browserResolver ? this.browserResolver() : findHeadlessBrowser(this.home());
     if (browser === null) {
       throw new Error("No Chrome or Chromium browser was found on your Mac to capture web screens.");
     }
@@ -462,11 +471,11 @@ export class CanvasCaptureManager {
 
     // 1. Prefer an already running server (Toolroll's own console or an already-running dev server on the expected port)
     const selfUrl = this.consoleUrl();
-    if (selfUrl && existsSync(join(repo, "src", "serve.ts")) && await probeHttp(selfUrl)) {
+    if (selfUrl && existsSync(join(repo, "src", "serve.ts")) && await this.probeUrl(selfUrl)) {
       baseUrl = selfUrl.replace(/\/$/, "");
     } else if (detected) {
       const candidate = `http://127.0.0.1:${detected.port}`;
-      if (await probeHttp(candidate)) {
+      if (await this.probeUrl(candidate)) {
         baseUrl = candidate;
       } else {
         if (!existsSync(join(repo, "node_modules"))) {
@@ -476,11 +485,11 @@ export class CanvasCaptureManager {
         const exe = resolveExecutableOnPath(detected.command);
         transientServer = spawn(exe, detected.args, {
           cwd: repo,
-          env: { ...process.env, PORT: String(detected.port), BROWSER: "none", CI: "1" },
+          env: withoutLeadTokenEnv({ ...process.env, PORT: String(detected.port), BROWSER: "none", CI: "1" }),
           stdio: "ignore",
           detached: true,
         });
-        const ready = await waitForUrl(candidate, Date.now() + DEV_SERVER_WAIT_MS);
+        const ready = await waitForUrl(candidate, Date.now() + DEV_SERVER_WAIT_MS, this.probeUrl);
         if (!ready) {
           throw new Error(`Dev server (${detected.label}) didn't answer on port ${detected.port} within ${Math.round(DEV_SERVER_WAIT_MS / 1000)}s.`);
         }

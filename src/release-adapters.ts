@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { parse as parseYaml } from "yaml";
 import { sleep } from "./sleep.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { callLabel, readOnlyCall, retryCall, retryingExec, writeWithRecheck, type ExecResult, type RetryOptions } from "./release-net.js";
 // Loaded on first use, like the store: a static import prints Node's SQLite warning before the CLI can quiet it.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
@@ -160,7 +161,7 @@ export function gateStateOf(answer: Json, accounts: readonly unknown[] = []): Ga
 
 /** Every process on this machine (`ps`): pid and full command line. */
 export function processes(): { pid: number; command: string }[] {
-  const listed = spawnSync("/bin/ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const listed = spawnSync("/bin/ps", ["-axww", "-o", "pid=,command="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) });
   if (listed.status !== 0) throw new Error(`ps failed: ${listed.stderr.trim()}`);
   return listed.stdout.split("\n").map(line => /^\s*(\d+)\s+(.*)$/.exec(line)).filter(match => match !== null).map(match => ({ pid: Number(match[1]), command: match[2]! }));
 }

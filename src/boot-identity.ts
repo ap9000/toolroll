@@ -23,6 +23,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isThisMachine } from "./machine-identity.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** RFC 4122 shape, any case; the kernel tokens are exactly this. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,7 +52,7 @@ export function readBootIdentity(readers: BootIdentityReaders = {}): BootIdentit
   const platform = readers.platform ?? process.platform;
   const readFile = readers.readFile ?? ((path: string) => readFileSync(path, "utf8"));
   const sysctl =
-    readers.sysctl ?? ((name: string) => execFileSync("/usr/sbin/sysctl", ["-n", name], { encoding: "utf8", timeout: 2000 }));
+    readers.sysctl ?? ((name: string) => execFileSync("/usr/sbin/sysctl", ["-n", name], { encoding: "utf8", timeout: 2000, env: withoutLeadTokenEnv(process.env) }));
   let raw: string;
   let source: "linux-boot-id" | "darwin-bootsessionuuid";
   try {

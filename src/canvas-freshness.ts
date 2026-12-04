@@ -8,6 +8,7 @@
  */
 
 import { Worker } from "node:worker_threads";
+import { withoutLeadTokenEnv } from "./names.js";
 
 export type StateKeyCompute = (repo: string, pathspecs: readonly string[]) => Promise<string | null>;
 
@@ -114,8 +115,8 @@ const answers = new Map<number, (key: string | null) => void>();
 function startWorker(): Worker {
   // The installed server runs the built sibling; tests run the TypeScript source through tsx (read-executor.ts does the same).
   const made = import.meta.url.endsWith(".ts")
-    ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./canvas-state-worker.ts", import.meta.url).href)}); });`, { eval: true })
-    : new Worker(new URL("./canvas-state-worker.js", import.meta.url));
+    ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL("./canvas-state-worker.ts", import.meta.url).href)}); });`, { eval: true, env: withoutLeadTokenEnv(process.env) })
+    : new Worker(new URL("./canvas-state-worker.js", import.meta.url), { env: withoutLeadTokenEnv(process.env) });
   made.on("message", ({ id, key }: { id: number; key: string | null }) => {
     answers.get(id)?.(typeof key === "string" && /^s-[0-9a-f]{12}$/.test(key) ? key : null);
     answers.delete(id);

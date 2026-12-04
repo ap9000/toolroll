@@ -1,5 +1,6 @@
 /** Launched only by storage-sweep-process. All potentially expensive sweep work stays in this process. */
 import { Worker } from "node:worker_threads";
+import { withoutLeadTokenEnv } from "./names.js";
 import { openStoreNoMigrate, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
 import { executeSweep } from "./storage-sweep.js";
@@ -30,7 +31,7 @@ const watchdog = new Worker(`
     try { if (process.platform !== 'win32') process.kill(-process.pid, 'SIGKILL'); } catch {}
     process.kill(process.pid, 'SIGKILL');
   }, 1000);
-`, { eval: true, workerData: { parent } });
+`, { eval: true, workerData: { parent }, env: withoutLeadTokenEnv(process.env) });
 watchdog.unref();
 watchdog.once("error", abandon);
 const finish = (code: number) => {
