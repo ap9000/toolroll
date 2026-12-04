@@ -20,6 +20,7 @@
  */
 
 import { INTERPRETER_INJECTION_ENV } from "./acp-attest.js";
+import { LEAD_TOKEN_ENVS } from "./names.js";
 import { claudeFenceSettings, codexFenceArgv, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import { claudeSteerHooks } from "./steer-mailbox.js";
 import { type ExecResult, type RunOptions } from "./exec.js";
@@ -1035,10 +1036,12 @@ const CREDENTIAL_ENV: Record<ProviderId, readonly string[]> = withAcp<NativeProv
   pi: [],
   // An ACP agent signs in its own way; Toolroll holds no key for it, so it sheds every key above.
 }, () => []);
-const foreignCredentialEnv = (own: ProviderId): string[] =>
-  (Object.entries(CREDENTIAL_ENV) as [ProviderId, readonly string[]][])
+const foreignCredentialEnv = (own: ProviderId): string[] => [
+  ...(Object.entries(CREDENTIAL_ENV) as [ProviderId, readonly string[]][])
     .filter(([provider]) => provider !== own)
-    .flatMap(([, keys]) => [...keys]);
+    .flatMap(([, keys]) => [...keys]),
+  ...LEAD_TOKEN_ENVS,
+];
 
 /** EVERY provider credential — what a version/help/which PROBE strips,
  * since a feature check needs no key at all (Codex gemini verify,

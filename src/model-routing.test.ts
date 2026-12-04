@@ -1,7 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
+import { initRepo } from "../test/git-identity.js";
+import { run as exec } from "./exec.js";
 import {
   classifyTaskBucket,
   DEFAULT_HEADROOM_FLOOR_PERCENT,
@@ -12,7 +15,10 @@ import {
   routeWorkerModel,
   stepDownBucket,
 } from "./model-routing.js";
+import { EXIT, runOperate } from "./operate.js";
 import type { PhaseRoute } from "./phase-routing.js";
+import { register } from "./runner.js";
+import { addApprover, propose } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
 const T0 = new Date("2026-12-01T12:00:00Z");
@@ -258,6 +264,124 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
 
       // Explicit override yields null (never stepped down)
       expect(quotaRoutingReasonForRoute(store, makeRoute("override"), T0)).toBeNull();
+    });
+
+    test("sealed: true never steps down under low headroom, and readProviderHeadroom reads antigravity separately from gemini", () => {
+      const sealed = routeModel({
+        taskKind: "review",
+        provider: "claude",
+        fallbackModel: "claude-opus-5-5",
+        sealed: true,
+        headroom: { provider: "claude", remainingPercent: 5, bindingWindow: "5-hour" },
+      });
+      expect(sealed.steppedDown).toBe(false);
+      expect(sealed.model).toBe("claude-opus-5-5");
+
+      store.recordProviderLimits(
+        {
+          provider: "antigravity",
+          plan: null,
+          windows: [{ window: "five_hour", usedPercent: 90, windowMinutes: 300, resetsAt: new Date(T0.getTime() + 3_600_000).toISOString(), reached: false }],
+        },
+        T0,
+      );
+      expect(readProviderHeadroom(store, "antigravity", T0).remainingPercent).toBe(10);
+      expect(readProviderHeadroom(store, "gemini", T0).remainingPercent).toBeNull();
+    });
+
+    test("a sealed/filed plan leg dispatched by tick survives low headroom without stepping down or being skipped", async () => {
+      const root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-sealed-plan-")));
+      try {
+        const repo = join(root, "repo");
+        const pool = join(root, "pool");
+        const db = join(root, "orders.db");
+        const git = (args: string[]) => exec("git", args, { cwd: repo });
+        await initRepo(git, repo);
+        writeFileSync(join(repo, "app.ts"), "export const v = 1;\n");
+        await git(["add", "."]);
+        await git(["commit", "-qm", "init"]);
+
+        const s = allowWhereUnfenced(openStore(db));
+        try {
+          const alex = addApprover(s, "alex", T0);
+          if (!alex.ok) throw new Error("approver");
+          s.setPhaseConfig("installation", "plan", "claude", "claude-opus-5-5", "alex", T0);
+          s.setPhaseConfig("installation", "build", "claude", "claude-sonnet-5-5", "alex", T0);
+          s.setPhaseConfig("installation", "review", "codex", "gpt-5.4", "alex", T0);
+          register(s, { name: "runner-1", host: "test", capacity: 2, repos: [repo], now: T0, newToken: () => "tok-1" });
+          // Push claude below the 20% headroom floor (5% remaining).
+          s.recordProviderLimits(
+            {
+              provider: "claude",
+              plan: "max",
+              windows: [{ window: "five_hour", usedPercent: 95, windowMinutes: 300, resetsAt: new Date(T0.getTime() + 3_600_000).toISOString(), reached: false }],
+            },
+            T0,
+          );
+          s.createTask({ id: "t-plan-low", title: "Plan under low headroom" }, T0);
+          const ref = s.lookupRef("t-plan-low")!;
+          s.placeTask(ref.id, repo);
+          propose(s, {
+            taskId: "t-plan-low",
+            goal: "Draft plan under low headroom",
+            touches: ["app.ts"],
+            acceptance: [{ id: "c1", statement: "app exports v", how: null, evidence: ["check"] }],
+            now: T0,
+          });
+          expect(s.requestPlan(ref.id, T0)).toEqual({ ok: true });
+        } finally {
+          s.close();
+        }
+
+        const seenArgs: string[][] = [];
+        const lines: string[] = [];
+        const code = await runOperate(
+          "tick",
+          ["--runner", "runner-1", "--token", "tok-1", "--repo", repo, "--pool", pool, "--max", "1", "--json"],
+          line => lines.push(line),
+          {
+            databaseFile: db,
+            now: T0,
+            agentRunner: async (_file, args, options) => {
+              seenArgs.push([...args]);
+              const prompt = args[args.indexOf("-p") + 1] ?? "";
+              const planFile = /STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+              const planPayload = {
+                version: 1,
+                goal: "Draft plan under low headroom",
+                outOfScope: null,
+                touches: ["app.ts"],
+                acceptance: [{ id: "c1", statement: "app exports v", evidence: ["check"], how: null }],
+                plan: [
+                  "## Approach",
+                  "Update app.ts directly.",
+                  "## Milestones",
+                  "1. Update app.ts.",
+                  "## Dependencies",
+                  "- None found.",
+                  "## Risks",
+                  "- None found.",
+                  "## Proof",
+                  "- c1 — check verifies app exports v.",
+                ].join("\n"),
+                amendment: null,
+              };
+              if (planFile && options?.cwd) {
+                writeFileSync(join(options.cwd, planFile), JSON.stringify(planPayload));
+              }
+              return { code: 0, stdout: JSON.stringify({ result: "Plan ready.", structured_output: planPayload, session_id: "plan-1" }), stderr: "", timedOut: false, notFound: false };
+            },
+          },
+        );
+        const body = JSON.parse(lines.join("\n")) as { dispatched: { id: string; outcome: string; reason?: string; detail?: string }[] };
+        expect(code, lines.join("\n")).toBe(EXIT.ok);
+        expect(body.dispatched.find(one => one.id === "t-plan-low")?.reason).not.toBe("agent-config");
+        expect(seenArgs).toHaveLength(1);
+        const modelFlag = seenArgs[0]!.indexOf("--model");
+        expect(seenArgs[0]![modelFlag + 1]).toBe("claude-opus-5-5");
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
   });
 });

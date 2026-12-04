@@ -3,10 +3,17 @@
  * per runner, two steps consumed in order and graded, and published — with its attestation — only while everything
  * still holds. Every write is a compare-and-swap: a stale, expired or foreign actor changes nothing.
  */
+import { execFileSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { runAcpChecks } from "./acp-check.js";
 import { acquire } from "./claim.js";
+import type { LaunchNetwork } from "./invoke.js";
 import { register } from "./runner.js";
 import { MAX_WATCH_LEASE_MS, openStore, type Store } from "./store.js";
+import { WorktreePool } from "./worktree.js";
 
 const T0 = new Date("2026-10-19T12:00:00.000Z");
 const at = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
@@ -117,4 +124,85 @@ test("one cleanup attempt at a time per check, and it settles only once no check
   expect(store.failAcpCheck(other, "no", T0)).toBe(true);
   expect(store.holdAcpSettle(other, "a", T0, 60_000)).toBe(true);
   expect(store.holdAcpSettle(other, "b", at(2), 60_000)).toBe(true);
+});
+
+test("a check request bound to a project is claimed only by that project's watch; an unnamed one records the claiming watch's project", () => {
+  const otherRepo = "/other-project";
+  register(store, { name: RUNNER, host: "test", capacity: 9, repos: [REPO, otherRepo], now: T0, newToken: () => "tok" });
+  expect(store.acquireWatchLease(RUNNER, otherRepo, "watch-b", 60 * 60_000, T0).ok).toBe(true);
+
+  const bound = store.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: otherRepo, by: "alex" }, T0);
+  expect(store.acpCheck(bound)?.repo).toBe(otherRepo);
+  // Wrong project's watch does not claim it.
+  expect(store.claimAcpCheck(RUNNER, WATCH, T0)).toBeNull();
+  // Bound project's watch claims it.
+  const claimedBound = store.claimAcpCheck(RUNNER, { repo: otherRepo, owner: "watch-b" }, T0);
+  expect(claimedBound).toMatchObject({ id: bound, repo: otherRepo, watch: { repo: otherRepo, owner: "watch-b" } });
+  store.failAcpCheck(bound, "done", T0);
+
+  // Unnamed request records the project of the watch that claimed it.
+  const unnamed = store.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", by: "alex" }, T0);
+  expect(store.acpCheck(unnamed)?.repo).toBeNull();
+  const claimedUnnamed = store.claimAcpCheck(RUNNER, WATCH, T0);
+  expect(claimedUnnamed).toMatchObject({ id: unnamed, repo: REPO, watch: { repo: REPO, owner: WATCH.owner } });
+  expect(store.acpCheck(unnamed)?.repo).toBe(REPO);
+});
+
+test("antigravity check on darwin uses the project's network: loopback='any' reaches invokeAgent, loopback='proxy-only' fails clearly", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-net-")));
+  const repoA = join(dir, "my-app");
+  const bin = join(dir, "bin");
+  try {
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repoA, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repoA, "README.md"), "hi\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    copyFileSync(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs"), join(bin, "agy"));
+    chmodSync(join(bin, "agy"), 0o755);
+
+    const fileStore = openStore(join(dir, "state.db"));
+    try {
+      const now = new Date();
+      register(fileStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA], now, newToken: () => "tok" });
+      expect(fileStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60 * 60_000, now).ok).toBe(true);
+      const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+
+      // 1. Default network (loopback: "proxy-only") refuses cleanly on darwin with project name and Settings path, no terminal command.
+      const blockedId = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      let invoked = false;
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async () => { invoked = true; return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: "unexpected" }; },
+      });
+      expect(invoked).toBe(false);
+      const blocked = fileStore.acpCheck(blockedId)!;
+      expect(blocked.state).toBe("failed");
+      expect(blocked.result).toContain("my-app");
+      expect(blocked.result).toContain("allow local services for this project in Settings → Projects → Network");
+      expect(blocked.result).not.toMatch(/`toolroll|\btoolroll\s+/);
+
+      // 2. Project with loopback: "any" reaches invokeAgent with that exact network policy.
+      fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: [], loopback: "any" }, "alex", now);
+      const okId = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const seenNetworks: Array<LaunchNetwork | undefined> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          seenNetworks.push(opts?.network);
+          return { kind: "refused" as const, reason: "stopped" as const, providerVersion: null, diagnostic: "stopped by test spy" };
+        },
+      });
+      expect(seenNetworks.length).toBe(1);
+      expect(seenNetworks[0]).toMatchObject({ policy: { mode: "allowlist", loopback: "any" } });
+      expect(fileStore.acpCheck(okId)?.repo).toBe(repoA);
+    } finally {
+      fileStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -252,12 +252,14 @@ Machine
   toolroll reconcile        recover what the last stretch left behind`;
 
 /** Dedicated per-noun help for `toolroll config --help`. */
-export const CONFIG_HELP = `toolroll config: which agent and model plan, build and review
+/** Dedicated per-noun help for `toolroll config --help`, derived from the one provider list `config set` accepts. */
+export function configHelp(providers: readonly string[]): string {
+  return `toolroll config: which agent and model plan, build and review
 
   toolroll config show [--repo <path>]        which agent and model each role uses
   toolroll config set <phase> --provider <p> [--model <m>] [--repo <path>]
-                                              choose the planner, builder or repairer
-                                              (phase: plan | build | repair; --repo: one project)
+                                              choose the planner, builder, repairer or reviewer
+                                              (phase: plan | build | repair | review; --repo: one project)
   toolroll config set <phase> --tier strong --provider <p> --model <m>
                                               the agent large or risky tasks use
   toolroll config set build --tier light --provider <p> --model <m>
@@ -274,13 +276,14 @@ export const CONFIG_HELP = `toolroll config: which agent and model plan, build a
   toolroll config unconfined-agents [allow|refuse]
                                               whether builds run where this computer can't confine them
 
-Providers: claude, codex, gemini, openrouter. Settings -> Models in the browser
+Providers: ${providers.join(", ")}. Settings -> Models in the browser
 changes the same choices.
 
 Options
   --as <you> --token <t>  who is changing it, and their password
   --json      emit a machine-readable JSON envelope
   -h, --help  show this`;
+}
 
 /** Dedicated per-noun help for `toolroll models --help`. */
 export const MODELS_HELP = `toolroll models: the models each agent can run, and the agent CLIs

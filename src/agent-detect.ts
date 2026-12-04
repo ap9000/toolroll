@@ -31,7 +31,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
-import { inspectAcpAgent } from "./acp-inspect.js";
+import { resolveAcpAgentForRunner } from "./acp-inspect.js";
 import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { excludedFolders, statusBinaryDiagnosis, statusProbe, STATUS_TIMEOUT_MS, type StatusProbeOptions } from "./status-probe.js";
@@ -79,6 +79,8 @@ type LoginCheck =
   | { kind: "key" }
   /** A login file's presence (stat only), from the home folder and environment. */
   | { kind: "file"; path: (home: string, env: Env) => string; how: string }
+  /** Proven signed in only by a passing check on this runner; never "not signed in" without proof. */
+  | { kind: "check"; how: string }
   | { kind: "none" };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -96,7 +98,7 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   goose: { kind: "file", path: (home, env) => join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "goose", "config.yaml"), how: "set up" },
   cursor: { kind: "none" },
   cline: { kind: "none" },
-  antigravity: { kind: "file", path: home => join(home, ".gemini", "oauth_creds.json"), how: "Google account" },
+  antigravity: { kind: "check", how: "checked on this runner" },
   grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
   copilot: { kind: "none" },
   kiro: { kind: "none" },
@@ -188,8 +190,11 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
     const out = (state: DetectedState, how: string | null = null): DetectedAgent =>
       ({ ...base, state, how, signIn: state === "signed-out" || state === "unknown" ? row.signIn : null, ready: false, next: null });
     if (isAcpProvider(row.id)) {
-      if (!inspectAcpAgent(row.id, { PATH: path }).found) return out("not-installed");
+      if (!resolveAcpAgentForRunner(row.id, { env: { ...env, PATH: path }, home }).found) return out("not-installed");
       const login = row.login;
+      if (login.kind === "check") {
+        return options.acpChecked?.(row.id) ? out("signed-in", login.how) : out("unknown", "unknown — run Check agent");
+      }
       return login.kind === "file" ? present(login.path(home, env)) ? out("signed-in", login.how) : out("signed-out") : out("unknown");
     }
     const resolved = resolveExecutable(row.binary, path);
@@ -304,7 +309,12 @@ export function detectionReport(detection: AgentDetection): string[] {
   const width = Math.max(...detection.agents.map(one => one.name.length));
   return [
     "Agents on this computer",
-    ...detection.agents.map(one => `  ${one.name.padEnd(width)}  ${STATE_WORDS[one.state]}${one.state === "signed-in" && one.how !== null ? ` (${one.how})` : ""}`),
+    ...detection.agents.map(one => {
+      const status = one.state === "unknown" && one.how !== null
+        ? one.how
+        : `${STATE_WORDS[one.state]}${one.state === "signed-in" && one.how !== null ? ` (${one.how})` : ""}`;
+      return `  ${one.name.padEnd(width)}  ${status}`;
+    }),
     "",
     ...detectionLines(detection),
   ];

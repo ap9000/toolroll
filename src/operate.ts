@@ -3,7 +3,7 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { CARD_HELP, configHelp, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
@@ -17,7 +17,7 @@ import { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand }
 import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
-import { inspectAcpAgent } from "./acp-inspect.js";
+import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { runAcpChecks } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
@@ -870,10 +870,11 @@ Agents — which provider and model each phase runs on
       what coordinators proposed over the MCP gateway; confirming runs the
       same door the console runs, under your password
   toolroll config show [--repo <path>]
-  toolroll config set <phase> --provider claude|codex|openrouter
+  toolroll config set <phase> --provider <p>
       [--model <m>] [--repo <path>] --as <you> --token <t>
-                                        phases: plan | build | repair. The
-                                        repo form is a project override;
+                                        providers: ${PROVIDER_IDS.join(", ")}
+                                        phases: plan | build | repair | review.
+                                        The repo form is a project override;
                                         without it, installation-wide.
                                         Repair's PROVIDER always inherits
                                         the build it mends.
@@ -1230,7 +1231,7 @@ async function runOperateLocal(
             : command === "card"
               ? CARD_HELP
               : command === "config"
-                ? CONFIG_HELP
+                ? configHelp(PROVIDER_IDS)
                 : command === "models"
                   ? MODELS_HELP
                   : OPERATE_HELP;
@@ -2880,17 +2881,23 @@ async function tickCommand(
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: resolution.problem });
       continue;
     }
-    const explicitWorkerChoice =
-      (wantsPlan && (planLeg !== null ? (planLeg.chosen === "override" || planLeg.chosen === "pinned") : (ref.planProvider !== null || planProvider !== undefined || planModel !== undefined || providerFlag !== undefined || model !== undefined))) ||
-      (!wantsPlan && (sealedBuildLeg !== null || resolution.source === "pinned" || resolution.source === "flag"));
-    const routedDecision = explicitWorkerChoice
-      ? null
-      : routeWorkerModel(store, {
-          taskKind: ref.sizing?.size === "small" ? (wantsPlan ? "single-file-edit" : "simple-fix") : "multi-file-build",
+    // Never step down a plan leg or a sealed build leg: only an unsealed build (no sealed route or approved profile,
+    // and no explicit pin or flag) may step down before sealing.
+    const mayStepDownBuild =
+      !wantsPlan &&
+      sealedBuildLeg === null &&
+      route === null &&
+      store.getScope(id)?.approvedProfile == null &&
+      resolution.source !== "pinned" &&
+      resolution.source !== "flag";
+    const routedDecision = mayStepDownBuild
+      ? routeWorkerModel(store, {
+          taskKind: ref.sizing?.size === "small" ? "simple-fix" : "multi-file-build",
           provider: resolution.spec.provider,
           fallbackModel: resolution.spec.model,
           now: clock(),
-        });
+        })
+      : null;
     const spec = routedDecision !== null && routedDecision.steppedDown
       ? { provider: resolution.spec.provider, model: routedDecision.model }
       : resolution.spec;
@@ -4959,7 +4966,7 @@ async function providersCommand(
       // An ACP agent is looked at, never run (acp-inspect.ts): its version is its package's, read; whether it may
       // run is its conformance check.
       if (isAcpProvider(id)) {
-        const seen = inspectAcpAgent(id);
+        const seen = resolveAcpAgentForRunner(id);
         const version = { code: seen.found ? 0 : 127, stdout: seen.found ? (seen.package?.version ?? "") : "", stderr: "", notFound: !seen.found, timedOut: false };
         return { id, facts, version, installed: seen.found, identity: seen.found ? `not checked on this computer — run \`toolroll agents check ${id}\`` : null };
       }
@@ -5114,18 +5121,19 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   const runnerGiven = text(flags, "runner");
   const runner = runnerGiven ?? (runners.length === 1 ? runners[0]! : undefined);
   if (action === "list") {
+    const runnerPath = runnerPathOf();
     const rows = ACP_PROVIDER_IDS.map(id => {
-      const seen = inspectAcpAgent(id);
+      const seen = resolveAcpAgentForRunner(id);
       const checked = runners.flatMap(name => { const one = store.acpAttestationFor(id, name); return one === null ? [] : [{ runner: name, agent: one.agent, models: one.models, at: one.recordedAt }]; });
       const latest = store.acpChecksFor(id, 1)[0] ?? null;
-      return { provider: id, name: ACP_AGENTS[id].name, installed: seen.found ? seen.realpath : null, checked, latestCheck: latest === null ? null : { id: latest.id, state: latest.state, model: latest.model, result: latest.result } };
+      return { provider: id, name: ACP_AGENTS[id].name, installed: seen.found ? seen.realpath : null, checked, latestCheck: latest === null ? null : { id: latest.id, state: latest.state, model: latest.model, repo: latest.repo, result: latest.result } };
     });
     // Instant start (agent-detect.ts): every supported agent on this computer, whether it is signed in, and who the
     // first task goes to — the same lines the first-run screens show. Nothing here makes a model call or prints a token.
     const { detectAgents, detectionReport } = await import("./agent-detect.js");
     const { agentsReadOf } = await import("./engine-reads.js");
     const { acpCheckedHere, firstTaskRouted } = await import("./welcome-facts.js");
-    const detection = await detectAgents({ routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
+    const detection = await detectAgents({ env: { ...process.env, PATH: runnerPath }, routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
     const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
     const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
@@ -5167,9 +5175,17 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   // check
   const model = text(flags, "model");
   if (model === undefined || !validModelId(model)) return fail(write, json, "agents check", "usage", "`agents check <agent> --model <id>` — a model the agent offers (its own list shows after the check)", EXIT.usage);
-  const id = store.requestAcpCheck({ provider, runner, model, by: verified.who.name }, now);
-  return succeed(write, json, "agents check", { provider, runner, model, request: id }, () => [
-    `Check #${id} asked for: ${name} on ${model}, on ${runner}. Its watch runs it on its next pass (two short runs, in the fence; the model's own spend).`,
+  const repoGiven = text(flags, "repo");
+  const repo = repoGiven === undefined ? null : (canonicalProject(repoGiven) ?? resolve(repoGiven));
+  if (repo !== null) {
+    const runnerRow = store.getRunner(runner);
+    if (runnerRow !== null && runnerRow.runner.repos.length > 0 && !runnerRow.runner.repos.includes(repo)) {
+      return fail(write, json, "agents check", "unauthorized-repo", `${runner} is not bound to ${repo}`, EXIT.refused);
+    }
+  }
+  const id = store.requestAcpCheck({ provider, runner, model, repo, by: verified.who.name }, now);
+  return succeed(write, json, "agents check", { provider, runner, model, repo, request: id }, () => [
+    `Check #${id} asked for: ${name} on ${model}, on ${runner}${repo === null ? "" : ` for ${projectName(repo)}`}. Its watch runs it on its next pass (two short runs, in the fence; the model's own spend).`,
     "→ `toolroll agents` shows how it went.",
   ]);
 }
@@ -5775,8 +5791,19 @@ async function configCommand(
     if (modelGiven === null) return fail(write, json, "config set", "usage", `a strong ${phase} agent names an exact --model — approvals bind exact routing`, EXIT.usage);
     const strongSet = written({ phase: phase as SlotPhase, tier: "strong" }, { provider: providerGiven, model: modelGiven });
     if (!strongSet.ok) return fail(write, json, "config set", strongSet.reason, strongSet.problem, EXIT.refused);
-    return said("config set", strongSet, { scope, phase, tier: "strong", provider: providerGiven, model: modelGiven }, () => [
+    const followed = (strongSet.repairFollowed ?? []).map(one => ({
+      slot: one.slot.tier === "routine" ? one.slot.phase : `${one.slot.phase}-${one.slot.tier}`,
+      provider: one.effective.provider,
+      model: one.effective.model,
+    }));
+    const followedLines = (strongSet.repairFollowed ?? []).map(one => {
+      const name = one.slot.tier === "strong" ? "strong repair" : "repair";
+      const target = `${one.effective.provider}${one.effective.model === null ? "" : ` · ${one.effective.model}`}`;
+      return `  ${name} moved with it to ${target}.`;
+    });
+    return said("config set", strongSet, { scope, phase, tier: "strong", provider: providerGiven, model: modelGiven, ...(followed.length > 0 ? { repairFollowed: followed } : {}) }, () => [
       `strong ${phase} at ${scope === INSTALLATION_SCOPE ? "the installation" : scope} is ${providerGiven}${modelGiven === null ? "" : ` · ${modelGiven}`}, set by ${acting.name}.`,
+      ...followedLines,
       "  large or risky, strict, screenshot-proof, and automerge routes filed from now on reach for it; sealed routes are untouched.",
       ...(phase === "repair" ? ["  a strong repair agent applies only when its provider is the build's — cross-provider repair does not exist."] : []),
     ]);
@@ -5784,6 +5811,16 @@ async function configCommand(
   // A routine row may still name no model on the command line (said below); the editor never writes one.
   const routineSet = written({ phase: phase as SlotPhase, tier: "routine" }, { provider: providerGiven, model: modelGiven });
   if (!routineSet.ok) return fail(write, json, "config set", routineSet.reason, routineSet.problem, EXIT.refused);
+  const followed = (routineSet.repairFollowed ?? []).map(one => ({
+    slot: one.slot.tier === "routine" ? one.slot.phase : `${one.slot.phase}-${one.slot.tier}`,
+    provider: one.effective.provider,
+    model: one.effective.model,
+  }));
+  const followedLines = (routineSet.repairFollowed ?? []).map(one => {
+    const name = one.slot.tier === "strong" ? "strong repair" : "repair";
+    const target = `${one.effective.provider}${one.effective.model === null ? "" : ` · ${one.effective.model}`}`;
+    return `  ${name} moved with it to ${target}.`;
+  });
   const warnings: string[] = [];
   if (modelGiven === null) {
     warnings.push(`no --model named: approvals bind exact routing, so scopes cannot file until ${phase} has an exact model — \`config set ${phase} --provider ${providerGiven} --model <model>\``);
@@ -5794,8 +5831,9 @@ async function configCommand(
   if (providerGiven !== "claude") {
     warnings.push(`${providerGiven} does not report dollar cost: its runs land as UNMEASURED, and any schedule with a weekly limit fails closed on them by design.`);
   }
-  return said("config set", routineSet, { scope, phase, provider: providerGiven, model: modelGiven, warnings }, () => [
+  return said("config set", routineSet, { scope, phase, provider: providerGiven, model: modelGiven, warnings, ...(followed.length > 0 ? { repairFollowed: followed } : {}) }, () => [
     `${phase} at ${scope === INSTALLATION_SCOPE ? "the installation" : scope} now runs ${providerGiven}${modelGiven === null ? "" : ` · ${modelGiven}`}, set by ${acting.name}.`,
+    ...followedLines,
     ...warnings.map(one => `  ! ${one}`),
   ]);
 }
@@ -12677,7 +12715,12 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const given = text(flags, "repo");
   if (given === undefined) return fail(write, json, command, "usage", "Name the project: toolroll review " + action + " --repo <path>.", EXIT.usage);
   const repo = canonicalProject(given) ?? resolve(given);
-  const words = (on: boolean, source: string) => `${projectName(repo)}: automatic review is ${on ? "on" : "off"}${source === "hands-off" ? " (on while the hands-off mode lasts)" : source === "default" ? " (the default)" : ""}.`;
+  const words = (on: boolean, source: string) =>
+    source === "hands-off"
+      ? `${projectName(repo)}: automatic review is on (on while the hands-off mode lasts).`
+      : source === "default"
+        ? `${projectName(repo)}: automatic review is ${on ? "on: a reviewer is set" : "off (the default)"}.`
+        : `${projectName(repo)}: automatic review is ${on ? "on" : "off"}.`;
   if (action === "show") {
     const state = store.reviewSwitch(repo, context.clock());
     return succeed(write, json, command, { repo, ...state }, () => [words(state.on, state.source)]);
@@ -14157,7 +14200,8 @@ export function consoleIdentitiesInBackground(identities: ProjectIdentities, pat
  * token, the lead's token) never changes which models run. The write re-proves them inside its transaction: still an
  * unrestricted instance operator, at that very generation, by a proof that still stands. */
 export function writeModelRow(store: Store, proved: { actor: string; generation: number; method: string }, scope: string, knownProject: (repo: string) => boolean, slot: Slot | null, to: ModelChange["to"], now: Date, extra: readonly ExtraWrite[] = []): ApplyResult {
-  return applyModelChoices(store, { scope, change: slot === null ? [] : [{ slot, to }], expected: null, strict: false, knownProject, extra },
+  const followRepair = slot !== null && to !== null && slot.phase === "build" && (slot.tier === "routine" || slot.tier === "strong");
+  return applyModelChoices(store, { scope, change: slot === null ? [] : [{ slot, to }], expected: null, strict: false, knownProject, extra, followRepair },
     { ...proved, live: () => true }, now);
 }
 

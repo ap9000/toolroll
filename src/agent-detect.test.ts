@@ -243,6 +243,22 @@ describe("the other agents: looked at, never run", () => {
     expect(stateOf(await detect())).toMatchObject({ qwen: "signed-out", grok: "signed-out" });
   });
 
+  test("Antigravity never probes ~/.gemini/oauth_creds.json: passing check means signed in, otherwise unknown — run Check agent", async () => {
+    stub("agy", `: > '${join(dir, "executed")}'`);
+    // Without a passing check (and without oauth_creds.json): never "signed-out", always unknown — run Check agent.
+    const unchecked = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS });
+    expect(unchecked.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "unknown", how: "unknown — run Check agent" });
+    expect(detectionReport(unchecked).join("\n")).toContain("unknown — run Check agent");
+    // Even if Gemini CLI's ~/.gemini/oauth_creds.json exists, Antigravity still requires a passing check to report signed-in.
+    file(join(home, ".gemini", "oauth_creds.json"), "{}");
+    const withGeminiFile = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS });
+    expect(withGeminiFile.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "unknown", how: "unknown — run Check agent" });
+    // A passing check for antigravity on this runner means signed in.
+    const checked = await detectAgents({ env: { PATH: bin, HOME: home }, home, timeoutMs: SLACK_MS, acpChecked: id => id === "antigravity" });
+    expect(checked.agents.find(one => one.id === "antigravity")).toMatchObject({ state: "signed-in", how: "checked on this runner", signIn: null });
+    expect(existsSync(join(dir, "executed"))).toBe(false);
+  });
+
   test("Gemini CLI and OpenRouter: key presence (or Gemini's own login file), never run", async () => {
     stub("gemini", `: > '${join(dir, "executed")}'`);
     stub("codex", "echo 'Not logged in'; exit 1");

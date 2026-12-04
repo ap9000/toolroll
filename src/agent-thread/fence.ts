@@ -10,6 +10,7 @@ import { ACP_AGENTS, ACP_PROVIDER_IDS, type AcpProviderId } from "../acp-agents.
 import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
 import { localServicesRefusal, NETWORK_POLICY_VERSION, proxyEnv, REGISTRY_HOSTS, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "../egress.js";
 import { confined, ContainmentRefusal } from "../exec.js";
+import { withoutLeadTokenEnv } from "../names.js";
 import { identityEnv, projectGitIdentity, THREAD_IDENTITY, type GitIdentity } from "../git-identity.js";
 import { processMayBeAlive } from "../process-liveness.js";
 import { readDenyPath } from "../project-sandbox.js";
@@ -271,7 +272,7 @@ async function probeContainment(launch: LaunchFence, paths: FlexibleThreadPaths,
     let res; try { res = checkConfinement(launch, paths, ["-c", '(: > "$1") 2>/dev/null; cat "$2" 2>/dev/null; echo; echo probe-ran', "probe", writable, readable], platform); } catch (error) { return error instanceof ContainmentRefusal ? error.message : "the sandbox couldn't be made"; }
     if ("problem" in res) return res.problem;
     const ran = await new Promise<{ code: number | null; stdout: string }>(done => {
-      const child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: { ...outerEnv(env, platform), ...res.spawned.env }, stdio: ["ignore", "pipe", "ignore"] }); let stdout = "";
+      const child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...outerEnv(env, platform), ...res.spawned.env }), stdio: ["ignore", "pipe", "ignore"] }); let stdout = "";
       const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
       child.stdout.on("data", c => { if (stdout.length < 4096) stdout += String(c); });
       child.on("error", () => { clearTimeout(timer); done({ code: null, stdout }); }); child.on("close", code => { clearTimeout(timer); done({ code, stdout }); });
@@ -326,7 +327,7 @@ async function spawnLocked(store: Store, input: FlexibleThreadSpawnInput, file: 
   try { launchEnv = Object.fromEntries(Object.entries(input.agentEnvFor?.(record.id) ?? {}).filter(([k]) => !(k in env))); }
   catch (error) { recordNeverStarted(store, record.id, `the agent's launch couldn't be prepared: ${msgOf(error)}`); return refuse("setup-failed", "the agent's launch couldn't be prepared"); }
   let child: ChildProcess;
-  try { child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: { ...outerEnv({ ...launchEnv, ...env }, platform), ...res.spawned.env }, stdio: ["pipe", "pipe", "pipe"], detached: true }); }
+  try { child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...outerEnv({ ...launchEnv, ...env }, platform), ...res.spawned.env }), stdio: ["pipe", "pipe", "pipe"], detached: true }); }
   catch (error) { recordNeverStarted(store, record.id, `the agent couldn't be started: ${msgOf(error)}`); return refuse("containment", "the agent couldn't be started"); }
   child.on("error", () => {}); child.stdin?.on("error", () => {});
   const pid = child.pid;

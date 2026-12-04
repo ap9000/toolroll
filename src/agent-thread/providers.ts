@@ -9,12 +9,14 @@ import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
+import { runnerPathOf } from "../acp-inspect.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
 import { createContainer, currentContainment, type Container } from "../containment.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
+import { recordAgyCatalog } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
 import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -248,14 +250,18 @@ export function parseAgyModelsOutput(stdout: string): AgyParsedCatalog {
 let cachedAgy: { fetchedAt: number; parsed: AgyParsedCatalog } | null = null, agyFetchInFlight = false;
 export function warmAgyCatalog(homeDir = homedir()): void {
   if (agyFetchInFlight || (cachedAgy !== null && Date.now() - cachedAgy.fetchedAt < 10 * 60_000)) return;
-  const bin = [`${homeDir}/.local/bin/agy`, `${homeDir}/.gemini/bin/agy`, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"].find(p => existsSync(p));
+  const bin = resolveExecutable("agy", runnerPathOf({ home: homeDir }))
+    ?? [`${homeDir}/.local/bin/agy`, `${homeDir}/.gemini/bin/agy`, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"].find(p => existsSync(p));
   if (!bin) return;
   agyFetchInFlight = true;
-  execFile(bin, ["models"], { timeout: 6_000, maxBuffer: 256 * 1024 }, (err, stdout) => {
+  execFile(bin, ["models"], { timeout: 6_000, maxBuffer: 256 * 1024, env: codingEnvironment() }, (err, stdout) => {
     agyFetchInFlight = false;
     if (err || typeof stdout !== "string" || stdout.trim() === "") return;
     const parsed = parseAgyModelsOutput(stdout);
-    if (parsed.models.length > 0) cachedAgy = { fetchedAt: Date.now(), parsed };
+    if (parsed.models.length > 0) {
+      cachedAgy = { fetchedAt: Date.now(), parsed };
+      recordAgyCatalog(parsed.models.map(m => ({ id: m.id, label: m.label })));
+    }
   });
 }
 export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffort | null): string {

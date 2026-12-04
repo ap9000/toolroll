@@ -239,7 +239,7 @@ export function headroomFrom(
   };
   for (const one of limits) {
     if (!isProviderId(one.provider)) continue;
-    if (one.provider === "gemini" && one.window !== "five_hour" && one.window !== "seven_day") continue;
+    if ((one.provider === "gemini" || one.provider === "antigravity") && one.window !== "five_hour" && one.window !== "seven_day") continue;
     const room = out.get(one.provider) ?? { provider: one.provider, fiveHour: null, weekly: null };
     const used = value(one);
     if (one.window === "five_hour") room.fiveHour = used;

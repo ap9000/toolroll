@@ -442,7 +442,7 @@ function dollarsRefusal(cap: FlexibleCap, who: string, limit: number | null, usa
 }
 function planSpent(store: Store, provider: FlexibleTurnProvider, now: Date): { until: string | null } | null {
   const stamp = now.toISOString();
-  const win = qGet(store, "SELECT resets_at FROM provider_limit WHERE provider = ? AND (provider != 'gemini' OR window IN ('five_hour', 'seven_day')) AND reached = 1 AND (resets_at IS NULL OR resets_at > ?) ORDER BY resets_at IS NULL DESC, resets_at DESC LIMIT 1", provider, stamp);
+  const win = qGet(store, "SELECT resets_at FROM provider_limit WHERE provider = ? AND (provider NOT IN ('gemini', 'antigravity') OR window IN ('five_hour', 'seven_day')) AND reached = 1 AND (resets_at IS NULL OR resets_at > ?) ORDER BY resets_at IS NULL DESC, resets_at DESC LIMIT 1", provider, stamp);
   if (win !== undefined) return { until: optText(win["resets_at"]) };
   const quota = qGet(store, "SELECT reset_at FROM quota WHERE provider = ? AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?) ORDER BY reset_at IS NULL DESC, reset_at DESC LIMIT 1", provider, stamp);
   return quota === undefined ? null : { until: optText(quota["reset_at"]) };

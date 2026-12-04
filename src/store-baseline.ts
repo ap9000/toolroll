@@ -1,4 +1,5 @@
 import { V197_SKILL_BUNDLE_DDL } from "./plugin-bundles-schema.js";
+import { V198_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
@@ -12,10 +13,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 197;
+export const BASELINE_SCHEMA_VERSION = 198;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "615c638125d666130ad8585a8f8c9012fe24d5747bc568cb7d16c462d9c8de6f";
+export const BASELINE_SHAPE_SHA256 = "af5b17ca4613f24f7d82dfd9f3f12768acde22b11177482f8799460aee8c0b47";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -2384,32 +2385,7 @@ CREATE TABLE acp_billing (
   set_by    TEXT NOT NULL
 );
 CREATE INDEX acp_billing_by ON acp_billing (provider, runner, model, id);
-CREATE TABLE acp_check_request (
-  id                  INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider            TEXT NOT NULL CHECK (${V195_ACP_PROVIDER_CHECK}),
-  runner              TEXT NOT NULL,
-  model               TEXT NOT NULL,
-  conformance_version INTEGER NOT NULL,
-  requested_by        TEXT NOT NULL,
-  requested_at        TEXT NOT NULL,
-  expires_at          TEXT NOT NULL,
-  state               TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','running','passed','failed','expired')),
-  watch_repo          TEXT,
-  watch_owner         TEXT,
-  task_ref            INTEGER REFERENCES task_ref(id),
-  launch_json         TEXT,
-  lease_id            TEXT,
-  steps_used          INTEGER NOT NULL DEFAULT 0 CHECK (steps_used BETWEEN 0 AND 2),
-  step1_run           INTEGER REFERENCES run(id),
-  step2_run           INTEGER REFERENCES run(id),
-  step1_passed        INTEGER NOT NULL DEFAULT 0 CHECK (step1_passed IN (0,1)),
-  step2_passed        INTEGER NOT NULL DEFAULT 0 CHECK (step2_passed IN (0,1)),
-  result              TEXT,
-  finished_at         TEXT,
-  settled_at          TEXT,
-  settle_by           TEXT,
-  settle_until        TEXT
-);
+${V198_ACP_CHECK_REQUEST_DDL};
 CREATE UNIQUE INDEX acp_check_running ON acp_check_request (runner) WHERE state = 'running';
 CREATE TABLE review_switch (
   repo        TEXT PRIMARY KEY,

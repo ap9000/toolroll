@@ -63,7 +63,7 @@ function routePairs(store: Store, repo: string): { pairs: Map<string, { provider
 /** A provider's plan or quota running out, from the last readings (provider_limit and the runners' quota rows). */
 function outOfBudget(store: Store, provider: string, now: Date): { until: string | null } | null {
   const stamp = now.toISOString();
-  const window = store.providerLimits().find(one => one.provider === provider && (provider !== "gemini" || one.window === "five_hour" || one.window === "seven_day") && one.reached && (one.resetsAt === null || one.resetsAt > stamp));
+  const window = store.providerLimits().find(one => one.provider === provider && ((provider !== "gemini" && provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day") && one.reached && (one.resetsAt === null || one.resetsAt > stamp));
   if (window !== undefined) return { until: window.resetsAt };
   const quota = store.handle.prepare("SELECT reset_at FROM quota WHERE provider = ? AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?) ORDER BY reset_at DESC LIMIT 1").get(provider, stamp);
   return quota === undefined ? null : { until: quota["reset_at"] == null ? null : String(quota["reset_at"]) };

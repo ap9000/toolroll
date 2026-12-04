@@ -432,6 +432,8 @@ export function ModelsPageView({
   const [rolesPw, setRolesPw] = useState("");
   const [acceptPw, setAcceptPw] = useState("");
   const [suggestPw, setSuggestPw] = useState("");
+  const [roleChoice, setRoleChoice] = useState<Record<string, string>>({});
+  const [customModel, setCustomModel] = useState<Record<string, string>>({});
   const [selectedPreset, setSelectedPreset] = useState(view.preview?.hidden["preset"] ?? view.presets.find((p) => p.inUse)?.name ?? "");
   const needle = query.trim().toLowerCase();
   const manage = view.canManage;
@@ -443,6 +445,7 @@ export function ModelsPageView({
   const mainRoles = view.roles.filter((r) => !r.tier);
   const tierRoles = view.roles.filter((r) => r.tier);
 
+  const CUSTOM_SENTINEL = "__custom__";
   const renderRoleSelect = (role: ModelsView["roles"][number]) => {
     if (!manage) {
       return (
@@ -451,32 +454,67 @@ export function ModelsPageView({
         </KFormRow>
       );
     }
+    const initial = role.current === "" ? "clear" : role.current;
+    const chosen = roleChoice[role.key] ?? initial;
+    const isCustom = chosen.endsWith(`|${CUSTOM_SENTINEL}`);
+    const customProvider = isCustom ? chosen.slice(0, -(CUSTOM_SENTINEL.length + 1)) : null;
+    const customValue = customModel[role.key] ?? "";
     const known = role.groups.some((g) => g.options.some((o) => `${g.provider}|${o.value}` === role.current));
     const filteredGroups = role.groups
-      .map((g) => ({
-        ...g,
-        options: g.options.filter((opt) =>
-          needle === "" || `${g.provider}|${opt.value}` === role.current ? true : `${opt.label} ${opt.value} ${g.provider}`.toLowerCase().includes(needle),
-        ),
-      }))
-      .filter((g) => g.options.length > 0);
+      .map((g) => {
+        const groupMatches = needle !== "" && `${g.label} ${g.provider}`.toLowerCase().includes(needle);
+        const options = g.options.filter((opt) =>
+          needle === "" || groupMatches || `${g.provider}|${opt.value}` === chosen
+            ? true
+            : `${opt.label} ${opt.value} ${g.label} ${g.provider}`.toLowerCase().includes(needle),
+        );
+        const showCustom = needle === "" || groupMatches || chosen === `${g.provider}|${CUSTOM_SENTINEL}`;
+        return { ...g, options, showCustom };
+      })
+      .filter((g) => g.options.length > 0 || g.showCustom);
     return (
       <KFormRow key={role.key} label={role.label} hint={role.current === "" ? role.words : null}>
-        <span className="k-selw wide">
-          <select className="k-sel" id={`role-${role.key}`} name={role.key} aria-label={role.label} defaultValue={role.current === "" ? "clear" : role.current}>
-            <option value="clear">{role.unset}</option>
-            {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
-            {filteredGroups.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.options.map((opt) => (
-                  <option key={`${group.provider}|${opt.value}`} value={`${group.provider}|${opt.value}`}>
-                    {opt.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </span>
+        <div className="models-role-ctl">
+          <span className="k-selw wide">
+            <select
+              className="k-sel"
+              id={`role-${role.key}`}
+              {...(isCustom ? {} : { name: role.key })}
+              aria-label={role.label}
+              value={chosen}
+              onChange={(e) => setRoleChoice((prev) => ({ ...prev, [role.key]: e.target.value }))}
+            >
+              <option value="clear">{role.unset}</option>
+              {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
+              {filteredGroups.map((group) => (
+                <optgroup key={group.provider} label={group.label}>
+                  {group.options.map((opt) => (
+                    <option key={`${group.provider}|${opt.value}`} value={`${group.provider}|${opt.value}`}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {group.showCustom ? (
+                    <option value={`${group.provider}|${CUSTOM_SENTINEL}`}>
+                      {group.options.length === 0 ? "Enter model id…" : "Other model…"}
+                    </option>
+                  ) : null}
+                </optgroup>
+              ))}
+            </select>
+          </span>
+          {isCustom && customProvider !== null ? (
+            <>
+              <input type="hidden" name={role.key} value={`${customProvider}|${customValue.trim()}`} />
+              <KInput
+                id={`role-${role.key}-custom`}
+                aria-label={`${role.label} model id`}
+                placeholder={customProvider === "antigravity" ? "Model id (e.g. gemini-4-neon)" : "Exact model id"}
+                value={customValue}
+                onChange={(e) => setCustomModel((prev) => ({ ...prev, [role.key]: e.target.value }))}
+              />
+            </>
+          ) : null}
+        </div>
       </KFormRow>
     );
   };

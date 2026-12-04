@@ -14,6 +14,7 @@ import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 import { adoptPluginBundles, pluginBundlesShapeProblem, V197_STEPS } from "./plugin-bundles-schema.js";
+import { acpCheckRepoShapeProblem, adoptAcpCheckRepo, V198_STEPS } from "./acp-check-repo-schema.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
 import { codeMapRemoteChanged, forgetCodeMap } from "./code-map-store.js";
 import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReading } from "./check-stamp.js";
@@ -282,11 +283,11 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 197;
+export const SCHEMA_VERSION = 198;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1591,7 +1592,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1635,6 +1636,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("every-agent", adoptEveryAgent, everyAgentShapeProblem, true);
   runStep("pi-threads", d => importPiThreads(d, file), everyAgentShapeProblem);
   runStep("plugin-bundles", adoptPluginBundles, pluginBundlesShapeProblem, true);
+  runStep("acp-check-repo", adoptAcpCheckRepo, acpCheckRepoShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -1899,7 +1901,7 @@ function hasColumn(db: Database, table: string, column: string): boolean {
 
 /** A check request as the job and the screens read it. */
 export type AcpCheckRequest = {
-  id: number; provider: string; runner: string; model: string; conformanceVersion: number;
+  id: number; provider: string; runner: string; model: string; repo: string | null; conformanceVersion: number;
   requestedBy: string; requestedAt: string; expiresAt: string;
   state: "pending" | "running" | "passed" | "failed" | "expired";
   watch: { repo: string; owner: string } | null; taskRef: number | null; launchJson: string | null;
@@ -4193,13 +4195,25 @@ export class Store {
     this.recordAction({ at: now.toISOString(), actor: by, repo, taskId: null, runId: null, action, outcome, source: "policy", detail: `${before} → ${after}` });
   }
 
+  /** Whether someone explicitly chose a review agent for `repo` (a project or installation `review` row) that can
+   * review. A planner alone never turns review on: review falls back to the planner when it runs, but only an
+   * explicit reviewer choice makes it the default. */
+  private hasResolvedReviewer(repo: string): boolean {
+    const row = this.phaseConfig(repo, "review") ?? this.phaseConfig("installation", "review");
+    if (row === null) return false;
+    if (row.provider !== "claude" && row.provider !== "codex" && row.provider !== "openrouter") return false;
+    if (row.provider === "openrouter" && row.model === null) return false;
+    return true;
+  }
+
   /** The project's automatic review switch: its explicit setting, else on
-   * while a hands-off mode is active on it, else off. */
+   * while a hands-off mode is active on it, else on when a review agent was
+   * explicitly chosen for it (project or installation), else off. */
   reviewSwitch(repo: string, now: Date): ReviewSwitch {
     const row = this.getOne("SELECT enabled, changed_by, changed_at FROM review_switch WHERE repo = ?", repo);
     if (row !== undefined) return { on: bool(row["enabled"]), source: "project", changedBy: String(row["changed_by"]), changedAt: String(row["changed_at"]) };
-    const handsOff = this.activeMode(repo, now)?.name === "hands-off";
-    return { on: handsOff, source: handsOff ? "hands-off" : "default", changedBy: null, changedAt: null };
+    if (this.activeMode(repo, now)?.name === "hands-off") return { on: true, source: "hands-off", changedBy: null, changedAt: null };
+    return { on: this.hasResolvedReviewer(repo), source: "default", changedBy: null, changedAt: null };
   }
 
   /** Turn a project's automatic review on or off; the policy log keeps before → after. */
@@ -9036,8 +9050,8 @@ export class Store {
   }
 
   /** Ask for an ACP agent check on a runner (the caller proved the password); the request's id. Valid 30 minutes. */
-  requestAcpCheck(input: { provider: string; runner: string; model: string; by: string }, now: Date): number {
-    return this.insertId(`INSERT INTO acp_check_request (provider, runner, model, conformance_version, requested_by, requested_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, input.provider, input.runner, input.model, ACP_CONFORMANCE_VERSION, input.by, now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
+  requestAcpCheck(input: { provider: string; runner: string; model: string; repo?: string | null; by: string }, now: Date): number {
+    return this.insertId(`INSERT INTO acp_check_request (provider, runner, model, repo, conformance_version, requested_by, requested_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, input.provider, input.runner, input.model, input.repo ?? null, ACP_CONFORMANCE_VERSION, input.by, now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
   }
 
   acpCheck(id: number): AcpCheckRequest | null { return this.mapOne("SELECT * FROM acp_check_request WHERE id = ?", readAcpCheck, id); }
@@ -9055,8 +9069,8 @@ export class Store {
   claimAcpCheck(runner: string, watch: { repo: string; owner: string }, now: Date): AcpCheckRequest | null {
     const at = now.toISOString();
     try {
-      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ? WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? ORDER BY id
-                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, runner, at, runner, watch.repo, watch.owner, at);
+      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ?, repo = COALESCE(repo, ?) WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id
+                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, watch.repo, runner, at, watch.repo, runner, watch.repo, watch.owner, at);
     } catch (error) {
       if (/UNIQUE constraint failed/.test(String(error))) return null;
       throw error;
@@ -14868,6 +14882,7 @@ function readAcpCheck(row: Record<string, unknown>): AcpCheckRequest {
   const state = String(row["state"]);
   return {
            id: Number(row["id"]), provider: String(row["provider"]), runner: String(row["runner"]), model: String(row["model"]),
+           repo: text("repo"),
            conformanceVersion: Number(row["conformance_version"]), requestedBy: String(row["requested_by"]), requestedAt: String(row["requested_at"]),
            expiresAt: String(row["expires_at"]), state: state === "running" || state === "passed" || state === "failed" || state === "expired" ? state : "pending",
            watch: row["watch_repo"] == null || row["watch_owner"] == null ? null : { repo: String(row["watch_repo"]), owner: String(row["watch_owner"]) },

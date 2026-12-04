@@ -18,6 +18,7 @@
  */
 
 import { takeEvalDispatch } from "./eval-gate.js";
+import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
@@ -470,7 +471,7 @@ export async function invokeAgent(
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
   const launchTools = invocation.phase === "review" ? null : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
     env: { ...process.env, ...runOptions.env },
-    omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV],
+    omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV, ...leadTokenEnvNames(process.env)],
     pass: childDatabaseEnv(isolatedDb.file),
     // A tool server starts in a folder the build can't write, and never runs the build's own bytes (arc 2).
     cwd: keyHome ?? homedir(),
@@ -668,7 +669,7 @@ export async function invokeAgent(
   const codexLogin = spec.provider === "codex" && authMode === "subscription" && runner === undefined
     ? await codexLoginBilling(attested !== null ? attested.executable : adapter.binary, [...(runOptions.omitEnv ?? []), ...adapter.extraOmitEnv, ...ownKeyEnv])
     : null;
-  const childEnv = {
+  const childEnv = withoutLeadTokenEnv({
     ...runOptions.env,
     ...adapter.env?.(buildInvocation),
     ...tools?.env,
@@ -694,7 +695,7 @@ export async function invokeAgent(
     // This key is deliberately last: no caller may point an agent back at
     // the live control database through a generic RunOptions override.
     ...childDatabaseEnv(isolatedDb.file),
-  };
+  });
   // The one omit list (childAuthEnv): the live plan proof read with this same list.
   const childOmitEnv = childAuth.omitEnv;
   const launchOptions: RunOptions = {
@@ -1582,14 +1583,16 @@ export function observeClaudeBilling(seen: ClaudeBillingSeen, event: Record<stri
  * API key: every other own-key alias, so a stray one can't override the one key injected. Foreign keys and (for a
  * Claude build) plugin variables always. The live plan proof and the launch both use this one answer.
  */
-function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
+export function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
   extraOmitEnv: readonly string[]; runEnv: Record<string, string> | undefined; runOmitEnv: readonly string[] | undefined }): { env: Record<string, string | undefined>; omitEnv: string[] } {
-  const env = { ...process.env, ...args.runEnv };
+  const raw = { ...process.env, ...args.runEnv };
+  const env = withoutLeadTokenEnv(raw);
   return {
     env,
     omitEnv: [
       ...(args.runOmitEnv ?? []),
       ...args.extraOmitEnv,
+      ...leadTokenEnvNames(raw),
       // A Claude build loads no plugin, from settings or the environment (a review's safe mode already loads none).
       ...(args.provider === "claude" && args.phase !== "review" ? claudePluginEnv(env) : []),
       ...(args.authMode === "subscription" ? args.ownKeyEnv : args.ownKeyEnv.filter(name => name !== args.keyEnvName)),

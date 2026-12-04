@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readMonitoring } from "./monitoring-settings.js";
-import { existingFolders } from "./names.js";
+import { configBase, existingFolders } from "./names.js";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
@@ -218,6 +218,8 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     // missing path would be stubbed into being for the launch, and nothing writes that name any more.
     const legacyLogin = legacyLoginFileOf(state);
     if (process.platform === "darwin" || existsSync(legacyLogin)) fence.add(legacyLogin);
+    const leadToken = join(state, "lead.token");
+    if (process.platform === "darwin" || existsSync(leadToken)) fence.add(leadToken);
     // Only a folder that is Toolroll's own (~/.config/toolroll or an older name,
     // the desktop app's "Toolroll") is fenced whole: a database kept
     // in a shared folder (a projects folder, a test's temp folder) must not
@@ -242,6 +244,30 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   try { ensureGitViewsRoot(home); } catch { /* fenced by name below either way */ }
   fence.add(gitViewsRoot(home));
   for (const secrets of existingFolders(home, { dot: true })) fence.add(secrets);
+  // Toolroll's config folders (~/.config/toolroll, ~/.config/standing-orders, ~/.config/nightorders, plus XDG_CONFIG_HOME
+  // when using the real home) hold lead.token and legacy state even when the active database lives elsewhere.
+  const stateDir = options.databaseFile !== null && options.databaseFile !== "" && options.databaseFile !== ":memory:" ? dirname(real(options.databaseFile)) : null;
+  const configRoots = new Set<string>([join(home, ".config"), ...(options.home === undefined ? [configBase(process.env, home)] : [])]);
+  for (const base of configRoots) {
+    for (const folder of existingFolders(base)) {
+      const target = real(folder);
+      if (stateDir !== null && target === stateDir) continue;
+      const holdsNeeded = [worktree, options.binding?.main ?? null].some(needed => needed !== null && (needed === target || inside(needed, target)));
+      if (!holdsNeeded) { fence.add(folder); continue; }
+      const keepConfig = new Set<string>();
+      for (const needed of [worktree, options.binding?.main ?? null]) {
+        if (needed !== null && inside(needed, target)) keepConfig.add(relative(target, needed).split(sep)[0]!);
+      }
+      const leadToken = join(target, "lead.token");
+      if (process.platform === "darwin" || existsSync(leadToken)) fence.add(leadToken);
+      let entries: string[] = [];
+      try { entries = readdirSync(target); } catch { entries = []; }
+      for (const entry of entries) {
+        if (keepConfig.has(entry) || existsSync(join(target, entry, ".git"))) continue;
+        fence.add(join(target, entry));
+      }
+    }
+  }
   // The operator's own Codex home (its sessions, sign-in and history), under every policy version, by name whether or
   // not it is there: no launch reads or writes it. A Codex build signs in and keeps its sessions in a home of its own
   // (provider-home.ts isolatedCodexHome), a sign-ins check reads its sign-in file inside it by name and nothing else.

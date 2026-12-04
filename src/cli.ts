@@ -55,7 +55,7 @@ import type { BackendGrant } from "./grant.js";
 import type { OperateOptions } from "./operate.js";
 import { renderReport, renderPulls, renderGraph, type PullGroup, type RemoteMap } from "./render.js";
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
-import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, MODELS_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
+import { CARD_HELP, configHelp, FLOWS_HELP, HANDOFF_HELP, HELP, INTERNALS_HELP, LEAD_HELP, MODELS_HELP, REPOS_HELP, SCAN_HELP, VIEW_HELP } from "./cli-help.js";
 import { withTaskAlias } from "./task-aliases.js";
 import { OPERATE_COMMANDS } from "./operate-commands.js";
 import { quickAnswer } from "./cli-fast.js";
@@ -407,7 +407,12 @@ async function dispatch(
     return 0;
   }
   if ((first === "config" || first === "models") && (rest.includes("--help") || rest.includes("-h")) && !rest.includes("--json")) {
-    write(first === "config" ? CONFIG_HELP : MODELS_HELP);
+    if (first === "config") {
+      const { PROVIDER_ID_VALUES } = await import("./contracts/provider.js");
+      write(configHelp(PROVIDER_ID_VALUES));
+    } else {
+      write(MODELS_HELP);
+    }
     return 0;
   }
   if (first === "card" && !rest.includes("--help") && !rest.includes("-h")) {

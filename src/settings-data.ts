@@ -48,7 +48,7 @@ export const MAX_KEEP = 100;
 
 // ---- Limits -------------------------------------------------------------------------------------------------------
 
-const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini" };
+const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini" };
 /** Plan names worth showing; anything else (an internal billing name) is left off. */
 const PLAN_NAMES: Record<string, string> = {
   free: "Free",
@@ -153,7 +153,7 @@ const shortReset = (resetsAt: string, now: Date) => {
 export function usageChipOf(windows: Parameters<typeof limitsView>[0], now: Date): BrowserUsageChip | null {
   const expired = (one: (typeof windows)[number]) => one.resetsAt !== null && Date.parse(one.resetsAt) <= now.getTime();
   const rank = (one: (typeof windows)[number]) => (expired(one) ? -1_000 : 0) + one.usedPercent + (one.reached && !expired(one) ? 1_000 : 0);
-  const top = windows.filter(one => one.provider !== "gemini" || one.window === "five_hour" || one.window === "seven_day").sort((a, b) => rank(b) - rank(a))[0];
+  const top = windows.filter(one => (one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day").sort((a, b) => rank(b) - rank(a))[0];
   if (top === undefined) return null;
   const old = expired(top);
   const stale = old || now.getTime() - Date.parse(top.observedAt) > 30 * 60_000;
@@ -172,7 +172,7 @@ export function spendLineOf(
     const at = Date.parse(one.at);
     return Number.isFinite(at) && at >= dayStart && at <= now.getTime() ? sum + (one.microusd ?? 0) : sum;
   }, 0);
-  const current = windows.filter(one => (one.provider !== "gemini" || one.window === "five_hour" || one.window === "seven_day") && (one.resetsAt === null || Date.parse(one.resetsAt) > now.getTime()));
+  const current = windows.filter(one => ((one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day") && (one.resetsAt === null || Date.parse(one.resetsAt) > now.getTime()));
   const top = current.reduce<number | null>((max, one) => Math.max(max ?? 0, one.reached ? 100 : one.usedPercent), null);
   return { todayUsd: Math.round(micro / 10_000) / 100, planPercent: top === null ? null : Math.round(Math.min(100, Math.max(0, top))) };
 }

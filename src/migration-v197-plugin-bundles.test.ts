@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { openStore, readSchemaVersion } from "./store.js";
+import { openStore, readSchemaVersion, SCHEMA_VERSION } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
 import { V196_SHAPE_SHA256, v196Schema } from "../test/schema-history.js";
 const dirs: string[] = [];
@@ -23,7 +23,7 @@ function oldFile(): string {
 test("v196 migrates without losing GitHub pins or rollback pointers; local pins have distinct enforced lengths", () => {
   const file = oldFile(), store = openStore(file);
   try {
-    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 197 });
+    expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: SCHEMA_VERSION });
     expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
     expect(store.handle.prepare("SELECT * FROM skill_bundle").get()).toMatchObject({ id: "acme/notes", pinned_commit: "a".repeat(40), previous_commit: "b".repeat(40), previous_revision: 1, source_kind: "github", metadata_json: "{}", removed_at: null });
     expect(() => store.handle.prepare("UPDATE skill_bundle SET pinned_commit=?").run("f".repeat(64))).toThrow(/CHECK/);

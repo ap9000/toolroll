@@ -86,7 +86,7 @@ import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { parseDecision, parseHandoff, repairPrompt, HEADLESS_RULE, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, handoffReportOf, HANDOFF_PAYLOAD_CAP, type ParsedDecision, type Problem } from "./decision.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { fencedCommands, invokeAgent, type AgentOutcome, type InvokeResult } from "./invoke.js";
-import { TELEGRAM_TOKEN_ENVS } from "./names.js";
+import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { OPENROUTER_ENV_KEY, auditOf, ALL_CREDENTIAL_ENV } from "./provider.js";
 import { postBuildDebriefToTaskLead } from "./lead-debrief.js";
 import { liveLogContext } from "./live-detail.js";
@@ -455,7 +455,7 @@ const GIT = "git";
  * from every agent invocation, repair turns included; an operator who
  * exported it globally is exactly who this protects.
  */
-const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS];
+const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
 
 /**
  * Setup shells run under an ALLOWLIST, not the operator's shell minus two
@@ -473,7 +473,7 @@ export const SETUP_ENV_ALLOWLIST: readonly string[] = [
 ];
 
 /** Belt over the allowlist's suspenders: even if these ever appear in `env`, they die here. */
-export const SETUP_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, OPENROUTER_ENV_KEY];
+export const SETUP_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS, OPENROUTER_ENV_KEY];
 
 /**
  * A bounded, redacted diagnostic from untrusted tool output (audit IV-5):
@@ -540,7 +540,7 @@ function providerVersionOf(provider: string): string | null {
   let version: string | null = null;
   try {
     const bin = provider === "claude" ? "claude" : provider === "gemini" ? "gemini" : provider === "pi" ? "pi" : "codex";
-    const probeEnv: Record<string, string | undefined> = { ...process.env };
+    const probeEnv: Record<string, string | undefined> = withoutLeadTokenEnv({ ...process.env });
     for (const name of ALL_CREDENTIAL_ENV) delete probeEnv[name];
     version = execFileSync(bin, ["--version"], { timeout: 2_000, encoding: "utf8", env: probeEnv }).trim().slice(0, 100) || null;
   } catch {

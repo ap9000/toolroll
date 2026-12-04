@@ -103,6 +103,7 @@ import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
 import { DEFAULT_ACCENT,normalHex } from "../accent-colors.js";
+import { buildsOnly } from "../acp-agents.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
@@ -2742,13 +2743,18 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // Every agent can be chosen, installed or not: one this computer doesn't have says so in the picker (the console's
     // own detection, else the CLI check), and a task routed to it says how to install it (dispatch.ts agent-not-installed).
     const detected = runtime.localAgents?.agents ?? null;
-    const missing = (id: ProviderId): boolean => detected !== null ? detected.some(one => one.id === id && one.state === "not-installed") : runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
-    const makers: { label: string; provider: ProviderId; on: boolean }[] = ([
-      { label: "Claude", provider: "claude", on: true },
-      { label: "Codex", provider: "codex", on: true },
-      { label: "Gemini", provider: "gemini", on: true },
-      { label: "OpenRouter", provider: "openrouter", on: openrouter },
-    ] as const).map(one => ({ ...one, label: one.provider !== "openrouter" && missing(one.provider) ? `${one.label} (not installed)` : one.label }));
+    const missing = (id: ProviderId): boolean => detected !== null
+      ? detected.some(one => one.id === id && one.state === "not-installed")
+      : (id in RUNTIME_TOOLS) && runtimes.length > 0 && !(installed as ReadonlySet<string>).has(id);
+    const makerLabel = (id: ProviderId): string => id === "gemini" ? "Gemini CLI" : ASSISTANTS[id]?.name ?? id;
+    const makers: { label: string; provider: ProviderId; on: boolean }[] = PROVIDER_IDS.map(provider => {
+      const base = makerLabel(provider);
+      return {
+        provider,
+        label: provider !== "openrouter" && missing(provider) ? `${base} (not installed)` : base,
+        on: provider === "openrouter" ? openrouter : true,
+      };
+    });
     const projects = consoleProjects();
     const asked = query.get("scope") ?? INSTALLATION_SCOPE;
     const scope = asked !== INSTALLATION_SCOPE && projects.includes(asked) ? asked : INSTALLATION_SCOPE;
@@ -2763,7 +2769,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";
       const words = own !== null ? said_(own) : inherited !== null ? `Inherits the installation's: ${said_(inherited)}`
         : slot.phase === "repair" ? "Follows the builder" : slot.phase === "review" ? "Follows the planner" : slot.tier !== "routine" ? "Uses the routine one" : "Not set";
-      const groups = makers.filter(one => one.on && !(slot.phase === "review" && one.provider === "gemini") && !(slot.phase === "repair" && build.ok && one.provider !== build.spec.provider))
+      const groups = makers.filter(one => one.on
+        && !(slot.phase === "review" && one.provider === "gemini")
+        && !((slot.phase === "plan" || slot.phase === "review") && buildsOnly(one.provider))
+        && !(slot.phase === "repair" && build.ok && one.provider !== build.spec.provider))
         .map(one => ({ label: one.label, provider: one.provider, options: modelOptions(store, one.provider, now, providerHome) }));
       return { key: slotKey(slot), label: slotWords(slot), current: own === null ? "" : `${own.provider}|${own.model ?? ""}`, words, unset, groups, tier: slot.tier !== "routine" };
     });
@@ -3221,19 +3230,16 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (value === "clear") { change.push({ slot, to: null }); continue; }
       const split = value.indexOf("|");
       if (split < 1) return back("problem", "Choose a model from the list. Nothing changed.");
-      change.push({ slot, to: { provider: value.slice(0, split), model: value.slice(split + 1) } });
+      const model = value.slice(split + 1).trim();
+      if (model === "" || model === "__custom__") return back("problem", "Enter a model id, or choose one from the list. Nothing changed.");
+      change.push({ slot, to: { provider: value.slice(0, split), model } });
     }
-    // Repairs resume the builder's session: a builder moved to another provider takes repair with it.
-    const builder = change.find(one => one.slot.phase === "build" && one.slot.tier === "routine")?.to ?? null;
-    const repair = change.findIndex(one => one.slot.phase === "repair");
-    let follows = false;
-    if (builder !== null && repair >= 0 && change[repair]!.to !== null && change[repair]!.to!.provider !== builder.provider) {
-      change[repair] = { slot: change[repair]!.slot, to: null };
-      follows = true;
-    }
-    const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo) }, modelsAuthority(who, proved.method), now);
+    // Repairs resume the builder's session: moving routine or strong build to another provider brings routine repair
+    // and repair-strong along in the same transaction.
+    const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo), followRepair: true }, modelsAuthority(who, proved.method), now);
     const said = modelsSaid(result, scope === INSTALLATION_SCOPE ? "All projects" : projectName(scope));
-    return back(said.key, follows && result.ok ? `${said.words} Repairs now follow the builder.` : said.words);
+    const follows = result.ok && (result.repairFollowed?.length ?? 0) > 0;
+    return back(said.key, follows ? `${said.words} Repairs now follow the builder.` : said.words);
   }
   /** A preset or a switch, applied exactly as previewed: the change's own digest rides the form. */
   async function modelsApply(ctx: HandlerContext): Promise<void> {

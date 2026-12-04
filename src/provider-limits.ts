@@ -12,7 +12,7 @@ import { topLevelEvent } from "./stream-scope.js";
 
 export type LimitWindow = { window: string; usedPercent: number; windowMinutes: number | null; resetsAt: string | null; reached: boolean };
 /** A provider's reading: its windows (all of them, or `partial` when it named only one), and how it was seen billing. */
-export type LimitReading = { provider: "claude" | "codex" | "gemini"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
+export type LimitReading = { provider: "claude" | "codex" | "gemini" | "antigravity"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
 
 const WINDOW_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const CLAUDE_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080, seven_day_opus: 10_080, seven_day_sonnet: 10_080 };
@@ -100,7 +100,7 @@ export function geminiLimitsOf(result: unknown): LimitReading | null {
       windows.set(name, { window: name, usedPercent: percent((1 - remaining) * 100), windowMinutes: span === "5h" ? 300 : 10_080, resetsAt: epoch(stamp / 1000), reached: remaining <= 0 });
     }
   }
-  return windows.size === 0 ? null : { provider: "gemini", plan: null, windows: [...windows.values()], partial: true };
+  return windows.size === 0 ? null : { provider: "antigravity", plan: null, windows: [...windows.values()], partial: true };
 }
 
 /** Where readings go: the store, in any process that runs Claude. The latest one set wins; one that's done removes

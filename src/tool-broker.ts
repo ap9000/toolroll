@@ -24,6 +24,7 @@ import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, resolve, sep } from "node:path";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** One tool a launch may use: its values (never leaving this process) and, for research, the only actions it offers. */
 export type BrokeredTool = { spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
@@ -97,7 +98,7 @@ export function serverEnv(base: NodeJS.ProcessEnv, omit: readonly string[], pass
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(base)) if (value !== undefined && (SERVER_ENV.includes(name) || name.startsWith("LC_"))) env[name] = value;
   for (const name of omit) delete env[name];
-  return Object.assign(env, pass, values);
+  return withoutLeadTokenEnv(Object.assign(env, pass, values));
 }
 
 /**

@@ -26,6 +26,7 @@ import { toolRefusal } from "./policy.js";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { isProtectedEnvName } from "./protected-storage.js";
+import { isLeadTokenEnvName } from "./names.js";
 import { readdirSync, chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { realpathSync } from "node:fs";
@@ -567,16 +568,33 @@ async function exchange(spec: ToolSpec, values: Record<string, string>, request:
   return exchangeStdio(spec, values, timeoutMs, options.env ?? process.env, options.omitEnv ?? [], request, server.fence);
 }
 
+/** The environment a direct stdio tool child spawns with: base less omit, plus the tool's own values, never carrying
+ * a lead-token variable (and when fenced, no chat or vault variable unless explicitly in the tool's own values). */
+export function stdioToolEnv(
+  base: NodeJS.ProcessEnv,
+  omit: readonly string[],
+  values: Readonly<Record<string, string>>,
+  fenced: boolean,
+  launchEnv: Readonly<Record<string, string>> = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base };
+  for (const name of omit) delete env[name];
+  Object.assign(env, values);
+  const filtered = Object.fromEntries(
+    Object.entries(env).filter(([name]) => !isLeadTokenEnvName(name) && (!fenced || !isProtectedEnvName(name) || Object.hasOwn(values, name))),
+  );
+  return { ...filtered, ...launchEnv };
+}
+
 function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs: number, base: NodeJS.ProcessEnv, omit: readonly string[], request: McpRequest, fence: LaunchFence | null): Promise<McpAnswer> {
   return new Promise(resolve => {
-    const env: NodeJS.ProcessEnv = { ...base };
-    for (const name of omit) delete env[name];
-    Object.assign(env, values);
     let child: ReturnType<typeof spawn>;
     try {
-      const launch = confined(spec.command!, spec.args, { ...fence, temp: env["TMPDIR"] });
-      // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name.
-      child = spawn(launch.file, launch.args, { env: fence === null ? { ...env, ...launch.env } : { ...Object.fromEntries(Object.entries(env).filter(([name]) => !isProtectedEnvName(name) || Object.hasOwn(values, name))), ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
+      const childEnv = stdioToolEnv(base, omit, values, fence !== null);
+      const launch = confined(spec.command!, spec.args, { ...fence, temp: childEnv["TMPDIR"] });
+      // A fenced server gets no chat or vault variable (protected-storage.ts) but the tool's own secrets, set by name;
+      // no server ever receives a lead-token variable.
+      child = spawn(launch.file, launch.args, { env: { ...childEnv, ...launch.env }, stdio: ["pipe", "pipe", "pipe"], detached: process.platform !== "win32" });
     } catch (error) {
       if (error instanceof ContainmentRefusal) { resolve({ ok: false, problem: error.message }); return; }
       resolve({ ok: false, problem: `It could not start: ${error instanceof Error ? error.message : "unknown error"}.` });

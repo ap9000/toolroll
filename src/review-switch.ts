@@ -13,7 +13,9 @@ export type ReviewSwitch = { on: boolean; source: "project" | "hands-off" | "def
 
 /** How the policy log words a switch state. */
 export function reviewSwitchWords(state: ReviewSwitch): string {
-  return state.source === "project" ? (state.on ? "on" : "off") : state.on ? "on (hands-off default)" : "off (default)";
+  if (state.source === "project") return state.on ? "on" : "off";
+  if (state.source === "hands-off") return "on (hands-off default)";
+  return state.on ? "on (reviewer default)" : "off (default)";
 }
 
 export type BuildReviewView = {

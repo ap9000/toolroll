@@ -377,3 +377,99 @@ describe("the detected door (A0b instant start): the agent found signed in gets 
     } finally { other.close(); }
   });
 });
+
+describe("switching the builder brings repair along (G1)", () => {
+  const cli = async (args: string[]) => {
+    const lines: string[] = [];
+    const code = await runOperate("config", args, line => lines.push(line), { databaseFile: file, now: T0 });
+    return { code, out: lines.join("\n") };
+  };
+  const routeOf = (size: "medium" | "large", phase: string) => {
+    const candidates = resolveRouteCandidates(store, null);
+    if (!candidates.ok) throw new Error(candidates.problem);
+    return recommendRoute({
+      qualityMode: "default", evidence: [], publication: "none",
+      candidates: candidates.candidates, overrides: [],
+      size: { size, risky: false, source: "heuristic", reason: "" },
+    }).legs.find(leg => leg.phase === phase)!;
+  };
+
+  test("switching claude to antigravity in one command moves repair (and unbacked repair-strong) along and says so", async () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", T0);
+
+    const switched = await cli(["set", "build", "--provider", "antigravity", "--model", "gemini-4-neon", "--as", "alex", "--token", token]);
+    expect(switched.code, switched.out).toBe(0);
+    expect(switched.out).toContain("repair moved with it to antigravity · gemini-4-neon");
+    expect(switched.out).toContain("strong repair moved with it to antigravity · gemini-4-neon");
+    expect(checkScope(store, null)).toEqual({ kind: "ok" });
+    expect(routeOf("medium", "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(routeOf("medium", "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(routeOf("large", "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+
+    // A repair model already on antigravity is kept when build stays on antigravity.
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "antigravity", "gemini-4-argon", "alex", T0);
+    const sameProvider = await cli(["set", "build", "--provider", "antigravity", "--model", "gemini-4-carbon", "--as", "alex", "--token", token]);
+    expect(sameProvider.code, sameProvider.out).toBe(0);
+    expect(sameProvider.out).not.toContain("repair moved with it");
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toEqual({ provider: "antigravity", model: "gemini-4-argon" });
+  });
+
+  test("switching build --tier strong moves repair-strong onto the new provider in the same transaction", async () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", T0);
+
+    const switched = await cli(["set", "build", "--tier", "strong", "--provider", "antigravity", "--model", "gemini-4-neon", "--as", "alex", "--token", token, "--json"]);
+    expect(switched.code, switched.out).toBe(0);
+    expect(JSON.parse(switched.out)).toMatchObject({
+      ok: true,
+      repairFollowed: [{ slot: "repair-strong", provider: "antigravity", model: "gemini-4-neon" }],
+    });
+    expect(checkScope(store, null)).toEqual({ kind: "ok" });
+    // Routine remains claude + claude; strong moves to antigravity + antigravity.
+    expect(routeOf("medium", "repair")).toMatchObject({ provider: "claude", model: HAIKU });
+    expect(routeOf("large", "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+    expect(routeOf("large", "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  });
+
+  test("applyModelChoices with followRepair (Settings -> Models save path) also clears/moves repair-strong", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", T0);
+
+    const saved = applyModelChoices(
+      store,
+      {
+        scope: INSTALLATION_SCOPE,
+        change: [
+          { slot: { phase: "build", tier: "routine" }, to: { provider: "antigravity", model: "gemini-4-neon" } },
+          { slot: { phase: "build", tier: "strong" }, to: { provider: "antigravity", model: "gemini-4-neon" } },
+          { slot: { phase: "repair", tier: "routine" }, to: { provider: "claude", model: HAIKU } },
+        ],
+        expected: { state: stateDigest(store, INSTALLATION_SCOPE) },
+        strict: true,
+        knownProject: () => false,
+        followRepair: true,
+      },
+      operator(),
+      T0,
+    );
+    expect(saved).toMatchObject({ ok: true });
+    if (saved.ok) {
+      expect(saved.repairFollowed?.map(one => `${one.slot.phase}-${one.slot.tier}`)).toEqual(["repair-routine", "repair-strong"]);
+    }
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" })).toBeNull();
+    expect(rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" })).toBeNull();
+    expect(checkScope(store, null)).toEqual({ kind: "ok" });
+  });
+});

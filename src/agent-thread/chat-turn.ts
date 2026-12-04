@@ -19,6 +19,7 @@ import { join } from "node:path";
 import type { FenceGrants } from "../agent-fence.js";
 import { proxyEnv, startEgressProxy, type EgressProxy, type LoopbackMode } from "../egress.js";
 import { ACP_PIPES_AFTER_EXIT_MS, confined } from "../exec.js";
+import { withoutLeadTokenEnv } from "../names.js";
 import { openStoreNoMigrate } from "../store.js";
 import { defaultCustodyIO, lookupProcessSpawn } from "./custody.js";
 import { carryBackPiRenewal } from "../pi-build.js";
@@ -194,7 +195,7 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   if (stopping) return end(null, 0);
   const argv = directChatCapArgs(turn.provider, buildProviderCommand({ provider: turn.provider, modelId: turn.model, effort: turn.effort, prompt: turn.prompt, sessionId: turn.sessionId, fenced: turn.fence !== null, ...(tools === null ? {} : { toolArgv: tools.argv }) }), turn.capMicrousd);
   if (argv === null) return end({ kind: "failed", message: `${name} can't hold the spending cap this chat needs, so nothing was started.` }, 1);
-  const env: Record<string, string> = { ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) };
+  const env: Record<string, string> = withoutLeadTokenEnv({ ...turn.env, ...secrets, ...tools?.env, ...(turn.home === null ? {} : chatHomeEnv(turn.home.kind, turn.home.dir)) });
   let launch: { file: string; args: string[]; env: Record<string, string> };
   try {
     if (turn.fence === null || proxy === null || turn.network === null) launch = { file: turn.binary, args: argv, env: {} };
@@ -211,7 +212,7 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   // The agent in a process group of its own, its output into pipes this process copies to the turn's log.
   const started = await new Promise<{ code: number | null; error: string | null; pgid: number | null }>(done => {
     let spawned: ChildProcess;
-    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: { ...env, ...launch.env }, detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
+    try { spawned = spawn("/bin/sh", ["-c", 'IFS= read -r turn_gate || exit 125; [ "$turn_gate" = start ] || exit 125; exec "$@"', "toolroll-chat-gate", launch.file, ...launch.args], { cwd: turn.cwd, env: withoutLeadTokenEnv({ ...env, ...launch.env }), detached: true, stdio: ["pipe", "pipe", "pipe"] }); }
     catch (error) { done({ code: null, error: error instanceof Error ? error.message : String(error), pgid: null }); return; }
     child = spawned;
     spawned.stdout?.on("data", (chunk: Buffer) => { try { writeSync(1, chunk); } catch {} });

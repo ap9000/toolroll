@@ -2,7 +2,7 @@
  * current, and the automatic check. The same saved catalog as Settings → Models. */
 import { envelopeJson } from "./envelope.js";
 import { checkModels, isNewModel, modelOptions, priceWords, RUNTIME_TOOLS, runtimeStates, seenModels, setWatch, updateRuntime, watchState, type CatalogSeams, type RuntimeTool } from "./model-catalog.js";
-import { isProviderId } from "./provider.js";
+import { isProviderId, PROVIDER_IDS } from "./provider.js";
 import { canonicalProject } from "./project.js";
 import { resultRecords } from "./route-results.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, ruleById, ruleWords, rulesOf, startTrial, stopTrial, suggestionsFor, suggestionWords, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule, type RuleRefusal } from "./route-rules.js";
@@ -13,7 +13,7 @@ import type { Store } from "./store.js";
 import { resolve } from "node:path";
 
 const flags = [
-  { name: "provider", takesValue: true, meaning: "claude, codex, gemini or openrouter, for models list" },
+  { name: "provider", takesValue: true, meaning: `${PROVIDER_IDS.join(", ")}, for models list` },
   { name: "json", takesValue: false, meaning: "versioned structured response" },
   { name: "db", takesValue: true, meaning: "local Toolroll database" },
 ] as const;
@@ -31,7 +31,7 @@ const ruleFlags = [
 ] as const;
 export const MODELS_DESCRIPTORS = [
   { action: "status", synopsis: "installed CLI versions, available updates, new models and the automatic check", mutation: "none", takesQuery: false, flags },
-  { action: "list", synopsis: "models a provider can run, newest first, with prices (--provider claude|codex|gemini|openrouter)", mutation: "none", takesQuery: false, flags },
+  { action: "list", synopsis: `models a provider can run, newest first, with prices (--provider ${PROVIDER_IDS.join("|")})`, mutation: "none", takesQuery: false, flags },
   { action: "check", synopsis: "fetch the public model lists and check CLI versions now", mutation: "unkeyed", takesQuery: false, flags },
   { action: "update", synopsis: "update one CLI while no work is running: models update claude|codex|gemini", mutation: "unkeyed", takesQuery: true, flags },
   { action: "watch", synopsis: "turn the 6-hourly check and its messages on or off: models watch on|off", mutation: "unkeyed", takesQuery: true, flags },
@@ -75,7 +75,7 @@ export async function runModelsCommand(positional: readonly string[], options: M
   }
   if (action === "list") {
     const provider = options.get("provider");
-    if (typeof provider !== "string" || !isProviderId(provider)) return fail("usage", "Use --provider claude, codex, gemini or openrouter.");
+    if (typeof provider !== "string" || !isProviderId(provider)) return fail("usage", `Use --provider ${PROVIDER_IDS.join(", ")}.`);
     const models = modelOptions(store, provider, now);
     return ok({ provider, models }, models.length === 0 ? ["No models saved yet. Run: toolroll models check"] : models.map(one => `${one.value}  ${one.label}`));
   }

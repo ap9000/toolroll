@@ -10,6 +10,7 @@
 import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
+import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { readlinkSync, realpathSync } from "node:fs";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
@@ -244,11 +245,12 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
   return { file, args: [...args], env: {} };
 }
 
-/** A spawn's environment with what its sandbox needs added (nothing added: the caller's, as it was). */
+/** A spawn's environment with what its sandbox needs added (nothing added: the caller's, as it was, less any lead token). */
 export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> | undefined {
-  // A fenced launch never gets a chat or vault variable (protected-storage.ts), whoever made its environment.
+  // A fenced launch never gets a chat, vault or lead-token variable (protected-storage.ts), whoever made its environment.
   if (fenced) return withoutProtectedEnv({ ...(env ?? process.env), ...added });
-  return Object.keys(added).length === 0 ? env : { ...(env ?? process.env), ...added };
+  const base = env === undefined ? undefined : withoutLeadTokenEnv(env);
+  return Object.keys(added).length === 0 ? base : withoutLeadTokenEnv({ ...(base ?? process.env), ...added });
 }
 
 /** A spawn callback refused custody AFTER the child existed: the caller
@@ -556,7 +558,7 @@ export function liveProviderCount(): number {
  */
 const CHAT_KEYS_NEVER_INHERITED: readonly string[] = ["ANTHROPIC_API_KEY"];
 
-function resolveChildEnv(options: RunOptions): Record<string, string | undefined> | undefined {
+export function resolveChildEnv(options: RunOptions): Record<string, string | undefined> | undefined {
   const { env, omitEnv, envAllowlist } = options;
   if (envAllowlist !== undefined) {
     const picked: Record<string, string | undefined> = {};
@@ -569,6 +571,7 @@ function resolveChildEnv(options: RunOptions): Record<string, string | undefined
     for (const name of CHAT_KEYS_NEVER_INHERITED) {
       if (env?.[name] === undefined) delete picked[name];
     }
+    for (const name of Object.keys(picked)) if (isLeadTokenEnvName(name)) delete picked[name];
     return picked;
   }
   const merged: Record<string, string | undefined> = { ...process.env, ...env };
@@ -576,6 +579,7 @@ function resolveChildEnv(options: RunOptions): Record<string, string | undefined
   for (const name of CHAT_KEYS_NEVER_INHERITED) {
     if (env?.[name] === undefined) delete merged[name];
   }
+  for (const name of Object.keys(merged)) if (isLeadTokenEnvName(name)) delete merged[name];
   return merged;
 }
 

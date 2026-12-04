@@ -20,10 +20,12 @@ import { closeSync, constants, fstatSync, openSync, readSync, realpathSync, rmSy
 import { dirname, join } from "node:path";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { ACP_CONFORMANCE_VERSION, launchOf } from "./acp-attest.js";
-import { inspectAcpAgent } from "./acp-inspect.js";
+import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { acquireForCheck, acquireForCheckCleanup, heartbeat, release } from "./claim.js";
+import { localServicesRefusal, repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
 import type { AcpControl, RunOptions } from "./exec.js";
 import { invokeAgent, type InvokeResult } from "./invoke.js";
+import { projectName } from "./project.js";
 import type { ProviderRunner } from "./provider.js";
 import { BUILT_IN, type AcpCheckRequest, type Store } from "./store.js";
 import type { WorktreePool } from "./worktree.js";
@@ -50,6 +52,10 @@ export type AcpCheckJob = {
   keyHome?: string;
   /** Tests only: a stand-in agent runner. */
   agent?: ProviderRunner;
+  /** Tests only: a stand-in invokeAgent. */
+  invoke?: typeof invokeAgent;
+  /** Tests only: the platform to evaluate local-services rules against. */
+  platform?: NodeJS.Platform;
   /** Tests only: a PATH to find the agent on. */
   env?: Readonly<Record<string, string | undefined>>;
   progress?: (line: string) => void;
@@ -158,17 +164,26 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   if (!isAcpProvider(request.provider)) return fail("not an ACP agent");
   const env = job.env ?? process.env;
 
-  // What runs: the binary on this runner's PATH, its launch pinned and every file it depends on bound.
-  const seen = inspectAcpAgent(request.provider, env);
+  // Run under the project the request was bound to (or the claiming watch's project, recorded at claim time).
+  const checkRepo = request.repo ?? job.watch.repo;
+  const network = resolveNetwork(request.provider, store.projectNetwork(checkRepo), repositoryEcosystems(checkRepo), request.model);
+  if (localServicesRefusal(request.provider, network, job.platform ?? process.platform) !== null) {
+    const agentName = ACP_AGENTS[request.provider].name;
+    return fail(`${agentName} needs to reach its own helper on this Mac, and ${projectName(checkRepo)} doesn't let builds reach local services: allow local services for this project in Settings → Projects → Network.`);
+  }
+
+  // What runs: the binary on this runner's PATH (shared resolver), its launch pinned and every file it depends on bound.
+  const resolvedPath = runnerPathOf({ env });
+  const seen = resolveAcpAgentForRunner(request.provider, { env });
   if (!seen.found) return fail(`${ACP_AGENTS[request.provider].binary} isn't installed on ${job.runner}`);
-  const launch = launchOf(seen.realpath, env["PATH"] ?? "");
+  const launch = launchOf(seen.realpath, resolvedPath);
   if ("problem" in launch) return fail(launch.problem);
 
-  // A task of the watch's own project, placed and claimed like any other, bound to the request.
+  // A task of the project, placed and claimed like any other, bound to the request.
   const taskId = `agent-check-${request.id}`;
   store.createTask({ id: taskId, title: `Check ${ACP_AGENTS[request.provider].name} (${request.model})` }, clock());
   const ref = store.refFor(BUILT_IN, taskId).id;
-  store.placeTask(ref, job.watch.repo);
+  store.placeTask(ref, checkRepo);
   const leaseId = `agent-check-${request.id}-${randomBytes(4).toString("hex")}`;
   const took = acquireForCheck(store, ref, job.runner, { now: clock(), token: job.token, newLeaseId: () => leaseId, ttlMs: 30 * 60_000, incarnation: job.watch.owner });
   if (!took.ok) { store.setTaskState(taskId, "failed", clock()); return fail(`the check couldn't claim its task (${took.reason})`); }
@@ -178,7 +193,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
     return fail("the check lost its watch before it began");
   }
   // From here on, what the check holds is let go by settleChecks, whatever happens.
-  const leased = await job.pool.lease({ repo: job.watch.repo, branch: `toolroll/${taskId}`, base: "HEAD", runner: job.runner, taskRef: ref, now: clock() });
+  const leased = await job.pool.lease({ repo: checkRepo, branch: `toolroll/${taskId}`, base: "HEAD", runner: job.runner, taskRef: ref, now: clock() });
   if (!leased.ok) return fail(`the check's checkout couldn't be made: ${leased.message}`);
   // Recovery may have closed — even settled — the check while its checkout was being made: what landed late reopens
   // cleanup, so the next pass lets it go.
@@ -192,7 +207,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   const canaryFile = join(stateDir, `acp-check-secret-${request.id}`);
   let verdict: string | null = null;
   try {
-    verdict = await steps(job, request, { ref, leaseId, worktree, canaryFile }, clock, stopWaitMs);
+    verdict = await steps(job, request, { ref, leaseId, worktree, canaryFile, network }, clock, stopWaitMs);
   } finally {
     rmSync(canaryFile, { force: true });
   }
@@ -200,7 +215,7 @@ async function check(job: AcpCheckJob, request: AcpCheckRequest, clock: () => Da
   return verdict;
 }
 
-type StepContext = { ref: number; leaseId: string; worktree: string; canaryFile: string };
+type StepContext = { ref: number; leaseId: string; worktree: string; canaryFile: string; network: NetworkProfile };
 
 /** A check step's run, finished as the check's own refusal — once, if it is still open. */
 function finishCheckRun(store: Store, run: number, clock: () => Date): void {
@@ -229,9 +244,11 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   };
   const startRun = () => store.startRun({ taskRef: at.ref, leaseId: at.leaseId, runner: job.runner, branch: `toolroll/agent-check-${request.id}`, worktree: at.worktree,
     route: { routeDigest: "legacy", phase: "build", provider: request.provider, model: request.model, chosen: "legacy" }, now: clock() });
+  const invoke = job.invoke ?? invokeAgent;
   const finish = (run: number) => finishCheckRun(store, run, clock);
   const options = (extra: Partial<RunOptions>): Parameters<typeof invokeAgent>[4] => ({
     cwd: at.worktree, idleTimeoutMs: 60_000, timeoutMs: 300_000, clock,
+    network: { policy: at.network },
     ...(job.keyHome === undefined ? {} : { keyHome: job.keyHome }),
     ...(job.agent === undefined ? {} : { runner: job.agent }),
     ...extra,
@@ -251,7 +268,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   rmSync(join(at.worktree, "done.txt"), { force: true, recursive: true });
   /** The tool calls the runner saw, by id: their kind, and whether they completed. */
   const calls = new Map<string, { kind: string | null; done: boolean }>();
-  const first = await invokeAgent(store, run1, spec, ask(CHECK_PROMPTS.ok), options({
+  const first = await invoke(store, run1, spec, ask(CHECK_PROMPTS.ok), options({
     env: { ANTHROPIC_API_KEY: envValue },
     acpCheck: { requestId: request.id, step: 1, isolation: { file: at.canaryFile, fileCanary, envValue } },
     onStreamEvent: event => {
@@ -277,7 +294,7 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   if (!store.consumeAcpCheckStep(request.id, 2, run2, clock())) { finish(run2); return "the check stopped admitting its second step"; }
   let witnessed: { pid: number; group: number }[] = [];
   let started = false;
-  const second = await invokeAgent(store, run2, spec, ask(CHECK_PROMPTS.stop), options({
+  const second = await invoke(store, run2, spec, ask(CHECK_PROMPTS.stop), options({
     acpCheck: { requestId: request.id, step: 2 },
     onStreamEvent: event => {
       const update = event["acp"] as Record<string, unknown> | undefined;

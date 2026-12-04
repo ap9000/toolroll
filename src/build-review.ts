@@ -40,7 +40,6 @@ import { heartbeat as runnerHeartbeat } from "./runner.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
-import { routeWorkerModel } from "./model-routing.js";
 
 export { buildReviewOf, buildReviewLines, findingWords, type BuildReviewView } from "./review-switch.js";
 
@@ -349,41 +348,19 @@ export async function buildReviewPass(store: Store, options: {
       reports.push({ run: request.run, outcome: "not-reviewed", detail: words });
     };
     // The task's sealed review leg when it has one; otherwise the project's
-    // review phase agent (`config show`). Explicit user overrides/pins always win;
-    // otherwise quota-aware 4-bucket routing steps down when provider headroom falls below 20%.
+    // review phase agent (`config show`). Never step down a review leg under low
+    // headroom: a sealed review leg must match admitReview exactly, and only an
+    // unsealed build may step down before sealing.
     const sealed = store.sealedRouteOf(request.taskId);
     let spec: { provider: string; model: string | null };
     if (sealed.ok) {
       const leg = legOf(sealed.route, "review");
       if (leg.problem !== null) { notReviewed(`no reviewer could run (${leg.problem})`); return "next"; }
-      if (leg.chosen === "override" || leg.chosen === "pinned") {
-        spec = { provider: leg.provider, model: leg.model };
-      } else {
-        const decision = routeWorkerModel(store, {
-          taskKind: "review",
-          provider: leg.provider,
-          fallbackModel: leg.model,
-          now: clock(),
-        });
-        spec = { provider: leg.provider, model: decision.steppedDown ? decision.model : leg.model };
-      }
+      spec = { provider: leg.provider, model: leg.model };
     } else {
       const resolved = resolvePhaseAgent(store, "review", repo, {});
       if (!resolved.ok) { notReviewed(`no reviewer could run (${resolved.problem})`); return "next"; }
-      if (resolved.source === "pinned" || resolved.source === "flag") {
-        spec = resolved.spec;
-      } else {
-        const decision = routeWorkerModel(store, {
-          taskKind: "review",
-          provider: resolved.spec.provider,
-          fallbackModel: resolved.spec.model,
-          now: clock(),
-        });
-        spec = {
-          provider: resolved.spec.provider,
-          model: decision.steppedDown || resolved.spec.model === null ? decision.model : resolved.spec.model,
-        };
-      }
+      spec = resolved.spec;
     }
     const admitted = store.transact(() => {
       const outcome = store.admitReview(request.id, {

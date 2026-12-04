@@ -9,9 +9,11 @@
  * None of this is evidence an agent may run. That is its conformance check
  * (attestation), which this only helps describe.
  */
-import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, type AcpProviderId } from "./acp-agents.js";
+import { envValue } from "./names.js";
 
 /** The most bytes read from a launcher (its first line) or a package.json. */
 const READ_CAP = 64 * 1024;
@@ -112,4 +114,84 @@ export function inspectionWords(inspection: AcpInspection): string {
   if (!inspection.found) return `\`${inspection.binary}\` is not installed on this computer's PATH`;
   const version = inspection.package === null ? "" : ` (${inspection.package.name} ${inspection.package.version})`;
   return `installed at ${inspection.realpath}${version}`;
+}
+
+const SERVICE_LABEL = /^(?:com\.toolroll|com\.standing-orders|com\.nightorders)\.[A-Za-z0-9._-]+$/;
+const unxml = (text: string): string => text.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, "&");
+
+/** The PATH frozen in an installed Toolroll launchd plist (macOS) or systemd user unit (Linux), or null when none exists. */
+export function daemonPathOf(platform: NodeJS.Platform = process.platform, home: string = homedir()): string | null {
+  if (platform === "darwin") {
+    const dir = join(home, "Library", "LaunchAgents");
+    let names: string[] = [];
+    try { names = readdirSync(dir); } catch { return null; }
+    const plists = names
+      .filter(name => name.endsWith(".plist") && SERVICE_LABEL.test(name.slice(0, -".plist".length)))
+      .sort((a, b) => {
+        const rank = (n: string) => (n.includes(".watch.") ? 0 : n.includes(".up") || n.includes(".console") ? 1 : 2) + (n.startsWith("com.toolroll.") ? 0 : 10);
+        return rank(a) - rank(b) || a.localeCompare(b);
+      });
+    for (const name of plists) {
+      try {
+        const content = readFileSync(join(dir, name), "utf8");
+        const dict = /<key>EnvironmentVariables<\/key>\s*<dict>([\s\S]*?)<\/dict>/.exec(content)?.[1] ?? "";
+        const match = /<key>PATH<\/key>\s*<string>([^<]*)<\/string>/.exec(dict);
+        const value = match === null ? "" : unxml(match[1] ?? "").trim();
+        if (value !== "") return value;
+      } catch { /* try next unit */ }
+    }
+    return null;
+  }
+  if (platform === "linux") {
+    const dir = join(home, ".config", "systemd", "user");
+    let names: string[] = [];
+    try { names = readdirSync(dir); } catch { return null; }
+    const units = names
+      .filter(name => name.endsWith(".service") && SERVICE_LABEL.test(name.slice(0, -".service".length)))
+      .sort((a, b) => {
+        const rank = (n: string) => (n.includes(".watch.") ? 0 : 1) + (n.startsWith("com.toolroll.") ? 0 : 10);
+        return rank(a) - rank(b) || a.localeCompare(b);
+      });
+    for (const name of units) {
+      try {
+        const content = readFileSync(join(dir, name), "utf8");
+        for (const raw of content.split("\n")) {
+          const line = raw.trim();
+          if (!line.startsWith("Environment=")) continue;
+          const rest = line.slice("Environment=".length).trim();
+          const unquoted = rest.startsWith('"') && rest.endsWith('"')
+            ? rest.slice(1, -1).replace(/\\(.)/g, "$1")
+            : rest.startsWith("'") && rest.endsWith("'") ? rest.slice(1, -1) : rest;
+          if (unquoted.startsWith("PATH=") && unquoted.slice(5).trim() !== "") return unquoted.slice(5).trim();
+        }
+      } catch { /* try next unit */ }
+    }
+    return null;
+  }
+  return null;
+}
+
+export type RunnerPathOptions = {
+  env?: Readonly<Record<string, string | undefined>>;
+  home?: string;
+  platform?: NodeJS.Platform;
+};
+
+/**
+ * The ONE PATH used to locate runner-executed agent binaries:
+ * - inside a Toolroll service (`SERVICE_DIGEST` set), that service's own PATH;
+ * - otherwise, the installed daemon/launchd unit's PATH when one exists on this machine;
+ * - otherwise, the caller's PATH.
+ */
+export function runnerPathOf(options: RunnerPathOptions = {}): string {
+  const env = options.env ?? process.env;
+  if (envValue(env, "SERVICE_DIGEST") !== undefined) return env["PATH"] ?? "";
+  const home = options.home ?? env["HOME"] ?? homedir();
+  return daemonPathOf(options.platform ?? process.platform, home) ?? (env["PATH"] ?? "");
+}
+
+/** Resolve an ACP agent binary through the single shared runner PATH resolver (`toolroll agents`, runner readiness,
+ * and `acp-check` all use this one resolver). */
+export function resolveAcpAgentForRunner(provider: AcpProviderId, options: RunnerPathOptions = {}): AcpInspection {
+  return inspectAcpAgent(provider, { PATH: runnerPathOf(options) });
 }

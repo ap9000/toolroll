@@ -227,13 +227,18 @@ export type ApplyInput = {
   /** The command line's other rows, under the same proof, target and result checks: another provider's candidate on
    * a tier (`--also`), and removing a light planner left from before light became build-only. */
   extra?: readonly ExtraWrite[];
+  /** When true, switching the routine or strong builder to provider X also moves routine repair (and repair-strong for
+   * the strong tier, or when no strong builder is set) onto X in the same transaction, keeping a repair model only when
+   * it already belongs to X. */
+  followRepair?: boolean;
 };
+export type RepairFollow = { slot: Slot; to: Pair | null; effective: Pair };
 export type ExtraWrite =
   | { kind: "also-set"; phase: "plan" | "build"; tier: SlotTier; provider: string; model: string }
   | { kind: "also-clear"; phase: "plan" | "build"; tier: SlotTier; provider: string | null }
   | { kind: "legacy-light-clear"; phase: SlotPhase };
 type ApplyRefusal = { ok: false; reason: "authority" | "unknown-project" | "stale" | "invalid"; problem: string };
-export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number } | ApplyRefusal;
+export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number; repairFollowed?: RepairFollow[] } | ApplyRefusal;
 
 class Refused extends Error { constructor(readonly refusal: ApplyRefusal) { super(refusal.problem); } }
 
@@ -333,7 +338,68 @@ export function applyModelChoices(store: Store, input: ApplyInput, authority: Mo
   }
 }
 
-function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number } {
+function withRepairFollowing(store: Store, scope: string, change: readonly ModelChange[]): { change: ModelChange[]; followed: RepairFollow[] } {
+  const out = [...change];
+  const followed: RepairFollow[] = [];
+  const planned = (slot: Slot): Pair | null => {
+    const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
+    return idx >= 0 ? out[idx]!.to : rowAt(store, scope, slot);
+  };
+  const effective = (slot: Slot): Pair | null => {
+    const own = planned(slot);
+    if (own !== null) return own;
+    return scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+  };
+  const upsert = (slot: Slot, to: Pair | null, effectivePair: Pair) => {
+    const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
+    if (idx >= 0) out[idx] = { slot, to };
+    else out.push({ slot, to });
+    followed.push({ slot, to, effective: effectivePair });
+  };
+
+  const buildRoutine = out.find(one => one.slot.phase === "build" && one.slot.tier === "routine")?.to;
+  const buildStrong = out.find(one => one.slot.phase === "build" && one.slot.tier === "strong")?.to;
+
+  if (buildRoutine != null) {
+    const X = buildRoutine.provider;
+    const effRepair = effective({ phase: "repair", tier: "routine" });
+    if (effRepair !== null && effRepair.provider !== X) {
+      const inheritedRepair = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "routine" });
+      const target: Pair | null = inheritedRepair !== null && inheritedRepair.provider !== X ? { provider: X, model: buildRoutine.model } : null;
+      upsert({ phase: "repair", tier: "routine" }, target, buildRoutine);
+    }
+    const effBuildStrong = effective({ phase: "build", tier: "strong" });
+    if (effBuildStrong === null) {
+      const effRepairStrong = effective({ phase: "repair", tier: "strong" });
+      if (effRepairStrong !== null && effRepairStrong.provider !== X) {
+        const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" });
+        const target: Pair | null = inheritedRepairStrong !== null && inheritedRepairStrong.provider !== X && buildRoutine.model !== null
+          ? { provider: X, model: buildRoutine.model }
+          : null;
+        upsert({ phase: "repair", tier: "strong" }, target, buildRoutine);
+      }
+    }
+  }
+
+  if (buildStrong != null) {
+    const Xs = buildStrong.provider;
+    const effRepairStrong = effective({ phase: "repair", tier: "strong" });
+    const effRepairRoutine = effective({ phase: "repair", tier: "routine" });
+    const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, { phase: "repair", tier: "strong" });
+    if (effRepairStrong !== null && effRepairStrong.provider !== Xs) {
+      const needsExplicit = (inheritedRepairStrong !== null && inheritedRepairStrong.provider !== Xs)
+        || (effRepairRoutine !== null && effRepairRoutine.provider !== Xs);
+      const target: Pair | null = needsExplicit ? { provider: Xs, model: buildStrong.model } : null;
+      upsert({ phase: "repair", tier: "strong" }, target, buildStrong);
+    } else if (effRepairStrong === null && effRepairRoutine !== null && effRepairRoutine.provider !== Xs) {
+      upsert({ phase: "repair", tier: "strong" }, { provider: Xs, model: buildStrong.model }, buildStrong);
+    }
+  }
+
+  return { change: out, followed };
+}
+
+function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number; repairFollowed?: RepairFollow[] } {
   {
     {
       const account = store.accountOf(authority.actor);
@@ -362,9 +428,14 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
         const problem = rowProblem(one, input.strict);
         if (problem !== null) throw new Refused({ ok: false, reason: "invalid", problem });
       }
+      const { change, followed } = input.followRepair ? withRepairFollowing(store, scope, input.change) : { change: input.change, followed: [] };
+      for (const one of change) {
+        const problem = rowProblem(one, input.strict);
+        if (problem !== null) throw new Refused({ ok: false, reason: "invalid", problem });
+      }
       const affected: (string | null)[] = scope === INSTALLATION_SCOPE ? [null, ...projectsWithRows(store)] : [scope];
       const before = new Map(affected.map(repo => [repo, checkScope(store, repo).kind]));
-      const diff = diffOf(store, scope, input.change);
+      const diff = diffOf(store, scope, change);
       const repo = scope === INSTALLATION_SCOPE ? null : scope;
       for (const row of diff) {
         const { slot, after } = row;
@@ -393,7 +464,7 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
         }
         if (target === repo) unresolved = checked.problem;
       }
-      return { ok: true as const, diff, unresolved, extra };
+      return { ok: true as const, diff, unresolved, extra, ...(followed.length > 0 ? { repairFollowed: followed } : {}) };
     }
   }
 }

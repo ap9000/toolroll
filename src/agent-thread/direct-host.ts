@@ -11,6 +11,7 @@ import { ACP_AGENTS, type AcpProviderId } from "../acp-agents.js";
 import { INTERPRETER_INJECTION_ENV } from "../acp-attest.js";
 import { currentBootId } from "../boot-identity.js";
 import { confined } from "../exec.js";
+import { withoutLeadTokenEnv } from "../names.js";
 import { identityEnv } from "../git-identity.js";
 import { projectName } from "../project.js";
 import { effectiveSkillsForRepo, materializeProjectSkills } from "../project-skills.js";
@@ -222,7 +223,7 @@ function defaultSpawnTurn(custody: CustodyIO, input: { binary: string; args: str
   mkdirSync(dirname(input.logPath), { recursive: true, mode: 0o700 });
   const outFd = openSync(input.logPath, "a", 0o600), errFd = openSync(input.stderrPath, "a", 0o600);
   try {
-    const child = spawn(launch.file, launch.args, { cwd: input.cwd, env: input.fence === undefined ? input.env : { ...input.env, ...input.fence.env, ...launch.env }, detached: true, stdio: ["ignore", outFd, errFd] } satisfies SpawnOptions);
+    const child = spawn(launch.file, launch.args, { cwd: input.cwd, env: withoutLeadTokenEnv(input.fence === undefined ? input.env : { ...input.env, ...input.fence.env, ...launch.env }), detached: true, stdio: ["ignore", outFd, errFd] } satisfies SpawnOptions);
     if (child.pid === undefined) throw new Error(`Could not start ${basename(input.binary)}.`);
     child.unref(); return lookupProcessSpawn(custody, child.pid);
   } finally { closeSync(outFd); closeSync(errFd); }

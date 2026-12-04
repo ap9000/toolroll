@@ -1,0 +1,138 @@
+import { chmodSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { configHelp } from "./cli-help.js";
+import { checkModels, modelOptions, parseAgyCatalog } from "./model-catalog.js";
+import { PROVIDER_IDS } from "./provider.js";
+import { register } from "./runner.js";
+import { openStore } from "./store.js";
+import { readGeminiSubscription, refreshSubscriptions } from "./subscription-usage.js";
+
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+const T0 = new Date("2026-12-04T12:00:00.000Z");
+
+function tempDir(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  dirs.push(dir);
+  return dir;
+}
+
+describe("ACP and Antigravity model catalog options", () => {
+  test("parseAgyCatalog parses tab and space output, strips ANSI, collapses effort variants, and skips partner models", () => {
+    const out = [
+      "Fetching available models...",
+      "\x1b[32mgemini-4-neon-low\tGemini 4 Neon (Low)\x1b[0m",
+      "gemini-4-neon-high\tGemini 4 Neon (High)",
+      "gemini-4-carbon  Gemini 4 Carbon",
+      "claude-sonnet-4-5\tClaude Sonnet 4.5",
+    ].join("\n");
+    expect(parseAgyCatalog(out)).toEqual([
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "gemini-4-carbon", label: "Gemini 4 Carbon" },
+    ]);
+  });
+
+  test("modelOptions returns captured agy models first, else passing check models, and passing check models for other ACP agents", async () => {
+    const root = tempDir("so-model-cat-");
+    const dbPath = join(root, "orders.db");
+    const binDir = join(root, "bin");
+    const agyBin = join(binDir, "agy");
+    const fs = await import("node:fs");
+    fs.mkdirSync(binDir, { recursive: true });
+    writeFileSync(agyBin, "#!/bin/sh\nexit 0\n");
+    chmodSync(agyBin, 0o755);
+
+    const store = openStore(dbPath);
+    try {
+      register(store, { name: "mac-1", host: "mac", capacity: 2, repos: ["/repo"], now: T0, newToken: () => "tok" });
+      // Before check or agy models capture: empty (free-text fallback handles initial choice).
+      expect(modelOptions(store, "antigravity", T0)).toEqual([]);
+      expect(modelOptions(store, "opencode", T0)).toEqual([]);
+
+      // Passing checks supply attested models for any ACP provider (including antigravity fallback).
+      const launch = { file: "/opt/bin", prefix: [], bindings: [{ role: "launcher" as const, path: "/opt/bin", sha256: "a".repeat(64), dev: 1, ino: 2, ctimeMs: 3, size: 4 }] };
+      store.recordAcpAttestation({
+        provider: "opencode", runner: "mac-1", launch, agent: { name: "OpenCode", version: "1.0" }, cliVersion: "1.0",
+        models: ["openai/gpt-5", "anthropic/claude-sonnet-5"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T0);
+      store.recordAcpAttestation({
+        provider: "antigravity", runner: "mac-1", launch, agent: { name: "Antigravity", version: "1.5" }, cliVersion: "1.5",
+        models: ["gemini-4-neon", "gemini-4-preview"], checks: ["session-ok", "session-stop"], recordedBy: "alex",
+      }, T0);
+      expect(modelOptions(store, "opencode", T0)).toEqual([
+        { value: "openai/gpt-5", label: "openai/gpt-5", isNew: false },
+        { value: "anthropic/claude-sonnet-5", label: "anthropic/claude-sonnet-5", isNew: false },
+      ]);
+      expect(modelOptions(store, "antigravity", T0)).toEqual([
+        { value: "gemini-4-neon", label: "gemini-4-neon", isNew: false },
+        { value: "gemini-4-preview", label: "gemini-4-preview", isNew: false },
+      ]);
+
+      // checkModels captures `agy models` output; modelOptions then lists those with human labels + any extra attested models.
+      await checkModels(store, T0, {
+        path: binDir,
+        fetcher: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch,
+        runner: async (cmd, args) => {
+          if (cmd.endsWith("/agy") && args[0] === "models") {
+            return { code: 0, stdout: "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-carbon\tGemini 4 Carbon\n", stderr: "" };
+          }
+          return { code: 1, stdout: "", stderr: "" };
+        },
+      });
+      expect(modelOptions(store, "antigravity", T0)).toEqual([
+        { value: "gemini-4-neon", label: "Gemini 4 Neon", isNew: false },
+        { value: "gemini-4-carbon", label: "Gemini 4 Carbon", isNew: false },
+        { value: "gemini-4-preview", label: "gemini-4-preview", isNew: false },
+      ]);
+    } finally {
+      store.close();
+    }
+
+    // Reopening the database still reads the persisted agy models cache.
+    const reopened = openStore(dbPath);
+    try {
+      expect(modelOptions(reopened, "antigravity", T0).map(one => one.value)).toEqual(["gemini-4-neon", "gemini-4-carbon", "gemini-4-preview"]);
+    } finally {
+      reopened.close();
+    }
+  });
+
+  test("refreshSubscriptions persists agy models for modelOptions even before any ACP check", async () => {
+    const root = tempDir("so-model-sub-");
+    const dbPath = join(root, "orders.db");
+    const agy = join(root, "agy");
+    writeFileSync(agy, "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then\n  echo \"gemini-4-neon  Gemini 4 Neon\"\n  echo \"gemini-4-argon  Gemini 4 Argon\"\n  exit 0\nfi\nexit 1\n");
+    chmodSync(agy, 0o755);
+
+    const reading = await readGeminiSubscription({ command: agy, now: T0 });
+    expect(reading.models).toEqual([
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "gemini-4-argon", label: "Gemini 4 Argon" },
+    ]);
+
+    const store = openStore(dbPath);
+    try {
+      await refreshSubscriptions(store, dbPath, {
+        skipCodex: true, forceClaude: false, forceGemini: true, now: T0,
+        readers: { gemini: async () => reading },
+      });
+      expect(modelOptions(store, "antigravity", T0)).toEqual([
+        { value: "gemini-4-neon", label: "Gemini 4 Neon", isNew: false },
+        { value: "gemini-4-argon", label: "Gemini 4 Argon", isNew: false },
+      ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("configHelp lists every provider accepted by config set", () => {
+    const help = configHelp(PROVIDER_IDS);
+    expect(help).toContain(`Providers: ${PROVIDER_IDS.join(", ")}.`);
+    for (const provider of ["antigravity", "pi", "opencode", "cursor", "grok"]) {
+      expect(help).toContain(provider);
+    }
+  });
+});

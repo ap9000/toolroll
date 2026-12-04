@@ -37,6 +37,7 @@ import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { invokeAgent } from "./invoke.js";
 import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
+import { LEAD_TOKEN_ENVS } from "./names.js";
 import {
   evidenceRoot,
   mailboxName,
@@ -71,7 +72,7 @@ import { canonicalJsonUndefinedAsNull } from "./canonical-json.js";
 import { agentSaidTail } from "./agent-said.js";
 
 const GIT = "git";
-const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS];
+const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
 const DEFAULT_PLAN_TIMEOUT_MS = 20 * 60_000;
 const DEFAULT_PLAN_TURNS = CLAUDE_LIMITS.maxTurns;
 const DEFAULT_PULSE_MS = RUNNER_HEARTBEAT_MS;

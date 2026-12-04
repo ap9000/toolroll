@@ -144,3 +144,49 @@ test("a fresh installation: the page opens on Sized by job, ready to apply, with
   // A second project's setup leaves the chosen installation alone.
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
 });
+
+test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
+  const cookie = await login("alex", password);
+  const modelsJson = JSON.parse(await (await fetch(`${base}/engine/models`, { headers: { cookie, accept: "application/json" } })).text()) as {
+    roles: { key: string; choices: { provider: string; label: string; models: { value: string; label: string }[] }[] }[];
+  };
+  const buildChoices = modelsJson.roles.find(one => one.key === "build")!.choices;
+  expect(buildChoices.find(one => one.provider === "antigravity")?.label).toMatch(/^Gemini/);
+  expect(buildChoices.find(one => one.provider === "gemini")?.label).toMatch(/^Gemini CLI/);
+  expect(buildChoices.some(one => one.provider === "pi")).toBe(true);
+  expect(buildChoices.some(one => one.provider === "opencode")).toBe(true);
+  // buildsOnly agents are not offered for planning or review.
+  const planChoices = modelsJson.roles.find(one => one.key === "plan")!.choices;
+  expect(planChoices.some(one => one.provider === "antigravity" || one.provider === "pi")).toBe(false);
+
+  // Set up claude with explicit repair + repair-strong, then save build + build-strong to antigravity via free-text id.
+  const now = new Date();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", SONNET, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
+
+  const html = await page(cookie);
+  expect(html).toContain('value="antigravity|__custom__"');
+  const csrf = field(html, "csrf"), digest = field(html, "digest");
+
+  // Blank custom model is cleanly rejected.
+  const blank = new URLSearchParams({ csrf, digest, scope: INSTALLATION_SCOPE, build: "antigravity|", password });
+  expect((await post({ cookie }, "/settings/models/agent", blank)).location).toMatch(/problem=Enter a model id/);
+
+  // Saving antigravity build + build-strong moves both routine repair and repair-strong along in one transaction.
+  const save = new URLSearchParams({
+    csrf, digest, scope: INSTALLATION_SCOPE, password,
+    plan: `claude|${OPUS}`,
+    build: "antigravity|gemini-4-neon",
+    "build-strong": "antigravity|gemini-4-neon",
+    repair: `claude|${SONNET}`,
+    review: "codex|gpt-5.4",
+  });
+  expect((await post({ cookie }, "/settings/models/agent", save)).location).toMatch(/Repairs now follow the builder/);
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "repair")).toBeNull();
+  expect(store.phaseTierConfig(INSTALLATION_SCOPE, "repair", "strong")).toBeNull();
+});
