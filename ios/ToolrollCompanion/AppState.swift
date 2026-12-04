@@ -1574,23 +1574,13 @@ final class CompanionAppState {
             }
             return await planTaskAgain(taskId: taskId, incident: stopped.incident)
         }
-        let servesChat = isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.feature) == true
-        if let cleanNote, servesChat, supportsWorkV2, canRunActions {
-            _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
-        }
+        // The Mac's task.replan sends the plan back to its planner with the note (never through chat).
         return await runWorkControl(
             task: taskId,
             action: .replan(task: taskId, note: cleanNote),
             confirmMessage: cleanNote == nil ? "Sent back to plan differently." : "Sent back to plan differently with your note."
         ) { source, key in
-            if servesChat {
-                let message = cleanNote.map { "Plan this differently: \($0)" } ?? "Plan this differently."
-                _ = try await source.chatSend(thread: .task(taskId), text: message, idempotencyKey: key)
-            } else if let cleanNote {
-                _ = try await source.steerTask(TaskSteerRequest(task: taskId, run: nil, note: cleanNote, idempotencyKey: key))
-            } else {
-                throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a note or open this task on your Mac to change its plan.")
-            }
+            _ = try await source.replanTask(TaskReplanRequest(task: taskId, note: cleanNote ?? "Plan this differently.", idempotencyKey: key))
         }
     }
 
@@ -1610,21 +1600,13 @@ final class CompanionAppState {
                 _ = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
             }
         }
-        let servesChat = isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.feature) == true
-        if !servesChat, handoffURL(task: taskId) != nil {
-            onOpenOnMac()
-            return false
-        }
+        // An unstarted task: the Mac's task.decline declines it with the note (never through chat).
         return await runWorkControl(
             task: taskId,
             action: .decline(task: taskId, note: cleanNote),
-            confirmMessage: "Asked to cancel this task."
+            confirmMessage: "Declined."
         ) { source, key in
-            guard servesChat else {
-                throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Cancel this task in Toolroll on your Mac.")
-            }
-            let message = cleanNote.map { "Cancel this task: \($0)" } ?? "Cancel this task."
-            _ = try await source.chatSend(thread: .task(taskId), text: message, idempotencyKey: key)
+            _ = try await source.declineTask(TaskDeclineRequest(task: taskId, note: cleanNote ?? "Declined from the phone.", idempotencyKey: key))
         }
     }
 

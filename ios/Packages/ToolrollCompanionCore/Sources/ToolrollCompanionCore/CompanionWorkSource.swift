@@ -18,6 +18,8 @@ public extension CompanionDataSource {
     func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult { throw Self.workUnsupported }
     func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult { throw Self.workUnsupported }
     func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult { throw Self.workUnsupported }
+    func replanTask(_ request: TaskReplanRequest) async throws -> TaskReplanResult { throw Self.workUnsupported }
+    func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult { throw Self.workUnsupported }
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult { throw Self.workUnsupported }
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult { throw Self.workUnsupported }
 
@@ -99,6 +101,14 @@ extension LiveCompanionSource {
         try await client.call("task.stop", params: request)
     }
 
+    public func replanTask(_ request: TaskReplanRequest) async throws -> TaskReplanResult {
+        try await client.call("task.replan", params: request)
+    }
+
+    public func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult {
+        try await client.call("task.decline", params: request)
+    }
+
     public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {
         try await client.call("chat.card.confirm", params: request)
     }
@@ -154,6 +164,14 @@ extension DemoCompanionSource {
 
     public func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult {
         TaskStopResult(task: request.task, run: request.run, stopping: true, repeated: false, replayed: false)
+    }
+
+    public func replanTask(_ request: TaskReplanRequest) async throws -> TaskReplanResult {
+        TaskReplanResult(task: request.task, planning: true, noteId: 1, replayed: false)
+    }
+
+    public func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult {
+        TaskDeclineResult(task: request.task, declined: true, replayed: false)
     }
 
     public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {

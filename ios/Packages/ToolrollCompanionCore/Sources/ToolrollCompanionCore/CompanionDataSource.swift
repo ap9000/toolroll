@@ -110,6 +110,10 @@ public protocol CompanionDataSource: Sendable {
     func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult
     /// `task.stop`: stops the running attempt.
     func stopTask(_ request: TaskStopRequest) async throws -> TaskStopResult
+    /// `task.replan`: sends an unstarted plan back to its planner with a note.
+    func replanTask(_ request: TaskReplanRequest) async throws -> TaskReplanResult
+    /// `task.decline`: declines an unstarted, unapproved task with a note.
+    func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult
     /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
     /// `chat.card.dismiss`: dismisses a lead card.
