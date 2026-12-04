@@ -391,11 +391,11 @@ describe("where freshness may be honoured", () => {
     // Lead sweeps: each child's approval is the ordinary standard approval (chat-actions.ts fileSweep), the same freshness class.
     // One-tap release approval: the release sheet's remembered-password preview (display only, task-views' rule) and its
     // Approve release (the task approval door's own standard-approval freshness and refund), both in tasks.ts.
-    // Everyday 9 A6: Send back and build's offer (send-back-build.ts) and its yes (tasks.ts sessionYesNow), the same class.
-    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 7 });
+    // Everyday 9 A6: Send back and build's offer (send-back-build.ts) and its shared yes (send-back-build.ts), the same class.
+    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 6 });
     expect(hits["consumeSsoNow()"]).toEqual({ "src/scope.ts": 1 });
     // Everyday 9 A6: Send back and build refunds around its yes and around the revision that holds it (tasks.ts 2 more).
-    expect(hits["spendingOnlyOnSuccess()"]).toEqual({ "src/chat-actions.ts": 1, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 1, "src/server/tasks.ts": 5 });
+    expect(hits["spendingOnlyOnSuccess()"]).toEqual({ "src/chat-actions.ts": 1, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 1, "src/server/tasks.ts": 4 });
     // Refunds only where one transaction holds every effect: never console-wide (a refused answer proves nothing).
     expect(hits["spendingOnlyIfDone()"]).toBeUndefined();
     // Every approver step-up goes through authenticateApprover (scope.ts, or the console guard's wrapper of it via
@@ -984,7 +984,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/tasks.ts#createTasksHandlers@2>runComment@35": 1,
-    "src/server/tasks.ts#sessionYesNow@19>store.savepoint(_)@1": 1,
   },
   "ssoNow": {
     "src/scope.ts#<module>": 1,
@@ -1075,7 +1074,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
-    "src/server/tasks.ts#sessionYesNow@19>store.savepoint(_)@1>yes:spendingOnlyOnSuccess(_,_)@1": 1,
   },
   // Passwordless (docs/plans/passwordless.md): the credential checks and the session reading, each site reviewed.
   authenticateCredential: {

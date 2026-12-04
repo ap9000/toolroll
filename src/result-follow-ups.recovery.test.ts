@@ -1,3 +1,4 @@
+import { quickVerifyKey } from "./check-levels.js";
 /** CH1a direct-road admission only. Recording runners do not prove native fences or stop custody. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import * as followUps from "./result-follow-ups.js";
 import { CHECK_RECOVERY_HELD, checkRequestDigest, representCheckHoldDetail, readCheckRecoveryHoldsForRun } from "./check-recovery-hold.js";
+import type { Runner } from "./backend.js";
 import { requestFollowUpChecks, runFollowUpCheck, runWaitingChecks, waitingCheckRequests, FOLLOW_UP_RECEIPT, FOLLOW_UP_LOG } from "./result-follow-ups.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { runOperate, EXIT } from "./operate.js";
@@ -26,8 +28,8 @@ afterEach(() => { vi.restoreAllMocks(); store.close(); rmSync(root, { recursive:
 function built(name: string) {
   store.createTask({ id: name, title: name }, now); const ref = store.refFor("built-in", name).id;
   store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, ref);
-  const run = Number(store.handle.prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,finished_at,outcome,head_revision) VALUES (?,?,'fixture','builder','synthetic','/synthetic',?,?,'built',?)")
-    .run(ref, name, now.toISOString(), now.toISOString(), head).lastInsertRowid);
+  const run = Number(store.handle.prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at,finished_at,outcome,base_revision,head_revision) VALUES (?,?,'fixture','builder','synthetic','/synthetic',?,?,'built',?,?)")
+    .run(ref, name, now.toISOString(), now.toISOString(), head, head).lastInsertRowid);
   return { name, ref, run };
 }
 function ask(t: ReturnType<typeof built>) {
@@ -106,11 +108,26 @@ describe("CH1a direct check recovery hold", () => {
     expect(requestFollowUpChecks(store, { runId: b.run, level: "full", actor: "fixture" }, now)).toMatchObject({ ok: false, reason: "recovery-held" });
     expect(actionCount("checks requested")).toBe(1);
   });
-  it("keeps no-event checks working and seals their real passing result", async () => {
-    const t = built("personal"), q = ask(t), git = vi.fn(async () => ok), runner = vi.fn(async () => ok);
+  it.each([false, true])("keeps no-event checks working and uses the whole family base (revision: %s)", async revision => {
+    const t = built("personal"), git = vi.fn(async () => ok), runner = vi.fn<Runner>(async () => ok);
+    let expectedBase = head;
+    if (revision) {
+      const parent = built("original"); expectedBase = "b".repeat(40);
+      store.handle.prepare("UPDATE run SET base_revision = ? WHERE id = ?").run(expectedBase, parent.run);
+      store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run(parent.name, t.ref);
+      store.handle.prepare("UPDATE run SET base_revision = ? WHERE id = ?").run(head, t.run);
+    }
+    const q = ask(t);
     expect(await runFollowUpCheck(store, root, q, { now: () => now, git, runner })).toMatchObject({ state: "passed", exitCode: 0 });
+    expect(runner.mock.calls.at(-1)?.[2]?.env?.["TOOLROLL_TASK_BASE"]).toBe(expectedBase);
     expect(runner).toHaveBeenCalledTimes(2); expect(actionCount("checks started")).toBe(1); expect(actionCount("checks finished")).toBe(1);
     expect(store.artifactsFor(t.run).some(a => a.capture === FOLLOW_UP_RECEIPT)).toBe(true);
+  });
+  it("Quick checks refuse a result with no saved base instead of selecting no changed files", () => {
+    const t = built("unbased");
+    store.handle.prepare("UPDATE run SET base_revision = NULL WHERE id = ?").run(t.run);
+    store.setVerifyCommand({ repo: quickVerifyKey(repo), command: "synthetic-quick", timeoutMs: 1000, approvedBy: "fixture" }, now);
+    expect(requestFollowUpChecks(store, { runId: t.run, level: "quick", actor: "fixture" }, now)).toMatchObject({ ok: false, reason: "no-base" });
   });
   it("returns an explicit CLI refusal instead of queued or did-not-run", async () => {
     const t = built("cli-held"), q = ask(t); hold(t, q); const lines: string[] = [];

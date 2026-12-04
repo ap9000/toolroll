@@ -1,5 +1,6 @@
 /** Saved revision context is advisory data. Only verified plane artifacts choose its contents and attachment files. */
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Store } from "./store.js";
 import { EVIDENCE_CAPS, readVerifiedArtifact } from "./evidence.js";
@@ -53,13 +54,14 @@ export function builderRevisionContext(store: Store, evidenceRoot: string, taskR
   let attachments: SkillsManifest | null = null;
   if (images.size > 0) {
     const state = realpathSync(dirname(store.databaseFile() ?? evidenceRoot));
-    const root = join(state, "revision-attachments");
+    const root = join(realpathSync(tmpdir()), "toolroll-revision-attachments");
     const evidence = realpathSync(evidenceRoot);
-    if (root === evidence || within(root, evidence)) throw Error("Feedback attachments must be outside evidence.");
+    if (root === state || within(root, state) || root === evidence || within(root, evidence)) throw Error("Feedback attachments must be outside state and evidence.");
     mkdirSync(root, { mode: 0o700, recursive: true });
-    if (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink() || realpathSync(root) !== root) throw Error("The feedback attachment folder changed.");
+    if (!lstatSync(root).isDirectory() || lstatSync(root).isSymbolicLink() || (lstatSync(root).mode & 0o077) !== 0 || lstatSync(root).uid !== process.getuid?.() || realpathSync(root) !== root) throw Error("The feedback attachment folder changed.");
     const directory = mkdtempSync(join(root, `run-${runId}-`));
     attachments = { directory, folders: [directory], files: [] };
+    try {
     for (const [id, image] of images) {
       if (!image.ok) throw Error("The feedback screenshot could not be read.");
       const path = join(directory, `${id}.${image.format === "png" ? "png" : "jpg"}`);
@@ -67,6 +69,7 @@ export function builderRevisionContext(store: Store, evidenceRoot: string, taskR
       chmodSync(path, 0o400);
       attachments.files.push({ path, sha256: sha256Of(image.bytes) });
     }
+    } catch (error) { rmSync(directory, { recursive: true, force: true }); throw error; }
     // The fence denies the folder and gives back only its exact files as read-only. The plane retains cleanup access.
     data["feedbackScreenshots"] = attachments.files.map(one => ({ path: one.path, sha256: one.sha256 }));
   }

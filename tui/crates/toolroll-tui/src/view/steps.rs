@@ -808,6 +808,17 @@ pub(super) fn layout_steps(
                         .and_then(|c| c.runs.last().copied())
                 })
     }) {
+        if let Some(report) = &result.report {
+            match report {
+                toolroll_api::TaskResultReport::Ok { title, summary, .. } => {
+                    lines.push(Line::from(Span::styled(clean(title), ink())));
+                    lines.extend(wrap(&clean(summary), w).into_iter().map(Line::raw));
+                }
+                toolroll_api::TaskResultReport::Problem { problem, .. } => {
+                    lines.extend(wrap(&clean(problem), w).into_iter().map(Line::raw))
+                }
+            }
+        }
         if let Some(handoff) = &result.handoff {
             for (label, items) in [
                 ("Decisions", &handoff.decisions),

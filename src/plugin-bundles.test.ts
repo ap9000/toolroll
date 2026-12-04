@@ -1,5 +1,5 @@
 /** Security and data integrity for Stage 1, through the real filesystem and existing Skill Library. */
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, linkSync, mkdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ import { pluginGithub, pluginSkill, writePlugin } from "../test/plugin-fixtures.
 const dirs: string[] = [], stores: Store[] = [];
 const folder = () => { const dir = realpathSync(mkdtempSync(join(tmpdir(), "plugin-source-"))); dirs.push(dir); return dir; };
 const db = () => { const store = openStore(":memory:"); stores.push(store); return store; };
-afterEach(() => { for (const store of stores.splice(0)) store.close(); for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); for (const store of stores.splice(0)) store.close(); for (const path of dirs.splice(0)) rmSync(path, { recursive: true, force: true }); });
 const files = () => ({ ".claude-plugin/plugin.json": JSON.stringify({ name: "release-notes", version: "1.0.0", description: "Notes for each release" }), "skills/notes/SKILL.md": pluginSkill() });
 
 describe("skills-only plug-ins", () => {

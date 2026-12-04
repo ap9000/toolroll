@@ -120,6 +120,7 @@ const TICK_FAILURE_REASONS = new Set([
   "agent-error",
   "setup",
   "revision-brief",
+  "skills-unavailable",
   "stopped",
   // Phase 3 (C1): the gateway's typed refusals consume the task strike
   // budget like every other infrastructure failure — the pre-claim skip

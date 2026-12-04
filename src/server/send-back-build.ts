@@ -7,7 +7,7 @@
  * everyday work); this only says whether to offer it, and whether to try.
  */
 import { currentLocalOwner, withLocalAct } from "../local-owner.js";
-import { approve, approvalOf, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
+import { approve, approvalOf, canonicalProfileJson, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
 import type { Store } from "../store.js";
 
 /** `preview`: asked from a page (a GET) about the act its form posts to: for whether to show the box, never to authorise. */
@@ -25,6 +25,16 @@ export function revisionApproval(store: Store, by: string, now: Date): ((child: 
       try {
         return store.savepoint(() => {
           const scope = store.getScope(child);
+          const ref = store.lookupRef(child);
+          const source = ref?.revisionOf == null ? null : store.getScope(ref.revisionOf);
+          // The child may resolve newer project defaults. A yes to the source terms never covers those.
+          if (source === null || !approvalOf(source).approved || source.termsProblem != null || scope?.termsProblem != null
+              || source.approvedProfile == null || scope?.profile == null
+              || canonicalProfileJson(source.approvedProfile) !== canonicalProfileJson(scope.profile)
+              || source.approvedRouteJson !== scope.proposedRouteJson || source.approvalKind === "chain"
+              || source.budgetMicrousd !== scope.budgetMicrousd || source.qualityMode !== scope.qualityMode
+              || source.riskLevel !== scope.riskLevel || source.candidate !== scope.candidate
+              || source.releaseTerms != null || source.releaseCheck != null) throw REVISION_NOT_SEALED;
           if (scope === null || approvalOf(scope).approved) throw REVISION_NOT_SEALED;
           const yes = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => approve(store, child, by, now, scope.digest, "")), result => !result.ok);
           if (!yes.ok) throw REVISION_NOT_SEALED;

@@ -34,7 +34,7 @@ impl App {
                 if self.selected_id().as_deref() == Some(task.as_str()) {
                     match read {
                         Ok(result) => {
-                            self.result = Some(result);
+                            self.result = result;
                             self.result_problem = None;
                         }
                         Err(ApiError::SessionEnded) => return self.failed(ApiError::SessionEnded),

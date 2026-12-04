@@ -862,24 +862,13 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled("▏", ink()),
             ]));
             lines.push(Line::raw(""));
-            let builds = app
-                .steps_here()
-                .and_then(|s| s.review.as_ref())
-                .is_some_and(|r| r.build_now == Some(true));
+            let builds = pin.build_now;
             if builds {
                 lines.push(Line::raw(
                     "Builds again on the same terms with these notes.",
                 ));
             }
-            let mut keys = sheet::act(
-                "Enter",
-                if notes.is_empty() && builds {
-                    "Send back and build"
-                } else {
-                    "Read it all, then send"
-                },
-                true,
-            );
+            let mut keys = sheet::act("Enter", "Review notes", true);
             keys.push(Span::raw("   "));
             keys.extend(sheet::act("Esc", "Keep the notes", false));
             lines.push(Line::from(keys));
@@ -1494,6 +1483,12 @@ pub(super) fn draw_send_review(f: &mut Frame, app: &mut App, area: Rect) {
         true,
         || {
             let mut body: Vec<Line<'static>> = vec![];
+            if pin.build_now {
+                body.push(Line::raw(
+                    "Builds again on the same terms with these notes.",
+                ));
+                body.push(Line::raw(""));
+            }
             for part in text.split('\n') {
                 body.extend(wrap(part, inner_w).into_iter().map(Line::raw));
             }
@@ -1507,7 +1502,15 @@ pub(super) fn draw_send_review(f: &mut Frame, app: &mut App, area: Rect) {
         },
         |_end, _total, seen, _block, _r, lines| {
             if seen {
-                lines.push(Line::from(sheet::act("Enter", "Send back", true)));
+                lines.push(Line::from(sheet::act(
+                    "Enter",
+                    if pin.build_now {
+                        "Send back and build"
+                    } else {
+                        "Send back"
+                    },
+                    true,
+                )));
             } else {
                 lines.push(Line::from(Span::styled(
                     "Enter sends once you've read to the end.",

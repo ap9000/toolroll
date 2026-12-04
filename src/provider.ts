@@ -102,6 +102,8 @@ export type Invocation = {
    * configuration its CLI still reads itself (so the sandbox around the
    * whole process can't deny them). */
   fileToolFence?: readonly string[];
+  /** Verified feedback files staged outside state; the OS fence grants only these exact bytes. */
+  fileToolReadFiles?: readonly string[];
   /** The task's own folder (its worktree). A Claude build loads no settings
    * files, so this is where the repository's CLAUDE.md is read from. */
   workspace?: string;
@@ -469,7 +471,7 @@ function claudeSettingsArgv(invocation: Invocation): string[] {
   return ["--settings", JSON.stringify({
     autoMemoryEnabled: false,
     ...(thinking === undefined ? {} : { alwaysThinkingEnabled: thinking }),
-    ...(denied.length > 0 || readOnly.length > 0 ? JSON.parse(claudeFenceSettings(denied, readOnly)) : {}),
+    ...(denied.length > 0 || readOnly.length > 0 ? JSON.parse(claudeFenceSettings(denied, readOnly, (invocation.fileToolReadFiles ?? []).filter(path => invocation.fenceGrants?.exactFiles?.includes(path) && invocation.fenceGrants.readable.includes(path)))) : {}),
     ...(invocation.steerFolder === undefined ? {} : { hooks: claudeSteerHooks(invocation.steerFolder.dir, invocation.steerFolder.name) }),
   })];
 }

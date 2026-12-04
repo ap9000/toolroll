@@ -347,7 +347,7 @@ const SAFE_INSTANT_SHARED_ACTIONS = new Set([
 
 export function isSafeInstantLocalProposal(kind: ProposalKind, payload: Record<string, unknown>): boolean {
   if (kind === "hold" || kind === "unhold" || kind === "next" || kind === "reserve" || kind === "steer") return true;
-  if (kind === "review") return payload["operation"] === "note" || payload["operation"] === "revise";
+  if (kind === "review") return payload["approveNow"] !== true && (payload["operation"] === "note" || payload["operation"] === "revise");
   if (kind === "task_action") return typeof payload["operation"] === "string" && SAFE_INSTANT_TASK_ACTIONS.has(payload["operation"]);
   if (kind === "action") {
     const action = sharedActionPayload(payload);

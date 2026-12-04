@@ -964,6 +964,7 @@ fn accept_never_approves_a_diff_other_than_the_one_shown() {
     shown.run = Some(3);
     app.diff = Some(shown);
     app.mode = Mode::ConfirmAccept(ReviewPin {
+        build_now: false,
         task: "t-done".into(),
         version: "t-done".into(),
         run: 2,
@@ -992,7 +993,7 @@ fn builder_report_on_the_result() {
             "risks": ["Long feedback and small terminal windows need scrolling so the complete note remains readable before the owner confirms it."] },
         "screenshots": [{ "caption": "Phone result", "path": "evidence/phone.png", "url": "/r/2/evidence/7" }] }),
     );
-    app.update(Msg::Result("t-done".into(), Ok(result)));
+    app.update(Msg::Result("t-done".into(), Ok(Some(result))));
     app.tab = Tab::Steps;
     app.focus = toolroll_tui::app::Focus::Detail;
     app.step_nav.reveal = false;
@@ -1006,4 +1007,13 @@ fn builder_report_on_the_result() {
     ));
     app.step_nav.offset = usize::MAX;
     insta::assert_snapshot!("builder_report_unavailable", screen(&mut app, 80, 24));
+    app.update(Msg::Result("t-done".into(), Ok(None)));
+    assert!(!screen(&mut app, 80, 24).contains("Report unavailable"));
+    let report = parse(
+        serde_json::json!({ "version": 1, "task": "t-done", "deliverable": "report", "run": 2,
+      "role": "scout", "outcome": "built", "verdict": null, "summary": "Reviewed the saved result.", "handoff": null, "screenshots": [],
+      "report": { "ok": true, "title": "Result review", "summary": "The retry guard preserves the draft.", "document": "Reviewed the result.", "truncated": false, "items": [], "followUps": [], "shots": [] } }),
+    );
+    app.update(Msg::Result("t-done".into(), Ok(Some(report))));
+    assert!(screen(&mut app, 120, 44).contains("The retry guard preserves the draft."));
 }

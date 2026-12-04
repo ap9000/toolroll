@@ -1019,7 +1019,7 @@ fn exception_accept_posts_the_reason_with_the_pinned_receipt() {
 }
 
 #[test]
-fn solo_send_back_posts_approval_with_the_reviewed_result_in_one_step() {
+fn solo_send_back_posts_approval_only_after_the_pinned_review() {
     let mut app = review_app(no_accept_facts());
     app.steps
         .as_mut()
@@ -1032,6 +1032,11 @@ fn solo_send_back_posts_approval_with_the_reviewed_result_in_one_step() {
     type_words(&mut app, "Keep the phone button on one line.");
     screen(&mut app, 120, 34);
     let effects = app.key(code(KeyCode::Enter));
+    assert!(effects.is_empty());
+    assert!(matches!(app.mode, Mode::SendReview { .. }));
+    let review = screen(&mut app, 120, 34);
+    assert!(review.contains("Send back and build"));
+    let effects = app.key(code(KeyCode::Enter));
     let [Effect::Send { acts, .. }] = effects.as_slice() else {
         panic!("{effects:?}")
     };
@@ -1042,5 +1047,32 @@ fn solo_send_back_posts_approval_with_the_reviewed_result_in_one_step() {
         ("note", "Keep the phone button on one line."),
     ] {
         assert!(acts[0].fields.contains(&(key.into(), value.into())));
+    }
+}
+
+#[test]
+fn changing_the_build_choice_invalidates_send_back_consent() {
+    for initial in [false, true] {
+        let mut app = review_app(no_accept_facts());
+        app.steps
+            .as_mut()
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap()
+            .build_now = Some(initial);
+        app.key(key('r'));
+        type_words(&mut app, "Keep the phone button on one line.");
+        app.key(code(KeyCode::Enter));
+        screen(&mut app, 80, 24);
+        let mut changed = app.steps.clone().unwrap();
+        changed.review.as_mut().unwrap().build_now = Some(!initial);
+        app.update(Msg::Steps("t-done".into(), Ok(changed)));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app
+            .key(code(KeyCode::Enter))
+            .iter()
+            .all(|e| !matches!(e, Effect::Send { .. })));
+        assert!(!matches!(app.mode, Mode::Sending(..)));
     }
 }

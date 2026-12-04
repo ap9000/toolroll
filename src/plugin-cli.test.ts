@@ -65,5 +65,6 @@ test("all plugin mutations refuse an agent even with a password and remembered l
     expect(await run(args, false)).toMatchObject({ code: 3, envelope: { reason: "person-only" } });
   expect(store.handle.prepare("SELECT * FROM skill_bundle").all()).toEqual(before);
   expect(await run(["install", source])).toMatchObject({ code: 3 });
+  expect(await run(["install", source, "--as", "person", "--token", added.token])).toMatchObject({ code: 0 });
   store.close();
 });

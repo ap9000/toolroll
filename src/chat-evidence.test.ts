@@ -10,7 +10,7 @@ import { fenceFor, runFolders } from "./agent-fence.js";
  */
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Artifact, type Store } from "./store.js";
@@ -131,7 +131,9 @@ describe("shared result image selection", () => {
     expect(context.text).toContain(`| "familyBase": "${base}"`);
     for (const word of [...report.decisions, ...report.assumptions, ...report.notDone, ...report.risks, "## Approach"]) expect(context.text).toContain(word);
     expect(context.text).toContain("| Keep the saved result identity.");
-    expect(builderRevisionContext(store, evidenceRoot, store.lookupRef(revised.id)!.id, 998, false).text).not.toContain("## Approach");
+    const withoutPlan = builderRevisionContext(store, evidenceRoot, store.lookupRef(revised.id)!.id, 998, false);
+    expect(withoutPlan.text).not.toContain("## Approach");
+    if (withoutPlan.attachments !== null) rmSync(withoutPlan.attachments.directory, { recursive: true, force: true });
     const files = context.attachments!.files;
     expect(files.map(one => readFileSync(one.path))).toEqual([PNG, JPEG]);
     expect(files.every(one => !one.path.startsWith(evidenceRoot + "/") && (lstatSync(one.path).mode & 0o222) === 0)).toBe(true);
@@ -149,10 +151,10 @@ describe("shared result image selection", () => {
     expect(() => fenceFor("build", { databaseFile: store.databaseFile(), evidenceRoot, worktree: null, boundary: null,
       binding: null, runFolders: runFolders(null), poolRoots: [], extra: grants.deny, exactFiles: grants.files, exactDigests: grants.digests, exactFolders: grants.folders })).toThrow("changed");
     // The plane may clean up its private attachment folders; the agent's exact file grants never write them.
-    for (const name of [context.attachments!.directory, ...readdirSync(join(dir, "revision-attachments")).map(name => join(dir, "revision-attachments", name))]) chmodSync(name, 0o700);
+    rmSync(context.attachments!.directory, { recursive: true, force: true });
   });
 
-  test("a solo chat revision freezes immediate approval in the proposal and requires the person's live confirmation", () => {
+  test.each([false, true])("a solo chat revision freezes immediate approval in the proposal and requires the person's live confirmation (changed terms: %s)", changed => {
     const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
     diff(run, "chat-revision");
     const me = who([repos.a]);
@@ -171,12 +173,13 @@ describe("shared result image selection", () => {
     const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: [], approveNow: true };
     const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
       ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
+    if (changed) store.setProjectWrites(repos.a, "anywhere", "alex", T0);
     const result = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, request, T0, false, "person"));
     expect(result.ok).toBe(true);
     if (!result.ok) throw Error(result.message);
     const scope = store.getScope(result.taskId)!;
-    expect(scope.approvedDigest).toBe(scope.digest);
-    expect(store.lookupRef(result.taskId)?.plan).not.toBe("requested");
+    expect(scope.approvedDigest === scope.digest).toBe(!changed);
+    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(changed);
   });
 
   test.each(["wrong-run", "digest", "private", "deleted", "stale", "changed-after-proposal"])("image feedback refuses %s without saving or consuming notes", cause => {

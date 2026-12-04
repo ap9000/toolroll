@@ -96,11 +96,11 @@ export function geminiLimitsOf(result: unknown): LimitReading | null {
       const name = `${span === "5h" ? "five_hour" : "seven_day"}${prefix === "3p" ? "_partner" : ""}`;
       if (!WINDOW_NAME.test(name)) continue;
       const reset = bucket?.["reset_time"];
-      const stamp = typeof reset === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/.test(reset) ? Date.parse(reset) : NaN;
+      const stamp = typeof reset === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/.test(reset) ? Date.parse(reset) : NaN;
       windows.set(name, { window: name, usedPercent: percent((1 - remaining) * 100), windowMinutes: span === "5h" ? 300 : 10_080, resetsAt: epoch(stamp / 1000), reached: remaining <= 0 });
     }
   }
-  return windows.size === 0 ? null : { provider: "gemini", plan: null, windows: [...windows.values()] };
+  return windows.size === 0 ? null : { provider: "gemini", plan: null, windows: [...windows.values()], partial: true };
 }
 
 /** Where readings go: the store, in any process that runs Claude. The latest one set wins; one that's done removes

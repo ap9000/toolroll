@@ -11585,6 +11585,7 @@ async function chatCommand(flags: Map<string, string | true>, context: Context):
 function credentialsFrom(
   flags: Map<string, string | true>,
   context: { databaseFile: string; leadToken?: string },
+  allowRemembered = true,
 ): { name: string | undefined; token: string | undefined } {
   // A remote run is its token's person, whatever the flags or this machine's saved login say.
   const remote = activeRemote();
@@ -11597,7 +11598,7 @@ function credentialsFrom(
   if (context.leadToken !== undefined && lead?.lead === true) return { name: lead.account, token: context.leadToken };
   let name = text(flags, "as");
   let token = text(flags, "token");
-  if (token === undefined) {
+  if (token === undefined && allowRemembered) {
     const remembered = readLoginFile(savedLoginFile(dirname(context.databaseFile)));
     if (remembered !== null && (name === undefined || name === remembered.name)) {
       name = remembered.name;
@@ -11613,8 +11614,9 @@ function credentialsFrom(
 async function askCredentials(
   flags: Map<string, string | true>,
   context: Context,
+  options: { allowRemembered?: boolean } = {},
 ): Promise<{ name: string; token: string } | null> {
-  let { name, token } = credentialsFrom(flags, context);
+  let { name, token } = credentialsFrom(flags, context, options.allowRemembered !== false);
   // Easy-start C3: the local owner is never asked for a password (the prover decides its act, refusing all others).
   const local = currentLocalOwner();
   if (local !== null) return { name: local.account, token: "" };
@@ -16800,7 +16802,7 @@ async function pluginCommand(positional: readonly string[], flags: Map<string, s
   }
   if (verb === "validate") return validatePluginCommand(context.databaseFile, target!, write, json);
   if (context.principal !== undefined || currentActor()?.lead === true || machineActing() || shellRunsUnderAgent(context)) return fail(write, json, command, "person-only", "Propose the install in chat or open Settings → Plug-ins.", EXIT.refused);
-  const credentials = await askCredentials(flags, context);
+  const credentials = await askCredentials(flags, context, { allowRemembered: false });
   if (credentials === null) return fail(write, json, command, "unauthenticated", "Sign in as an approver to manage plug-ins.", EXIT.refused);
   const remembered = rememberedLogin.getStore()?.login;
   if (currentLocalOwner() === null && remembered?.name === credentials.name && remembered.token === credentials.token)

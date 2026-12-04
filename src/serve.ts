@@ -1750,11 +1750,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const viewer = requestFacts?.viewer ?? { zone: "UTC", locale: "en-US", width: 1280 };
     const bodyNow = s.body ?? html``;
     const rawView = s.sensitive === undefined && !s.forceSensitive && s.workspace?.view != null && htmlString(bodyNow) === ""
-      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true })
+      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) })
       : null;
     const authored = authoredSensitive(s)
       || (rawView !== null && (ONE_TIME_SECRET.test(htmlString(rawView)) || SENSITIVE_INPUT.test(htmlString(rawView))));
     const sensitive = authored || s.forceSensitive === true;
+    if (sensitive && s.refreshSeconds !== undefined) { const { refreshSeconds: _refresh, ...rest } = s; s = rest; }
     const compression: Compression | undefined = sensitive || requestFacts === undefined ? undefined : { accept: requestFacts.acceptEncoding, csrf: requestFacts.csrf };
     const keyFill = requestFacts?.keyFill === true ? KEY_FILL_SCRIPT : "";
     if (s.chrome !== undefined && s.chrome.crumbs === undefined) {

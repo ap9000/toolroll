@@ -197,6 +197,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       const pid = fakePid(140); rows.set(pid, { pid, ppid: 1, pgid: pid, uid: 501, start: "s8801", zombie: false }); return { pid, pgid: pid, startIdentity: "s8801" };
     }, { now: () => new Date(nowMs), stopGraceMs: 5_000 });
     try {
+      store.recordProviderLimits({ provider: "gemini", plan: null, windows: [{ window: "five_hour_partner", usedPercent: 100, windowMinutes: 300, resetsAt: null, reached: true }] }, new Date(nowMs));
       const s = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "8".repeat(32), repo, provider: "gemini", prompt: "-flag-like prompt" });
       expect(s.ok).toBe(true); if (!s.ok) return;
       tableUnreadable = true; host.reconcileRunningTurns();

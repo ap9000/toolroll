@@ -1,3 +1,4 @@
+import * as revisionContext from "./builder-revision.js";
 import { checkRepairOfRun, routeFailedCheck } from "./check-repair.js";
 import { evidencePairsOf } from "./evidence-pair.js";
 import { NOTHING_STARTED_ACTION } from "./check-failure.js";
@@ -60,7 +61,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { existsSync as existsSync2, mkdtempSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
@@ -440,14 +441,23 @@ describe("the builder's gates", () => {
     expect(agentCalls).toHaveLength(0);
   });
 
-  test("unreadable skill context refuses before provider spend", async () => {
+  test.each(["skills", "revision"] as const)("unreadable %s context refuses before provider spend", async kind => {
     approveScope();
     claimIt();
-    const failure = vi.spyOn(projectSkills, "skillsContext").mockImplementationOnce(() => { throw Error("Saved skill package failed verification."); });
+    const failure = kind === "skills" ? vi.spyOn(projectSkills, "skillsContext").mockImplementationOnce(() => { throw Error("Saved context failed verification."); })
+      : vi.spyOn(revisionContext, "builderRevisionContext").mockImplementationOnce(() => { throw Error("Saved context failed verification."); });
     try {
-      expect(await build(store, request())).toMatchObject({ ok: false, reason: "skills-unavailable", message: expect.stringContaining("Saved skill package failed verification.") });
+      expect(await build(store, request())).toMatchObject({ ok: false, reason: kind === "skills" ? "skills-unavailable" : "revision-brief", message: expect.stringContaining("Saved context failed verification.") });
       expect(agentCalls).toHaveLength(0);
     } finally { failure.mockRestore(); }
+  });
+
+  test("staged feedback copies are removed after the build settles", async () => {
+    approveScope(); claimIt();
+    const directory = mkdtempSync(join2(tmpdir2(), "build-feedback-"));
+    const revision = vi.spyOn(revisionContext, "builderRevisionContext").mockReturnValueOnce({ text: "", attachments: { directory, folders: [directory], files: [] } });
+    try { await build(store, request()); expect(existsSync2(directory)).toBe(false); }
+    finally { revision.mockRestore(); rmSync(directory, { recursive: true, force: true }); }
   });
 
   test("will not build a task nobody approved", async () => {
@@ -2412,7 +2422,10 @@ describe("the pulse", () => {
     setProjectCheckLevel(store, REPO, "quick", "alex", T0);
     const ran: string[] = [];
     const agent: Runner = async (_file, args, options) => { conclude(args, options); return { ...OK, stdout: AGENT_SAID }; };
-    const verify: Runner = async (_file, args) => { ran.push(args.at(-1)!); return { ...OK }; };
+    const verify: Runner = async (_file, args, options) => {
+      expect(options?.env?.["TOOLROLL_TASK_BASE"]).toBe(store.firstBuilderBase(taskRef, "feat/a"));
+      ran.push(args.at(-1)!); return { ...OK };
+    };
     const quick = request("lease-a", { agent, verify });
     expect(await build(store, quick)).toMatchObject({ ok: true, committed: true });
     expect(ran).toEqual(["quick-check"]);
@@ -4877,7 +4890,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     }) };
   };
 
-  test.each([null, "{broken", JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %j resumes in the same session and preserves its work", async invalid => {
+  test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %# resumes in the same session and preserves its work", async invalid => {
     const calls: { args: string[]; cwd: string | undefined }[] = [];
     let done = "";
     const agent: Runner = async (_file, args, options) => {
@@ -4903,6 +4916,8 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(resumed.args[resumed.args.indexOf("--resume") + 1]).toBe("sess-2085");
     expect(resumed.cwd).toBe(wt);
     expect(promptOf(resumed.args)).toContain(`Your last turn ended before a valid handoff. Finish the task and write ${done}.`);
+    expect(promptOf(resumed.args)).toContain("Handoff validation:");
+    if (invalid?.length === 16 * 1024 + 1) expect(promptOf(resumed.args)).toContain("over 16384 bytes");
     // Both turns deny the tools that need a later turn.
     for (const call of calls) expect(call.args[call.args.indexOf("--disallowedTools") + 1]).toBe("ScheduleWakeup,CronCreate,Monitor");
     // The work survived into the machine's commit.
@@ -4932,7 +4947,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(patch).toContain("+export const renamed = true;");
   });
 
-  test.each([null, "{broken", JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("without a resumable session, handoff %j keeps a work-in-progress commit", async invalid => {
+  test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("without a resumable session, handoff %# keeps a work-in-progress commit", async invalid => {
     const agent: Runner = async (_file, args) => {
       if (invalid !== null) writeSync2(join2(wt, doneFrom(promptOf(args))), invalid);
       writeSync2(join2(wt, "names.ts"), "export const name = \"toolroll\";\n");

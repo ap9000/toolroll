@@ -302,6 +302,7 @@ impl Item {
 /// with (a result that changed meanwhile closes the dialog instead of acting on something not shown).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewPin {
+    pub build_now: bool,
     pub task: String,
     /// The task version whose result this is (its steps' own task: a sent-back task's revision), frozen when pinned. A
     /// result of another version (a newer revision filed since) is never taken for it.
@@ -1115,7 +1116,7 @@ pub enum Msg {
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),
     Steps(String, Result<StepCards, ApiError>),
-    Result(String, Result<toolroll_api::TaskResult, ApiError>),
+    Result(String, Result<Option<toolroll_api::TaskResult>, ApiError>),
     /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`), `None` when unavailable / 404.
     Overview(String, Option<toolroll_api::TaskOverview>),
     Approval(String, Result<ApprovalCard, ApiError>),

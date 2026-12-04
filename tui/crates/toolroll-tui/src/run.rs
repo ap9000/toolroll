@@ -290,13 +290,19 @@ impl Loop {
                 let result_allowed = remote.is_none();
                 drop(tokio::spawn(async move {
                     let r = client.steps(&task).await;
+                    let has_result = r.as_ref().is_ok_and(|s| {
+                        s.review.is_some()
+                            || s.cards.iter().flatten().any(|c| {
+                                (c.key == "build" || c.key == "review")
+                                    && !c.runs.is_empty()
+                                    && c.finished_at.is_some()
+                            })
+                    });
                     let _ = tx.send(Msg::Steps(task.clone(), r));
-                    let result = if result_allowed {
+                    let result = if result_allowed && has_result {
                         client.task_result(&task).await
                     } else {
-                        Err(toolroll_api::ApiError::Contract(
-                            "This connection does not allow the builder report".into(),
-                        ))
+                        Ok(None)
                     };
                     let _ = tx.send(Msg::Result(task, result));
                 }));

@@ -1,3 +1,7 @@
+import { serverRequest } from "../test/server-request.js";
+import { initLocalMode, openStore } from "./store.js";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
 /**
  * The console server: task pages — the portfolio, queue, task detail,
  * live peek and phase route.
@@ -2271,4 +2275,29 @@ describe("failures say what failed and builds say how far along: the demo's own 
     expect(rows.find(row => row.id === "harden-webhook-retries")?.detail).toBe("Step 2 of 6.");
     expect(rows.find(row => row.id === "retire-legacy-flag")?.detail).toBe("Missed a requirement: No reference to LEGACY_PAYOUT remains in the codebase.");
   });
+});
+
+// Exercise the local route without binding a socket: the handler still applies the same session and CSRF gates.
+test("a local owner can request repair, while other follow-through acts remain refused", async () => {
+  const root = mkdtempSync(join(tmpdir(), "repair-local-"));
+  const localStore = openStore(join(root, "state", "orders.db"), { createdBy: "laptop" });
+  const now = new Date();
+  let localServer: ReturnType<typeof createDecisionServer> | undefined;
+  try {
+    expect(initLocalMode(localStore, { owner: "owner", fenceAvailable: true, now }).ok).toBe(true);
+    const repo = join(root, "project"); mkdirSync(repo);
+    localStore.createTask({ id: "repair", title: "Repair the failed check" }, now);
+    localStore.placeTask(localStore.lookupRef("repair")!.id, repo);
+    localServer = createDecisionServer({ store: localStore, repos: [repo], allowedHosts: ["127.0.0.1:4180"], evidenceRoot: join(root, "evidence"), clock: () => now });
+    const login = await serverRequest(localServer, localServer.mintLocalLink()! + "?then=%2Ft%2Frepair");
+    expect(login.headers.get("location")).toBe("/t/repair");
+    const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+    const page = await serverRequest(localServer, "/t/repair", { cookie });
+    const csrf = /name="csrf"\s+value="([^"]+)"/.exec(page.body)?.[1];
+    expect(csrf).toBeDefined();
+    for (const [act, status] of [["repair", 409], ["send", 403], ["close", 403], ["save-evidence", 403]] as const) {
+      const result = await serverRequest(localServer, "/t/repair/follow-through", { cookie, origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ csrf: csrf!, act, run: "999", note: "Check the failed run" }).toString() });
+      expect(result.status, act).toBe(status);
+    }
+  } finally { localServer?.close(); localStore.close(); rmSync(root, { recursive: true, force: true }); }
 });

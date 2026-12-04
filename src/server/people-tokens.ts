@@ -1,3 +1,4 @@
+import { isTuiPage } from "../tui-contract.js";
 import { flexibleSignInStatus } from "../agent-thread/sign-in.js";
 import { handlersOf } from './handler-registry.js';
 import { adapterPolicy } from "./route-policy.js";
@@ -379,7 +380,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     // Where it lands: the console's start, or one of the fixed pages the terminal may name (its `w` on a thread's next
     // step); a name not in the table lands on the start.
     const then = url.searchParams.getAll("then");
-    const landing = then.length === 1 && Object.hasOwn(LINK_LANDINGS, then[0]!) ? LINK_LANDINGS[then[0]! as keyof typeof LINK_LANDINGS] : "/chat";
+    const landing = then.length === 1 && isTuiPage(then[0]) ? (then[0].startsWith("/t/") ? then[0] : LINK_LANDINGS[then[0] as keyof typeof LINK_LANDINGS]) : "/chat";
     return signedInTo(response, keyed.key, landing, [`${SESSION_COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/${cookieSecure}`]);
   }
 

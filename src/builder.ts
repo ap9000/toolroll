@@ -1381,16 +1381,21 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   let projectSkillContext: string;
   // The skills the brief names, and the manifest the launch grants them by (each file, rechecked right before it starts).
   let projectSkills: LaunchSkills;
+  let manifest;
   try {
-    let manifest;
     ({ text: projectSkillContext, manifest } = skillsContext(store, root, request.runId));
+  } catch (error) {
+    return { ok: false, reason: "skills-unavailable", message: `Build context could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
+  }
+  try {
     const revision = builderRevisionContext(store, root, taskRef, request.runId, planDocument === null);
     projectSkillContext += revision.text;
     projectSkills = { root, manifest, attachments: revision.attachments };
   } catch (error) {
-    return { ok: false, reason: "skills-unavailable", message: `Build context could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
+    return { ok: false, reason: "revision-brief", message: `Revision context could not be loaded: ${error instanceof Error ? error.message : String(error)}` };
   }
 
+  try {
   const pulseMs = request.pulseMs ?? DEFAULT_PULSE_MS;
   let fencedMidBuild = false;
   let pulseTimer: ReturnType<typeof setInterval> | undefined;
@@ -1619,7 +1624,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   const lessonContext = learningContext(store, root, request.runId, "build", clock(), contextBase);
   const standingDirectionsText = renderStandingDirectionsPrompt(store, { project: leased.repo });
   const standingDirectionsContext = standingDirectionsText === "" ? "" : `${standingDirectionsText}\n\n`;
-  const briefCheck = checkCommandFor(store, leased.repo, effectiveCheckLevel(store, leased.repo, request.taskId).level);
+  const briefCheck = { ...checkCommandFor(store, leased.repo, effectiveCheckLevel(store, leased.repo, request.taskId).level), taskBase: wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision };
   // Repository text stays quoted input; it never becomes a settings file or hook.
   const agentsFile = (request.provider ?? "claude") === "claude" && !existsSync(join(worktree, "CLAUDE.md"))
     ? readMailbox(join(worktree, "AGENTS.md"), 64 * 1024) : null;
@@ -1821,6 +1826,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     // provider execution. Reconciliation must not reclaim a live check.
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     liveLog?.close();
+  }
+  } finally {
+    if (projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
   }
 }
 
@@ -2149,7 +2157,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     // Missing or unremovable — either way the sweep and the commit-path
     // exclusions keep it out of anybody's repository.
   }
-  if (!spoken.ok && spoken.missing) {
+  if (!spoken.ok) {
     const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
     if (kept !== null) return kept;
   }
@@ -2861,7 +2869,7 @@ async function settleProof(
           if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
         envAllowlist: SETUP_ENV_ALLOWLIST,
-        env: { TOOLROLL_TASK_BASE: store.firstBuilderBase(request.taskRef, captured.branch) ?? captured.baseRevision },
+        env: { TOOLROLL_TASK_BASE: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision },
         omitEnv: SETUP_ENV_DENYLIST,
         ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
         onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
@@ -3249,9 +3257,10 @@ async function keptWorkResult(captured: CapturedBuild, head: string, summary: st
 }
 
 /** The short turn a stopped agent's own session is resumed with. */
-function handoffResumePrompt(done: string): string {
+function handoffResumePrompt(done: string, problem: string): string {
   return [
     `Your last turn ended before a valid handoff. Finish the task and write ${done}.`,
+    `Handoff validation: ${fence(problem)}`,
     "If a handoff file exists, correct its JSON and required fields. Do not discard finished work.",
     "Every rule from the original brief still applies.",
     ...HEADLESS_RULE,
@@ -3289,7 +3298,7 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
 async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | undefined): Promise<BuildResult | null> {
   const { store, request, agent, git, worktree, mailbox, done, effective, clock, taskId } = captured;
   const waiting = (): boolean =>
-    (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
+    (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
     (captured.plan === undefined || !existsSync(join(worktree, captured.plan.proposal)));
   if (!waiting() || !canResumeSession(captured, sessionId)) return null;
@@ -3314,7 +3323,12 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       { provider, model },
       {
         phase: "build",
-        brief: handoffResumePrompt(done),
+        brief: handoffResumePrompt(done, (() => {
+          const read = readMailbox(join(worktree, done));
+          if (!read.ok) return read.missing ? "The handoff is missing." : read.problem;
+          const parsed = parseHandoff(read.raw.toString("utf8"));
+          return parsed.ok ? "" : parsed.problems.map(one => one.message).join("; ");
+        })()),
         maxTurns: effective.maxTurns ?? request.maxTurns,
         permissionMode:
           effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
@@ -3885,7 +3899,7 @@ function brief(
    * genuine note carries, or null when nothing beats during this attempt —
    * the brief then never mentions it. */
   steer: { folder: string; key: string; live?: boolean } | null = null,
-  check: ReturnType<typeof checkCommandFor> | null = null,
+  check: (ReturnType<typeof checkCommandFor> & { taskBase?: string }) | null = null,
 ): string {
   return [
     "You are building one task, unattended, in an isolated git worktree.",
@@ -4128,7 +4142,7 @@ function brief(
     "  results too. Put useful caveats in the short handoff; do not invent evidence.",
     "  Run focused checks for your edits. The machine runs the configured approved check.",
     `  Check level: ${check?.level ?? "full"}.`,
-    ...(check?.command == null ? ["  No check command will run."] : ["  Configured command (quoted data; execution still requires its approved grant):", fenceLines(check.command.command)]),
+    ...(check?.command == null ? ["  No check command will run."] : [...(check.taskBase === undefined ? [] : [`  Before running the configured command, set TOOLROLL_TASK_BASE=${check.taskBase}.`]), "  Configured command (quoted data; execution still requires its approved grant):", fenceLines(check.command.command)]),
     "  Save screenshots and journey output only under evidence/ (the run's",
     "  evidence folder). They are never committed: images added there are left",
     "  out of the commit, so do not save them anywhere else in the repository.",

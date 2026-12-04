@@ -1,3 +1,6 @@
+import { createDecisionServer } from "./serve.js";
+import { serverRequest } from "../test/server-request.js";
+import { workspaceOf } from "../test/serve-kit.js";
 /**
  * Complete → pull request → merge, against a scripted git and gh (never the network): setup checks gh sign-in
  * and push rights, "Complete and open a pull request" owes a PR for the exact accepted commit, green CI reads
@@ -210,6 +213,14 @@ describe("pull requests from Complete", () => {
     // Once per green head.
     expect((await followPullRequests(store, (await observeChecks(store, { exec: green.exec, clock: () => T0 })).seen, { evidenceRoot: dir, exec: green.exec, clock: () => T0 })).ready).toBe(0);
     expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "ready", label: "Ready to merge", canMerge: true });
+    const server = createDecisionServer({ store, repos: [REPO], allowedHosts: ["127.0.0.1:4180"], clock: () => T0, evidenceRoot: dir });
+    try {
+      const login = await serverRequest(server, "/login", { origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ name: "alex", token }).toString() });
+      const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+      const page = workspaceOf((await serverRequest(server, "/t/fix-total", { cookie })).body);
+      expect(page.sensitive).toBe(true);
+      expect(page.refreshSeconds).toBeUndefined();
+    } finally { server.close(); }
     const ready = store.listNotifications("all").filter(one => one.kind === "pull-request-ready");
     expect(ready).toHaveLength(1);
     expect(ready[0]).toMatchObject({ pushClass: "merge", link: "/t/fix-total#merge", subject: "Ready to merge: fix-total (PR #12)" });

@@ -143,6 +143,13 @@ describe("the morning plane review", () => {
     expect(store.flowCards(flow, true)).toHaveLength(cards.length);
   });
 
+  test("partner quota stays separate from Gemini's plan in the daily review", () => {
+    store.recordProviderLimits({ provider: "gemini", plan: null, windows: [{ window: "five_hour_partner", usedPercent: 100, windowMinutes: 300, resetsAt: null, reached: true }] }, DAY1);
+    const problems = reviewPlane(store, DAY1);
+    expect(problems.some(one => one.title === "gemini hit its plan limit")).toBe(false);
+    expect(problems.some(one => one.title.includes("partner models"))).toBe(true);
+  });
+
   test("c1: a clean day makes no cards and tells nobody", async () => {
     run(hoursBefore(DAY1, 5), { outcome: "built", reason: "handoff", check: "passed" });
     const { flow, trigger } = planeFlow();

@@ -1613,6 +1613,7 @@ impl App {
                     .and_then(|d| d.totals.as_ref())
                     .map(|t| (t.files, t.additions, t.deletions));
                 Some(ReviewPin {
+                    build_now: r.build_now == Some(true),
                     version: version.unwrap_or_else(|| task.clone()),
                     task,
                     run: r.run,
@@ -1642,7 +1643,7 @@ impl App {
                 .as_ref()
                 .and_then(|s| s.review.as_ref())
                 .is_some_and(|r| {
-                    r.run == pin.run && r.receipt == pin.receipt && r.source == pin.source
+                    r.run == pin.run && r.receipt == pin.receipt && r.source == pin.source && (r.build_now == Some(true)) == pin.build_now
                 })
     }
 
@@ -1653,6 +1654,7 @@ impl App {
         let behind = steps.behind_main.as_ref()?;
         Some((
             ReviewPin {
+                build_now: false,
                 version: self.version_here().unwrap_or_else(|| task.clone()),
                 task,
                 run: behind.run,
@@ -1896,14 +1898,6 @@ impl App {
             return vec![];
         }
         self.status = None;
-        if self.notes_of(&pin.task, pin.run).is_empty()
-            && self
-                .steps_here()
-                .and_then(|s| s.review.as_ref())
-                .is_some_and(|r| r.build_now == Some(true))
-        {
-            return self.send_back_with_notes(pin, general, text);
-        }
         self.mode = Mode::SendReview {
             pin,
             typed: general,
@@ -1952,16 +1946,7 @@ impl App {
                 fields: vec![
                     (
                         "approve".into(),
-                        if self
-                            .steps_here()
-                            .and_then(|s| s.review.as_ref())
-                            .is_some_and(|r| r.build_now == Some(true))
-                        {
-                            "1"
-                        } else {
-                            "0"
-                        }
-                        .into(),
+                        if pin.build_now { "1" } else { "0" }.into(),
                     ),
                     ("intent".into(), "revise".into()),
                     ("note".into(), text),

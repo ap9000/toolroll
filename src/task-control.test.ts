@@ -314,6 +314,13 @@ describe("safe task stop and resume (v52)", () => {
     expect(store.activeHolds(a.taskRef, T0)).toMatchObject([{ ownerKind: "stop", ownerId: String(a.runId) }]);
   });
 
+  test.each(["revision-brief", "skills-unavailable"] as const)("unreadable build context %s records its failure and consumes a strike", reason => {
+    const a = runningAttempt(store, "t-context");
+    expect(disposeBuildOutcome(disposeContext(store, a, "t-context", later(1000)), { ok: false, reason, message: "Saved context failed verification." })).toMatchObject({ kind: "failed" });
+    expect(store.getRun(a.runId)).toMatchObject({ outcome: "failed", handoff: "Saved context failed verification." });
+    expect(store.refForId(a.taskRef)?.strikes).toBe(1);
+  });
+
   // Codex round 2, finding 4: the storage check's words reached nobody ("The build fence could not be prepared"), and a
   // plane without permission retried silently. Now they are kept on the run, the task holds and asks for Try again.
   test("a launch the storage check refused: no strike, its words on the run and the task, a message, and Try again lifts the hold", () => {
