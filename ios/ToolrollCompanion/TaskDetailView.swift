@@ -349,6 +349,11 @@ struct TaskDetailView: View {
         let until = unlockedUntil(alwaysAsks: alwaysAsks)
         let bullets = decision.summaryBullets
 
+        // Work that always asks (protected paths): the same banner as the full view, above everything on the card.
+        if let reason = alwaysAsks {
+            RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Approving")
+        }
+
         if let waitingLine = decision.waitingLine ?? appState.waitingPositionLine(for: taskId) {
             Text(verbatim: waitingLine)
                 .font(.footnote.monospaced().weight(.medium))
