@@ -8,6 +8,7 @@ struct TaskDetailView: View {
     @State private var liveSheet: LiveSheet?
     @State private var showFiles = false
     @State private var showDetails = false
+    @State private var showFullPlan = false
     @State private var showHistory = false
     @State private var refreshed = 0
     @State private var actionSuccessCount = 0
@@ -16,9 +17,13 @@ struct TaskDetailView: View {
     @State private var finishItem: FinishSheetItem?
     @State private var selectedOptionId: String?
     @State private var answerNote = ""
+    @State private var decisionNote = ""
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var showRetryNoteSheet = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.replaceTaskRoute) private var replaceTaskRoute
 
     static let handoffActivity = "dev.toolroll.ios.task"
 
@@ -54,18 +59,21 @@ struct TaskDetailView: View {
     }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
+    private var hasDecisionCard: Bool { steps.value?.waitingTerms?.decision != nil }
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    statusLine
-                    Text(title)
-                        .font(.system(size: 26, weight: .semibold))
-                        .tracking(-0.5)
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.isHeader)
+                    if !hasDecisionCard {
+                        statusLine
+                        Text(title)
+                            .font(.system(size: 26, weight: .semibold))
+                            .tracking(-0.5)
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                    }
 
                     if let failure = steps.failure, steps.value == nil {
                         loadFailure(failure)
@@ -128,7 +136,7 @@ struct TaskDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
         }
-        .task(id: appState.refreshTick) {
+        .task(id: "\(taskId)#\(appState.refreshTick)") {
             await appState.loadTask(taskId)
             if appState.passkeyStatus == nil {
                 await appState.refreshPasskeyStatus()
@@ -154,6 +162,13 @@ struct TaskDetailView: View {
                 guard !Task.isCancelled else { return }
                 if appState.canAutoRefresh { await appState.loadTask(taskId, quiet: true) }
             }
+        }
+        .onChange(of: taskId) { _, _ in
+            decisionNote = ""
+            showFullPlan = false
+            showFiles = false
+            showDetails = false
+            showHistory = false
         }
         .onChange(of: steps.value?.review) { _, review in
             // The exception sheet is pinned to the result it showed: a new result closes it, nothing is submitted.
@@ -321,6 +336,389 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func decideContent(terms: ApprovalTerms, cards: StepCards) -> some View {
+        if let decision = terms.decision {
+            decisionCardContent(decision: decision, terms: terms, cards: cards)
+        } else {
+            legacyDecideContent(terms: terms, cards: cards)
+        }
+    }
+
+    @ViewBuilder
+    private func decisionCardContent(decision: ApprovalDecision, terms: ApprovalTerms, cards: StepCards) -> some View {
+        let alwaysAsks = cards.approveAlwaysAsks
+        let until = unlockedUntil(alwaysAsks: alwaysAsks)
+        let bullets = decision.summaryBullets
+
+        if let waitingLine = decision.waitingLine ?? appState.waitingPositionLine(for: taskId) {
+            Text(verbatim: waitingLine)
+                .font(.footnote.monospaced().weight(.medium))
+                .foregroundStyle(ToolrollTheme.muted)
+                .padding(.horizontal, 2)
+                .accessibilityLabel(waitingLine)
+        }
+
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center, spacing: 8) {
+                InkChip(text: "DECISION")
+                if let fromLine = decision.fromLine {
+                    Text(verbatim: fromLine)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    Task {
+                        if let nextId = await appState.putAside(from: taskId) {
+                            replaceTaskRoute(nextId)
+                        } else {
+                            dismiss()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(ToolrollTheme.raised))
+                        .overlay(Circle().strokeBorder(ToolrollTheme.border, lineWidth: 1))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(appState.actionInFlight)
+                .padding(.trailing, -5)
+                .padding(.vertical, -5)
+                .accessibilityLabel("Put aside")
+                .accessibilityHint("Moves to the next waiting task without answering")
+            }
+
+            Text(verbatim: decision.question)
+                .font(.system(size: 22, weight: .semibold))
+                .tracking(-0.4)
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+
+            if bullets.isEmpty {
+                DecisionRiskChart(risk: decision.risk)
+            } else if dynamicTypeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 12) {
+                    decisionSummaryBullets(bullets)
+                    DecisionRiskChart(risk: decision.risk)
+                }
+            } else {
+                HStack(alignment: .top, spacing: 14) {
+                    decisionSummaryBullets(bullets)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    DecisionRiskChart(risk: decision.risk)
+                }
+            }
+
+            if let executionLine = decision.executionLine {
+                Text(verbatim: executionLine)
+                    .font(.footnote.monospaced().weight(.medium))
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if !decision.unusual.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(decision.unusual.enumerated()), id: \.offset) { _, item in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.dangerInk)
+                                .accessibilityHidden(true)
+                            Text(verbatim: item)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(ToolrollTheme.dangerInk)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityElement(children: .combine)
+                    }
+                }
+            }
+
+            if let notice {
+                NoticeView(notice: notice, verb: .approve)
+            }
+
+            if !isDemoDone {
+                TextField("Anything to add?", text: $decisionNote, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
+                    )
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityLabel("Anything to add?")
+                    .accessibilityHint("Optional note sent with the button you press")
+
+                if appState.isOffline {
+                    pausedBar
+                } else if needsPasskeySetup {
+                    ApprovalsNeedPasskeyCard(appState: appState)
+                } else {
+                    if let until {
+                        UnlockedLine(until: until, appState: appState)
+                    }
+
+                    VStack(spacing: 8) {
+                        Button {
+                            let note = decisionNote
+                            Task {
+                                if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
+                                    decisionNote = ""
+                                    actionSuccessCount += 1
+                                }
+                            }
+                        } label: {
+                            approveAndBuildLabel(
+                                recommended: decision.recommended == .approve,
+                                glyph: until == nil,
+                                deliberate: alwaysAsks != nil
+                            )
+                        }
+                        .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                        .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                        .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
+
+                        Button {
+                            let note = decisionNote
+                            Task {
+                                if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
+                                    decisionNote = ""
+                                    actionSuccessCount += 1
+                                }
+                            }
+                        } label: {
+                            Text("Plan it differently")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .buttonStyle(OutlineButtonStyle(compact: true))
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                        .accessibilityLabel("Plan it differently")
+                        .accessibilityHint("Sends the plan back to the planner with your note")
+
+                        Button {
+                            let note = decisionNote
+                            Task {
+                                if await appState.declineDecision(
+                                    taskId: taskId,
+                                    cards: cards,
+                                    note: note,
+                                    onOpenOnMac: { showOpenOnMac = true }
+                                ) {
+                                    decisionNote = ""
+                                    actionSuccessCount += 1
+                                }
+                            }
+                        } label: {
+                            Text("Decline")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                        .accessibilityLabel("Decline")
+                        .accessibilityHint("Declines or stops this task")
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+
+        DisclosureGroup(isExpanded: $showFullPlan) {
+            VStack(alignment: .leading, spacing: 12) {
+                Divider().overlay(ToolrollTheme.hairline)
+                fullPlanDetailRows(terms: terms, cards: cards)
+            }
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            HStack(spacing: 8) {
+                Text("See the full plan")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(ToolrollTheme.ink)
+                Spacer(minLength: 8)
+                if let scopeMeta = decision.planScopeLine {
+                    Text(verbatim: scopeMeta)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .tint(ToolrollTheme.muted)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+        .card()
+        .accessibilityLabel(decision.planScopeLine.map { "See the full plan, \($0)" } ?? "See the full plan")
+
+        let finished = (cards.cards ?? []).filter { $0.inChain && ($0.state == .done || $0.state == .skipped) }
+        if !finished.isEmpty {
+            historySection(cards)
+        }
+    }
+
+    private func decisionSummaryBullets(_ bullets: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ForEach(Array(bullets.enumerated()), id: \.offset) { _, line in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Circle()
+                        .fill(ToolrollTheme.muted)
+                        .frame(width: 4.5, height: 4.5)
+                        .offset(y: -2)
+                        .accessibilityHidden(true)
+                    Text(verbatim: line)
+                        .font(.system(size: 14.5))
+                        .lineSpacing(2)
+                        .foregroundStyle(ToolrollTheme.body)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func approveAndBuildLabel(recommended: Bool, glyph: Bool, deliberate: Bool) -> some View {
+        if appState.actionInFlight {
+            ProgressView().tint(ToolrollTheme.muted)
+        } else {
+            let pillForeground = deliberate ? appearance.signalText : appearance.onSignal
+            let pillFill = deliberate ? appearance.signal.opacity(0.12) : appearance.onSignal.opacity(0.16)
+            HStack(spacing: 8) {
+                if glyph {
+                    Image(systemName: "faceid")
+                        .accessibilityHidden(true)
+                }
+                Text("Approve and build")
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                if recommended {
+                    Text("Recommended")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(pillForeground)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(pillFill, in: Capsule())
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func fullPlanDetailRows(terms: ApprovalTerms, cards: StepCards) -> some View {
+        let goalRow = terms.rows.first { matches($0.label, ["goal"]) }
+        let doneRow = terms.rows.first { matches($0.label, ["done when", "done", "verify"]) }
+        let filesRow = terms.rows.first { matches($0.label, ["files"]) }
+        let costRow = terms.rows.first { matches($0.label, ["may cost", "budget", "cost"]) }
+        let networkRow = terms.rows.first { matches($0.label, ["network"]) }
+        let shown = Set([goalRow, doneRow, filesRow, costRow, networkRow].compactMap { $0?.label.lowercased() })
+        let detailRows = terms.rows.filter { !shown.contains($0.label.lowercased()) }
+        let changed = changedLabels(terms)
+        let plan = PlanSteps.after(approvalIn: cards)
+
+        if let goalRow {
+            compactDetailRow("Goal", sentenceCased(goalRow.words).trimmingTrailingPeriod + ".", changed: changed.contains(goalRow.label.lowercased()))
+        }
+        if let doneRow {
+            compactDetailRow("Done when", sentenceCased(doneRow.words).trimmingTrailingPeriod + ".", changed: changed.contains(doneRow.label.lowercased()))
+        }
+        if !plan.isEmpty {
+            Divider().overlay(ToolrollTheme.hairline)
+            SectionLabel("Steps")
+            ForEach(Array(plan.enumerated()), id: \.offset) { _, step in
+                HStack(alignment: .top, spacing: 10) {
+                    Text("\(step.number)")
+                        .font(.caption.monospaced().weight(.medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(width: 20, height: 20)
+                        .overlay(Circle().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(step.title)
+                            .font(.system(size: 14.5, weight: .medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                        if let detail = step.detail {
+                            markdownText(detail.trimmingTrailingPeriod)
+                                .font(.footnote)
+                                .foregroundStyle(ToolrollTheme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        if costRow != nil || filesRow != nil || networkRow != nil {
+            Divider().overlay(ToolrollTheme.hairline)
+        }
+        if let costRow {
+            compactDetailRow("Budget", compactCost(costRow.words), changed: changed.contains(costRow.label.lowercased()))
+        }
+        if let filesRow {
+            DisclosureGroup(isExpanded: $showFiles) {
+                filesList(filesRow)
+            } label: {
+                HStack {
+                    Text("Files").font(.caption).foregroundStyle(ToolrollTheme.muted)
+                    Spacer(minLength: 8)
+                    Text(filesCountLabel(filesRow))
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .padding(.horizontal, changed.contains(filesRow.label.lowercased()) ? 3 : 0)
+                        .background(changed.contains(filesRow.label.lowercased()) ? ToolrollTheme.changedMark : .clear, in: RoundedRectangle(cornerRadius: 3))
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .tint(ToolrollTheme.muted)
+        }
+        if let networkRow {
+            compactDetailRow("Network", sentenceCased(networkRow.words), changed: changed.contains(networkRow.label.lowercased()))
+        }
+        if let revision = terms.revision {
+            Divider().overlay(ToolrollTheme.hairline)
+            Text(verbatim: revision).font(.caption).foregroundStyle(ToolrollTheme.muted)
+        }
+        if !detailRows.isEmpty {
+            Divider().overlay(ToolrollTheme.hairline)
+            ForEach(Array(detailRows.enumerated()), id: \.offset) { _, item in
+                compactDetailRow(item.label, sentenceCased(item.words), changed: changed.contains(item.label.lowercased()))
+            }
+        }
+        if !terms.usual.isEmpty {
+            Divider().overlay(ToolrollTheme.hairline)
+            ForEach(Array(terms.usual.enumerated()), id: \.offset) { _, item in
+                compactDetailRow(item.label, item.words, changed: false)
+            }
+        }
+        detailsBlock(cards)
+    }
+
+    @ViewBuilder
+    private func legacyDecideContent(terms: ApprovalTerms, cards: StepCards) -> some View {
         let goalRow = terms.rows.first { matches($0.label, ["goal"]) }
         let doneRow = terms.rows.first { matches($0.label, ["done when", "done", "verify"]) }
         let filesRow = terms.rows.first { matches($0.label, ["files"]) }
@@ -886,7 +1284,9 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func dock(proxy: ScrollViewProxy) -> some View {
-        if next != .none || notice != nil || finishOffer != nil {
+        if hasDecisionCard, next == .approvePlan {
+            EmptyView()
+        } else if next != .none || notice != nil || finishOffer != nil {
             VStack(spacing: 10) {
                 if let notice { NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve) }
                 switch next {
@@ -1723,6 +2123,64 @@ private struct FileRow: View {
     }
 
     private var isProtected: Bool { protectedPaths.contains(entry.path) }
+}
+
+/// 4-row compact risk chart (Reach, Undo, Proof, Secrets). Low, medium and high differ in both bar length and lightness.
+private struct DecisionRiskChart: View {
+    let risk: ApprovalDecision.Risk
+
+    private static let trackWidth: CGFloat = 38
+    private static let barHeight: CGFloat = 6
+
+    private var rows: [(title: String, level: DecisionRiskLevel)] {
+        [
+            ("Reach", risk.reach),
+            ("Undo", risk.undo),
+            ("Proof", risk.proof),
+            ("Secrets", risk.secrets),
+        ]
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(rows, id: \.title) { row in
+                HStack(spacing: 8) {
+                    Text(row.title)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(ToolrollTheme.riskTrack)
+                            .frame(width: Self.trackWidth, height: Self.barHeight)
+                        Capsule()
+                            .fill(fillColor(for: row.level))
+                            .frame(width: max(6, Self.trackWidth * CGFloat(row.level.barFraction)), height: Self.barHeight)
+                    }
+                    .accessibilityHidden(true)
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(row.title) risk: \(row.level.spokenWord)")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(minWidth: 108)
+        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(ToolrollTheme.hairline, lineWidth: 1)
+        )
+    }
+
+    private func fillColor(for level: DecisionRiskLevel) -> Color {
+        switch level {
+        case .low: return ToolrollTheme.riskLow
+        case .medium, .other: return ToolrollTheme.riskMedium
+        case .high: return ToolrollTheme.riskHigh
+        }
+    }
 }
 
 extension String {

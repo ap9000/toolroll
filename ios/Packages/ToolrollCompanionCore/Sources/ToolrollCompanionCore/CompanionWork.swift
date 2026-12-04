@@ -394,6 +394,8 @@ public enum WorkAction: Hashable, Sendable {
     case unhold(task: String, hold: Int?)
     case requeue(task: String, run: Int?, digest: String?, note: String?)
     case plan(task: String, incident: Int)
+    case replan(task: String, note: String?)
+    case decline(task: String, note: String?)
     case steer(task: String, run: Int?, note: String)
     case stop(task: String, run: Int)
     case cardConfirm(card: Int)
