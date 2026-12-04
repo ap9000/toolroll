@@ -1531,6 +1531,9 @@ export function fileAndSealUnderMode(
   });
 }
 
+/** Said whenever a release approval is attempted without a live, exact-action passkey tap (plan-v2 §Slice B #4). */
+export const RELEASE_PASSKEY_REQUIRED = "Approving a release requires a live passkey tap on this exact release.";
+
 export function approve(
   store: Store,
   taskId: string,
@@ -1660,6 +1663,11 @@ export function approve(
     // A release scope's yes opens its authority record (release-once.md); say first why it can't.
     const releaseProblem = scope.releaseTerms == null ? null : releaseSealProblem(store, scope.releaseTerms);
     if (releaseProblem !== null) return { ok: false as const, reason: "policy" as const, message: releaseProblem };
+    // Plan-v2 §Slice B #4: every Toolroll release approval requires a live, exact-action passkey on every surface.
+    // Never a session standing in, a password, a remembered proof, a passkey window lease, chat, local-owner or CLI.
+    if (releaseCheckScope(scope) && authenticated.method !== "passkey") {
+      return { ok: false as const, reason: "policy" as const, message: RELEASE_PASSKEY_REQUIRED };
+    }
     // Filed while CI still ran: nobody approves it before the plane read exact-head CI passing (round 1, finding 4).
     const ciHold = releaseCiHoldOf(store, taskId);
     if (ciHold !== null) return { ok: false as const, reason: "policy" as const, message: releaseCiHoldWords(ciHold) };

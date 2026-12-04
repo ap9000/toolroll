@@ -358,6 +358,35 @@ export type RoleView = {
 
 type DiffView = { role: string; before: string; after: string; notes: string[] };
 
+export type AcpCheckAgentOption = {
+  id: string;
+  name: string;
+  defaultModel: string;
+  models: string[];
+  billing: "subscription" | "metered";
+};
+
+export type AcpCheckRecordView = {
+  id: number;
+  provider: string;
+  name: string;
+  runner: string;
+  model: string;
+  repo: string | null;
+  state: string;
+  result: string | null;
+  createdAt: string;
+  budgetRefusal: boolean;
+};
+
+export type AcpCheckSectionView = {
+  agents: AcpCheckAgentOption[];
+  runners: string[];
+  projects: { repo: string; name: string }[];
+  recent: AcpCheckRecordView[];
+  needsPassword: boolean;
+};
+
 export type ModelsView = {
   runtimes: RuntimeState[];
   watch: WatchState;
@@ -380,6 +409,7 @@ export type ModelsView = {
   waiting: { taskId: string; title: string }[];
   facts?: ApprovalFacts;
   suggested?: SuggestedView;
+  acpCheck?: AcpCheckSectionView;
 };
 
 export type SuggestedView = {

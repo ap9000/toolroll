@@ -21,6 +21,7 @@ import { browserWorkActionHref,type BrowserCatchUpBrief,type BrowserCatchUpItem,
 import { CHAT_ACTIONS,mintSharedActionReview,sharedActionPayload,sharedActionReviewPath } from '../chat-actions.js';
 import { TAKE_BACK_EXPIRED_MESSAGE, takeBackLeadMessage } from '../chat-take-back.js';
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
+import { fastOwnerMay, fastPrincipalOf } from "../owner-mode.js";
 import {
   attachConsoleImages,
   attachConsoleReady,
@@ -640,9 +641,12 @@ export function createChatHandlers(
     // identities are machines and are refused outright.
     if (who.via !== "cookie") return refuse(response, who, 403, "push enrollment is a browser session's act");
     if (store.isDemo()) return refuse(response, who, 403, "the sandbox never pushes");
+    const fastPushOk = fastOwnerMay("phone-settings", fastPrincipalOf(store, who, sessions.hashOf(who.session)), clock());
     const password = body.get("token") ?? "";
-    if (password === "" || !authenticateApprover(who, password).ok) {
-      return redirect(response, `/settings/alerts?said=${encodeURIComponent("enrolling this device takes your password, typed again")}#this-device`);
+    if (!fastPushOk) {
+      if (password === "" || !authenticateApprover(who, password).ok) {
+        return redirect(response, `/settings/alerts?said=${encodeURIComponent("enrolling this device takes your password, typed again")}#this-device`);
+      }
     }
     const endpoint = body.get("endpoint") ?? "";
     const p256dh = body.get("p256dh") ?? "";
@@ -699,9 +703,12 @@ export function createChatHandlers(
     // touches a form or this database — environment only.
     if (who.via !== "cookie") return refuse(response, who, 403, "chat setup is a browser surface");
     const back = body.get("return") === "/settings/lead" ? "/settings/lead" : safeChatReturn(body.get("return"));
+    const fastLeadOk = fastOwnerMay("lead-config", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
     const password = body.get("token") ?? "";
-    if (password === "" || !authenticateApprover(who, password).ok) {
-      return redirect(response, chatRefusal(back, "configuring chat spend takes your password, typed again"));
+    if (!fastLeadOk) {
+      if (password === "" || !authenticateApprover(who, password).ok) {
+        return redirect(response, chatRefusal(back, "configuring chat spend takes your password, typed again"));
+      }
     }
     if (body.get("off") === "1") {
       store.clearChatConfig();

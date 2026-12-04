@@ -126,3 +126,16 @@ export function requestFromThisComputer(request: { socket: { remoteAddress?: str
   const host = request.headers["host"];
   return /^(localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}$/.test(typeof host === "string" ? host : "");
 }
+
+/** Whether a request arrived over Tailscale: directly from a tailnet peer, or relayed by a same-host proxy from a tailnet address. */
+export function requestFromTailscale(
+  request: { socket: { remoteAddress?: string | undefined }; headers: Record<string, string | string[] | undefined> },
+  joinSource?: string,
+): boolean {
+  const peer = request.socket.remoteAddress ?? "";
+  if (isTailnetAddress(peer)) return true;
+  if (isLoopbackPeer(peer) && joinSource !== undefined && joinSource.startsWith("fwd:")) {
+    return isTailnetAddress(joinSource.slice(4));
+  }
+  return false;
+}

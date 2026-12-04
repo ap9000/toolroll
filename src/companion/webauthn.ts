@@ -102,7 +102,9 @@ export type VerbChallengeBinding =
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
   /** Loosen this phone's approvals setting to exactly `minutes` (the device and account are bound by the challenge row). */
-  | { verb: "policy"; minutes: number };
+  | { verb: "policy"; minutes: number }
+  /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
+  | { verb: "policy"; ownerMode: "fast" };
 
 /** An Accept's note as both sides bind it: trimmed, and empty means none. */
 export function normalizeAcceptNote(note: unknown): string | null {
@@ -188,7 +190,9 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
     case "resume":
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
-      return `Change approvals on this iPhone (${binding.minutes} minutes)`;
+      return "ownerMode" in binding
+        ? "Switch Toolroll to Fast mode"
+        : `Change approvals on this iPhone (${binding.minutes} minutes)`;
   }
 }
 

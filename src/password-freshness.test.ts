@@ -1079,6 +1079,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   authenticateCredential: {
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@2": 4,
+    // Fast/Secure owner mode: Check agent from console requires operator credential proof in secure mode.
+    "src/server/engine-api.ts#createEngineHandlers@6>agentsAttest@36>done:store.transact(_)@6": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     "src/server/flows.ts#createFlowsHandlers@1>triggerAct@33><anonymous>@1": 2,
     "src/server/guards.ts#createSharedGuards@1>authenticateCredential@1": 1,
@@ -1098,6 +1100,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>discordAct@87><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>modeAct@98><anonymous>@1": 1,
+    // Fast/Secure owner mode: switching Secure → Fast is a credential act proved inside the write transaction.
+    "src/server/settings.ts#createSettingsHandlers@1>ownerModeAct@167>saved:store.transact(_)@2": 1,
     // Passwordless review round 1: reviewed new sites.
     "src/server/flows.ts#createFlowsHandlers@1>flowAct@31><anonymous>@1": 3,
     // Agent Baseline arc 1: Settings → Project → Network, a password typed now (reviewed new site).

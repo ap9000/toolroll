@@ -731,6 +731,9 @@ export type BrowserTaskLandView = {
   key: string;
   into: string;
   undo: boolean;
+  whenClean?: boolean;
+  dirtyFiles?: string[];
+  openPrHref?: string;
 };
 
 export type BrowserTaskHistoryProblemView = {

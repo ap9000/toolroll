@@ -5,13 +5,94 @@
  * carry tests, the attack suite and the coordinator tests.
  */
 import { execFileSync } from "node:child_process";
+import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { canonicalJson, derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID } from "../src/companion/webauthn.js";
+import { activatePendingDevice, insertAccountPasskey, savePasskeyChallenge, savePendingDevice } from "../src/companion/store.js";
 import { archiveTaskFamily, openStore, releaseAuthorityOfTask, type ReleaseAuthority, type Store } from "../src/store.js";
 import { recordReleaseCi } from "../src/release-approval.js";
-import { addApprover, approve, propose } from "../src/scope.js";
+import { addApprover, approve, propose, type ApproveResult } from "../src/scope.js";
 import { releaseCheckPurposeFor, releaseTermsFor, carriedTaskId } from "../src/release-carry.js";
+
+const fixturePasskeys = new WeakMap<Store, { deviceId: string; credentialId: string; userHandle: string; privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"]; signCount: number }>();
+
+/** Mint a live, exact-action WebAuthn ES256 passkey assertion for approving a release task (Slice B item 4). */
+export function mintReleasePasskeyAssertion(store: Store, taskId: string, actor: string, now: Date, sawDigest: string) {
+  const identity = store.workspaceIdentity();
+  let enrolled = fixturePasskeys.get(store);
+  if (enrolled === undefined) {
+    const account = store.accountOf(actor)!;
+    const deviceId = `dev_rf_${randomUUID().replace(/-/g, "").slice(0, 12)}`;
+    savePendingDevice(store.handle, {
+      deviceId,
+      deviceName: "Release fixture iPhone",
+      accountName: actor,
+      accountGeneration: account.generation,
+      recoveryGeneration: identity.recoveryGeneration,
+      phoneStaticPub: Buffer.alloc(32, 1),
+      deviceRelayPub: Buffer.alloc(32, 2),
+      devicePsk: Buffer.alloc(32, 3),
+      createdAt: now.toISOString(),
+    });
+    activatePendingDevice(store, deviceId, now);
+    const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+    const credentialId = Buffer.from(`cred-${randomUUID()}`, "utf8").toString("base64url");
+    const userHandle = derivePasskeyUserHandle(identity.id, actor).toString("base64url");
+    const spki = pair.publicKey.export({ format: "der", type: "spki" }).toString("base64url");
+    insertAccountPasskey(store.handle, {
+      credentialId,
+      workspaceId: identity.id,
+      accountName: actor,
+      userHandle,
+      publicKeySpki: spki,
+      signCount: 0,
+      label: "Release fixture passkey",
+      createdAt: now.toISOString(),
+      recoveryGeneration: identity.recoveryGeneration,
+    });
+    enrolled = { deviceId, credentialId, userHandle, privateKey: pair.privateKey, signCount: 0 };
+    fixturePasskeys.set(store, enrolled);
+  }
+  enrolled.signCount += 1;
+  const challenge = Buffer.from(randomUUID(), "utf8").toString("base64url");
+  savePasskeyChallenge(store.handle, {
+    challenge,
+    kind: "approve",
+    workspaceId: identity.id,
+    accountName: actor,
+    deviceId: enrolled.deviceId,
+    recoveryGeneration: identity.recoveryGeneration,
+    bindingJson: canonicalJson({ verb: "approve", taskId, sawDigest }),
+    expiresAt: new Date(now.getTime() + 120_000).toISOString(),
+  });
+  const rpHash = createHash("sha256").update(PASSKEY_RP_ID).digest();
+  const flags = 0x01 | 0x04 | 0x08 | 0x10;
+  const counter = Buffer.alloc(4);
+  counter.writeUInt32BE(enrolled.signCount, 0);
+  const authData = Buffer.concat([rpHash, Buffer.from([flags]), counter]);
+  const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: PASSKEY_ORIGIN }), "utf8");
+  const clientHash = createHash("sha256").update(clientRaw).digest();
+  const sig = cryptoSign("sha256", Buffer.concat([authData, clientHash]), enrolled.privateKey);
+  return {
+    kind: "assertion" as const,
+    deviceId: enrolled.deviceId,
+    challenge,
+    assertion: {
+      credentialId: enrolled.credentialId,
+      authenticatorData: authData.toString("base64url"),
+      clientDataJSON: clientRaw.toString("base64url"),
+      signature: sig.toString("base64url"),
+      userHandle: enrolled.userHandle,
+    },
+  };
+}
+
+/** Approve a release task with a real, live exact-action WebAuthn ES256 passkey assertion (Slice B item 4). */
+export function approveReleaseWithPasskey(store: Store, taskId: string, actor: string, now: Date, sawDigest: string): ApproveResult {
+  return approve(store, taskId, actor, now, sawDigest, "", {}, undefined, undefined, mintReleasePasskeyAssertion(store, taskId, actor, now, sawDigest));
+}
 
 export const RELEASE_NOW = new Date("2026-10-25T12:00:00.000Z");
 export const VERSION = "0.9.71";
@@ -114,7 +195,7 @@ export function releaseFixture(options: { files?: Record<string, string>; protec
   const sealed = purpose !== null && purpose.ok ? { releaseCheck: purpose.purpose } : { releaseTerms: (terms as Extract<typeof terms, { ok: true }>).terms };
   const scope = propose(store, { taskId, goal: `Verify ${VERSION}`, candidate: approved, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], ...sealed, now: RELEASE_NOW });
   if (options.approve !== false) {
-    const yes = approve(store, taskId, "alex", RELEASE_NOW, scope.digest, added.token);
+    const yes = approveReleaseWithPasskey(store, taskId, "alex", RELEASE_NOW, scope.digest);
     if (!yes.ok) throw new Error(`approve: ${yes.reason}`);
   }
   // Protected paths added after the approval: the current policy is the stricter one.
@@ -260,7 +341,6 @@ export function sealedCheck(f: ReleaseFixture, taskId: string, head: string, rep
 function createHashHex(text: string): string {
   return createHash("sha256").update(text).digest("hex");
 }
-import { createHash } from "node:crypto";
 
 /**
  * Every state the release sheet refuses (release-approval.ts refusalOf), each put on a fixture's unapproved release task
@@ -287,7 +367,7 @@ export const RELEASE_REFUSALS: readonly { name: string; apply(f: ReleaseFixture,
   { name: "terms changed after an earlier approval", phrase: "terms changed after an earlier approval. Read them again.",
     words: /^The release's terms changed after an earlier approval\. Read them again\.$/,
     apply: (f, now) => {
-      const yes = approve(f.store, f.taskId, "alex", now, f.store.getScope(f.taskId)!.digest, f.password);
+      const yes = approveReleaseWithPasskey(f.store, f.taskId, "alex", now, f.store.getScope(f.taskId)!.digest);
       if (!yes.ok) throw new Error(`approve: ${yes.reason}`);
       // The yes stands on an earlier version of the terms: what is on file now isn't what was agreed.
       f.store.handle.prepare("UPDATE task_scope SET approved_digest = ? WHERE task_id = ?").run("e".repeat(64), f.taskId);

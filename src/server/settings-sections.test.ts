@@ -95,6 +95,7 @@ const READS: Record<string, readonly string[]> = {
   "your-password": ["operator", "installation approver", "project-limited approver", "viewer", "API token", "read-only token"],
   version: Object.keys(PERSONAS),
   "install-mode": Object.keys(PERSONAS),
+  "owner-mode": Object.keys(PERSONAS),
   "task-sizing": ["operator", "installation approver", "viewer", "API token", "read-only token", "local owner"],
   flexible: ["operator", "installation approver", "viewer", "API token", "read-only token", "local owner"],
   "flexible-sign-in": ["operator", "installation approver", "project-limited approver", "API token", "read-only token", "local owner"],

@@ -5,6 +5,7 @@ import { flexibleAdoption } from "./agent-thread/guards.js";
 import { agentSaidTail } from "./agent-said.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, checkNetworkOf, localModeCap, type CheckAccess } from "./check-access.js";
 import { localModeOn } from "./local-owner.js";
+import { ownerMode } from "./owner-mode.js";
 import { checkoutGit, refusal as gitRefusal } from "./teardown-git.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import type { WritesMode } from "./writes-mode.js";
@@ -471,6 +472,16 @@ export const SETUP_ENV_ALLOWLIST: readonly string[] = [
   "SystemRoot", "SYSTEMROOT", "WINDIR", "ComSpec", "COMSPEC", "PATHEXT",
   "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
 ];
+
+/** Extra GitHub and git-push credential env vars passed to setup/checks in fast mode only (owner decision 7). */
+export const FAST_GITHUB_ENV_ALLOWLIST: readonly string[] = [
+  "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH_COMMAND",
+];
+
+/** Effective allowlist for setup and check commands: fast mode includes owner's GitHub/git-push env; secure mode keeps SETUP_ENV_ALLOWLIST. */
+export function setupEnvAllowlistFor(store: Pick<Store, "handle">): readonly string[] {
+  return ownerMode(store) === "fast" ? [...SETUP_ENV_ALLOWLIST, ...FAST_GITHUB_ENV_ALLOWLIST] : SETUP_ENV_ALLOWLIST;
+}
 
 /** Belt over the allowlist's suspenders: even if these ever appear in `env`, they die here. */
 export const SETUP_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS, OPENROUTER_ENV_KEY];
@@ -1066,7 +1077,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
           request.onProviderSpawn?.(pid);
           if (stopRequestedFor(store, request.runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
-        envAllowlist: SETUP_ENV_ALLOWLIST,
+        envAllowlist: setupEnvAllowlistFor(store),
         omitEnv: SETUP_ENV_DENYLIST,
       }));
       if (stopRequestedFor(store, request.runId, request.shouldStop)) {
@@ -2269,7 +2280,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         if (!eligible()) throw Error("The observation source or execution authority changed.");
         const execute: Runner = (file, args, options) => underStopWatch(store, request.runId, () => runWithIsolatedDatabase(witnessedRunner(store, request.runId, clock, commandRunner(store, request.runId, captured.effective.profile, request.verify ?? run, root)), file, args, {
           ...options, processGroup: true, owner: runOwnerTag(store, request.runId), beforeSpawn: eligible,
-          onSpawn: pid => request.onProviderSpawn?.(pid), envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST,
+          onSpawn: pid => request.onProviderSpawn?.(pid), envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST,
         }));
         await collectObservations(store, root, request.runId, worktree, observation, cases, execute, clock);
         if (!eligible()) throw Error("The observation authority changed before settlement.");
@@ -2854,7 +2865,8 @@ async function settleProof(
     const runVerification = async (label: string, missing: string | null = null): Promise<ExecResult> => {
       const streamed = { stdout: false, stderr: false };
       // The conditions it starts under (verified tree, command, access, inherited environment): advisory, never authority.
-      if (missing === null) checkConditions.last = captureCheckConditions({ repo, head: sealedHead, command: configured, access: checkLaunchOf(store, runId, captured.effective.profile).access, envNames: SETUP_ENV_ALLOWLIST });
+      const checkEnvAllowlist = setupEnvAllowlistFor(store);
+      if (missing === null) checkConditions.last = captureCheckConditions({ repo, head: sealedHead, command: configured, access: checkLaunchOf(store, runId, captured.effective.profile).access, envNames: checkEnvAllowlist });
       // The check runs under the stop watch (v52), owned by this run.
       const result: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
@@ -2868,7 +2880,7 @@ async function settleProof(
           request.onProviderSpawn?.(pid);
           if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
-        envAllowlist: SETUP_ENV_ALLOWLIST,
+        envAllowlist: checkEnvAllowlist,
         env: { TOOLROLL_TASK_BASE: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision },
         omitEnv: SETUP_ENV_DENYLIST,
         ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
@@ -2912,7 +2924,7 @@ async function settleProof(
           request.onProviderSpawn?.(pid);
           if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
         },
-        envAllowlist: SETUP_ENV_ALLOWLIST,
+        envAllowlist: setupEnvAllowlistFor(store),
         omitEnv: SETUP_ENV_DENYLIST,
       }));
       checkOutcomes.push(attemptOutcome(label, installed));
@@ -2993,7 +3005,7 @@ async function settleProof(
                 request.onProviderSpawn?.(pid);
                 if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
               },
-              envAllowlist: SETUP_ENV_ALLOWLIST,
+              envAllowlist: setupEnvAllowlistFor(store),
               omitEnv: SETUP_ENV_DENYLIST,
             }));
             checkOutcomes.push(attemptOutcome("Automatic recovery · approved project setup", restored));

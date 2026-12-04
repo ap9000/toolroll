@@ -1213,6 +1213,25 @@ const SIGN_IN_FILES = (platform: NodeJS.Platform): string[] => [
   join(".config", "gh", "hosts.yml"), join(".config", "gh", "config.yml"), join(".codex", "config.toml"), join(".codex", "auth.json"),
 ];
 
+/** The GitHub and git credential files a fast-mode check may read by exact name (never following a symlink). */
+const GITHUB_SIGN_IN_FILES: readonly string[] = [
+  join(".config", "gh", "hosts.yml"),
+  join(".config", "gh", "config.yml"),
+  ".gitconfig",
+  ".git-credentials",
+];
+
+/**
+ * Fast-mode GitHub sign-in grants for checks (owner decision 7): exact gh/git credential files verified not to be
+ * symlinks, plus macOS trustd for Go TLS verification in `gh`. Never grants keychain access directly (the GitHub
+ * keyring token is extracted outside the sandbox by `githubKeychainSignIns`).
+ */
+export function githubSignInGrants(home: string, platform: NodeJS.Platform = process.platform): SignInGrants {
+  const base = real(home);
+  const read = GITHUB_SIGN_IN_FILES.map(name => join(base, name)).filter(path => signInIsItself(base, path));
+  return { read, transcripts: [], writes: [], mach: platform === "darwin" ? ["com.apple.trustd.agent"] : [] };
+}
+
 /**
  * A `sign-ins` check's grants (sandbox parity C10, srt-style): each sign-in file by its name, read by the check itself
  * through its sandbox. Nothing privileged reads or copies one: the sandbox resolves the name in its own view, so a link

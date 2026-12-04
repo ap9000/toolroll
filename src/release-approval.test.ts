@@ -6,14 +6,14 @@
  * digest is what approve() gets); the proofs exactly as today; the notification's whole life and the push it becomes.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
+import { approveReleaseWithPasskey, releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
 import { releaseCheckPurposeSchema } from "./contracts/release-terms.js";
 import { pullRequestCommits, PULL_REQUEST_COMMITS_MAX, RELEASE_CHECK_LABELS, recordVerifiedRelease, schemaLeaves, subjectText, verifiedReleaseBaseline, type PullRequestReader } from "./release-card.js";
 import {
   approveReleaseCard, noteReleaseReady, noteReleaseStopped, RELEASE_PUSH_WORDS, recordReleaseCi, releaseApprovalCard, releaseCardLines, releasePushOf, releaseReadyObsolete,
   retireReleaseReady, type ReleaseApprovalCard,
 } from "./release-approval.js";
-import { approve, freshFacts, personApprovalOf, propose, withFreshness, type FreshFacts } from "./scope.js";
+import { approve, freshFacts, personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED, withFreshness, type FreshFacts } from "./scope.js";
 import { releaseCheckPurposeFor } from "./release-carry.js";
 import { setPasswordless } from "./passwordless.js";
 import { buildPushPayload } from "./push.js";
@@ -33,7 +33,7 @@ function recordMergedRelease(store: Store, repo: string, mergeCommit: string): v
     .run(`op-${id}`, id, mergeCommit, mergeCommit, NOW.toISOString(), NOW.toISOString());
 }
 const cardOf = (taskId = f.taskId): ReleaseApprovalCard => { const built = releaseApprovalCard(f.store, taskId); if (!built.ok) throw new Error(built.why); return built.card; };
-const typed = (taskId = f.taskId) => (digest: string) => approve(f.store, taskId, "alex", NOW, digest, FIXTURE_PASSWORD);
+const typed = (taskId = f.taskId) => (digest: string) => approveReleaseWithPasskey(f.store, taskId, "alex", NOW, digest);
 const ci = (state: "passed" | "running" | "failed", runs: { id: number; name: string; status: string; conclusion: string | null }[], failed: string[] = []) =>
   recordReleaseCi(f.store, { taskId: f.taskId, candidate: f.approved, state, failed, runs, now: NOW });
 
@@ -152,7 +152,7 @@ describe("the one card-approval wrapper", () => {
     const answer = approveReleaseCard(f.store, { taskId: f.taskId, cardDigest: card.digest, approveNow: digest => { seen.push(digest); return typed()(digest); } });
     expect(answer.ok).toBe(true);
     expect(seen).toEqual([card.scope.digest]);
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "password-now" });
+    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
   });
 
   test.each([
@@ -228,7 +228,7 @@ describe("every approval road refuses what the sheet refuses", () => {
     expect(approveReleaseCard(f.store, { taskId: f.taskId, cardDigest: cardOf().digest, approveNow: typed() })).toMatchObject({ ok: true });
     const g = releaseFixture({ termsless: true, approve: false, candidate: { "src/card.js": "1\n" } });
     try {
-      expect(approve(g.store, g.taskId, "alex", NOW, g.store.getScope(g.taskId)!.digest, FIXTURE_PASSWORD)).toMatchObject({ ok: true });
+      expect(approveReleaseWithPasskey(g.store, g.taskId, "alex", NOW, g.store.getScope(g.taskId)!.digest)).toMatchObject({ ok: true });
       // An ordinary task with a failed release-check row and a failed CI reading under its id: not a release, so no release rule.
       g.store.createTask({ id: "plain-work", title: "Release 9.9.9" }, NOW);
       g.store.placeTask(g.store.refFor("built-in", "plain-work").id, g.repo, {}, NOW);
@@ -239,30 +239,34 @@ describe("every approval road refuses what the sheet refuses", () => {
   });
 });
 
-describe("who can approve: the proofs exactly as today", () => {
+describe("who can approve: live exact-action passkey only on every release surface (Slice B item 4)", () => {
   const facts = (over: Partial<FreshFacts> = {}): FreshFacts => ({ actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null, ssoReauthAt: () => null,
     ssoNow: () => null, consumeSsoNow: () => () => {}, floor: () => 0, stamp: () => {}, ...over });
   const viaCard = (token: string) => approveReleaseCard(f.store, { taskId: f.taskId, cardDigest: cardOf().digest, approveNow: digest => approve(f.store, f.taskId, "alex", NOW, digest, token) });
 
-  test("an explicit identity-provider re-check approves (sso-now)", () => {
-    expect(freshFacts.run(facts({ ssoNow: () => Date.now() }), () => viaCard(""))).toMatchObject({ ok: true });
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, method: "sso-now" });
-  });
-  test("under Passwordless, the person's live browser session approves", () => {
-    setPasswordless(f.store, true, "alex", NOW);
-    expect(freshFacts.run(facts(), () => viaCard(""))).toMatchObject({ ok: true });
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, method: "session" });
-  });
-  test("a remembered password stands exactly where freshlyApprovable lets it, as on the task page", () => {
-    const remembered = () => freshFacts.run(facts({ passwordAt: () => Date.now() - 1000 }), () => withFreshness("approve-standard", () => viaCard("")));
-    // Written by another machine (a lead's confirmed proposal): its own password ceremony, typed now.
-    f.store.handle.prepare("UPDATE task_scope SET proposed_via = 'mate' WHERE task_id = ?").run(f.taskId);
-    expect(remembered()).toMatchObject({ ok: false, reason: "approve", result: { reason: "password-now" } });
+  test("typed password alone is refused on release approval (live passkey required)", () => {
+    expect(viaCard(FIXTURE_PASSWORD)).toMatchObject({ ok: false, reason: "approve", result: { reason: "policy", message: RELEASE_PASSKEY_REQUIRED } });
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
-    // Everyday terms a person filed: the remembered password stands, recorded as remembered (never as typed now).
+  });
+  test("an explicit identity-provider re-check (sso-now) is refused on release approval (live passkey required)", () => {
+    expect(freshFacts.run(facts({ ssoNow: () => Date.now() }), () => viaCard(""))).toMatchObject({ ok: false, reason: "approve", result: { reason: "policy", message: RELEASE_PASSKEY_REQUIRED } });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
+  });
+  test("under Passwordless, a live browser session alone is refused on release approval", () => {
+    setPasswordless(f.store, true, "alex", NOW);
+    expect(freshFacts.run(facts(), () => viaCard(""))).toMatchObject({ ok: false, reason: "approve", result: { reason: "policy", message: RELEASE_PASSKEY_REQUIRED } });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
+  });
+  test("a remembered password is refused on release approval even for everyday terms", () => {
+    const remembered = () => freshFacts.run(facts({ passwordAt: () => Date.now() - 1000 }), () => withFreshness("approve-standard", () => viaCard("")));
+    // Written by another machine (a lead's confirmed proposal): refused without a live passkey tap.
+    f.store.handle.prepare("UPDATE task_scope SET proposed_via = 'mate' WHERE task_id = ?").run(f.taskId);
+    expect(remembered()).toMatchObject({ ok: false, reason: "approve", result: { reason: "policy", message: RELEASE_PASSKEY_REQUIRED } });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
+    // Everyday terms a person filed: still refused without a live passkey tap.
     f.store.handle.prepare("UPDATE task_scope SET proposed_via = NULL WHERE task_id = ?").run(f.taskId);
-    expect(remembered()).toMatchObject({ ok: true });
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, method: "fresh-password" });
+    expect(remembered()).toMatchObject({ ok: false, reason: "approve", result: { reason: "policy", message: RELEASE_PASSKEY_REQUIRED } });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
   test("an empty password with nothing standing behind it proves no one", () => {
     expect(viaCard("")).toMatchObject({ ok: false, reason: "approve", result: { reason: "not-an-approver" } });

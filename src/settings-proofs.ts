@@ -128,6 +128,7 @@ export const PROOF_INVENTORY: readonly ProofRow[] = [
 
   // Credential acts: a password typed now or a one-use re-check; never Passwordless.
   { id: "install-solo", action: "Say it's just you", routes: ["/settings/install-mode/solo"], form: "justMe", field: "password", proof: "credential", ...CREDENTIAL, role: "operator", handlerRole: "a full session (never the local owner)", secrets: [], terms: [] },
+  { id: "owner-mode-fast", action: "Switch to Fast mode", routes: ["/settings/owner-mode"], form: "ownerMode", field: "password", proof: "credential", when: "only when switching to Fast mode (switching to Secure needs nothing)", ...CREDENTIAL, role: "operator", handlerRole: "a full session (never the local owner)", secrets: [], terms: ["mode"] },
   { id: "flexible-switch", action: "Turn interactive agent threads off", routes: ["/settings/flexible"], form: "flexibleSwitch", field: "password", proof: "step-up", ...ACCEPT, role: "operator", secrets: [], terms: ["enabled"] },
   // On relays the person's Claude sign-in to agents: a credential act, solo included.
   { id: "flexible-switch-on", action: "Turn interactive agent threads on", routes: ["/settings/flexible"], select: { field: "enabled", value: "on" }, form: "flexibleSwitch", field: "password", proof: "credential", ...CREDENTIAL, role: "operator", handlerRole: "a full session (never the local owner)", secrets: [], terms: ["enabled"] },

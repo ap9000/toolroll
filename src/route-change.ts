@@ -10,7 +10,8 @@ import { providerName } from "./provider-auth.js";
 import { legOf, routeDigestOf, routeFromJson, type PhaseRoute } from "./phase-routing.js";
 import { deployGateScope, releaseCheckScope, type Scope } from "./scope.js";
 import { BUILT_IN, type Store } from "./store.js";
-import { repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
+import { FAST_PROJECT_NETWORK_DEFAULT, isOldDefaultProjectNetwork, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, repositoryEcosystems, resolveNetwork, type NetworkProfile } from "./egress.js";
+import { ownerMode } from "./owner-mode.js";
 
 const ROLE: Readonly<Record<"plan" | "build" | "repair" | "review", string>> = { plan: "planner", build: "builder", repair: "repair agent", review: "reviewer" };
 type Pair = { provider: string; model: string | null };
@@ -117,4 +118,165 @@ export function proposeNetworkChanges(store: Store, repo: string, now: Date): nu
     if (proposeNewRoute(store, Number(row["ref"]), String(row["task"]), now) !== null) proposed++;
   }
   return proposed;
+}
+
+export const FAST_NETWORK_MIGRATION_ACTION = "fast mode network migration";
+
+export type FastNetworkMigrationReport = {
+  ran: boolean;
+  migrated: string[];
+  rescopedApproved: number;
+  rescopedUnapproved: number;
+};
+
+function taskHasActiveAttempt(store: Store, taskRef: number, nowIso: string): boolean {
+  const claimed = store.handle.prepare(
+    "SELECT 1 AS hit FROM claim WHERE task_ref = ? AND released_at IS NULL AND expires_at > ? LIMIT 1",
+  ).get(taskRef, nowIso);
+  if (claimed !== undefined) return true;
+  const running = store.handle.prepare(
+    "SELECT 1 AS hit FROM run WHERE task_ref = ? AND finished_at IS NULL LIMIT 1",
+  ).get(taskRef);
+  return running !== undefined;
+}
+
+/**
+ * Re-file both eligible unapproved idle scopes AND eligible approved-unstarted idle scopes after a project's network
+ * changes (plan-v2 §Slice B #6, Codex round-2 corrected). Running attempts (active claim or unfinished run) are never
+ * touched and keep their sealed network.
+ */
+export function refileEligibleNetworkScopes(
+  store: Store,
+  repo: string,
+  now: Date,
+): { rescopedApproved: number; rescopedUnapproved: number } {
+  const nowIso = now.toISOString();
+  const project = store.projectNetwork(repo);
+  const ecosystems = repositoryEcosystems(repo);
+  const rows = store.handle.prepare(
+    `SELECT r.id AS ref, r.external_id AS task, s.digest AS digest, s.approved_digest AS approved_digest
+       FROM task_scope s
+       JOIN task_ref r ON r.external_id = s.task_id AND r.backend = ?
+       JOIN task t ON t.id = r.external_id
+      WHERE r.repo = ? AND t.state IN ('queued', 'failed')`,
+  ).all(BUILT_IN, repo);
+
+  let rescopedApproved = 0;
+  let rescopedUnapproved = 0;
+
+  for (const row of rows) {
+    const taskRef = Number(row["ref"]);
+    const taskId = String(row["task"]);
+    if (taskHasActiveAttempt(store, taskRef, nowIso)) continue;
+    const scope = store.getScope(taskId);
+    if (scope === null || deployGateScope(scope) || releaseCheckScope(scope)) continue;
+
+    const isApproved = row["approved_digest"] != null && String(row["approved_digest"]) === String(row["digest"]);
+    if (isApproved) {
+      const sealed = scope.approvedProfile;
+      if (sealed == null) continue;
+      if (networkChangeWords(sealed.network, resolveNetwork(sealed.provider, project, ecosystems, sealed.model)).length === 0) continue;
+      if (proposeNewRoute(store, taskRef, taskId, now) !== null) rescopedApproved += 1;
+    } else {
+      const proposed = scope.profile;
+      const changed = proposed == null
+        || networkChangeWords(proposed.network, resolveNetwork(proposed.provider, project, ecosystems, proposed.model)).length > 0;
+      if (!changed) continue;
+      const refiled = store.refileScope(taskId, now);
+      if (refiled !== null) rescopedUnapproved += 1;
+    }
+  }
+  return { rescopedApproved, rescopedUnapproved };
+}
+
+/**
+ * One-time, transactional, idempotent fast-mode network migration (plan-v2 §Slice B #6, Codex round-2 corrected):
+ * - Runs only when `ownerMode(store, now) === "fast"`.
+ * - Migrates each known project whose saved network equals the old default (`allowlist` + `proxy-only`, or no saved row)
+ *   to `open` + `loopback: "any"`, keeping the previous JSON in `project_network.recovery_network_json` and writing a
+ *   policy ledger row per project. Projects with custom saved networks are left alone.
+ * - Explicitly re-files both eligible unapproved idle scopes and approved-unstarted idle scopes; running attempts keep
+ *   their sealed network.
+ */
+export function migrateFastModeNetworks(
+  store: Store,
+  by = "system",
+  now = new Date(),
+): FastNetworkMigrationReport {
+  return store.transact(() => {
+    if (ownerMode(store, now) !== "fast") {
+      return { ran: false, migrated: [], rescopedApproved: 0, rescopedUnapproved: 0 };
+    }
+    const already = store.handle.prepare(
+      "SELECT 1 AS hit FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? AND outcome = 'done' LIMIT 1",
+    ).get(FAST_NETWORK_MIGRATION_ACTION);
+    if (already !== undefined) {
+      return { ran: false, migrated: [], rescopedApproved: 0, rescopedUnapproved: 0 };
+    }
+
+    const savedRows = store.handle.prepare("SELECT repo, network_json, recovery_network_json FROM project_network").all();
+    const savedByRepo = new Map<string, { networkJson: string; recoveryJson: string | null }>();
+    for (const r of savedRows) {
+      savedByRepo.set(String(r["repo"]), {
+        networkJson: String(r["network_json"]),
+        recoveryJson: r["recovery_network_json"] == null ? null : String(r["recovery_network_json"]),
+      });
+    }
+    const repos = [...new Set([...store.knownRepos(), ...savedByRepo.keys()])].sort();
+    const fastJson = JSON.stringify(FAST_PROJECT_NETWORK_DEFAULT);
+    const oldDefaultJson = JSON.stringify(PROJECT_NETWORK_DEFAULT);
+    const stamp = now.toISOString();
+
+    const migrated: string[] = [];
+    let rescopedApproved = 0;
+    let rescopedUnapproved = 0;
+
+    for (const repo of repos) {
+      const existing = savedByRepo.get(repo);
+      let shouldMigrate = false;
+      let recoveryJson = oldDefaultJson;
+      if (existing === undefined) {
+        shouldMigrate = true;
+      } else {
+        let parsed: unknown = null;
+        try { parsed = JSON.parse(existing.networkJson); } catch { parsed = null; }
+        const net = projectNetworkFromValue(parsed);
+        if (net !== null && isOldDefaultProjectNetwork(net)) {
+          shouldMigrate = true;
+          recoveryJson = existing.networkJson;
+        }
+      }
+      if (!shouldMigrate) continue;
+
+      store.handle.prepare(
+        `INSERT INTO project_network (repo, network_json, recovery_network_json, updated_at, updated_by)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (repo) DO UPDATE SET
+           network_json = excluded.network_json,
+           recovery_network_json = COALESCE(project_network.recovery_network_json, excluded.recovery_network_json),
+           updated_at = excluded.updated_at,
+           updated_by = excluded.updated_by`,
+      ).run(repo, fastJson, recoveryJson, stamp, by);
+      store.recordAction({ at: stamp, actor: by, repo, taskId: null, runId: null, action: "policy changed", outcome: "network", source: "policy", detail: "allowlist no-local → open" });
+      migrated.push(repo);
+
+      const rescoped = refileEligibleNetworkScopes(store, repo, now);
+      rescopedApproved += rescoped.rescopedApproved;
+      rescopedUnapproved += rescoped.rescopedUnapproved;
+    }
+
+    store.recordAction({
+      at: stamp,
+      actor: by,
+      repo: null,
+      taskId: null,
+      runId: null,
+      action: FAST_NETWORK_MIGRATION_ACTION,
+      outcome: "done",
+      source: "policy",
+      detail: JSON.stringify({ migrated, rescopedApproved, rescopedUnapproved }),
+    });
+
+    return { ran: true, migrated, rescopedApproved, rescopedUnapproved };
+  });
 }

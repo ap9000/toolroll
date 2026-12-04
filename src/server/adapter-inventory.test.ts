@@ -60,6 +60,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "direct-chat.ship-preview=read", "direct-chat.ship=direct-chat-ship", "direct-chat.start=direct-chat-start", "direct-chat.stop=direct-chat-stop",
     // The Agents screen (terminal workbench): looking for agents again, an agent's own sign-in or install in a pane, and
     // the installation's models on a solo install (model-choices.ts re-checks `change-models` and solo).
+    "engine.agents-attest=check-agent",
     "engine.agents-check=check-agents",
     "engine.browser.close=shared-browser", "engine.browser.open=shared-browser", "engine.browser.takeover=shared-browser",
     "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
@@ -70,8 +71,9 @@ test("every route row is marked for the local owner; an allow names one of its a
     // The Mac app's Automations screen: pause, resume and run now (check or press) of an existing trigger, each its own act
     // (flows.ts triggerAct re-checks it); share, renew, secret, setup, sender, scope, remove, unshare and dropped stay denied.
     "flow.trigger.check=trigger-run", "flow.trigger.pause=trigger-pause", "flow.trigger.press=trigger-run", "flow.trigger.resume=trigger-resume",
+    "mode.confirm=mode-sign", "mode.revoke=mode-sign", "mode.sign=mode-sign",
     "projects.github-list=add-project", "projects.onboard-confirm=add-project", "projects.onboard-preview=add-project",
-    "projects.open=add-project", "projects.select=read", "run.act.checks=run-checks", "run.act.comment=request-revision", "run.act.note=request-revision", "run.act.revise=request-revision", "settings.advanced=view-preference", "settings.code-map=code-map-switch",
+    "projects.open=add-project", "projects.select=read", "release.start=start-release", "run.act.checks=run-checks", "run.act.comment=request-revision", "run.act.note=request-revision", "run.act.revise=request-revision", "settings.advanced=view-preference", "settings.code-map=code-map-switch",
     // Threads' setup from the workbench's `w` link (threads-everyday S6): saving, checking and turning terms on take a
     // password typed into the form (local-owner.ts LOCAL_PASSWORD_ACTS); removing your own sign-in only narrows.
     "settings.flexible-sign-in-check=flexible-sign-in-check", "settings.flexible-sign-in-clear=flexible-sign-in-clear", "settings.flexible-sign-in=flexible-sign-in-save",
@@ -80,16 +82,18 @@ test("every route row is marked for the local owner; an allow names one of its a
     "settings.flexible=flexible-switch",
     "settings.knowledge-note=memory-review", "settings.knowledge-tidy=memory-review", "settings.lead-on=choose-default-agent",
     // Results routing: lowering only, each in its exact act (route-store.ts proveRuleDoor re-checks it in the write).
-    "settings.models-agent=change-models", "settings.models-not-now=dismiss-suggestion", "settings.models-stop=trial-stop", "settings.models-suggest-off=dismiss-suggestion", "settings.models-turn-off=routing-turn-off",
+    "settings.models-agent=change-models", "settings.models-apply=change-models", "settings.models-not-now=dismiss-suggestion", "settings.models-stop=trial-stop", "settings.models-suggest-off=dismiss-suggestion", "settings.models-turn-off=routing-turn-off",
+    "settings.project-check-access=project-check-access",
     // A project's Flexible terms: turning on takes a password typed into the form; lowering and off only narrow.
     "settings.project-flexible=project-flexible",
     "settings.project-live-view=project-live-view",
     "settings.project-network=project-network",
+    "settings.project-sandbox=project-sandbox",
     // Global skill library (v186): solo owner manages library skills, GitHub bundles, opt-outs and local sync without a password.
     "settings.skills-library=skill-library",
     // Settings → General: task sizing on or off (the handler re-checks `task-sizing-switch` in its write).
     "settings.task-sizing=task-sizing-switch",
-    "task.act.approve=approve-plan", "task.act.archive=archive-task", "task.act.cancel=stop-run", "task.act.complete=complete-task", "task.act.follow-through=request-revision", "task.act.hold=pause-run", "task.act.keep-grown=approve-plan", "task.act.land=land-task",
+    "task.act.approve=approve-plan", "task.act.archive=archive-task", "task.act.cancel=stop-run", "task.act.complete=complete-task", "task.act.follow-through=request-revision", "task.act.hold=pause-run", "task.act.keep-grown=approve-plan", "task.act.land=land-task", "task.act.merge=pr-merge",
     "task.act.pause=pause-run", "task.act.plan=request-plan", "task.act.reply=answer-question", "task.act.requeue=retry-build", "task.act.restore=archive-task", "task.act.resume-arm=resume-run", "task.act.resume=resume-run",
     // The Mac app's Change Models for one task (local-owner-acts.ts localOwnerChangeAgents re-checks this exact act; an
     // approved task stays approved only when nothing but the picked agent changed).
@@ -158,7 +162,7 @@ test("every lead proposal kind and chat operation is decided, and the decisions 
   expect(Object.keys(CHAT_TASK_ACTION_LOCAL_ACTS).sort()).toEqual(Object.keys(CHAT_TASK_ACTIONS).sort());
   expect(Object.entries(CHAT_ACTION_LOCAL_ACTS).filter(([, act]) => act !== null).sort()).toEqual([
     ["code_map_switch", "code-map-switch"], ["direct_chat_promote", "file-task"], ["direct_chat_reply", "direct-chat-send"], ["direct_chat_ship", "direct-chat-ship"], ["direct_chat_start", "direct-chat-start"],
-    ["plugin_install", "skill-library"], ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
+    ["plugin_install", "skill-library"], ["release_start", "start-release"], ["result_accept", "complete-task"], ["scope_approve", "approve-plan"], ["suggestion_not_now", "dismiss-suggestion"], ["task_cancel", "stop-run"], ["task_handoff", "change-task-agents"], ["task_resume", "resume-run"],
     // A Start card is the fast start's own act: the console's tasks.fast route, said in chat.
     ["task_start", "build-now"], ["trial_stop", "trial-stop"], ["workflow_orchestrate", "file-task"]]);
 });

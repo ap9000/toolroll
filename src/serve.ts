@@ -196,6 +196,7 @@ import { createLiveHandlers } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
 import { declareSoloOnUpgrade, sessionStandsIn } from './install-mode.js';
+import { migrateFastModeNetworks } from './route-change.js';
 import { createSweepHandlers } from './server/sweeps.js';
 import { sweepSkillBundleUpdates } from './skill-library.js';
 import { createFlowsHandlers } from './server/flows.js';
@@ -219,7 +220,8 @@ import { createSettingsHandlers } from './server/settings.js';
 import { readPurpose, requestContext } from "./server/request-context.js";
 import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
-import { LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
+import { FAST_ONLY_LOCAL_ACTS,LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
+import { ownerMode } from "./owner-mode.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
 import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
 import type { BrowserRefusalView } from "./browser/views/extra-types.js";
@@ -313,6 +315,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const { store, evidenceRoot } = options;
   // An upgraded laptop install whose whole history is one person becomes solo, once, recorded (install-mode.ts).
   declareSoloOnUpgrade(store, new Date());
+  if (options.rehearsal !== true && !store.isDemo()) migrateFastModeNetworks(store, "system", new Date());
   let coding = options.codingWorkspace ?? null;
   let codingProblem: string | undefined;
   if (coding === null && options.localRunner !== undefined && !store.isDemo()) {
@@ -2579,6 +2582,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function localPrincipalOf(who: Extract<Who, { via: "cookie" }>, route: RouteDeclaration): LocalPrincipal | null {
     const sessionHash = sessions.hashOf(who.session);
     if (route.localAct === null || who.session.localGeneration === null || sessionHash === null) return null;
+    if (FAST_ONLY_LOCAL_ACTS.has(route.localAct) && ownerMode(store, clock()) !== "fast") return null;
     const principal: LocalPrincipal = { account: who.name, localGeneration: who.session.localGeneration, accountGeneration: who.session.generation,
       transport: "browser", act: route.localAct, sessionHash, request: { ended: false } };
     return localOwnerStandsNow(store, principal) ? principal : null;

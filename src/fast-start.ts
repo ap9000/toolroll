@@ -42,6 +42,7 @@ import { issueImported } from "./task-source.js";
 import { titleWithin } from "./task-text.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { soloNow } from "./install-mode.js";
+import { defaultChainFor } from "./owner-mode.js";
 import { withLocalAct } from "./local-owner.js";
 
 /** The constants, in one place, versioned together in every marker. */
@@ -227,9 +228,14 @@ export async function prepareFastStart(store: Store, input: FastInput & { via: E
   if ((input.via as FastVia) === "chat") return { eligible: false, reason: "rules" };
   if (!fastStartOn(store, input.repo)) return { eligible: false, reason: "setting" };
   const small = filingSizing(store, { title: input.title, goal: input.title }).size === "small";
-  // Solo's Just code (SOLO_START_RULE): any size, unless the person chose Plan first. Read for the form only; Build
-  // derives the mode again inside its own transaction.
-  const solo = input.planFirst !== true && soloNow(store);
+  // Solo's Just code (SOLO_START_RULE): any size when no explicit planner defaults the chain to plan-first,
+  // or when the person explicitly chose not to plan first (`planFirst === false`). Read for the form only;
+  // Build derives the mode again inside its own transaction.
+  const solo = input.planFirst === true
+    ? false
+    : input.planFirst === false
+      ? soloNow(store)
+      : defaultChainFor(store, input.repo, now) === "just-code";
   if (!small && !solo) return { eligible: false, reason: taskSizingOn(store) ? "size" : "sizing-off" };
   // A mode that auto-approves filings comes first: its own road, its own seal.
   const mode = store.activeMode(input.repo, now);

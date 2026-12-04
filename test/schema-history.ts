@@ -5,6 +5,7 @@
  */
 import { V196_SKILL_BUNDLE_DDL, V197_SKILL_BUNDLE_DDL } from "../src/plugin-bundles-schema.js";
 import { V197_ACP_CHECK_REQUEST_DDL, V198_ACP_CHECK_REQUEST_DDL } from "../src/acp-check-repo-schema.js";
+import { V198_PROJECT_NETWORK_DDL, V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "../src/fast-owner-schema.js";
 import { BASELINE_SCHEMA } from "../src/store-baseline.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
 import { V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_WIDENED } from "../src/every-agent-schema.js";
@@ -33,13 +34,15 @@ function withoutAdded(schema: string, added: string): string {
   return schema.replace(statement, "");
 }
 
-/** The v197, v196, v195 and v194 baselines, as those releases made a new file. */
-export const v197Schema = (): string => BASELINE_SCHEMA.replace(V198_ACP_CHECK_REQUEST_DDL, V197_ACP_CHECK_REQUEST_DDL);
+/** The v198, v197, v196, v195 and v194 baselines, as those releases made a new file. */
+export const v198Schema = (): string => withoutAdded(withoutAdded(BASELINE_SCHEMA.replace(V199_PROJECT_NETWORK_DDL, V198_PROJECT_NETWORK_DDL), V199_OWNER_MODE_DDL), V199_PENDING_LOCAL_LAND_DDL);
+export const v197Schema = (): string => v198Schema().replace(V198_ACP_CHECK_REQUEST_DDL, V197_ACP_CHECK_REQUEST_DDL);
 export const v196Schema = (): string => v197Schema().replace(V197_SKILL_BUNDLE_DDL, V196_SKILL_BUNDLE_DDL);
 export const v195Schema = (): string => narrowSchema(withoutAdded(withoutAdded(withoutAdded(withoutAdded(v196Schema(), V196_DIRECT_CHAT_SPEND_DDL), V196_DIRECT_CHAT_TOOLS_DDL), V196_PI_IMPORT_DDL), V196_DIRECT_CHAT_CUSTODY_DDL), V196_WIDENED);
 export const v194Schema = (): string => narrowSchema(v195Schema(), V195_WIDENED);
-/** schemaShape of each, as 0.9.132 (v194) through v197 shipped it. */
+/** schemaShape of each, as 0.9.132 (v194) through v198 shipped it. */
 export const V194_SHAPE_SHA256 = "cab72771ae29e3e81f3ed95cbabba6aa9e179537e0b47e6afa832f0804000665";
+export const V198_SHAPE_SHA256 = "af5b17ca4613f24f7d82dfd9f3f12768acde22b11177482f8799460aee8c0b47";
 export const V197_SHAPE_SHA256 = "615c638125d666130ad8585a8f8c9012fe24d5747bc568cb7d16c462d9c8de6f";
 export const V196_SHAPE_SHA256 = "da850ce7c5f91652ad87fe07365b61f4fb9cdbbba5acbe3394ad02500b61e2e5";
 export const V195_SHAPE_SHA256 = "fca93e1aa01209466a8bc39f97467aee966fe0c25c000df2c13e0060f157956d";

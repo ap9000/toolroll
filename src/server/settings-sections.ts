@@ -22,6 +22,7 @@ import { ADVANCED_PAGES } from "../advanced-view.js";
 import { accentNote, ACCENT_PRESETS } from "../accent-colors.js";
 import type { Authority } from "../local-owner.js";
 import { installModeLine, justMeAllowed, TEAM_FACT_WORDS, type InstallModeRead, type TeamFact } from "../install-mode.js";
+import { OWNER_MODE_WARNING, type OwnerModeRead } from "../owner-mode.js";
 import { signInCheckWords, statusCheck, type SignInStatus } from "../agent-thread/sign-in.js";
 import { evaluateRoutePolicy, holdsRole, type RoutePrincipal } from "./route-policy.js";
 import type { LimitedAccess, ProjectResolver } from "./route-table.js";
@@ -271,6 +272,8 @@ export type GeneralDeps = {
   readonly savedLogin?: () => string | null;
   /** The install's solo or team mode, as the server derives it now (install-mode.ts). */
   readonly installMode: () => InstallModeRead;
+  /** The install's Fast or Secure owner mode, as the server derives it now (owner-mode.ts). */
+  readonly ownerMode?: () => OwnerModeRead;
   /** Task sizing by a quick model call, as saved (task-sizing.ts taskSizingSetting). */
   readonly taskSizing: () => { on: boolean; chosen: boolean; sizer: "claude" | "jev" | null; available: "claude" | "jev"; byEnv: boolean };
   /** Interactive agent threads (beta), as saved (flexible-available.ts flexibleSetting). */
@@ -630,6 +633,91 @@ function installModeSection(deps: GeneralDeps): SectionImpl<InstallModeSummary> 
   };
 }
 
+type OwnerModeSummary = { mode: OwnerModeRead["mode"]; explicit: boolean; canSwitch: boolean };
+/** Fast or Secure owner mode (plan-v2 §Slice B #1 & Decision 7): switching to Secure is one tap; switching to Fast
+ * asks for a password or passkey once on its change document. */
+function ownerModeSection(deps: GeneralDeps): SectionImpl<OwnerModeSummary> {
+  return {
+    loadSummary: ctx => {
+      const read = deps.ownerMode?.() ?? { mode: "secure" as const, explicit: false, updatedBy: null, updatedAt: null, reason: "not-solo" as const };
+      return { mode: read.mode, explicit: read.explicit, canSwitch: ctx.can["switch"] === true };
+    },
+    renderBlock: ({ declaration, summary }) => ({
+      id: "owner-mode",
+      title: "Fast or Secure mode",
+      state: summary.mode === "fast" ? " · Fast" : " · Secure",
+      lead: summary.mode === "fast"
+        ? `Fast (no passwords for you). ${OWNER_MODE_WARNING}`
+        : `Secure (password for setup and approvals). ${OWNER_MODE_WARNING}`,
+      items: !summary.canSwitch
+        ? []
+        : summary.mode === "fast"
+          ? [{
+              type: "form" as const,
+              form: {
+                action: "/settings/owner-mode",
+                hidden: { mode: "secure" },
+                save: { label: "Switch to Secure", sm: true },
+                fields: [],
+              },
+            }]
+          : [{ type: "actions" as const, actions: [{ label: "Switch to Fast", href: changeHref(declaration.changes[0]!), sm: true }] }],
+    }),
+    refusal: "An instance operator signed in with a password changes Fast or Secure mode.",
+    renderChangeData: ({ declaration, summary, problem }) => {
+      const home = sectionHref(declaration);
+      const isFast = summary?.mode === "fast";
+      const title = isFast ? "Switch to Secure mode" : "Switch to Fast mode";
+      if (summary === null) {
+        return { group: "general", title, sectionId: "owner-mode", backHref: home, paragraphs: [OWNER_MODE_WARNING], cancelHref: home, cancelLabel: "Back to General" };
+      }
+      if (isFast) {
+        return {
+          group: "general",
+          title,
+          sectionId: "owner-mode",
+          backHref: home,
+          problem,
+          paragraphs: [
+            "Secure (password for setup and approvals). Builds stay restricted and setup changes ask for your password.",
+          ],
+          form: {
+            id: "owner-mode-form",
+            action: "/settings/owner-mode",
+            native: true,
+            save: { label: "Switch to Secure" },
+            hidden: { mode: "secure" },
+            fields: [],
+          },
+          cancelHref: home,
+        };
+      }
+      return {
+        group: "general",
+        title,
+        sectionId: "owner-mode",
+        backHref: home,
+        problem,
+        paragraphs: [
+          "Fast (no passwords for you). Everyday setup, routing, network, checks and landings need no password from your browser session.",
+          OWNER_MODE_WARNING,
+        ],
+        form: {
+          id: "owner-mode-form",
+          proof: "owner-mode-fast",
+          action: "/settings/owner-mode",
+          native: true,
+          save: { label: "Switch to Fast" },
+          confirm: title,
+          hidden: { mode: "fast" },
+          fields: [],
+        },
+        cancelHref: home,
+      };
+    },
+  };
+}
+
 /** Settings → General's task sizing, said in words: off is the default. */
 const TASK_SIZING_OFF_WORDS = "Off: no model call before you approve; uncertain tasks get a plan first.";
 const SIZER_NAME = { claude: "Claude Haiku, on your plan", jev: "Jev via OpenRouter, your credit" } as const;
@@ -848,6 +936,7 @@ export function generalSections(deps: GeneralDeps): SectionImpls {
     "your-password": yourPasswordSection(deps),
     version: versionSection(deps),
     "install-mode": installModeSection(deps),
+    "owner-mode": ownerModeSection(deps),
     "task-sizing": taskSizingSection(deps),
     flexible: flexibleSection(deps),
     "flexible-sign-in": flexibleSignInSection(deps),

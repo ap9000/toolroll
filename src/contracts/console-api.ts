@@ -125,6 +125,8 @@ export const CONSOLE_FORMS = {
   passwordless: formContract("POST /settings/passwordless", ["action", "password"]),
   localModeOff: formContract("POST /settings/local-mode/off", ["password"]),
   justMe: formContract("POST /settings/install-mode/solo", ["password"]),
+  ownerMode: formContract("POST /settings/owner-mode", ["mode", "password", "passkey"]),
+  agentsAttest: formContract("POST /engine/agents/attest", ["provider", "model", "runner", "repo", "billing", "password"]),
   taskSizing: formContract("POST /settings/task-sizing", ["password", "enabled", "sizer"]),
   flexibleSwitch: formContract("POST /settings/flexible", ["password", "enabled"]),
   // Your own Claude sign-in for threads (flexible-sign-in.ts): saved (the token from `claude setup-token`, a credential
@@ -336,11 +338,12 @@ export const CONSOLE_FORMS = {
   taskCancel: formContract("POST /t/<task>/cancel", ["reason", "state", "run"]),
   taskRoute: formContract("POST /t/<task>/route", ["size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
   taskScope: formContract("POST /t/<task>/scope", ["sawDigest", "permission-mode", "quality-mode", "budget-usd", "budget-microusd", "requirement", "requirement-new", "requirement-how", "requirement-new-how", "goal-brief", "goal", "not", "touches", "acceptance"]),
-  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet"]),
+  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey"]),
+  releaseStart: formContract("POST /release/start", ["repo", "version", "branch", "full"]),
   taskAcceptProof: formContract("POST /t/<task>/accept-proof", ["run", "note", "return"]),
   taskComplete: formContract("POST /t/<task>/complete", ["receipt", "run", "accept", "note", "publish", "return"]),
   // Land on main (everyday-8 #1): the key the page showed (absent: show what lands), another branch, or an undo.
-  taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo"]),
+  taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo", "when-clean"]),
   taskStop: formContract("POST /t/<task>/stop", ["run", "return"]),
   // Pause, or Pause and steer when a note rides along, or Resume (mode=resume): the exact run shown, and the page's own
   // request id.

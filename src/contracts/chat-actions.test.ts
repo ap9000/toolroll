@@ -88,6 +88,7 @@ const REQUESTS: Record<ChatActionOperation, Record<string, unknown>> = {
   task_resume: { task: "fix-footer", run: 40 },
   task_start: { repo: "/work/app", preview: "0123456789abcdef0123456789abcdef" },
   direct_chat_start: { repo: "/work/app", prompt: "Inspect hero CSS", provider: "claude", model: "opus", effort: "high" },
+  release_start: { repo: "/work/app", version: "0.9.140", branch: "main", full: false },
   direct_chat_reply: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", prompt: "Check mobile layout too" },
   direct_chat_promote: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", title: "Fix mobile header", goal: "Resolve sticky overlap at 375px.", planning: "auto" },
   direct_chat_ship: { repo: "/work/app", chat: "0123456789abcdef0123456789abcdef", mode: "ship", title: "Ship mobile header fix" },

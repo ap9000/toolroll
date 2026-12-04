@@ -46,8 +46,9 @@ import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
-import { checkLaunchRoot, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
+import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
+import { ownerMode } from "./owner-mode.js";
 import { CHECK_STAMP_VERSION, EVERYWHERE, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, localModeCap, narrowestAccess, narrowestNetwork, signInsAvailable, type CheckAccess } from "./check-access.js";
 import { readDenyPath } from "./project-sandbox.js";
@@ -560,7 +561,8 @@ export async function invokeAgent(
   if (fence.length > 0 && piHome !== null) {
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...(grants.runFolders?.alsoOwn ?? []), realpathSync(piHome.dir)] };
   }
-  if (fence.length > 0 && spec.provider === "antigravity" && process.platform === "darwin") {
+  const fastMode = ownerMode(store) === "fast";
+  if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
   const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
@@ -621,7 +623,13 @@ export async function invokeAgent(
       runTemp = join(ownTools, "tmp");
       mkdirSync(runTemp, { recursive: true, mode: 0o700 });
     }
-    const socketRoots = [...(runTemp === null ? [] : [runTemp]), ...(workspace === null ? [] : [realpathSync(workspace)])];
+    const sshSocketRoot = (() => {
+      if (!fastMode || invocation.phase === "review") return null;
+      const sock = process.env["SSH_AUTH_SOCK"];
+      if (!sock) return null;
+      try { return dirname(realpathSync(sock)); } catch { return null; }
+    })();
+    const socketRoots = [...new Set([...(runTemp === null ? [] : [runTemp]), ...(workspace === null ? [] : [realpathSync(workspace)]), ...(sshSocketRoot === null ? [] : [sshSocketRoot])])];
     try {
       if ("via" in network) {
         const [proxyPort, ...more] = network.via;
@@ -673,6 +681,9 @@ export async function invokeAgent(
     ...runOptions.env,
     ...adapter.env?.(buildInvocation),
     ...tools?.env,
+    // Fast mode (owner decision 7): builds receive the owner's GitHub sign-in (gh keyring or GH_TOKEN) and git push
+    // credentials; secure mode keeps today's restricted builds. Lead/owner tokens stay stripped below.
+    ...(fastMode && invocation.phase !== "review" ? fastGithubEnv({ ...process.env, ...runOptions.env }) : {}),
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
@@ -701,8 +712,9 @@ export async function invokeAgent(
   const launchOptions: RunOptions = {
     ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: grants, confinement: "required" as const }),
     ...runOptions,
-    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed.
-    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: adapter.inheritEnv }),
+    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed;
+    // in fast mode (owner decision 7), also forward GitHub/git-push credentials while keeping lead tokens stripped.
+    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: fastMode && invocation.phase !== "review" ? [...new Set([...adapter.inheritEnv, ...FAST_BUILD_GITHUB_ENV])] : adapter.inheritEnv }),
     ...(workspace === null ? {} : { cwd: workspace }),
     // v105: how the CLI really billed this turn (its key source, its plan's windows), read off its own stream.
     onStreamEvent: event => {
@@ -1260,14 +1272,26 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
         // Never the keychain: the sign-ins kept there come in the environment, read outside (keychainSignIns).
-        const given: FenceGrants = signIns === null ? grants : { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network };
+        // In fast mode (owner decision 7), sandboxed checks still get the owner's GitHub sign-ins (gh keyring token,
+        // gh/git credential files, macOS trustd) while Toolroll's state and lead tokens stay fenced/stripped.
+        const fastGh = signIns === null && ownerMode(store) === "fast"
+          ? {
+            grants: githubSignInGrants(homedir(), process.platform),
+            env: fastGithubEnv({ ...process.env, ...options?.env }),
+          }
+          : null;
+        const given: FenceGrants = signIns !== null
+          ? { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network }
+          : fastGh !== null
+            ? { ...grants, signIns: { ...fastGh.grants, read: fastGh.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) } }
+            : grants;
         stampLaunch(store, [runId], fencedStamp(signIns === null ? "sandboxed" : "sign-ins", fenced.fence, given, signIns === null ? undefined : network));
         return await inner(file, args, {
           ...options,
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env },
+          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1332,14 +1356,24 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
         // Never the keychain: the sign-ins kept there come in the environment, read outside (keychainSignIns).
-        const given: FenceGrants = signIns === null ? grants : { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network };
+        const fastGh = signIns === null && ownerMode(store) === "fast"
+          ? {
+            grants: githubSignInGrants(homedir(), process.platform),
+            env: fastGithubEnv({ ...process.env, ...options?.env }),
+          }
+          : null;
+        const given: FenceGrants = signIns !== null
+          ? { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network }
+          : fastGh !== null
+            ? { ...grants, signIns: { ...fastGh.grants, read: fastGh.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) } }
+            : grants;
         stampLaunch(store, stampRuns, fencedStamp(signIns === null ? "sandboxed" : "sign-ins", launch.fence, given, signIns === null ? undefined : network));
         return await inner(file, args, {
           ...options,
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env },
+          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1434,6 +1468,38 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   const read = spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-w", ...keychain === undefined ? [] : [keychain]],
     { encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin", HOME: homedir() }, stdio: ["ignore", "pipe", "ignore"] });
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
+}
+
+/** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */
+export const FAST_BUILD_GITHUB_ENV: readonly string[] = [
+  "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH_COMMAND",
+];
+
+/** GitHub-only keychain sign-in (`gh:github.com` -> `GH_TOKEN`) for fast-mode builds and checks. */
+export function githubKeychainSignIns(platform: NodeJS.Platform = process.platform, read?: (service: string) => string | null): Record<string, string> {
+  if (platform !== "darwin") return {};
+  if (read === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return {};
+  const ghEntry = KEYCHAIN_SIGN_INS.find(one => one.service === "gh:github.com");
+  if (ghEntry === undefined) return {};
+  read ??= service => readKeychainSecret(service);
+  const secret = read(ghEntry.service);
+  const token = secret === null ? null : ghEntry.token(secret);
+  return token !== null && PLAIN_TOKEN.test(token) ? { [ghEntry.env]: token } : {};
+}
+
+/** GitHub and git-push environment additions for fast-mode builds and checks (owner decision 7). Never carries lead tokens. */
+export function fastGithubEnv(
+  baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+  options: { home?: string; platform?: NodeJS.Platform; readKeychain?: (service: string) => string | null } = {},
+): Record<string, string> {
+  const home = options.home ?? homedir();
+  const out: Record<string, string> = {};
+  if (!baseEnv["GH_CONFIG_DIR"]) out["GH_CONFIG_DIR"] = join(home, ".config", "gh");
+  if (!baseEnv["XDG_CONFIG_HOME"]) out["XDG_CONFIG_HOME"] = join(home, ".config");
+  if (!baseEnv["GH_TOKEN"] && !baseEnv["GITHUB_TOKEN"]) {
+    Object.assign(out, githubKeychainSignIns(options.platform ?? process.platform, options.readKeychain));
+  }
+  return withoutLeadTokenEnv(out) as Record<string, string>;
 }
 
 /** The keychain's sign-ins as a check's environment (macOS only; elsewhere, for anything missing, and where Toolroll

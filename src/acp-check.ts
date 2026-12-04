@@ -238,8 +238,12 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   const ask = (brief: string) => ({ phase: "build" as const, brief, maxTurns: 1, permissionMode: "bypassPermissions", skipPermissions: true, resumeSession: null });
   const budget = (): string | null => {
     const agent = store.agentFor(request.provider, request.model, job.runner);
-    if (store.budgetGate(clock())({ ...store.budgetSubject(at.ref), agents: [agent] }).over !== null) return "a monthly budget holds metered work, and this model is metered here";
-    if (agent.billing === "api-key" && store.getSpendDefaults()?.buildPerRunMicrousd != null) return "a per-run dollar cap is set, and this metered model can't hold one (budget-unenforceable)";
+    if (store.budgetGate(clock())({ ...store.budgetSubject(at.ref), agents: [agent] }).over !== null) {
+      return "a monthly budget holds metered work, and this model is metered here — switch it to Subscription in Settings → Models (Check agent) or raise the monthly budget in Spend";
+    }
+    if (agent.billing === "api-key" && store.getSpendDefaults()?.buildPerRunMicrousd != null) {
+      return "a per-run dollar cap is set, and this metered model can't hold one (budget-unenforceable) — switch it to Subscription in Settings → Models (Check agent) or remove the per-run cap in Spend";
+    }
     return null;
   };
   const startRun = () => store.startRun({ taskRef: at.ref, leaseId: at.leaseId, runner: job.runner, branch: `toolroll/agent-check-${request.id}`, worktree: at.worktree,

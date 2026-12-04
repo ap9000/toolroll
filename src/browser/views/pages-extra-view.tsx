@@ -1715,12 +1715,19 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
     <div data-kit-page="">
       <h1>{view.title}</h1>
       {view.lines.map((line, i) => <p key={i}>{line}</p>)}
+      {view.dirtyFiles && view.dirtyFiles.length > 0 && (
+        <ul>
+          {view.dirtyFiles.slice(0, 20).map((file, i) => <li key={i} className="k-mono">{file}</li>)}
+        </ul>
+      )}
       <PostForm action={view.action}>
         <input type="hidden" name="key" value={view.key} />
         {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
         {view.undo && <input type="hidden" name="undo" value="1" />}
+        {view.whenClean && <input type="hidden" name="when-clean" value="1" />}
         <KActs>
           <KButton variant="primary" type="submit" label={view.submitLabel} />
+          {view.openPrHref && <KLinkButton variant="outline" href={view.openPrHref} label="Open PR" />}
           <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
         </KActs>
       </PostForm>

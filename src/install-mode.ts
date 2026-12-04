@@ -154,22 +154,17 @@ export function soloNow(store: Pick<Store, "handle">): boolean {
  * proveCredential). Read at the act, inside its transaction.
  */
 export function sessionStandsIn(store: Store): boolean {
-  // Read on every signed-in request: the newest Passwordless entry and the newest mode declaration in one statement, so
-  // a team install (no solo declaration) costs what Passwordless alone did. Only a declared install derives its facts.
-  let rows: Record<string, unknown>[];
   try {
-    rows = store.handle.prepare(`SELECT 'passwordless' AS kind, outcome FROM (SELECT outcome FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1)
-      UNION ALL SELECT 'mode' AS kind, outcome FROM (SELECT outcome FROM action_ledger WHERE action = ? AND source = 'access' AND repo IS NULL AND task_id IS NULL AND run_id IS NULL ORDER BY id DESC LIMIT 1)`)
-      .all(PASSWORDLESS_ACTION, INSTALL_MODE_ACTION);
+    const explicit = store.handle.prepare("SELECT mode FROM owner_mode WHERE id = 1").get();
+    if (explicit !== undefined) return explicit["mode"] === "fast";
+    const row = store.handle.prepare(
+      "SELECT outcome FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
+    ).get(PASSWORDLESS_ACTION);
+    if (row !== undefined) return row["outcome"] === "on";
+    return soloNow(store);
   } catch {
     return false;
   }
-  const passwordless = rows.find(row => row["kind"] === "passwordless")?.["outcome"];
-  if (passwordless === "on") return true;
-  // Any other entry is an explicit off (or one that can't be read): a password, solo or not.
-  if (passwordless !== undefined) return false;
-  if (rows.find(row => row["kind"] === "mode")?.["outcome"] !== "solo") return false;
-  return soloNow(store);
 }
 
 /** The chain a new task starts with by default: solo files straight to code; team plans first. */

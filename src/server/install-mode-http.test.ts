@@ -13,6 +13,7 @@ import { addApprover, hashPassword } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { INSTALL_MODE_ACTION, installModeNow } from "../install-mode.js";
+import { setOwnerMode } from "../owner-mode.js";
 import { setPasswordless } from "../passwordless.js";
 import { taskSizingOn } from "../task-sizing.js";
 
@@ -127,7 +128,11 @@ describe("an existing install, then It's just me", () => {
     const page = await (await get("/settings/general")).text();
     expect(page).toContain("Just you.");
     expect(page).not.toContain('href="/settings/change/just-me"');
+    // Fast mode with an explicit planner configured (beforeAll sets plan) defaults to plan-first; secure solo keeps just-code.
+    expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));
+    setOwnerMode(store, "secure", "alex", new Date());
     expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
+    store.handle.prepare("DELETE FROM owner_mode").run();
     const form = await drawn("solo-one");
     expect(form.page).not.toContain('name="token" type="password"');
     expect((await post(`/t/solo-one/approve`, { nonce: form.nonce, digest: form.digest, token: "" })).status).toBe(303);

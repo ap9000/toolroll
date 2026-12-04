@@ -169,7 +169,7 @@ import { isWritesMode, writesWords, type WritesMode } from "./writes-mode.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } from "./project-sandbox.js";
 import { LOCAL_POLICY } from "./surface.js";
-import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, type LandAuthority } from "./local-landing.js";
+import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, runPendingLocalLands, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
 import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan, type CheckAccess } from "./check-access.js";
@@ -7237,6 +7237,9 @@ async function runWatchLoop(args: {
       resumeParkedRepairs(store, context.evidenceRoot, context.clock());
       const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
       if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
+      // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
+      const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
+      if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
       // The nightly check of main and the release checks that clear its failures (release-once.md, part 3).
       await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
       const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());

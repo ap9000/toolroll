@@ -5,7 +5,7 @@ import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
-import type { ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
+import type { AcpCheckSectionView, ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
 import {
   KActs,
   KButton,
@@ -838,6 +838,10 @@ export function ModelsPageView({
           </KSettingsSection>
         ) : null}
 
+        {view.acpCheck ? (
+          <CheckAgentSection acpCheck={view.acpCheck} csrf={view.csrf} canManage={manage} defaultRepo={view.scope.value !== "installation" ? view.scope.value : view.acpCheck.projects[0]?.repo ?? ""} />
+        ) : null}
+
         <KSettingsSection id="tools" title="AI tools on this computer">
           {view.runtimes.length === 0 ? (
             <KNote>No Claude, Codex or Gemini CLI found on this computer yet.</KNote>
@@ -944,6 +948,198 @@ export function ModelsPageView({
         </KDock>
       ) : null}
     </KSettingsShell>
+  );
+}
+
+/** Check an ACP agent from the console, with billing choice (Subscription or Metered) and budget-refusal recovery (B8). */
+function CheckAgentSection({
+  acpCheck,
+  csrf,
+  canManage,
+  defaultRepo,
+}: {
+  acpCheck: AcpCheckSectionView;
+  csrf: string;
+  canManage: boolean;
+  defaultRepo: string;
+}): React.ReactElement {
+  const initialAgent = acpCheck.agents.find((a) => a.id === "antigravity") ?? acpCheck.agents[0];
+  const [provider, setProvider] = useState(initialAgent?.id ?? "antigravity");
+  const [model, setModel] = useState(initialAgent?.defaultModel ?? "");
+  const [runner, setRunner] = useState(acpCheck.runners[0] ?? "");
+  const [repo, setRepo] = useState(defaultRepo);
+  const [billing, setBilling] = useState<"subscription" | "metered">(initialAgent?.billing ?? "subscription");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ switchBilling?: "subscription"; spendHref: string } | null>(null);
+
+  const selected = acpCheck.agents.find((a) => a.id === provider) ?? initialAgent;
+  const pickProvider = (next: string) => {
+    setProvider(next);
+    const hit = acpCheck.agents.find((a) => a.id === next);
+    if (hit) {
+      setModel(hit.defaultModel);
+      setBilling(hit.billing);
+    }
+    setProblem(null);
+    setRecovery(null);
+  };
+
+  const runCheck = async (overrideBilling?: "subscription" | "metered") => {
+    const chosenBilling = overrideBilling ?? billing;
+    if (overrideBilling !== undefined) setBilling(overrideBilling);
+    setBusy(true);
+    setSaid(null);
+    setProblem(null);
+    setRecovery(null);
+    try {
+      const fields = new URLSearchParams({
+        csrf,
+        provider,
+        model: model.trim(),
+        billing: chosenBilling,
+        ...(runner !== "" ? { runner } : {}),
+        ...(repo !== "" ? { repo } : {}),
+        ...(acpCheck.needsPassword ? { password } : {}),
+      });
+      const response = await fetch("/engine/agents/attest", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: fields.toString(),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        id?: number;
+        billing?: "subscription" | "metered";
+        error?: string;
+        recovery?: { switchBilling?: "subscription"; spendHref: string };
+      };
+      if (response.ok && data.ok) {
+        const modeWord = data.billing === "subscription" ? "Subscription" : "Metered";
+        setSaid(`Check #${data.id} queued for ${selected?.name ?? provider} · ${model.trim()} (${modeWord}).`);
+        setPassword("");
+      } else {
+        setProblem(data.error ?? "Check agent could not start.");
+        setRecovery(data.recovery ?? null);
+      }
+    } catch {
+      setProblem("Could not reach Toolroll to start Check agent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <KSettingsSection id="check-agent" title="Check agent" lead="Verify an agent on this computer and declare how its model is billed.">
+      {said !== null ? <KInfoLine>{said}</KInfoLine> : null}
+      {problem !== null ? (
+        <div className="k-form" data-check-agent-error="">
+          <KNotice>{problem}</KNotice>
+          {recovery !== null ? (
+            <KActs>
+              {recovery.switchBilling === "subscription" ? (
+                <KButton sm type="button" label="Switch to Subscription and check" busy={busy ? "Checking…" : false} disabled={busy} onClick={() => void runCheck("subscription")} />
+              ) : null}
+              <KLinkButton sm variant="ghost" href={recovery.spendHref} label="Open Spend" />
+            </KActs>
+          ) : null}
+        </div>
+      ) : null}
+      {canManage ? (
+        acpCheck.runners.length === 0 ? (
+          <KNote>No computer is connected to run checks yet.</KNote>
+        ) : (
+          <form
+            className="k-form"
+            data-check-agent-form=""
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runCheck();
+            }}
+          >
+            <KField label="Agent">
+              {({ id }) => (
+                <KSelect
+                  id={id}
+                  name="provider"
+                  wide
+                  value={provider}
+                  onChange={(e) => pickProvider(e.target.value)}
+                  items={acpCheck.agents.map((a) => [a.id, a.name] as const)}
+                />
+              )}
+            </KField>
+            <KField label="Model" {...(selected && selected.models.length > 0 ? { hint: `Known models: ${selected.models.slice(0, 4).join(", ")}` } : {})}>
+              {({ id }) => (
+                <KInput id={id} name="model" value={model} onChange={(e) => setModel(e.target.value)} required placeholder="gemini-4-neon" autoCapitalize="none" spellCheck={false} />
+              )}
+            </KField>
+            {acpCheck.runners.length > 1 ? (
+              <KField label="Computer">
+                {({ id }) => (
+                  <KSelect id={id} name="runner" wide value={runner} onChange={(e) => setRunner(e.target.value)} items={acpCheck.runners.map((r) => [r, r] as const)} />
+                )}
+              </KField>
+            ) : null}
+            {acpCheck.projects.length > 0 ? (
+              <KField label="Project network">
+                {({ id }) => (
+                  <KSelect
+                    id={id}
+                    name="repo"
+                    wide
+                    value={repo}
+                    onChange={(e) => setRepo(e.target.value)}
+                    items={acpCheck.projects.map((p) => [p.repo, p.name] as const)}
+                  />
+                )}
+              </KField>
+            ) : null}
+            <KRadios
+              name="billing"
+              legend="Billing"
+              current={billing}
+              onChange={(next) => setBilling(next === "metered" ? "metered" : "subscription")}
+              items={[
+                { value: "subscription", label: "Subscription", text: "Included in your plan. No dollar cap needed." },
+                { value: "metered", label: "Metered", text: "Billed by usage under your Spend caps." },
+              ]}
+            />
+            {acpCheck.needsPassword ? (
+              <KField label="Password">
+                {({ id }) => (
+                  <KInput id={id} name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+                )}
+              </KField>
+            ) : null}
+            <KActs>
+              <KButton type="submit" label="Check agent" busy={busy ? "Checking…" : false} disabled={busy || model.trim() === ""} />
+            </KActs>
+          </form>
+        )
+      ) : null}
+      {acpCheck.recent.length > 0 ? (
+        <>
+          <div className="k-grp">Recent checks</div>
+          {acpCheck.recent.map((one) => (
+            <KFormRow
+              key={one.id}
+              label={`${one.name} · ${one.model}`}
+              hint={one.result ?? `${one.runner} · ${one.state}`}
+              variant="inline"
+            >
+              <KActs>
+                <KChip word={one.state === "passed" ? "Passed" : one.state === "failed" ? "Failed" : one.state === "running" ? "Running" : "Queued"} tone={one.state === "passed" ? "done" : one.state === "failed" ? "failed" : one.state === "running" ? "live" : ""} />
+                {one.budgetRefusal ? <KLinkButton sm variant="ghost" href="/spend" label="Open Spend" /> : null}
+              </KActs>
+            </KFormRow>
+          ))}
+        </>
+      ) : null}
+    </KSettingsSection>
   );
 }
 

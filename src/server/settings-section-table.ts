@@ -108,6 +108,11 @@ export const SETTINGS_SECTIONS: readonly SectionDeclaration[] = Object.freeze([
   { id: "install-mode", area: "general", title: "Solo or team", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,
     read: [], scope: {}, act: { "just-me": ["full-session", "operator"] }, changes: [{ id: "just-me", act: "just-me", proof: "install-solo" }],
     opens: false, scripts: [], oldIds: [] },
+  // Fast or Secure owner mode (owner-mode.ts, plan-v2 §Slice B #1 & decision 7): switching to Secure is one tap;
+  // switching Secure → Fast needs a password or passkey once, on its change document.
+  { id: "owner-mode", area: "general", title: "Fast or Secure mode", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,
+    read: [], scope: {}, act: { switch: ["full-session", "operator"] }, changes: [{ id: "owner-mode", act: "switch", proof: "owner-mode-fast" }],
+    opens: false, scripts: [], oldIds: [] },
   // Task sizing by a quick model call (task-sizing.ts): off by default; an instance operator's step-up turns it on or off
   // on its own change document (a local owner's own act on a laptop install).
   { id: "task-sizing", area: "general", title: "Size tasks with a quick model call (Claude Haiku, on your plan)", pinnedFrom: "settings.group-general", policy: GROUP_PAGE,

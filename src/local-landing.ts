@@ -39,10 +39,11 @@
  * another git out, so the checkout is read again right before the swap, and the swap itself refuses a moved branch.
  */
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import type { Runner } from "./backend.js";
+import { ownerMode } from "./owner-mode.js";
 import { run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import type { Store } from "./store.js";
@@ -66,6 +67,8 @@ export const LAND_SETTLED = "land settled";
  * then settled once its commit is kept at its ref. */
 export const LAND_HANDOFF = "land handoff";
 export const LAND_HANDOFF_SETTLED = "land handoff settled";
+export const LAND_WHEN_CLEAN_QUEUED = "land when clean queued";
+export const LAND_WHEN_CLEAN_CANCELLED = "land when clean cancelled";
 
 /** Who lands: a person proved by password (or a browser session's approver), a paired phone's WebAuthn Passkey
  * (ADR 0005), or this computer's local owner acting as exactly `land-task` (the same authority as Accept on a solo install). */
@@ -88,9 +91,8 @@ export type LandingPlan = {
   /** land: the one commit it makes (everyday-9 A1): its exact id, its tree (the tree the checks ran on), its message
    * and time, the family's start the reviewed change ran from, and what it changes. Null for undo. */
   squash: Squash | null;
-  /** ref: no checkout has the branch; only it moves. handoff: the project folder has it checked out; Toolroll makes and
-   * keeps the commit and shows the command, touching no checkout. */
-  mode: "ref" | "handoff";
+  /** ref: no checkout has the branch; only it moves. files: clean main checkout fast-forwards in place. handoff: legacy kept commit. */
+  mode: "ref" | "files" | "handoff";
   /** handoff: the folder the command runs in. */
   handoff?: { folder: string };
   /** passed: checks passed on exactly the candidate; none: the project has no check command. Undo: none. */
@@ -117,14 +119,14 @@ export type LandingRead =
   | { ok: true; landed: { at: string; ref: string; commit: string; mode: "files" | "ref" | "handoff";
       /** A later commit on the branch exactly reverted it (revertedOnBranch): said as the task page says it. Display only. */
       reverted?: boolean } }
-  | { ok: false; reason: LandRefusal; message: string };
+  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[] };
 type LandRefusal = "pull-requests" | "not-found" | "not-complete" | "checks" | "destination" | "moved" | "occupied" | "dirty" | "unsupported" | "git" | "busy" | "stale" | "authority" | "nothing";
 export type LandResult =
   | { ok: true; replayed: boolean; kind: "land" | "undo"; ref: string; branch: string; commit: string; old: string; mode: "files" | "ref" | "handoff"; warning: string | null;
       /** handoff: where the commit is kept and the exact command that brings it onto the branch (null when the folder's
        * name can't be written safely in a command; then the words say so). */
       handoff: { ref: string; command: string | null } | null }
-  | { ok: false; reason: LandRefusal; message: string };
+  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[] };
 
 type Options = { root: string; git?: Runner; scratch?: string };
 const OID = /^[0-9a-f]{40}$/;
@@ -245,15 +247,60 @@ async function checkoutsOn(git: Git, ref: string): Promise<string[] | null> {
   return found;
 }
 
+/** Uncommitted / untracked file paths in the main checkout, read through hardened git (`status --porcelain=v1 -z`). */
+const IN_PROGRESS_GIT_OPS: readonly (readonly [string, string])[] = [
+  ["MERGE_HEAD", "merge in progress"],
+  ["REBASE_HEAD", "rebase in progress"],
+  ["rebase-merge", "rebase in progress"],
+  ["rebase-apply", "rebase in progress"],
+  ["CHERRY_PICK_HEAD", "cherry-pick in progress"],
+  ["REVERT_HEAD", "revert in progress"],
+  ["BISECT_LOG", "bisect in progress"],
+];
+
+async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: string[] } | { ok: false }> {
+  const status = await git(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
+  if (status.code !== 0) return { ok: false };
+  const parts = status.stdout.split("\0");
+  const files: string[] = [];
+  for (let i = 0; i < parts.length; i += 1) {
+    const entry = parts[i]!;
+    if (entry === "") continue;
+    if (entry.length < 4) continue;
+    const x = entry[0]!, y = entry[1]!;
+    const path = entry.slice(3);
+    if (path !== "") files.push(path);
+    if ((x === "R" || x === "C" || y === "R" || y === "C") && i + 1 < parts.length) i += 1;
+  }
+  const gitDir = await git(["rev-parse", "--git-dir"]);
+  if (gitDir.code !== 0 || gitDir.stdout.trim() === "") return { ok: false };
+  const resolvedGitDir = isAbsolute(gitDir.stdout.trim()) ? gitDir.stdout.trim() : join(repo, gitDir.stdout.trim());
+  for (const [marker, label] of IN_PROGRESS_GIT_OPS) {
+    if (existsSync(join(resolvedGitDir, marker)) && !files.includes(label)) files.push(label);
+  }
+  return { ok: true, files };
+}
+
+function dirtyRefuse(branch: string, files: string[]): { ok: false; reason: "dirty"; message: string; dirtyFiles: string[] } {
+  const shown = files.slice(0, 5).map(shownName).join(", ");
+  const extra = files.length > 5 ? ` and ${files.length - 5} more` : "";
+  return {
+    ok: false,
+    reason: "dirty",
+    message: `${branch} is checked out with uncommitted changes in ${shown}${extra}. Choose "Land when clean" or "Open PR".`,
+    dirtyFiles: files,
+  };
+}
+
 /** Where the destination stands now. `old`, when given, is the commit it must be at. */
 type Place =
   | { kind: "problem"; reason: LandRefusal; message: string }
   | { kind: "free" }
-  | { kind: "folder" };
+  | { kind: "folder"; dirty: string[] };
 
 /** Where `ref` stands: symbolic, moved from `old`, unreadable, or checked out in any folder but the project's own is a
  * problem (the last refused with no command to run there: that checkout's git config and hooks are its own); else free
- * (checked out nowhere) or folder (checked out in the project folder: a handoff, Toolroll touching none of it). */
+ * (checked out nowhere) or folder (checked out in the project folder, with its dirty file list). */
 async function placeOf(git: Git, project: { repo: string; common: string }, ref: string, old: string | null): Promise<Place> {
   const branch = ref.slice("refs/heads/".length);
   const symbolic = await git(["symbolic-ref", "-q", ref]);
@@ -269,7 +316,9 @@ async function placeOf(git: Git, project: { repo: string; common: string }, ref:
   let repoReal = project.repo;
   try { repoReal = realpathSync(project.repo); } catch { /* compared as recorded */ }
   if (on.length !== 1 || on[0] !== repoReal) return { kind: "problem", reason: "occupied", message: `${branch} is checked out in another folder, so Toolroll won't move it or suggest a command to run there. Switch that folder to another branch, then land it.` };
-  return { kind: "folder" };
+  const dirty = await dirtyFilesOf(git, project.repo);
+  if (!dirty.ok) return { kind: "problem", reason: "git", message: "Toolroll couldn't check whether your project folder has uncommitted changes." };
+  return { kind: "folder", dirty: dirty.files };
 }
 
 /** Where a task's landing commit is kept: refs/toolroll/land/<task>/<commit>, the id made ref-safe. One ref per distinct
@@ -359,7 +408,7 @@ export async function readLanding(store: Store, taskId: string, access: { repos:
     bindings: checkBindingsOf(store, project.repo) }, { base, message: squashMessage(store.getTask(receipt.taskId)?.title ?? null, receipt.taskId),
     // The commit's time is the completion's own (recorded, so the same inputs always make the same commit).
     time: Math.max(0, Math.floor(Date.parse(assignment.completion.at) / 1000) || 0),
-    handedOff: handoffsOf(store, project.repo, assignment.rootId).filter(one => one.candidate === candidate).map(one => one.commit) });
+    handedOff: handoffsOf(store, project.repo, assignment.rootId).filter(one => one.candidate === candidate).map(one => one.commit) }, ownerMode(store, now) === "fast");
   // Already there, and a later commit exactly reverted it: said as the task page says it (everyday-9 E1). Display only:
   // it stays a refusal, and recognising the revert never makes the work landable again.
   if (!read.ok && read.reason === "nothing") {
@@ -429,7 +478,8 @@ async function changesOf(git: Git, old: string, candidate: string): Promise<Pick
 
 async function planFor(git: Git, project: { repo: string; common: string }, destination: { ref: string; recorded: boolean },
   fixed: Pick<LandingPlan, "kind" | "taskId" | "rootId" | "runId" | "receipt" | "completion" | "candidate" | "checks" | "reverts" | "bindings">,
-  squashing: { base: string | null; message: string; time: number; handedOff: readonly string[] } | null = null): Promise<LandingRead> {
+  squashing: { base: string | null; message: string; time: number; handedOff: readonly string[] } | null = null,
+  inPlace = false): Promise<LandingRead> {
   const { ref } = destination;
   const branch = ref.slice("refs/heads/".length);
   const read = await git(["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
@@ -471,8 +521,16 @@ async function planFor(git: Git, project: { repo: string; common: string }, dest
     const command = gitCommand(project.repo, ["revert", "--no-edit", `${oidOrThrow(fixed.reverts!.old)}..${oidOrThrow(fixed.reverts!.landed)}`]);
     return refuse("occupied", `${branch} is checked out in your project folder, so Toolroll won't touch its files. ${command === null ? UNSAFE_FOLDER(`git revert --no-edit ${fixed.reverts!.old}..${fixed.reverts!.landed}`) : `To do it yourself there: ${command}`}`);
   }
-  const mode = place.kind === "free" ? "ref" as const : "handoff" as const;
-  const plan: Omit<LandingPlan, "key"> = { ...fixed, squash, repo: project.repo, ref, branch, old, mode, ...(place.kind === "folder" ? { handoff: { folder: project.repo } } : {}), recorded: destination.recorded };
+  // Plan-v2 §Slice B #5 (Codex round-2 corrected): in fast mode, when the destination is checked out in the main
+  // folder, a clean checkout fast-forwards in place (no terminal handoff); a dirty checkout (or in-progress git op)
+  // names what is blocking and offers "Land when clean" or "Open PR". Non-FF branches are refused above and routed
+  // through revision catch-up (never an unchecked merge). Secure mode keeps everyday-9 A1 handoff (never touches
+  // checked-out main).
+  if (place.kind === "folder" && fixed.kind === "land" && inPlace && place.dirty.length > 0) {
+    return dirtyRefuse(branch, place.dirty);
+  }
+  const mode = place.kind === "free" ? "ref" as const : inPlace ? "files" as const : "handoff" as const;
+  const plan: Omit<LandingPlan, "key"> = { ...fixed, squash, repo: project.repo, ref, branch, old, mode, recorded: destination.recorded };
   return { ok: true, plan: { ...plan, key: keyOf({ v: 1, ...plan, common: project.common }) } };
 }
 
@@ -527,8 +585,11 @@ export function shownName(name: string): string {
 
 /** The lines a person reads before saying yes. */
 export function landingWords(plan: LandingPlan): string[] {
-  const how = plan.mode === "handoff" ? `your project folder has ${plan.branch} checked out, so Toolroll won't touch its files: Land makes the commit and shows the one git command that brings it in`
-    : `no folder has ${plan.branch} checked out; only the branch moves`;
+  const how = plan.mode === "files"
+    ? `your project folder has ${plan.branch} checked out and clean; Land fast-forwards it in place`
+    : plan.mode === "handoff"
+      ? `your project folder has ${plan.branch} checked out, so Toolroll won't touch its files: Land makes the commit and shows the one git command that brings it in`
+      : `no folder has ${plan.branch} checked out; only the branch moves`;
   if (plan.kind === "undo") {
     return [`Undo the landing of ${short(plan.reverts!.landed)} on ${plan.branch} in ${shownName(plan.repo)} (${how}).`,
       "A new commit reverts exactly what it changed; nothing is rewritten. No check runs on the undo."];
@@ -766,7 +827,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         if (!plan.recorded) recordActionWhole(store.handle, { at: now.toISOString(), actor: who.actor, repo: plan.repo, taskId: null, runId: null, action: LAND_DESTINATION, outcome: plan.ref, source: "request" },
           { v: 1, ref: plan.ref, common: project.common });
         return recordActionWhole(store.handle, { at: now.toISOString(), actor: who.actor, repo: plan.repo, taskId: plan.rootId, runId: plan.runId, action: LAND_INTENT, outcome: "pending", source: "request" },
-          { v: 1, kind: plan.kind, key: plan.key, ref: plan.ref, old: plan.old, commit, mode: "ref", ...(plan.reverts === undefined ? {} : { reverts: plan.reverts.source }),
+          { v: 1, kind: plan.kind, key: plan.key, ref: plan.ref, old: plan.old, commit, mode: plan.mode, ...(plan.reverts === undefined ? {} : { reverts: plan.reverts.source }),
             ...(plan.squash === null ? {} : { policy: "squash", candidate: plan.candidate, base: plan.squash.base, tree: plan.squash.tree, checkedTree: plan.squash.checkedTree, keep, checks: plan.checks }) });
       });
     } catch (error) {
@@ -775,11 +836,40 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     }
     const settle = (outcome: string, words: string) => recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo: plan.repo, taskId: plan.rootId, runId: plan.runId,
       action: LAND_SETTLED, outcome: `${intentId}:${outcome}`, source: "work" }, { v: 1, words });
-    // Right before the write: the branch again (real, at `old`, checked out nowhere), then, in one transaction, everything
-    // the yes rests on. The write itself never follows a symbolic ref and refuses a moved branch.
+    // Right before the write: verify destination standing (unoccupied for `ref`, or clean checked-out main folder for `files`),
+    // then re-prove authority, receipt and check bindings in one transaction.
     const place = await placeOf(git, project, plan.ref, plan.old);
+    if (plan.mode === "files") {
+      if (place.kind !== "folder") {
+        const words = place.kind === "problem" ? place.message : `${plan.branch} is no longer checked out in your project folder. Look again, then land it.`;
+        settle("refused", words);
+        return refuse(place.kind === "problem" ? place.reason : "stale", words);
+      }
+      if (place.dirty.length > 0) {
+        const dirty = dirtyRefuse(plan.branch, place.dirty);
+        settle("refused", dirty.message);
+        return dirty;
+      }
+      if (ownerMode(store, now) !== "fast") {
+        const words = "Fast mode was turned off before landing in place; nothing landed. Look again, then land it.";
+        settle("refused", words);
+        return refuse("stale", words);
+      }
+      const last = store.transact(stillStands);
+      if (!last.ok) { settle("refused", last.message); return last; }
+      const merged = await git(["merge", "--ff-only", "--no-stat", commit]);
+      const atRef = await git(["rev-parse", "--verify", "-q", `${plan.ref}^{commit}`]);
+      const atHead = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+      if (merged.code !== 0 || atRef.code !== 0 || atRef.stdout.trim() !== commit || atHead.code !== 0 || atHead.stdout.trim() !== commit) {
+        const words = `${plan.branch} couldn't fast-forward cleanly in place; nothing landed. Look again, then land it.`;
+        settle("refused", words);
+        return refuse("moved", words);
+      }
+      settle("landed", "Landed in place.");
+      return { ok: true, replayed: false, kind: plan.kind, ref: plan.ref, branch: plan.branch, commit, old: plan.old, mode: "files", warning: null, handoff: null };
+    }
     if (place.kind !== "free") {
-      const words = place.kind === "problem" ? place.message : `${plan.branch} is checked out in your project folder now, so Toolroll won't move it. Look again, then land it.`;
+      const words = place.kind === "problem" ? place.message : `${plan.branch} is checked out in your project folder now. Look again, then land it.`;
       settle("refused", words);
       return refuse(place.kind === "problem" ? place.reason : "occupied", words);
     }
@@ -1041,4 +1131,201 @@ export function landingHistoryOf(store: Store, repo: string, rootId: string, can
 export function broughtInOnBranch(store: Store, repo: string, rootId: string, read: GitLook): boolean {
   const landed = landedCommits(store, rootId);
   return handoffsOf(store, repo, rootId).some(one => !landed.has(one.commit) && read(repo, ["merge-base", "--is-ancestor", one.commit, one.ref]) !== null);
+}
+
+// ---- Land when clean (plan-v2 §Slice B #5, v199 `pending_local_land` table) ----------------------------------------
+
+export type PendingLocalLandRow = {
+  taskId: string;
+  repo: string;
+  ref: string;
+  candidate: string;
+  receipt: string;
+  completion: string;
+  bindingsJson: string;
+  requestedBy: string;
+  requestedAt: string;
+  accountGen: number;
+  lastError: string | null;
+  lastTryAt: string | null;
+};
+
+function readPendingRow(raw: Record<string, unknown> | undefined): PendingLocalLandRow | null {
+  if (raw === undefined) return null;
+  return {
+    taskId: String(raw["task_id"]),
+    repo: String(raw["repo"]),
+    ref: String(raw["ref"]),
+    candidate: String(raw["candidate"]),
+    receipt: String(raw["receipt"]),
+    completion: String(raw["completion"]),
+    bindingsJson: String(raw["bindings_json"]),
+    requestedBy: String(raw["requested_by"]),
+    requestedAt: String(raw["requested_at"]),
+    accountGen: Number(raw["account_gen"]),
+    lastError: raw["last_error"] == null ? null : String(raw["last_error"]),
+    lastTryAt: raw["last_try_at"] == null ? null : String(raw["last_try_at"]),
+  };
+}
+
+export function pendingLocalLandOf(store: Store, taskId: string): PendingLocalLandRow | null {
+  return readPendingRow(store.handle.prepare("SELECT * FROM pending_local_land WHERE task_id = ?").get(taskId));
+}
+
+export function cancelPendingLocalLand(store: Store, taskId: string): boolean {
+  return Number(store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(taskId).changes) > 0;
+}
+
+/**
+ * Queue an accepted, checked, fast-forwardable task to land automatically on the next tick once the project's
+ * checked-out folder becomes clean (`pending_local_land`). Re-verifies standing, acceptance, checks, and FF ancestry.
+ */
+export async function queueLandWhenClean(
+  store: Store,
+  taskId: string,
+  input: { into?: string },
+  authority: LandAuthority,
+  access: { repos: readonly string[] | null },
+  now: Date,
+  options: Options,
+): Promise<{ ok: true; pending: PendingLocalLandRow; message: string } | { ok: false; reason: LandRefusal; message: string }> {
+  const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos, includeUnplaced: false }, options.root);
+  if (assignment === null) return refuse("not-found", `No task \`${taskId}\` in your projects.`);
+  const repo = assignment.repo;
+  if (repo === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
+  const who = standing(store, authority, repo);
+  if (!who.ok) return who;
+  if (publishesThroughPullRequests(store, repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
+  const project = projectOf(store, repo);
+  if (project === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
+  const receipt = assignment.receipt;
+  if (assignment.state !== "complete" || assignment.completion === null || receipt === null) return refuse("not-complete", "Accept it first: only accepted work lands.");
+  const candidate = receipt.head;
+  if (candidate === null || !OID.test(candidate) || receipt.completionKind === "research-report") return refuse("nothing", "This result has no commit to land.");
+  const checksOk = receipt.checks.status === "passed" || (!projectCheckSet(store, project.repo) && receipt.checks.status === "not-run");
+  if (!checksOk) return refuse("checks", "Only work whose checks passed on its exact commit lands.");
+  const git = gitFor(project.repo, options.git);
+  const destination = await destinationOf(store, project, git, input.into);
+  if (!destination.ok) return destination;
+  const branch = destination.ref.slice("refs/heads/".length);
+  const oldRead = await git(["rev-parse", "--verify", "-q", `${destination.ref}^{commit}`]);
+  const old = oldRead.stdout.trim();
+  if (oldRead.code !== 0 || !OID.test(old)) return refuse("destination", `There's no branch \`${branch}\` in this project.`);
+  const ancestor = await git(["merge-base", "--is-ancestor", old, candidate]);
+  if (ancestor.code === 1) return refuse("moved", MOVED_MSG(branch, old));
+  if (ancestor.code !== 0) return refuse("git", "Toolroll couldn't compare the commits.");
+
+  const accountName = who.actor.replace(/^operator:/, "");
+  const account = store.accountOf(accountName);
+  if (account === null || account.revokedAt !== null) return refuse("authority", "Your access changed. Sign in again.");
+  const bindingsJson = JSON.stringify(checkBindingsOf(store, project.repo));
+  const stamp = now.toISOString();
+  const pending = store.transact(() => {
+    const again = standing(store, authority, repo);
+    if (!again.ok) throw new Refused(again);
+    store.handle.prepare(`
+      INSERT INTO pending_local_land
+        (task_id, repo, ref, candidate, receipt, completion, bindings_json, requested_by, requested_at, account_gen, last_error, last_try_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+      ON CONFLICT(task_id) DO UPDATE SET
+        repo = excluded.repo,
+        ref = excluded.ref,
+        candidate = excluded.candidate,
+        receipt = excluded.receipt,
+        completion = excluded.completion,
+        bindings_json = excluded.bindings_json,
+        requested_by = excluded.requested_by,
+        requested_at = excluded.requested_at,
+        account_gen = excluded.account_gen,
+        last_error = NULL,
+        last_try_at = NULL
+    `).run(taskId, project.repo, destination.ref, candidate, receipt.digest, assignment.completion!.digest, bindingsJson, accountName, stamp, account.generation);
+    store.recordAction({
+      at: stamp,
+      actor: who.actor,
+      repo: project.repo,
+      taskId: assignment.rootId,
+      runId: receipt.runId,
+      action: LAND_WHEN_CLEAN_QUEUED,
+      outcome: destination.ref,
+      source: "work",
+      detail: `${short(candidate)} queued to land on ${branch} once clean`,
+    });
+    return pendingLocalLandOf(store, taskId)!;
+  });
+  return { ok: true, pending, message: `Queued to land on ${branch} automatically once your project folder is clean.` };
+}
+
+/**
+ * Tick pass: try every queued "Land when clean" entry. Re-proves standing, receipt, checks and cleanliness before
+ * landing in place; leaves dirty entries waiting; cancels stale or unauthorized entries cleanly.
+ */
+export async function runPendingLocalLands(
+  store: Store,
+  now: Date,
+  options: Options,
+): Promise<{ landed: string[]; waiting: string[]; cancelled: string[] }> {
+  const rows = store.handle.prepare("SELECT * FROM pending_local_land ORDER BY requested_at ASC").all().map(readPendingRow).filter((one): one is PendingLocalLandRow => one !== null);
+  const landed: string[] = [];
+  const waiting: string[] = [];
+  const cancelled: string[] = [];
+  const cancelRow = (row: PendingLocalLandRow, why: string) => {
+    store.transact(() => {
+      store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
+      store.recordAction({
+        at: now.toISOString(),
+        actor: "toolroll",
+        repo: row.repo,
+        taskId: row.taskId,
+        runId: null,
+        action: LAND_WHEN_CLEAN_CANCELLED,
+        outcome: "cancelled",
+        source: "work",
+        detail: why.slice(0, 500),
+      });
+    });
+    cancelled.push(row.taskId);
+  };
+  for (const row of rows) {
+    if (publishesThroughPullRequests(store, row.repo)) { cancelRow(row, PULL_REQUESTS_INSTEAD); continue; }
+    const verified = verifyApproverStanding(store, row.requestedBy, row.accountGen, [row.repo]);
+    if (!verified.ok) { cancelRow(row, "Approver standing or account generation changed."); continue; }
+    const branch = row.ref.startsWith("refs/heads/") ? row.ref.slice("refs/heads/".length) : row.ref;
+    const read = await readLanding(store, row.taskId, { repos: [row.repo] }, now, { ...options, into: branch });
+    if (!read.ok) {
+      if (read.reason === "dirty") {
+        store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(read.message, now.toISOString(), row.taskId);
+        waiting.push(row.taskId);
+        continue;
+      }
+      if (read.reason === "nothing") {
+        store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
+        landed.push(row.taskId);
+        continue;
+      }
+      cancelRow(row, read.message);
+      continue;
+    }
+    if (!("plan" in read)) {
+      store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
+      landed.push(row.taskId);
+      continue;
+    }
+    const plan = read.plan;
+    if (plan.candidate !== row.candidate || plan.receipt !== row.receipt || plan.completion !== row.completion || plan.ref !== row.ref || JSON.stringify(plan.bindings) !== row.bindingsJson) {
+      cancelRow(row, "The task result, destination, or project checks changed since Land when clean was requested.");
+      continue;
+    }
+    const done = await land(store, row.taskId, { key: plan.key, into: branch }, { kind: "person", who: verified.who }, { repos: [row.repo] }, now, options);
+    if (done.ok) {
+      store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
+      landed.push(row.taskId);
+    } else if (done.reason === "dirty") {
+      store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(done.message, now.toISOString(), row.taskId);
+      waiting.push(row.taskId);
+    } else {
+      cancelRow(row, done.message);
+    }
+  }
+  return { landed, waiting, cancelled };
 }

@@ -36,6 +36,7 @@ import type { UnattendedPermissionMode } from "./scope.js";
 import type { QualityMode } from "./quality.js";
 import type { TaskSizing } from "./phase-routing.js";
 import { filingSizing, planningSignals, refineFiledSizing } from "./task-sizing.js";
+import { hasExplicitPlanner, ownerMode } from "./owner-mode.js";
 import { FolderUnavailable } from "./folder-gate.js";
 
 /** Provenance tokens are part of the audit surface: lowercase, bounded,
@@ -113,7 +114,11 @@ export type TaskProposalInput = {
  * already the discovery phase and never recursively plans itself. With a
  * size (v2 routing), a small change is not planned and a large or risky
  * one is; a medium one keeps the description's signals. */
-export function shouldPlanTask(input: TaskProposalInput, sizing?: TaskSizing): boolean {
+export function shouldPlanTask(
+  input: TaskProposalInput,
+  sizing?: TaskSizing,
+  options?: { fastPlanDefault?: boolean },
+): boolean {
   if (input.deliverable === "report" || input.planning === "skip") return false;
   // Remote coordinators only propose work. Keep their submissions quarantined
   // until an operator has restated the scope; automatic planning must not turn
@@ -121,6 +126,7 @@ export function shouldPlanTask(input: TaskProposalInput, sizing?: TaskSizing): b
   if (input.proposedVia === "coordinator" || input.filedVia?.startsWith("mcp:")) return false;
   if (input.repo === undefined || input.repo.trim() === "") return false;
   if (input.planning === "required") return true;
+  if (options?.fastPlanDefault === true) return true;
   if (sizing !== undefined) {
     if (sizing.size === "small" && !sizing.risky) return false;
     if (sizing.size === "large" || sizing.risky) return true;
@@ -211,7 +217,8 @@ export function fileTaskProposal(
   }
   let planning = false;
   const placed = { ...input, ...(repo.repo === undefined ? {} : { repo: repo.repo }) };
-  if (shouldPlanTask(placed, sizing)) {
+  const fastPlanDefault = repo.repo !== undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, repo.repo);
+  if (shouldPlanTask(placed, sizing, { fastPlanDefault })) {
     const ref = store.lookupRef(made.id);
     if (ref !== null) planning = store.requestPlan(ref.id, now).ok;
   }
@@ -220,7 +227,7 @@ export function fileTaskProposal(
   // that builds nothing, or for an untrusted remote proposal.
   if (input.sizing === undefined && repo.repo !== undefined && input.goal !== undefined && input.deliverable !== "report" &&
       input.proposedVia !== "coordinator" && !input.filedVia.startsWith("mcp:")) {
-    void refineFiledSizing(store, made.id, placed, input.planning === undefined || input.planning === "auto");
+    void refineFiledSizing(store, made.id, placed, !fastPlanDefault && (input.planning === undefined || input.planning === "auto"));
   }
   return { ok: true, id: made.id, planning, sizing };
 }

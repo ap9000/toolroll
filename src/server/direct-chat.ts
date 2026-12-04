@@ -13,6 +13,8 @@ import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previ
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
 import { html } from "../html.js";
 import { soloNow } from "../install-mode.js";
+import { fastOwnerMay, fastPrincipalOf } from "../owner-mode.js";
+import { requestFromTailscale } from "../public-access.js";
 import { backgroundInstalled } from "../laptop-background.js";
 import type { LiveBus } from "../live-bus.js";
 import { gitCommand, UNSAFE_FOLDER } from "../local-landing.js";
@@ -102,12 +104,16 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   function admit(ctx: HandlerContext, act: LocalOwnerAct | null): { ok: true; who: CookieWho } | { ok: false; status: number; error: string } {
     if (store.isDemo()) return { ok: false, status: 403, error: "Direct chat is unavailable in demo mode." };
     if (ctx.who.via !== "cookie") return { ok: false, status: 403, error: "Direct chat requires a local browser or desktop session." };
-    if (!runtime.fromThisComputer(ctx.request)) return { ok: false, status: 403, error: "Direct chat is only available from this computer over loopback." };
-    if (!soloNow(store)) return { ok: false, status: 403, error: "Direct chat is only available on solo local installs." };
     const current = rereadBrowser(runtime, ctx.request, ctx.who);
     if (current === null || current.role !== "approver") return { ok: false, status: 403, error: "Your sign-in changed. Sign in again." };
+    const hash = runtime.sessions.hashOf(current.session);
+    const fastOk = fastOwnerMay("direct-chat", fastPrincipalOf(store, current, hash), runtime.clock());
+    const fromHere = runtime.fromThisComputer(ctx.request);
+    // Plan-v2 §Slice B #3: in fast mode, the owner's full session over Tailscale is admitted to Direct Chat; secure mode keeps loopback-only.
+    const fromTailnetFull = fastOk && current.authority === "full" && requestFromTailscale(ctx.request, runtime.joinSourceOf(ctx.request));
+    if (!fromHere && !fromTailnetFull) return { ok: false, status: 403, error: "Direct chat is only available from this computer over loopback." };
+    if (!soloNow(store) && !fastOk) return { ok: false, status: 403, error: "Direct chat is only available on solo local installs." };
     if (current.authority === "local-owner" && act !== null) {
-      const hash = runtime.sessions.hashOf(current.session);
       if (current.session.localGeneration === null || hash === null || !localOwnerStandsNow(store, {
         account: current.name, localGeneration: current.session.localGeneration, accountGeneration: current.session.generation,
         transport: "browser", act, sessionHash: hash, request: null,

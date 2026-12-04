@@ -36,13 +36,14 @@ import { loadPtySpawn, MAX_FRAME_BYTES, TerminalHost, MAX_VIEWERS, parseTerminal
 import type { LiveBus } from "../live-bus.js";
 import { logEvent } from "../log.js";
 import { sessionStandsIn, soloNow } from "../install-mode.js";
+import { fastOwnerMay, fastPrincipalOf, ownerMode } from "../owner-mode.js";
 import { localOwnerStandsNow } from "../local-owner.js";
 import { SHELL_NO_COMMIT, SHELL_NO_RESULT, takeOverRevisionOf, takeOverRunsOf } from "../engine-reads.js";
 import { failedAttemptSentence } from "../needs-you.js";
 import { checkEngineResponse, type EngineResponseName } from "../contracts/engine-api.js";
 import { projectName, rowVisible } from "../project.js";
 import { effectiveSkillsForRepo } from "../project-skills.js";
-import { transportOf, type Transport } from "../public-access.js";
+import { requestFromTailscale, transportOf, type Transport } from "../public-access.js";
 import { agentSaidOf, type Run, type Store, type TaskFamily } from "../store.js";
 import { agentSetupOf } from "../agent-detect.js";
 import { excludedFolders, launchPath, resolveLaunch, statusEnvironment, type StatusTrust } from "../status-probe.js";
@@ -113,7 +114,7 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
    * its saved session held) on an install that is solo now; both read at every call. */
   const localOwnerNow = (who: Operator): boolean => {
     const hash = runtime.sessions.hashOf(who.session);
-    return who.session.localGeneration !== null && hash !== null && soloNow(store)
+    return who.session.localGeneration !== null && hash !== null && (soloNow(store) || ownerMode(store) === "fast")
       && localOwnerStandsNow(store, { account: who.name, localGeneration: who.session.localGeneration, accountGeneration: who.session.generation,
         transport: "browser", act: "take-over", sessionHash: hash, request: null });
   };
@@ -146,12 +147,21 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
   /** The terminal workbench's own session, on this console start: its cached copy AND its saved row carry this start's
    * terminal epoch (the saved row read now, so a session another process re-keyed or ended stops here too). */
   const workbenchNow = (request: IncomingMessage, who: Who | null): boolean => {
-    if (who?.via !== "cookie" || who.authority !== "local-owner") return false;
+    if (who?.via !== "cookie") return false;
+    // Plan-v2 §Slice B #3: in fast mode, the owner's full session over loopback or Tailscale is admitted to agent setup
+    // panes too. Secure mode keeps the loopback-only terminal-workbench rule below.
+    if (who.authority === "full") {
+      const hash = runtime.sessions.hashOf(who.session);
+      const fastOk = fastOwnerMay("take-over", fastPrincipalOf(store, who, hash), runtime.clock());
+      if (fastOk && (runtime.fromThisComputer(request) || requestFromTailscale(request, deps.forwardedSourceOf(request))) && operatorOf(who) !== null) return true;
+      return false;
+    }
+    if (who.authority !== "local-owner") return false;
     const epoch = `${TERMINAL_EPOCH}${runtime.keyEpoch}`;
     if (who.session.keyEpoch !== epoch) return false;
     const hash = runtime.sessions.hashOf(who.session);
     if (hash === null || store.webSession(hash)?.keyEpoch !== epoch) return false;
-    return soloNow(store) && runtime.fromThisComputer(request) && operatorOf(who) !== null;
+    return (soloNow(store) || ownerMode(store) === "fast") && runtime.fromThisComputer(request) && operatorOf(who) !== null;
   };
   const record = (event: string, who: string, terminal: { id: string; repo: string; program: TerminalProgram }) =>
     logEvent("info", `terminal.${event}`, { actor: who, terminal: terminal.id, repo: terminal.repo, program: terminal.program });
@@ -246,7 +256,10 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       const stopped = store.sessionPolicyRefusal(program, null, "live terminals");
       if (stopped !== null) return answer(403, { ok: false, error: stopped });
     }
-    const proved = runtime.authenticateApprover(who, body.get("password") ?? "");
+    const fastOk = fastOwnerMay("take-over", fastPrincipalOf(store, who, runtime.sessions.hashOf(who.session)), runtime.clock());
+    const proved = fastOk
+      ? { ok: true as const, method: (who.authority === "full" ? "session" : "local-owner") as "session" | "local-owner", at: runtime.clock().getTime() }
+      : runtime.authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return answer(403, { ok: false, error: "Enter your Toolroll password to start a terminal." });
     // A local owner's start is proved only by its own prover (never a typed password or Passwordless), and a full
     // session's never by that one.
@@ -319,7 +332,10 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       const stopped = store.sessionPolicyRefusal(agentId, null, "live terminals");
       if (stopped !== null) return answer(403, { ok: false, error: stopped });
     }
-    const proved = runtime.authenticateApprover(who, body.get("password") ?? "");
+    const fastOk = fastOwnerMay("take-over", fastPrincipalOf(store, who, runtime.sessions.hashOf(who.session)), runtime.clock());
+    const proved = fastOk
+      ? { ok: true as const, method: (who.authority === "full" ? "session" : "local-owner") as "session" | "local-owner", at: runtime.clock().getTime() }
+      : runtime.authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return answer(403, { ok: false, error: "Enter your Toolroll password to start a terminal." });
     if ((proved.method === "local-owner") !== (who.authority !== "full")) return answer(403, { ok: false, error: "Your access changed. Sign in again." });
     // The program: a trusted install's real path, found as the sign-in checks find it, with their exclusions (every

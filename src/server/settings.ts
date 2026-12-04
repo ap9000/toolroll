@@ -3,7 +3,10 @@ import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thr
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
-import { isKeyedProvider, ownSignInOf } from "../acp-agents.js";
+import { fastOwnerMay, fastPrincipalOf, ownerMode, ownerModeSetting, setOwnerMode } from "../owner-mode.js";
+import { requestFromTailscale } from "../public-access.js";
+import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { clearFallbackChain, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
@@ -145,7 +148,7 @@ import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass
 import { checkModels,isNewModel,modelOptions,modelWords,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
-import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,type ModelAuthority,type ModelChange } from "../model-choices.js";
+import { AGENT_PRESETS,ALL_SLOTS,applyModelChoices,browserWords,checkScope,DEFAULT_PRESET,defaultAgentOf,fillDefaultRouting,GEMINI_NEON,isPresetName,newerModels,PRESETS,presetChange,presetInUse,previewModelChange,recentRuns,rowAt,slotKey,SLOTS,slotWords,stateDigest,switchChange,type ModelAuthority,type ModelChange } from "../model-choices.js";
 import { HEADROOM_FIVE_HOUR_LIMIT,HEADROOM_WEEKLY_LIMIT,exactModelId } from "../phase-routing.js";
 import { RISKY_MEANS,SIZE_MEANS,SIZING_CLAUDE_MODEL } from "../task-sizing.js";
 import { CHAT_APPROVE_ALL,CHECK_REPAIR_LIMIT,MODE_MAX_DAYS,modeDigestOf,modeTermsJson,modeWords,presetTerms,type ModeName,type ModeTerms } from "../modes.js";
@@ -207,7 +210,7 @@ import { effectivePrimary,isMessagingChannel,loadPrimary,savePrimary } from "../
 import type { EdgeContext } from './handler-context.js';
 import { chatReturnWithSaid,goOutside } from "./http.js";
 import { loginHelpOf } from "./login-help.js";
-import { proposeNetworkChanges } from "../route-change.js";
+import { migrateFastModeNetworks, proposeNetworkChanges } from "../route-change.js";
 
 /** The five operations of each chat app's settings (Slack, Teams, Discord). */
 type ChatAppAction = "connect" | "pair" | "unpair" | "disconnect" | "alerts";
@@ -349,7 +352,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : configured && !live.some(one => one.value === configured) ? [{ value: configured, label: `${configured} — current choice` }, ...live] : live;
     const instructions = previewProjectInstructions(project);
     const installationBuild = store.phaseConfig(INSTALLATION_SCOPE, "build");
-    const routineDefault = PRESETS[DEFAULT_PRESET].rows["build"] ?? "";
+    const routineDefault = PRESETS[DEFAULT_PRESET].rows["build"]?.model ?? "";
     const preselected = installationBuild?.provider === asked && installationBuild.model !== null && models.some(one => one.value === installationBuild.model) ? installationBuild.model
       : asked === "claude" && models.some(one => one.value === routineDefault) ? routineDefault : models[0]?.value ?? "";
     const inputs: SetupInputs = { provider: asked, model: saved?.provider === asked ? saved.model ?? "" : preselected, command: setup?.command ?? (saved === null ? preparation?.command ?? "" : ""), seconds: String((setup?.timeoutMs ?? 300_000) / 1000) };
@@ -1261,7 +1264,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const hosts = request !== "" ? [] : (body.get("hosts") ?? "").split(/[\s,]+/).filter(Boolean).map(normalizeHost);
     if (hosts.some(one => one === null)) return back("problem", "A host is a name like api.stripe.com or *.stripe.com: no address, port or path. Nothing changed.");
     if (hosts.length > MAX_NETWORK_HOSTS) return back("problem", `A project lists at most ${MAX_NETWORK_HOSTS} hosts. Nothing changed.`);
-    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change what builds may reach.");
+    const fastOk = fastOwnerMay("project-network", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastOk) {
+      if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change what builds may reach.");
+    }
     if (request !== "") {
       const approved = approveNetworkRequest(store, { id: request, repo, digest: body.get("digest") ?? "", by: who.name, now });
       return back(approved.ok ? "said" : "problem", approved.ok ? `Approved the agent's request.${waitingWords(approved.waiting)}` : approved.problem);
@@ -1528,8 +1534,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!known.includes(repo) || !visible(repo)) return refuse(response, who, 404, "No such project.", "/projects");
     if (who.role !== "approver" || store.isDemo()) return refuse(response, who, 403, "An approver sets a project's checks.", "/projects");
     const back = sayTo(response, `/settings/checks?repo=${encodeURIComponent(repo)}`);
-    if (!authenticateApprover(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to change checks.");
     const act = body.get("act");
+    const fastReviewOk = act === "review" && fastOwnerMay("review-switch", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastReviewOk) {
+      if (!authenticateApprover(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to change checks.");
+    }
     // The automatic review switch: the policy log keeps before → after.
     if (act === "review") {
       const on = body.get("on") === "1";
@@ -2219,8 +2228,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     }
     if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, "chat-approval", body.get("digest") ?? "") || body.get("digest") !== digest) return refuse(response, who, 409, "That form is stale. Read the terms again.", "/settings");
-    const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
-    if (!proved.ok || proved.role !== "approver" || proved.generation !== who.session.generation) return refuse(response, who, 403, "Turning on approving from chat takes your password, typed again.", "/settings");
+    const fastOk = fastOwnerMay("chat-approval", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastOk) {
+      const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
+      if (!proved.ok || proved.role !== "approver" || proved.generation !== who.session.generation) return refuse(response, who, 403, "Turning on approving from chat takes your password, typed again.", "/settings");
+    }
     const saved = setChatApproval(store, { approver: who.name, scope, enabled: true, limits, via: "the console" }, now);
     return saved.ok ? redirect(response, `/settings?said=${encodeURIComponent(saved.said)}`) : refuse(response, who, 400, saved.message, "/settings");
   };
@@ -2233,8 +2245,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (body.getAll("password").length > 1) return show("Submit one value for each field.");
     if (botId === null) return show("Connect the Telegram bot first.", 409);
     if (op === "unpair" && authenticateApprover(who, body.get("password") ?? "").ok) { store.unpairTelegram(botId, who.name, now); return redirect(response, "/settings/telegram"); }
-    const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
-    if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
+    const fastPhoneOk = fastOwnerMay("phone-settings", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastPhoneOk) {
+      const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
+      if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
+    }
     if (op === "unpair") {
       store.unpairTelegram(botId, who.name, now);
       return redirect(response, "/settings/telegram");
@@ -2632,8 +2647,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     const token = body.get("token") ?? "";
     // A mode that lets a chat app approve, or repairs start by themselves, opens a way to act: a credential act. Any other mode is an ordinary one.
-    if (!(body.get("chat-approve") === "1" || body.get("repair-auto") === "1" ? authenticateCredential(who, token) : authenticateApprover(who, token)).ok) {
-      return refuse(response, who, 403, "signing a mode takes your password, typed again", "/mode");
+    const fastModeOk = fastOwnerMay("mode-sign", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastModeOk) {
+      if (!(body.get("chat-approve") === "1" || body.get("repair-auto") === "1" ? authenticateCredential(who, token) : authenticateApprover(who, token)).ok) {
+        return refuse(response, who, 403, "signing a mode takes your password, typed again", "/mode");
+      }
     }
     store.signMode(
       {
@@ -2800,10 +2818,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return { title, rows, hidden: { scope, digest: snapshot.state, change: snapshot.change, ...hidden } };
     };
     const preview = !canManage ? null
-      : isPresetName(presetAsked) ? previewOf(`Use ${PRESETS[presetAsked].label}`, presetChange(presetAsked), { preset: presetAsked })
+      : isPresetName(presetAsked) ? previewOf(`Use ${PRESETS[presetAsked].label}`, presetChange(presetAsked, { store, scope }), { preset: presetAsked })
       : switchFrom !== null && switchTo !== null && exactModelId(switchFrom) && exactModelId(switchTo) ? previewOf(`Switch to ${switchTo}`, switchChange(store, scope, switchFrom, switchTo), { switch: switchFrom, to: switchTo })
       // A new installation with nothing chosen yet opens on the default, ready to apply.
-      : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET), { preset: DEFAULT_PRESET })
+      : unchosen ? previewOf(`Start with ${PRESETS[DEFAULT_PRESET].label}`, presetChange(DEFAULT_PRESET, { store, scope }), { preset: DEFAULT_PRESET })
       : null;
     const chat = store.getChatConfig();
     const chatName = chat === null ? "" : leadProviderLabel(chat.provider);
@@ -2816,7 +2834,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       scope: { value: scope, label: repo === null ? "All projects" : projectName(repo), digest: stateDigest(store, scope),
         options: [{ value: INSTALLATION_SCOPE, label: "All projects" }, ...projects.map(one => ({ value: one, label: projectName(one) }))] },
       inUse: unchosen ? "nothing chosen yet" : inUse === null ? null : PRESETS[inUse].label,
-      presets: (["sized", "opus"] as const).map(name => ({ name, label: PRESETS[name].label, words: PRESETS[name].words, inUse: inUse === name, recommended: name === DEFAULT_PRESET })),
+      presets: (["sized", "opus", "team"] as const).map(name => ({ name, label: PRESETS[name].label, words: PRESETS[name].words, inUse: inUse === name, recommended: name === DEFAULT_PRESET })),
       newer: newerModels(store, scope).map(one => ({ from: one.from, to: one.to.id, name: one.to.name, roles: one.slots.map(slotWords).join(", ").toLowerCase() })),
       preview, unresolved: checked.kind === "ok" ? null : checked.kind === "incomplete" ? `some roles have no model yet. Choose them above, or use ${PRESETS[DEFAULT_PRESET].label}.` : browserWords(checked.problem),
       sizing: { small: capital(SIZE_MEANS.small), routine: capital(SIZE_MEANS.medium), large: SIZE_MEANS.large, risky: RISKY_MEANS,
@@ -2827,6 +2845,46 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         ranOn: one.ranOn ?? "not reported" })),
       waiting: canManage ? store.scopesAwaitingApproval(null, 10, admissionList()).map(one => ({ taskId: one.taskId, title: one.title })) : [],
       suggested: suggestedView(repo, projects, query.get("suggestion"), now),
+      acpCheck: (() => {
+        const activeRunners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
+        const defaultRunner = runtime.options.localRunner ?? activeRunners[0] ?? "";
+        const agents = ACP_PROVIDER_IDS.map(id => {
+          const models = modelOptions(store, id, now, providerHome).map(o => o.value);
+          const defaultModel = models[0] ?? (id === "antigravity" ? GEMINI_NEON : "");
+          const billing: "subscription" | "metered" =
+            defaultRunner !== "" && defaultModel !== "" && store.agentFor(id, defaultModel, defaultRunner).billing === "subscription"
+              ? "subscription"
+              : "metered";
+          return { id, name: ACP_AGENTS[id].name, defaultModel, models, billing };
+        });
+        const recentChecks = (store.handle.prepare(
+          `SELECT id, provider, runner, model, repo, state, result, requested_at
+           FROM acp_check_request ORDER BY id DESC LIMIT 6`,
+        ).all() as Record<string, unknown>[]).map(row => {
+          const provider = String(row["provider"]);
+          const state = String(row["state"]);
+          const result = row["result"] == null ? null : String(row["result"]);
+          return {
+            id: Number(row["id"]),
+            provider,
+            name: isAcpProvider(provider) ? ACP_AGENTS[provider].name : provider,
+            runner: String(row["runner"]),
+            model: String(row["model"]),
+            repo: row["repo"] == null ? null : String(row["repo"]),
+            state,
+            result,
+            createdAt: String(row["requested_at"]),
+            budgetRefusal: state === "failed" && result !== null && /budget|dollar cap|metered/i.test(result),
+          };
+        });
+        return {
+          agents,
+          runners: activeRunners,
+          projects: projects.map(one => ({ repo: one, name: projectName(one) })),
+          recent: recentChecks,
+          needsPassword: ownerMode(store, now) !== "fast",
+        };
+      })(),
     };
   }
   /** Google's redirect back: the code becomes a saved refresh token, and a page sends the person back to Settings. */
@@ -2929,6 +2987,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.passwordless-send": passwordlessSave,
     "settings.local-mode-off": localModeOff,
     "settings.just-me": justMe,
+    "settings.owner-mode": ownerModeAct,
     "settings.release-approval-send": releaseApprovalSave,
     "settings.project-flexible": projectFlexible,
     "settings.lead": leadPage,
@@ -3113,10 +3172,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (wanted === "sign-ins" && widening && store.projectNetwork(repo).mode === "open" && body.get("confirm-open") !== "yes") {
       return back("problem", "This project's network is open: confirm that its checks could send your sign-ins to any host. Nothing changed.");
     }
-    const proved = authenticateCredential(who, body.get("password") ?? "");
-    if (!proved.ok) return back("problem", "Enter your Toolroll password to change how far checks reach.");
-    if (widening && (proved.method !== "password-now" || !store.isInstanceOperator(who.name))) {
-      return back("problem", "Only an instance operator widens how far checks reach, with their password typed now. Nothing changed.");
+    const fastAccessOk = fastOwnerMay("check-access", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastAccessOk) {
+      const proved = authenticateCredential(who, body.get("password") ?? "");
+      if (!proved.ok) return back("problem", "Enter your Toolroll password to change how far checks reach.");
+      if (widening && (proved.method !== "password-now" || !store.isInstanceOperator(who.name))) {
+        return back("problem", "Only an instance operator widens how far checks reach, with their password typed now. Nothing changed.");
+      }
     }
     const changed = store.setProjectCheckAccess(repo, wanted, who.name, now, { may: widening ? "widen" : "narrow" });
     if (changed === null) return back("problem", "Check access changed meanwhile, and this would now widen it. Nothing changed.");
@@ -3136,7 +3198,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const lines = (name: "read-deny" | "mach") => (body.get(name) ?? "").split(/\r?\n/);
     const parsed = { readDeny: parseReadDeny(lines("read-deny")), machLookup: parseMachLookup(lines("mach")) };
     for (const one of Object.values(parsed)) if (!one.ok) return back("problem", `${one.problem.charAt(0).toUpperCase()}${one.problem.slice(1)}. Nothing changed.`);
-    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change the project's sandbox.");
+    const fastSandboxOk = fastOwnerMay("sandbox", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    if (!fastSandboxOk) {
+      if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change the project's sandbox.");
+    }
     const wanted = { readDeny: parsed.readDeny.ok ? parsed.readDeny.list : [], machLookup: parsed.machLookup.ok ? parsed.machLookup.list : [] };
     const changed = store.setProjectSandbox(repo, wanted, who.name, now);
     if (changed === null) return back("problem", "An approver for this project changes its sandbox. Nothing changed.");
@@ -3192,7 +3257,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, now } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
-    const canChange = operator && (who.authority === "full" || soloNow(store));
+    const canChange = operator && (who.authority === "full" || soloNow(store) || ownerMode(store) === "fast");
     const view = modelsView(canChange, who.session.csrf, now, null, null);
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
@@ -3252,7 +3317,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
     const preset = body.get("preset"), from = body.get("switch"), to = body.get("to");
-    const change = isPresetName(preset) ? presetChange(preset)
+    const change = isPresetName(preset) ? presetChange(preset, { store, scope })
       : from !== null && to !== null && exactModelId(from) && exactModelId(to) ? switchChange(store, scope, from, to) : null;
     if (change === null) return back("problem", "Choose a preset or a newer model. Nothing changed.");
     const result = applyModelChoices(store, { scope, change, expected: { state: body.get("digest") ?? "", change: body.get("change") ?? "" }, strict: true, knownProject: repo => consoleProjects().includes(repo) }, modelsAuthority(who, proved.method), now);
@@ -3522,6 +3587,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     localModeOn: () => localModeOf(store)?.enabled === true,
     savedLogin: savedLoginOf.bind(null, store),
     installMode: () => installModeNow(store),
+    ownerMode: ownerModeSetting.bind(null, store),
     taskSizing: () => taskSizingSetting(store),
     flexible: () => flexibleSetting(store),
     flexibleSignIn: name => flexibleSignInStatus(store, name),
@@ -3748,7 +3814,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       let said = "Saved.";
       if (action === "import-bundle") {
         const source = (body.get("url") ?? "").trim();
-        if (!/^https?:/i.test(source) && !runtime.fromThisComputer(ctx.request)) throw Error("Install a local folder at this computer’s terminal with toolroll plugin install <folder>.");
+        const fastPluginOk = requestFromTailscale(ctx.request, runtime.joinSourceOf(ctx.request))
+          && fastOwnerMay("local-plugin-install", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+        if (!/^https?:/i.test(source) && !runtime.fromThisComputer(ctx.request) && !fastPluginOk) throw Error("Install a local folder at this computer’s terminal with toolroll plugin install <folder>.");
         const res = await installSkillBundle(store, {
           url: body.get("url") ?? "",
           actor: who.name,
@@ -4066,6 +4134,50 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!kept.ok) return back("problem", kept.problem);
     runtime.catalogCache = null;
     return back("said", keep === "stored" ? "Kept the OpenRouter key from Settings → Agents. The lead uses it too." : "Kept the lead's OpenRouter key. Builders and Direct Chat use it too.");
+  }
+  // Settings → General: Fast or Secure owner mode (plan-v2 §Slice B #1). Switching to Secure is one tap (CSRF + operator
+  // full session); switching to Fast requires a typed password (credential proof) or live passkey assertion once, proved
+  // inside the same write transaction. Kept last so existing handler positions stay pinned.
+  async function ownerModeAct(ctx: HandlerContext): Promise<void> {
+    const { response, now, posted } = ctx;
+    const who = browserCaller(ctx.who);
+    const body = readForm(posted, CONSOLE_FORMS.ownerMode);
+    const done = sayTo(response, "/settings/general?section=owner-mode");
+    const back = sayTo(response, "/settings/change/owner-mode");
+    if (["mode", "password", "passkey"].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
+    const wanted = body.get("mode");
+    if (wanted !== "fast" && wanted !== "secure") return back("problem", "Choose Fast or Secure mode.");
+    if (who.authority !== "full" || !store.isInstanceOperator(who.name)) return refuse(response, who, 403, "An instance operator signed in with a password changes Fast or Secure mode.", "/settings/general");
+    const passkeyRaw = body.get("passkey") ?? "";
+    let parsedPasskey: PasskeyAssertionProof | null = null;
+    if (wanted === "fast" && passkeyRaw.trim() !== "") {
+      try {
+        const value = JSON.parse(passkeyRaw) as Record<string, unknown>;
+        if (value && typeof value.deviceId === "string" && typeof value.challenge === "string" && value.assertion && typeof value.assertion === "object") {
+          parsedPasskey = value as unknown as PasskeyAssertionProof;
+        }
+      } catch {
+        return back("problem", "That passkey proof couldn't be read. Nothing changed.");
+      }
+    }
+    const saved = store.transact((): { ok: true; changed: boolean } | { ok: false; message: string } => {
+      if (!store.isInstanceOperator(who.name)) return { ok: false, message: "An instance operator changes Fast or Secure mode." };
+      if (wanted === "fast") {
+        if (parsedPasskey !== null) {
+          const checked = checkPasskeyAction(store, { accountName: who.name, repo: null, verb: "policy", expectedBinding: { verb: "policy", ownerMode: "fast" }, proof: parsedPasskey, now });
+          if (!checked.ok) return { ok: false, message: checked.message };
+          const consumed = consumePasskeyAction(store, checked, { repo: null, now });
+          if (!consumed.ok) return { ok: false, message: consumed.message };
+        } else if (!authenticateCredential(who, body.get("password") ?? "").ok) {
+          return { ok: false, message: "Enter your Toolroll password or confirm with your passkey to switch to Fast mode." };
+        }
+      }
+      const changed = setOwnerMode(store, wanted, who.name, now);
+      if (wanted === "fast") migrateFastModeNetworks(store, who.name, now);
+      return { ok: true, changed: changed.changed };
+    });
+    if (!saved.ok) return back("problem", saved.message);
+    return done("said", wanted === "fast" ? "Fast mode is on." : "Secure mode is on. Setup and approvals ask for your password.");
   }
 
   return { registrations, modelsView };

@@ -11,7 +11,7 @@ import { releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type Relea
 import { EXIT, runOperate } from "./operate.js";
 import { approvalSummaryFor } from "./approval-summary.js";
 import { journalFile } from "./release.js";
-import { personApprovalOf, propose } from "./scope.js";
+import { personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
 import { releaseCheckPurposeFor } from "./release-carry.js";
 import { recordReleaseCi } from "./release-approval.js";
 import { withRemote, type RemoteRun } from "./remote-run.js";
@@ -68,7 +68,7 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); f.close(); });
 
 describe("toolroll release approve", () => {
-  test("--json never prompts: it needs who agrees and the card they read, then approves exactly that", async () => {
+  test("--json never prompts: it validates credentials and digest, then refuses CLI password approval because releases require a live passkey", async () => {
     expect(await run(["approve", "--json"])).toBe(EXIT.usage);
     expect(payload()).toMatchObject({ ok: false, reason: "credentials", release: { task: f.taskId, version: VERSION, branch: "release-0.9.71", candidate: f.approved } });
     const digest = (payload()["release"] as { digest: string }).digest;
@@ -76,12 +76,10 @@ describe("toolroll release approve", () => {
     expect(payload()).toMatchObject({ reason: "unconfirmed" });
     expect(await run(["approve", "--json", ...credentials, "--digest", "0".repeat(64)])).toBe(EXIT.refused);
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
-    expect(await run(["approve", "release-0.9.71", "--json", ...credentials, "--digest", digest])).toBe(EXIT.ok);
-    expect(payload()).toMatchObject({ ok: true, release: { task: f.taskId, digest } });
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "password-now" });
-    // Approved: nothing is waiting any more.
-    expect(await run(["approve", "--json", ...credentials, "--digest", digest])).toBe(EXIT.refused);
-    expect(payload()).toMatchObject({ reason: "none" });
+    // Slice B item 4: CLI password approval never approves a release; a live exact-action passkey is required.
+    expect(await run(["approve", "release-0.9.71", "--json", ...credentials, "--digest", digest])).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ ok: false, message: expect.stringContaining(RELEASE_PASSKEY_REQUIRED) });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
 
   test("at a terminal without a prompt it prints the card, control-free, and the exact command; the password is never echoed", async () => {
@@ -134,15 +132,16 @@ describe("toolroll release approve", () => {
     expect(f.store.getScope(slash)!.approvedAt).toBeNull();
   });
 
-  test("two releases waiting: both are named, and the branch decides", async () => {
+  test("two releases waiting: both are named, the branch decides, and CLI password approval still refuses without a passkey", async () => {
     const slash = anotherRelease("feature/foo", "release-slash");
     journal("feature/foo", slash);
     expect(await run(["approve", "--json", ...credentials])).toBe(EXIT.refused);
     expect(payload()).toMatchObject({ reason: "ambiguous", releases: [{ branch: "feature/foo" }, { branch: "release-0.9.71" }] });
     expect(await run(["approve", "feature/foo", "--json"])).toBe(EXIT.usage);
     const digest = (payload()["release"] as { digest: string }).digest;
-    expect(await run(["approve", "feature/foo", "--json", ...credentials, "--digest", digest])).toBe(EXIT.ok);
-    expect(personApprovalOf(f.store, slash)).toMatchObject({ ok: true });
+    expect(await run(["approve", "feature/foo", "--json", ...credentials, "--digest", digest])).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ ok: false, message: expect.stringContaining(RELEASE_PASSKEY_REQUIRED) });
+    expect(personApprovalOf(f.store, slash)).toMatchObject({ ok: false });
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
 
@@ -183,8 +182,9 @@ describe("toolroll task approve on a release", () => {
     expect(scope.approvedAt === null || scope.approvedDigest !== scope.digest).toBe(true);
   });
 
-  test("a clean release still approves through it", async () => {
-    expect(await taskApprove(f.store.getScope(f.taskId)!.digest)).toBe(EXIT.ok);
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "password-now" });
+  test("a clean release is still refused through CLI task approve without a live passkey", async () => {
+    expect(await taskApprove(f.store.getScope(f.taskId)!.digest)).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ ok: false, command: "task approve", reason: "policy", message: expect.stringContaining(RELEASE_PASSKEY_REQUIRED) });
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
 });
