@@ -4,6 +4,35 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.134 — 2026-12-03
+
+Every agent can chat and build: Claude, Codex, Gemini, OpenRouter, Pi, OpenCode and the other ACP agents. Claude Code
+plug-ins install in one step, and agents get better input and lose less finished work.
+
+### New
+- Every agent chats and builds tasks with the same shared tools and skills, OpenRouter included. Pick any installed
+  agent in a Direct Chat or for a task; agents that aren't ready say why and what to do.
+- Plug-ins (Settings → Plug-ins, or `toolroll plugin install <github-url|folder>`): install Claude Code plug-ins and
+  skill repos. Skills only for now; hooks, subagents and tool servers are listed and never run.
+- Gemini usage: Antigravity's 5-hour and weekly limits show beside Claude and Codex, and steer routing.
+- Send back keeps context: the agent gets its earlier report, the approved plan, the base commit and your screenshots.
+  On your own tasks, Send back builds again right away (same terms only).
+- The terminal app shows the agent's decisions, assumptions, not-done and risks; F6 runs checks.
+
+### Changed
+- Build briefs keep plans, goals and check logs line by line, and name the project's check command and level.
+- Claude builds see the repository's AGENTS.md when it has no CLAUDE.md.
+- `task accept` works without a password on your own laptop, like the rest of the terminal.
+
+### Fixed
+- Long failing test output no longer silently stops automatic repair; the task page offers Start repair.
+- A slightly malformed handoff no longer throws away finished work; the agent gets a chance to fix it.
+- Terminal app: Enter confirms Stop, stray keys don't drop an open approval, Accept no longer fails, and `w` opens
+  the task signed in.
+- Merge shows its password field (or how to set one) instead of a dead end when no password is set.
+- No more macOS password prompts from reading the computer's name.
+- Failed tasks name what actually went wrong, not always "A requirement was missed".
+
 ## 0.9.133 — 2026-12-01
 
 A leaner, faster Toolroll: every decision in one sortable list, a live view of every agent, a shared browser that signs
