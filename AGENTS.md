@@ -60,6 +60,7 @@ A build agent controls everything it can write: its checkout and `.git` (pointer
 - Never run `git` or a tool inside a build-controlled folder without the hardened environment (no system/global config, no includes, `core.hooksPath=/dev/null`, `core.fsmonitor=false`, `--ignore-submodules=all`, allowlisted env), and route every such call through the shared helper, not a direct spawn.
 - Check at the moment of use, not only earlier: re-verify right before acting when a file can change in between.
 - Every guard ships with a test that tries to get around it, run against the real sandbox where it applies (`sandbox-exec`, `codex sandbox`). Add each reproduced bypass to the attack suite so it stays fixed.
+- Editing `test/attacks/` (owner decision, 2026-12-03): an edit that only mirrors a deliberate, reviewed policy change in the same branch is fine. That means new rows in an exact allowed-set or inventory map for acts the branch added, a renamed fence or prefix name, or an attack moved onto the new real code path with the same assertion. Put it in its own commit naming the policy rows it mirrors, and say so in the PR. Deleting, skipping or loosening an attack, changing what it tries, making a failing guard pass by editing the test, or widening what an agent, remote or lead token may do still needs the owner's explicit yes.
 
 ## Safety self-review (before every commit that touches security)
 

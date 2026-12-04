@@ -468,6 +468,11 @@ export function conversationSkills(
   const bundles = listSkillBundles(store).map((b) => ({
     id: b.id,
     repo: `${b.owner}/${b.repoName}`,
+    name: b.metadata?.name ?? b.repoName,
+    version: b.metadata?.version ?? null,
+    sourceKind: b.sourceKind,
+    source: b.repoUrl,
+    ignoredParts: b.metadata?.ignoredParts ?? [],
     commit: b.pinnedCommit.slice(0, 12),
     skillCount: b.skillNames.length,
     autoUpdate: b.autoUpdate,

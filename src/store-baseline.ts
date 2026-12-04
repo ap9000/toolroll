@@ -1,20 +1,21 @@
+import { V197_SKILL_BUNDLE_DDL } from "./plugin-bundles-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
 import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_PROVIDER_CHECK } from "./every-agent-schema.js";
 import type { Database } from "./store.js";
 
 /**
- * Schema v196: the baseline database shape for a new installation — every live
+ * Schema v197: the baseline database shape for a new installation — every live
  * table, index, and trigger (374 user tables) plus deterministic singleton seed
  * rows. Databases at v190..v196 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.131 first). The provider CHECKs
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 196;
+export const BASELINE_SCHEMA_VERSION = 197;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "da850ce7c5f91652ad87fe07365b61f4fb9cdbbba5acbe3394ad02500b61e2e5";
+export const BASELINE_SHAPE_SHA256 = "615c638125d666130ad8585a8f8c9012fe24d5747bc568cb7d16c462d9c8de6f";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4700,26 +4701,7 @@ CREATE TABLE skill_project_opt_out (
   at         TEXT NOT NULL,
   PRIMARY KEY (repo, skill_name)
 );
-CREATE TABLE skill_bundle (
-  id                TEXT PRIMARY KEY,
-  repo_url          TEXT NOT NULL,
-  owner             TEXT NOT NULL,
-  repo_name         TEXT NOT NULL,
-  branch            TEXT NOT NULL,
-  subpath           TEXT NOT NULL DEFAULT '',
-  pinned_commit     TEXT NOT NULL CHECK (length(pinned_commit) = 40 AND pinned_commit NOT GLOB '*[^0-9a-f]*'),
-  previous_commit   TEXT CHECK (previous_commit IS NULL OR (length(previous_commit) = 40 AND previous_commit NOT GLOB '*[^0-9a-f]*')),
-  previous_revision INTEGER,
-  skill_names_json  TEXT NOT NULL,
-  auto_update       INTEGER NOT NULL DEFAULT 1 CHECK (auto_update IN (0, 1)),
-  last_checked_at   TEXT,
-  last_updated_at   TEXT,
-  held_commit       TEXT CHECK (held_commit IS NULL OR (length(held_commit) = 40 AND held_commit NOT GLOB '*[^0-9a-f]*')),
-  held_reason       TEXT,
-  held_at           TEXT,
-  actor             TEXT NOT NULL,
-  created_at        TEXT NOT NULL
-);
+${V197_SKILL_BUNDLE_DDL};
 CREATE TABLE skill_local_sync (
   tool            TEXT PRIMARY KEY CHECK (tool IN ('claude', 'codex', 'gemini')),
   enabled         INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),

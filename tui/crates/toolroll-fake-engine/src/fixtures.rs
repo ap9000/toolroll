@@ -387,7 +387,16 @@ pub fn scenario() -> State {
         ),
     );
     State {
-        work: scenario_work(),
+        work: {
+            let mut work = scenario_work();
+            work["limits"] = json!([
+                { "provider": "claude", "plan": null, "window": "five_hour", "usedPercent": 26, "reached": false, "resetsAt": null, "observedAt": "2026-12-03T12:00:00Z" },
+                { "provider": "codex", "plan": null, "window": "five_hour", "usedPercent": 12, "reached": false, "resetsAt": null, "observedAt": "2026-12-03T12:00:00Z" },
+                { "provider": "gemini", "plan": null, "window": "five_hour", "usedPercent": 19, "reached": false, "resetsAt": null, "observedAt": "2026-12-03T12:00:00Z" },
+                { "provider": "gemini", "plan": null, "window": "seven_day_partner", "usedPercent": 0, "reached": false, "resetsAt": null, "observedAt": "2026-12-03T12:00:00Z" }
+            ]);
+            work
+        },
         agents: fixture("agents.json"),
         lead_chat: scenario_lead_chat(),
         steps,

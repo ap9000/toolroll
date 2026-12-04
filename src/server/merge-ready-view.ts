@@ -1,3 +1,4 @@
+import { sessionYesPossible } from "./send-back-build.js";
 /** The task page's "Can I merge?" panel (docs/plans/plain-toolroll.md P1.6): the checklist (merge-checklist.ts) with
  * each blocker's act as the form this page already posts for it. Run checks is the Checks row's own post; Retry is the
  * failed box's own requeue (the page shows it only where that box would); Ask the agent to fix is Send back: the same
@@ -32,7 +33,8 @@ export function mergeReadyViewOf(store: Store, taskId: string, assignment: Assig
         : act.kind === "retry" ? { kind: "retry" }
         : act.run !== receipt.runId ? null
         : { kind: "fix", action: `/r/${act.run}/comment`, note: act.note, batch: revisionBatchOf(notes), source: revisionSourceOf(store.getScope(receipt.taskId)?.digest ?? null),
-          request: randomBytes(16).toString("hex"), returnTo };
+          request: randomBytes(16).toString("hex"), returnTo,
+          buildNow: who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true)) };
       return { key: one.key, label: one.label, mark: one.mark, say: one.say, act: form };
     }),
   };

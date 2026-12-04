@@ -111,7 +111,7 @@ function AddSkill({ base, draft, open }: { base: Record<string, string>; draft: 
       </div>
       <KNote>Added to your library first. Review its source and requirements before enabling it.</KNote>
       {error === null ? null : <p className="k-err" data-skill-error="" role="alert">{error}</p>}
-      <KActs><KButton variant="primary" type="submit" label="Add to library" disabled={busy} /></KActs>
+      <KActs><KButton variant="outline" type="submit" label="Add to library" disabled={busy} /></KActs>
     </HiddenPostForm>
   </KDisclose>;
 }

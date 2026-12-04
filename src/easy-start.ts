@@ -337,6 +337,15 @@ export async function runEasyStart(mode: "start" | "open", args: EasyStartArgs, 
     openBrowser: async page => {
       // An already-running console may predate this terminal's named sign-in landing.
       // Open the existing settings form on the proven console with the browser's normal sign-in.
+      const { isTuiPage } = await import("./tui-contract.js");
+      if (page !== undefined && !isTuiPage(page)) return "That browser page is unavailable.";
+      if (page?.startsWith("/t/") === true) {
+        const signed = await seams.openSignedIn(page);
+        if (signed.ok) return "Opened in your browser.";
+        const href = new URL(page, url).href;
+        const opened = await seams.openBrowser(href);
+        return opened === false ? `Open ${href} in a browser.` : "Opened Task in your browser.";
+      }
       if (page === "projects" || page === "lead-providers") {
         const href = new URL(page === "projects" ? "/projects" : "/settings/lead#lead-config", url).href;
         const opened = await seams.openBrowser(href);

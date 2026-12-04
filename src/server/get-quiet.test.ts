@@ -86,10 +86,12 @@ test("every GET and HEAD row only reads: no writes beyond bookkeeping, no proces
       // Kept on GET (the plan, "Kept on GET"): Settings → Knowledge's search reads the project with the hardened git
       // only: its config inspected, then git with no network, no attributes, hooks or fsmonitor (and, once per process,
       // whether git has --no-lazy-fetch: teardown-git.ts lazyFetchSupported).
-      const kept = (one: string) => path.startsWith("/settings/knowledge?") && (/^spawn spawnSync git (config --file \S+ --no-includes|--no-optional-locks config --list|--no-lazy-fetch version$)/.test(one)
-        // The probe asks the very executable a view runs, by its real path (eval-harness review 2, follow-up).
-        || /^spawn spawnSync \/\S+\/git --no-lazy-fetch version$/.test(one)
-        || /^spawn spawnSync git .*(--no-lazy-fetch )?--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c protocol\.allow=never /.test(one));
+      // On macOS the /usr/bin/git shim is unwrapped to its developer-dir git (teardown-git.ts resolveGitExecutable): git
+      // runs by its real path, after one `xcode-select -p` per process.
+      const git = String.raw`(?:git|\/\S+\/git)`;
+      const kept = (one: string) => path.startsWith("/settings/knowledge?") && (new RegExp(String.raw`^spawn spawnSync ${git} (config --file \S+ --no-includes|--no-optional-locks config --list|--no-lazy-fetch version$)`).test(one)
+        || one === "spawn spawnSync /usr/bin/xcode-select -p"
+        || new RegExp(String.raw`^spawn spawnSync ${git} .*(--no-lazy-fetch )?--attr-source=4b825dc642cb6eb9a060e54bf8d69288fbee4904 -c protocol\.allow=never `).test(one));
       // Kept on GET too (the plan, "Kept on GET"): Projects browse and the GitHub page read the person's folders in a
       // child process of this same Node (folder-look.ts), its script fixed and its request the one argument.
       // The repository picker (Add project's Browse…) reads them the same way, and so does the engine API's Projects read

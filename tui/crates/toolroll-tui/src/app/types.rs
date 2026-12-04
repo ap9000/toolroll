@@ -302,6 +302,7 @@ impl Item {
 /// with (a result that changed meanwhile closes the dialog instead of acting on something not shown).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReviewPin {
+    pub build_now: bool,
     pub task: String,
     /// The task version whose result this is (its steps' own task: a sent-back task's revision), frozen when pinned. A
     /// result of another version (a newer revision filed since) is never taken for it.
@@ -500,9 +501,10 @@ pub enum Mode {
         scroll: usize,
         seen_end: bool,
     },
-    /// Accept the result: a plain completion of the receipt read (no acceptance of anything not shown here). With
-    /// `accept_attach`, the notes shown go with it (saved on the result first).
+    /// Accept the pinned receipt and record the check or exception reason shown. With `accept_attach`,
+    /// the notes shown go with it (saved on the result first).
     ConfirmAccept(ReviewPin),
+    AcceptReason(ReviewPin, String),
     /// Send back with the notes in this task's draft, shown whole, and words for the whole change being typed.
     SendBack(ReviewPin, String),
     /// Send back's whole text, frozen when the words were typed, shown wrapped and scrolled (j/k, Space): Enter sends
@@ -1114,6 +1116,7 @@ pub enum Msg {
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),
     Steps(String, Result<StepCards, ApiError>),
+    Result(String, Result<Option<toolroll_api::TaskResult>, ApiError>),
     /// Unified Living Task Overview (`GET /engine/tasks/<id>/overview`), `None` when unavailable / 404.
     Overview(String, Option<toolroll_api::TaskOverview>),
     Approval(String, Result<ApprovalCard, ApiError>),

@@ -625,7 +625,9 @@ fn owed_facts_before_accept() {
         acts[1].fields,
         vec![
             ("receipt".into(), "a".repeat(64)),
-            ("run".into(), "2".into())
+            ("run".into(), "2".into()),
+            ("accept".into(), "1".into()),
+            ("note".into(), String::new())
         ]
     );
     for line in note.lines() {
@@ -977,4 +979,100 @@ fn diff_view_follows_the_theme_and_glyphs() {
         shown.contains("> src/cart.rs") && shown.contains("~ 13 hidden lines"),
         "{shown}"
     );
+}
+
+#[test]
+fn exception_accept_posts_the_reason_with_the_pinned_receipt() {
+    let mut app = review_app(
+        json!({ "owed": "exception", "blockers": ["Manual check is missing"], "needs": null }),
+    );
+    app.key(key('a'));
+    screen(&mut app, 120, 34);
+    app.key(code(KeyCode::Enter));
+    assert!(matches!(app.mode, Mode::AcceptReason(..)));
+    type_words(
+        &mut app,
+        "I checked the saved result and accept the remaining risk.",
+    );
+    app.key(code(KeyCode::Enter));
+    for _ in 0..40 {
+        screen(&mut app, 120, 34);
+        if app.batch_shown {
+            break;
+        }
+        app.key(key('j'));
+    }
+    let effects = app.key(code(KeyCode::Enter));
+    let [Effect::Act { fields, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    for (key, value) in [
+        ("accept", "1"),
+        (
+            "note",
+            "I checked the saved result and accept the remaining risk.",
+        ),
+        ("run", "2"),
+    ] {
+        assert!(fields.contains(&(key.into(), value.into())));
+    }
+}
+
+#[test]
+fn solo_send_back_posts_approval_only_after_the_pinned_review() {
+    let mut app = review_app(no_accept_facts());
+    app.steps
+        .as_mut()
+        .unwrap()
+        .review
+        .as_mut()
+        .unwrap()
+        .build_now = Some(true);
+    app.key(key('r'));
+    type_words(&mut app, "Keep the phone button on one line.");
+    screen(&mut app, 120, 34);
+    let effects = app.key(code(KeyCode::Enter));
+    assert!(effects.is_empty());
+    assert!(matches!(app.mode, Mode::SendReview { .. }));
+    let review = screen(&mut app, 120, 34);
+    assert!(review.contains("Send back and build"));
+    let effects = app.key(code(KeyCode::Enter));
+    let [Effect::Send { acts, .. }] = effects.as_slice() else {
+        panic!("{effects:?}")
+    };
+    assert_eq!(acts[0].path, "/r/2/comment");
+    for (key, value) in [
+        ("approve", "1"),
+        ("intent", "revise"),
+        ("note", "Keep the phone button on one line."),
+    ] {
+        assert!(acts[0].fields.contains(&(key.into(), value.into())));
+    }
+}
+
+#[test]
+fn changing_the_build_choice_invalidates_send_back_consent() {
+    for initial in [false, true] {
+        let mut app = review_app(no_accept_facts());
+        app.steps
+            .as_mut()
+            .unwrap()
+            .review
+            .as_mut()
+            .unwrap()
+            .build_now = Some(initial);
+        app.key(key('r'));
+        type_words(&mut app, "Keep the phone button on one line.");
+        app.key(code(KeyCode::Enter));
+        screen(&mut app, 80, 24);
+        let mut changed = app.steps.clone().unwrap();
+        changed.review.as_mut().unwrap().build_now = Some(!initial);
+        app.update(Msg::Steps("t-done".into(), Ok(changed)));
+        assert_eq!(app.mode, Mode::Normal);
+        assert!(app
+            .key(code(KeyCode::Enter))
+            .iter()
+            .all(|e| !matches!(e, Effect::Send { .. })));
+        assert!(!matches!(app.mode, Mode::Sending(..)));
+    }
 }

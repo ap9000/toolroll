@@ -946,10 +946,10 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const firstView = buildTaskView(presentedData);
     const mergeReady = mergeReadyViewOf(runtime.store, taskId, data.assignment ?? null, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null);
     const sensitive =
+      (presentedData.pullRequest?.view?.canMerge === true && !(who.via === "cookie" && who.authority === "local-owner")) ||
       (firstView.approve != null && !firstView.approve.facts.passwordless) ||
       firstView.lead.some(b =>
         (b.key === "plan-revisions" && b.ledger.pending?.requiresPassword === true) ||
-        (b.key === "pull-request" && b.pr.view?.canMerge === true) ||
         (b.key === "mirror" && b.reopenAction !== null),
       );
     const builtView = sensitive ? buildTaskView({ ...presentedData, degraded: "sensitive" }) : firstView;

@@ -31,4 +31,4 @@ expression: shown
 " │                                            │ │                                                                     │ "
 " ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────────────────────────────────╯ "
 "                                                                                                                        "
-"  j/k move  ⏎ open  / filter  a accept  r send back  n new  : all actions                                               "
+"  j/k move  ⏎ open  / filter  a accept  r send back  F6 run checks  n new  : all actions                                "

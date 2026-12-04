@@ -1,3 +1,4 @@
+import { preparePluginInstallAction } from "./chat-actions.js";
 /**
  * The lead's turn engine (mate arc §3): one reservation for the whole
  * loop, one `chat_turn` step per provider request, tools executed
@@ -52,7 +53,7 @@ import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { redactSecretAssignments } from "./builder.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
-import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
+import { repoPathOf, LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, executeLeadTool, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import type { ReviewSnapshot } from "./chat-review.js";
 import { composeSubscriptionLeadPrompt, performSubscriptionLeadRequest, type SubscriptionLeadEffort, type SubscriptionLeadRunner } from "./subscription-chat.js";
@@ -800,6 +801,19 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
           if (changed !== null) return changed;
         }
       }
+      let pluginInstallAction: Awaited<ReturnType<typeof preparePluginInstallAction>> | undefined;
+      let pluginInstallError: string | undefined;
+      if (advertisedNames.has(call.name) && call.name === "propose_action" && call.args["operation"] === "plugin_install") {
+        try {
+          const ctx = toolContext();
+          const rawRepo = call.args["repo"];
+          const repo = repoPathOf(ctx.who, rawRepo);
+          if (repo === null) throw Error("Choose a project from list_repos.");
+          const input: Record<string, unknown> = { ...call.args, repo }; delete input["operation"];
+          pluginInstallAction = await preparePluginInstallAction(ctx.store, ctx.who, input, ctx.evidenceRoot, ctx.now);
+        } catch (error) { pluginInstallError = error instanceof Error ? error.message : "Could not read that plug-in."; }
+      }
+      if (pluginInstallAction || pluginInstallError) { const changed = guard(await revalidated()); if (changed !== null) return changed; }
       let sharedBrowserResult: LeadToolResult | undefined;
       if (call.name === "shared_browser" && advertisedNames.has(call.name) && input.sharedBrowser !== undefined) {
         const checked = sharedBrowserInputOf(toolContext(), call.args);
@@ -824,7 +838,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
       }
       const outcome = !advertisedNames.has(call.name)
         ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-        : executeLeadTool({ ...toolContext(), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
+        : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
       let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
       if (
         outcome.ok

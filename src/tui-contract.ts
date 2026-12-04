@@ -133,8 +133,8 @@ export interface TuiSource {
 /** The console pages the terminal may ask the browser to land on after its one-time sign-in, by name. The console maps
  * each name to its own fixed address (people-tokens.ts LINK_LANDINGS); nothing else is ever a landing. */
 export const TUI_PAGES = Object.freeze(["flexible", "flexible-sign-in", "project", "lead-providers", "projects"] as const);
-export type TuiPage = (typeof TUI_PAGES)[number];
-export const isTuiPage = (value: unknown): value is TuiPage => typeof value === "string" && (TUI_PAGES as readonly string[]).includes(value);
+export type TuiPage = (typeof TUI_PAGES)[number] | `/t/${string}`;
+export const isTuiPage = (value: unknown): value is TuiPage => typeof value === "string" && ((TUI_PAGES as readonly string[]).includes(value) || /^\/t\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$/.test(value));
 
 export interface TuiSession {
   /** Quitting would stop the Toolroll this terminal started (no background service runs it). */

@@ -358,8 +358,9 @@ describe("planning mode, against real git", () => {
     for (const one of [...plannerRuns, builderRun]) {
       const frozen = proved.handle.prepare("SELECT payload FROM learning_snapshot WHERE run=?").get(one.id)?.["payload"];
       expect(typeof frozen).toBe("string");
-      expect(prompts.some(prompt => prompt.includes(String(frozen)))).toBe(true);
       const supplied = JSON.parse(String(frozen).trim().split("\n").at(-1)!);
+      // Empty selections are frozen for provenance but omitted from the provider's prompt.
+      expect(prompts.some(prompt => prompt.includes(String(frozen)))).toBe(supplied.lessons.length > 0);
       if (one.role === "planner") {
         expect(supplied.scopeDigest).toBe("");
         expect(supplied.lessons).toMatchObject([{id:lesson.id,phases:["plan"]}]);

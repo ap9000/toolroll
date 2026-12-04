@@ -65,6 +65,7 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(isSafeInstantLocalProposal("hold", { task: "t-1", reason: "waiting" })).toBe(true);
     expect(isSafeInstantLocalProposal("steer", { task: "t-1", note: "check mobile" })).toBe(true);
     expect(isSafeInstantLocalProposal("review", { task: "t-1", operation: "revise", note: "fix hero" })).toBe(true);
+    expect(isSafeInstantLocalProposal("review", { operation: "revise", approveNow: true })).toBe(false);
     expect(isSafeInstantLocalProposal("task_action", { task: "t-1", operation: "stop" })).toBe(true);
     expect(isSafeInstantLocalProposal("task_action", { task: "t-1", operation: "resume" })).toBe(false);
     expect(isSafeInstantLocalProposal("task", { repo: REPO, title: "x", goal: "y" })).toBe(false);
@@ -94,6 +95,9 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(outcome.ok).toBe(false);
     if (!outcome.ok) expect(outcome.reason).toBe("needs-confirm");
     expect(store.getLeadProposal(proposalId)?.state).toBe("drafting");
+    const review = draftInTurn("review", { operation: "revise", approveNow: true });
+    expect(executeLocalInstantProposal(store, who, review, T0, { authority: "full" })).toMatchObject({ ok: false, reason: "needs-confirm" });
+    expect(store.getLeadProposal(review)?.state).toBe("drafting");
   });
 
   test("list_direct_chats, get_direct_chat, and manage_direct_chat work over admitted Direct Chats", () => {

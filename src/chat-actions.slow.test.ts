@@ -1,3 +1,9 @@
+import { serverRequest } from "../test/server-request.js";
+import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
+import * as localSkillSync from "./skill-local-sync.js";
+import { setBundleAutoUpdate, listSkillBundles } from "./skill-library.js";
+import { buildSkillLibraryViewData } from "./server/settings.js";
+import { skillLibraryView } from "./skill-library.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { sizingOn } from "../test/sizing-on.js";
 import {
@@ -18,6 +24,7 @@ import { fileTaskProposal } from "./proposal.js";
 import {
   executeSharedAction,
   prepareSharedAction,
+  preparePluginInstallAction,
   mintSharedActionReview,
   sharedActionNeedsReview,
   type ChatAction,
@@ -33,7 +40,7 @@ import { asLocalOwner } from "./local-owner.js";
 import { withRemote } from "./remote-run.js";
 import { addToolTo, projectToolsOf, validateToolSpec } from "./project-tools.js";
 import { grantListed } from "./subagent-tools.js";
-import { skillsView, importSkill, changeSkills } from "./project-skills.js";
+import { conversationSkills, skillsView, importSkill, changeSkills } from "./project-skills.js";
 import { knowledgeView, changeKnowledge } from "./project-knowledge.js";
 import { executeLeadTool, LEAD_TOOLS } from "./lead-tools.js";
 import { flowFromSteps } from "./flows.js";
@@ -144,8 +151,8 @@ describe("shared chat action lifecycle", () => {
     if (!made.ok) throw Error(made.message);
     return id;
   }
-  function proposal(operation: ChatAction, input: Record<string, unknown>) {
-    const payload = prepareSharedAction(
+  function proposal(operation: ChatAction, input: Record<string, unknown>, prepared?: ReturnType<typeof prepareSharedAction>) {
+    const payload = prepared ?? prepareSharedAction(
       store,
       who,
       operation,
@@ -209,6 +216,47 @@ describe("shared chat action lifecycle", () => {
         : {}),
     });
   }
+  test("a GitHub plug-in proposal installs its exact pinned skills into Settings once; changed library state rejects a stale card", async () => {
+    const input = { repo, url: "https://github.com/acme/notes" };
+    const fetched = pluginGithub({ ".claude-plugin/plugin.json": JSON.stringify({ name: "notes", version: "1.0.0", hooks: { ignored: true } }), "skills/notes/SKILL.md": pluginSkill() });
+    const prepared = await preparePluginInstallAction(store, who, input, root, now, fetched);
+    expect(listSkillBundles(store)).toEqual([]);
+    const originalSync = localSkillSync.syncEnabledLocalTools;
+    const sync = vi.spyOn(localSkillSync, "syncEnabledLocalTools");
+    sync.mockImplementation((...args) => {
+      expect((store.handle as unknown as { isTransaction: boolean }).isTransaction).toBe(false);
+      return originalSync(...args);
+    });
+    const id = proposal("plugin_install", input, prepared);
+    expect(confirm(id, true)).toMatchObject({ ok: true });
+    expect(sync).toHaveBeenCalledTimes(1);
+    const library = skillLibraryView(store, { repo });
+    expect(buildSkillLibraryViewData(library, repo, "project").bundles[0]).toMatchObject({ repoLabel: "notes", version: "1.0.0", ignoredParts: ["hooks"] });
+    expect(listSkillBundles(store)).toHaveLength(1);
+    const outcomeServer = createDecisionServer({ allowedHosts: ["127.0.0.1:4180"], store, evidenceRoot: root, repos: [repo], clock: () => now });
+    try {
+      const login = await serverRequest(outcomeServer, "/login", { "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ name: who.name, token: password }).toString() });
+      const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+      const receipt = await serverRequest(outcomeServer, `/chat/action/${id}`, { cookie });
+      expect(receipt.status).toBe(200);
+      expect(receipt.body).toContain(`/settings/skills?repo=${encodeURIComponent(repo)}`);
+    } finally { outcomeServer.close(); }
+    expect(conversationSkills(store, repo, who.name).bundles[0]).toMatchObject({ name: "notes", version: "1.0.0" });
+    expect(confirm(id)).toMatchObject({ ok: false });
+    expect(listSkillBundles(store)).toHaveLength(1);
+    setBundleAutoUpdate(store, listSkillBundles(store)[0]!.id, false);
+    const next = await preparePluginInstallAction(store, who, input, root, now, fetched);
+    expect(next.title).toMatch(/^Update /);
+    expect(next.terms.join(" ")).toContain("Automatic updates stay paused.");
+    await expect(preparePluginInstallAction(store, who, input, root, now, pluginGithub({ "SKILL.md": pluginSkill(), "references/large.md": "a".repeat(100_000) }))).rejects.toThrow(/too large for a chat proposal/);
+    const stale = proposal("plugin_install", input, next);
+    // Instance library state, rather than a project-only change, is the proposal's staleness fence.
+    const current = store.handle.prepare("SELECT revision, payload, sha FROM skill_library_change ORDER BY revision DESC LIMIT 1").get()!;
+    store.handle.prepare("INSERT INTO skill_library_change (revision, actor, at, payload, sha, source) VALUES (?, ?, ?, ?, ?, 'manual')").run(Number(current["revision"]) + 1, who.name, now.toISOString(), current["payload"] as string, current["sha"] as string);
+    expect(() => mintSharedActionReview(store, who, stale, root, now)).toThrow(/changed/);
+    await expect(preparePluginInstallAction(store, who, { repo, url: root }, root, now, fetched)).rejects.toThrow(/github/i);
+    expect(() => prepareSharedAction(store, who, "plugin_install", { ...input, bundle: prepared.state["bundle"] }, root, now)).toThrow();
+  });
   test("the code map's switch and holdout are cards a person confirms, re-proved in the write", () => {
     store.upsertProject(repo, "repo", now, { remoteUrl: "https://git.example/repo.git" });
     store.handle.prepare("UPDATE project SET code_map_enroll_until = '2099-01-01T00:00:00.000Z'").run();
@@ -991,41 +1039,46 @@ describe("shared chat action lifecycle", () => {
     const id = task(),
       action = proposal("task_cancel", { task: id });
     const server = createDecisionServer({
+      allowedHosts: ["127.0.0.1:4180"],
       store,
       evidenceRoot: root,
       repos,
       clock: () => now,
     });
-    await new Promise<void>((resolve) =>
-      server.listen(0, "127.0.0.1", resolve),
-    );
-    const address = server.address();
-    if (typeof address !== "object" || !address) throw Error("server");
-    const base = `http://127.0.0.1:${address.port}`;
+    const base = "http://127.0.0.1:4180";
+    const send = async (input: string, init: RequestInit = {}) => {
+      const at = new URL(input), headers = new Headers(init.headers);
+      const body = init.body instanceof URLSearchParams ? init.body.toString() : typeof init.body === "string" ? init.body : undefined;
+      if (init.body instanceof URLSearchParams) headers.set("content-type", "application/x-www-form-urlencoded");
+      const answer = await serverRequest(server, `${at.pathname}${at.search}`, Object.fromEntries(headers), {
+        ...(init.method ? { method: init.method } : {}), ...(body === undefined ? {} : { body }),
+      });
+      return { ...answer, text: async () => answer.body };
+    };
     try {
-      const login = await fetch(base + "/login", {
+      const login = await send(base + "/login", {
           method: "POST",
           body: new URLSearchParams({ name: who.name, token: password }),
           redirect: "manual",
         }),
         cookie = login.headers.get("set-cookie")!.split(";")[0]!;
       expect(
-        (await fetch(base + `/chat/action/${action}`, { redirect: "manual" }))
+        (await send(base + `/chat/action/${action}`, { redirect: "manual" }))
           .status,
       ).toBe(303);
-      const response = await fetch(base + `/chat/action/${action}`, {
+      const response = await send(base + `/chat/action/${action}`, {
           headers: { cookie },
           redirect: "manual",
         }),
         html = await response.text();
       expect(response.status).toBe(200);
-      expect((await fetch(base + "/chat/action/999999", { headers: { cookie }, redirect: "manual" })).status).toBe(409);
+      expect((await send(base + "/chat/action/999999", { headers: { cookie }, redirect: "manual" })).status).toBe(409);
       expect(html).toContain("I confirm this exact action");
       expect(html).not.toContain('type="password"');
       const nonce = /name="nonce" value="([^"]+)"/.exec(html)![1]!,
         csrf = /name="csrf" value="([^"]+)"/.exec(html)![1]!;
       const post = (fields: Record<string, string>, origin = base) =>
-        fetch(base + `/chat/proposal/${action}/confirm`, {
+        send(base + `/chat/proposal/${action}/confirm`, {
           method: "POST",
           headers: { cookie, origin },
           body: new URLSearchParams(fields),
@@ -1041,7 +1094,7 @@ describe("shared chat action lifecycle", () => {
       expect(confirmed.status).toBe(303);
       expect(confirmed.headers.get("location")).toBe(`/chat/action/${action}`);
       const receipt = await (
-        await fetch(base + `/chat/action/${action}`, { headers: { cookie } })
+        await send(base + `/chat/action/${action}`, { headers: { cookie } })
       ).text();
       expect(receipt).toContain("Task cancelled.");
       expect(receipt).not.toContain('name="confirm"');

@@ -1,3 +1,5 @@
+import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetchedSkillBundle, assessBundleUpdateSuspicion, enabledLibrarySkills, listSkillBundles, type FetchedSkillBundle } from "./skill-library.js";
+import { ignoredPluginLine } from "./plugin-bundle-source.js";
 /** Shared, exact-state actions. Models may prepare; only the existing human
  * confirmation door executes. Protected actions use a one-use review receipt. */
 import { endHoldout, setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
@@ -110,6 +112,7 @@ function toolSpecFromRequest(input: Record<string, unknown>): ToolSpec {
 }
 
 export const CHAT_ACTIONS = {
+  plugin_install: { label: "Install plug-in", protected: true, password: false },
   skill_import: { label: "Add skill", protected: true, password: false },
   skill_enable: { label: "Enable skill", protected: false, password: false },
   skill_disable: { label: "Disable skill", protected: false, password: false },
@@ -239,7 +242,7 @@ export const CHALLENGE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["
 /** Actions about the person themselves, in no project: their card carries no project (repo ""). */
 export const OWNER_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["lead_about_you", "provider_resume", "worker_note", "lead_identity"]);
 /** Actions the console refuses a project-limited account (route table: limited "deny"): the same here. */
-const INSTANCE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["mode_revoke", "flow_unattended_off", "flow_unattended", "provider_resume", "worker_note", "lead_identity", "incident_resolve", "memory_decide"]);
+const INSTANCE_ACTIONS: ReadonlySet<ChatAction> = new Set<ChatAction>(["plugin_install", "mode_revoke", "flow_unattended_off", "flow_unattended", "provider_resume", "worker_note", "lead_identity", "incident_resolve", "memory_decide"]);
 export function isChatAction(value: unknown): value is ChatAction {
   return typeof value === "string" && Object.hasOwn(CHAT_ACTIONS, value);
 }
@@ -368,6 +371,7 @@ type ActionRunResult = { ok: true; taskId: string | null; said: string; href?: s
 const actionDone = (said: string, href?: string, taskId: string | null = null): ActionRunResult => ({ ok: true, taskId, said, ...(href === undefined ? {} : { href }) });
 
 type PrepareCtx = {
+  pluginBundle?: FetchedSkillBundle;
   store: Store;
   who: VerifiedApprover;
   operation: ChatAction;
@@ -650,6 +654,7 @@ const decisionStamp = (store: Store, repo: string) => {
 
 const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
   // ---- Skills ----
+  plugin_install: pluginInstallSpec(),
   skill_import: {
     prepare: ctx => skillPrepare(ctx, () => {
       if (ctx.input["files"] !== undefined && ctx.input["content"] !== undefined) throw Error("Choose one source for this skill.");
@@ -1875,6 +1880,7 @@ export function prepareSharedAction(
   now = new Date(),
   /** The lead turn the card is (or is being) drafted in: a Start card's preview must have been prepared in it. */
   turn?: number,
+  pluginBundle?: FetchedSkillBundle,
 ): SharedAction {
   if (!isChatAction(operation)) throw Error("Choose an available action.");
   const read = readChatActionRequest(operation, input);
@@ -1911,7 +1917,7 @@ export function prepareSharedAction(
   requireActor(store, who, repo);
   const request = structuredClone(input);
   const prepared = ACTION_HANDLERS[operation].prepare({
-    store, who, operation, input, request, repo, project: projectOf(repo), now,
+    store, who, operation, input, request, repo, project: projectOf(repo), now, ...(pluginBundle ? { pluginBundle } : {}),
     ...(root === undefined ? {} : { root }), ...(turn === undefined ? {} : { turn }), ...(task === undefined ? {} : { task }),
     ...(flowTarget === undefined ? {} : { flowTarget }), ...(subagentTarget === undefined ? {} : { subagentTarget }), ...(questionTarget === undefined ? {} : { questionTarget }),
   });
@@ -2032,6 +2038,7 @@ export function mintSharedActionReview(
     root,
     now,
     store.getLeadProposal(id)?.turn,
+    payload.operation === "plugin_install" ? payload.state["bundle"] as FetchedSkillBundle : undefined,
   );
   if (!sameSharedAction(store, who, live, payload))
     throw Error("This action changed. Ask for a fresh proposal.");
@@ -2055,6 +2062,7 @@ export function mintSharedActionReview(
   return { payload: live, nonce };
 }
 export type SharedActionOptions = {
+  deferSignal?: (signal: () => void) => void;
   /** `phone`: the Toolroll iPhone app (a paired device, ADR 0006) — only phoneSharedActionAllowed operations, never with
    * a person's flags, a review or a confirm. */
   via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams" | "phone";
@@ -2128,6 +2136,7 @@ export function executeSharedAction(
       options.root,
       now,
       store.getLeadProposal(id)?.turn,
+      saved.operation === "plugin_install" ? saved.state["bundle"] as FetchedSkillBundle : undefined,
     );
     if (!sameSharedAction(store, who, live, saved))
       return refuse("stale", "This action changed. Ask for a fresh proposal.");
@@ -2529,4 +2538,43 @@ function workflowOrchestrateAction(): ActionSpec {
     );
   },
 };
+}
+
+/** Async network work happens before drafting; the saved, pinned snapshot survives restarts and is rechecked on yes.
+ * Callers cannot supply snapshot bytes through a model request. Nothing is installed during preparation. */
+export async function preparePluginInstallAction(store: Store, who: VerifiedApprover, input: Record<string, unknown>, root?: string, now = new Date(), fetcher: typeof fetch = fetch): Promise<SharedAction> {
+  const read = readChatActionRequest("plugin_install", input);
+  if (!read.ok) throw Error("Choose a project and a public GitHub plug-in URL.");
+  requireActor(store, who, text(input, "repo", 4096));
+  if (store.accountOf(who.name)?.projects !== null) throw Error("That needs an account with access to every project.");
+  const url = text(input, "url", 2000);
+  parseGithubBundleUrl(url);
+  const bundle = await fetchGithubSkillBundle(url, fetcher);
+  return prepareSharedAction(store, who, "plugin_install", input, root, now, undefined, bundle);
+}
+
+function pluginInstallSpec(): ActionSpec {
+  return {
+    prepare: ({ store, input, pluginBundle }) => {
+      const parsed = parseGithubBundleUrl(text(input, "url", 2000));
+      if (!pluginBundle || pluginBundle.sourceKind !== "github" || parsed.id !== pluginBundle.id || pluginBundle.repoUrl !== parsed.repoUrl) throw Error("Prepare the GitHub plug-in through propose_action. Local folders: Settings → Plug-ins (/settings/skills).");
+      if (Buffer.byteLength(JSON.stringify(pluginBundle), "utf8") > 128 * 1024) throw Error("This plug-in is too large for a chat proposal. Install it in Settings → Plug-ins (/settings/skills).");
+      const existing = listSkillBundles(store).find(bundle => bundle.id === pluginBundle.id);
+      const suspicion = existing ? assessBundleUpdateSuspicion(enabledLibrarySkills(store).packages.filter(skill => existing.skillNames.includes(skill.name)), pluginBundle.skills) : null;
+      const warning = ignoredPluginLine(pluginBundle.metadata.ignoredParts);
+      return { title: `${existing ? "Update" : "Install"} ${pluginBundle.metadata.name ?? pluginBundle.repoName}`,
+        state: { bundle: pluginBundle, libraryRevision: currentLibrary(store).revision, existingPin: existing?.pinnedCommit ?? null, autoUpdate: existing?.autoUpdate ?? true },
+        terms: [`${pluginBundle.repoUrl} · ${pluginBundle.commit.slice(0, 12)}${pluginBundle.metadata.version ? ` · ${pluginBundle.metadata.version}` : ""}`,
+          `${existing ? "Updates" : "Enables"} ${pluginBundle.skills.length} skill${pluginBundle.skills.length === 1 ? "" : "s"} across projects, respecting project opt-outs. ${existing?.autoUpdate === false ? "Automatic updates stay paused." : "Clean updates are checked daily."}`,
+          ...(suspicion?.suspicious ? [`Update will be held for review: ${suspicion.reasons.join("; ")}.`] : []),
+          ...(warning ? [warning] : []), ...pluginBundle.skills.map(skill => `${skill.name}: ${skill.description}`)],
+      };
+    },
+    run: ({ store, payload, actor, now, options }) => {
+      const bundle = payload.state["bundle"] as FetchedSkillBundle;
+      if (!options.deferSignal) throw Error("Confirm the plug-in through its chat approval control.");
+      const result = saveFetchedSkillBundle(store, bundle, { actor, deferSync: options.deferSignal }, now);
+      return actionDone(result.bundle.heldCommit ? "Update held for review." : "Plug-in installed.", "/settings/skills");
+    },
+  };
 }

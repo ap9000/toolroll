@@ -1,3 +1,4 @@
+import { wholeChangeBaseOf } from "./task-base.js";
 /** Follow-ups on any result: "Run checks" and "Add tests".
  *
  * Run checks runs the project's quick or full check on the result's exact
@@ -160,7 +161,7 @@ function batchFactsOf(value: unknown, runId: number, head: string | null): Batch
 }
 
 /** Whether a result can have checks run on it, and with which command. */
-function checkTarget(store: Store, runId: number, level: RunLevel): { ok: true; repo: string; taskId: string; head: string; level: RunLevel; command: VerifyCommand } | Refusal {
+function checkTarget(store: Store, runId: number, level: RunLevel): { ok: true; repo: string; taskId: string; head: string; level: RunLevel; command: VerifyCommand; base: string | null } | Refusal {
   const run = store.getRun(runId);
   const ref = run === null ? null : store.refById(run.taskRef);
   if (run === null || ref === null) return refuse("unknown", "No such result.");
@@ -170,7 +171,9 @@ function checkTarget(store: Store, runId: number, level: RunLevel): { ok: true; 
   if (refArchived(store, ref.id)) return refuse("archived", "This task is put away. Restore it first.");
   const chosen = checkCommandFor(store, ref.repo, level);
   if (chosen.command === null) return refuse("no-check", `${ref.repo} has no approved ${level === "quick" ? "quick or full" : "full"} check. Set one in Settings → Projects → Checks.`);
-  return { ok: true, repo: ref.repo, taskId: ref.externalId, head: run.headRevision, level: chosen.level as RunLevel, command: chosen.command };
+  const base = (run.branch === null ? null : wholeChangeBaseOf(store, run.taskRef, run.branch)) ?? run.baseRevision;
+  if (chosen.level === "quick" && base === null) return refuse("no-base", "This result has no saved task base. Restore it before running Quick checks.");
+  return { ok: true, repo: ref.repo, taskId: ref.externalId, head: run.headRevision, level: chosen.level as RunLevel, command: chosen.command, base };
 }
 
 /** Ask for checks on a result's exact commit. Asking twice while one is waiting
@@ -292,7 +295,7 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
       let ready = true;
       if (setup !== null) {
         const shell = approvedCommandShell(setup.command);
-        const prepared = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: setup.timeoutMs, processGroup: true, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST });
+        const prepared = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: setup.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST });
         note("Approved project setup", setup.command, prepared);
         proveLaunch();
         if (prepared.code !== 0 || prepared.timedOut || prepared.notFound) { ready = false; result = { ran: false, failure: "The project's setup failed, so the check didn't run." }; }
@@ -304,7 +307,7 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
           result = { ran: false, failure: "The approved check changed before it started." };
         } else {
           const shell = approvedCommandShell(live.command);
-          const ran = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST });
+          const ran = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, guardedRunner, [runId], level => ranAt.push(level), undefined, root)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: SETUP_ENV_ALLOWLIST, omitEnv: SETUP_ENV_DENYLIST });
           note(`${CHECK_LEVEL_WORDS[target.level]} check`, live.command, ran);
           proveLaunch();
           // Its screenshots, while its checkout is still here: reviewer evidence of exactly this commit (check-screenshots.ts).

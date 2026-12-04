@@ -233,11 +233,12 @@ async function inView(cwd: string, binding: GitBinding, work: (view: GitView, re
  * target's own view (its own config.worktree folded in), so git's last check of whether it is clean reads it as the
  * target itself would. `binding.repo`: the project's main checkout, from the plane's records, when the caller has it. */
 export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lockTimeoutMs?: number, gitFile = "git"): Git {
+  const gitCmd = () => runner === run ? resolveGitExecutable(gitFile) : "git";
   const options = (cwd: string, env: Record<string, string>) => ({ cwd, envAllowlist: ENV_ALLOWLIST, env: { ...ENV, ...env }, timeoutMs: WORKTREE_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
   const configProblem = async (cwd: string, env: Record<string, string>): Promise<ExecResult | null> => {
     // git-lfs's own filters may stand only beside a .lfsconfig that names no extension (commandSetting's lfsChecked).
     if (lfsExtensionIn(env["GIT_WORK_TREE"] ?? cwd, gitFile)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
-    const config = await runner("git", ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"], options(cwd, env));
+    const config = await runner(gitCmd(), ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"], options(cwd, env));
     if (config.code !== 0) return refused("its config couldn't be read");
     const key = commandSetting(config.stdout, { lfsChecked: true });
     return key === null ? null : refused(`the project's git config sets ${key}, which can run a command`);
@@ -255,7 +256,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
       const command = safeArgs.findIndex(arg => arg === "status" || arg === "diff");
       safeArgs.splice(command + 1, 0, "--ignore-submodules=all");
     }
-    const ran = async (env: Record<string, string>) => restore(await runner("git", [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], options(cwd, env)), args);
+    const ran = async (env: Record<string, string>) => restore(await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, ...safeArgs], options(cwd, env)), args);
     if (!(removal || inspection || args.includes("checkout") || args.includes("clean"))) return ran(view.env);
     // The checkout the command acts on, in its own view (bound to the same repository), checked first.
     return inView(target, { repo: binding.repo ?? dirname(view.dirs.common) }, async targetView => {
@@ -268,7 +269,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
       } catch { return refused("the checkout couldn't be inspected for nested repositories"); }
       // ls-files reads index entries only; it cannot run submodule filters. Even an uninitialized
       // gitlink is kept, so worktree remove's internal status can never traverse it.
-      const index = await runner("git", [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, "ls-files", "--stage", "-z"], options(target, targetView.env));
+      const index = await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, "ls-files", "--stage", "-z"], options(target, targetView.env));
       if (index.code !== 0) return refused("the checkout's index couldn't be read");
       if (index.stdout.split("\0").some(entry => entry.startsWith("160000 "))) return refused("the checkout contains a gitlink");
       // git's own clean check in a removal (a `status` it runs in the target) reads the config GIT_COMMON_DIR names:
@@ -317,7 +318,7 @@ export function checkoutIncludes(checkout: string, gitFile = "git", limit?: Limi
 }
 
 /** Why a checkout's git config can't be trusted as read (an include it names, a file that isn't a plain readable one,
- * git not finishing in time, or a `.git` that isn't one repository's own), or null when it can. */
+ * an expired deadline, or a `.git` that isn't one repository's own), or null when it can. */
 function checkoutIncludeReason(checkout: string, gitFile = "git", limit?: Limit): string | null {
   const dirs = gitDirsOf(checkout);
   if (dirs === null) return "its .git isn't one repository's own folder";
@@ -379,12 +380,14 @@ const INCLUDE_PARSE_MS = 15_000;
 
 /** The include key one config file sets (lowercased, as git names it), "include" when only a plain reading finds one,
  * "an unreadable file" when it can't be read as a plain file or parsed, or INCLUDE_PARSE_TIMED_OUT when the caller's
- * deadline or the parse's own limit ran out first; null when it includes nothing. Every non-null answer refuses. */
+ * deadline or the parse's own limit ran out first; null when it includes nothing. Every non-null answer refuses.
+ * Git itself parses (no second parser to disagree with it); on macOS the /usr/bin/git shim is unwrapped first
+ * (resolveGitExecutable), since a cold xcrun with no HOME can take longer than the whole limit. */
 function includeIn(path: string, gitFile = "git", limit?: Limit): string | null {
   const text = regularFile(path);
   if (text === null) return "an unreadable file";
   if (limit !== undefined && limit() <= 0) return INCLUDE_PARSE_TIMED_OUT;
-  const parsed = spawnSync(gitFile, ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
+  const parsed = spawnSync(resolveGitExecutable(gitFile), ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
     { cwd: "/", encoding: "utf8", timeout: limit === undefined ? INCLUDE_PARSE_MS : Math.max(1, Math.min(INCLUDE_PARSE_MS, limit())), killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
   if (parsed.status === null && (parsed.signal === "SIGKILL" || (parsed.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")) return INCLUDE_PARSE_TIMED_OUT;
   if (parsed.status !== 0) return "an unreadable file";
@@ -521,7 +524,8 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
       return { ...base, timeout: setupTimeout(limit) };
     };
     if (/worktreeconfig/i.test(config)) {
-      const flag = spawnSync(gitFile, ["config", "--file", configPath, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"], plainNow());
+      const resolvedGit = resolveGitExecutable(gitFile);
+      const flag = spawnSync(resolvedGit, ["config", "--file", configPath, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"], plainNow());
       if (flag.status !== 0 && flag.status !== 1) throw new Error("the checkout's git config couldn't be read");
       if (flag.stdout.trim() === "true") {
         // Git would also read the worktree's config.worktree, which the agent can still change: folded in as it is now.
@@ -531,7 +535,7 @@ function gitView(checkout: string, kind: "read" | "write", binding: GitBinding =
         config = `${config}\n${own}`;
         writeFileSync(configPath, config, { mode: 0o600 });
       }
-      const unset = spawnSync(gitFile, ["config", "--file", configPath, "--unset-all", "extensions.worktreeConfig"], plainNow());
+      const unset = spawnSync(resolvedGit, ["config", "--file", configPath, "--unset-all", "extensions.worktreeConfig"], plainNow());
       if (unset.status !== 0 && unset.status !== 5) throw new Error("the checkout's git config couldn't be read");
     }
     const include = includeIn(configPath, gitFile, limit);
@@ -892,7 +896,7 @@ function lfsExtensionIn(checkout: string, gitFile = "git", limit?: Limit): boole
   const path = join(checkout, ".lfsconfig");
   try { if (!lstatSync(path).isFile()) return true; } catch { return false; }
   if (limit !== undefined && limit() <= 0) return true;
-  const parsed = spawnSync(gitFile, ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
+  const parsed = spawnSync(resolveGitExecutable(gitFile), ["config", "--file", path, "--no-includes", "--name-only", "--list", "-z"],
     { cwd: "/", encoding: "utf8", timeout: setupTimeout(limit), killSignal: "SIGKILL", env: { PATH: process.env["PATH"] ?? "", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", HOME: "/nonexistent" } });
   return parsed.status !== 0 || parsed.stdout.split("\0").filter(Boolean).some(name => lfsCommand(name) || ["include", "includeif"].includes(keyParts(name).section));
 }
@@ -935,30 +939,35 @@ export function checkoutGit(inner: Runner = run, mode: "build" | "read" = "build
     if (cwd === undefined) return refused("the checkout's git config includes another file, or couldn't be read as a plain file (no checkout was named)");
     const untrusted = checkoutIncludeReason(cwd);
     if (untrusted !== null) return refused(`the checkout's git config includes another file, or couldn't be read as a plain file (${untrusted})`);
+    const pathEnv = options?.omitEnv?.includes("PATH")
+      ? undefined
+      : (options?.env?.["PATH"] ?? (options?.envAllowlist === undefined || options.envAllowlist.includes("PATH") ? process.env["PATH"] : undefined));
+    const resolvedGit = resolveGitExecutable("git", pathEnv);
     // git-lfs also reads .lfsconfig from the checkout: one that names an extension (a command it would run) is refused.
-    if (lfsExtensionIn(cwd)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
+    if (lfsExtensionIn(cwd, resolvedGit)) return refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
     const once = async (): Promise<ExecResult> => {
+    const gitCmd = inner === run ? resolvedGit : "git";
     let view: GitView;
-    try { view = gitView(cwd, mode === "read" ? "read" : "write", binding, "git", undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
+    try { view = gitView(cwd, mode === "read" ? "read" : "write", binding, resolvedGit, undefined, checkoutDoing(args)); } catch (error) { return refused(error instanceof Error ? error.message : "the checkout couldn't be read"); }
     try {
       const viewed = { ...options, env: { ...options?.env, ...view.env } };
       // The checkout's own config may name no command. Read with this runner's own bounds (internalOptions).
-      const own = await inner("git", ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
+      const own = await inner(gitCmd, ["--no-optional-locks", "config", "--list", "--show-scope", "-z"], internalOptions(options, viewed.env));
       if (own.code !== 0) return refused(listingFailure(own));
       const key = commandSetting(own.stdout, { lfsChecked: true });
       if (key !== null) return refused(`the checkout's git config sets ${key}, which can run a command`);
       // A git without --no-lazy-fetch: a repository that could fetch lazily is refused, from the view's frozen config.
-      if (!lazyFetchSupported() && lazyFetchSetting(own.stdout) !== null) return refused(PARTIAL_CLONE_REFUSAL);
+      if (!lazyFetchSupported(gitCmd) && lazyFetchSetting(own.stdout) !== null) return refused(PARTIAL_CLONE_REFUSAL);
       // The operator's own config contributes values only (carriedSettings); git then reads no global or system config.
       // A read carries no filter: it reads attributes from the empty tree anyway.
       const carried = mode === "read" ? withoutFilters(carriedSettings(own.stdout)) : carriedSettings(own.stdout);
       const env = { ...viewed.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
       // Never into a submodule or nested repository, whose own config this never read: status and diff skip them.
-      const safeArgs = withoutUnsupportedFlags(args);
+      const safeArgs = withoutUnsupportedFlags(args, gitCmd);
       const command = safeArgs.findIndex(arg => arg === "status" || arg === "diff");
       if (command >= 0 && !safeArgs.includes("--ignore-submodules=all")) safeArgs.splice(command + 1, 0, "--ignore-submodules=all");
-      const flags = mode === "read" ? readFlags() : WRITE_VIEW_FLAGS;
-      const ran = await inner("git", [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
+      const flags = mode === "read" ? readFlags(gitCmd) : WRITE_VIEW_FLAGS;
+      const ran = await inner(gitCmd, [...TEARDOWN_FLAGS, ...flags, "-c", "diff.ignoreSubmodules=all", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", ...carried, ...safeArgs], { ...options, env });
       const why = view.settle();
       if (why !== null) return refused(why);
       return { ...ran, stdout: view.restore(ran.stdout, args), stderr: view.restore(ran.stderr, args) };
@@ -1013,7 +1022,7 @@ export function checkoutGitSync(cwd: string, args: readonly string[], options: {
 export function viewedGitSync(cwd: string, args: readonly string[], options: { timeoutMs?: number; deadline?: number; maxBuffer?: number; binding?: GitBinding; write?: true }): { status: number | null; stdout: string; stderr: string };
 export function viewedGitSync(cwd: string, args: readonly string[], options: { timeoutMs?: number; deadline?: number; maxBuffer?: number; binding?: GitBinding; buffer: true; input?: Buffer; git?: string }): { status: number | null; stdout: Buffer };
 export function viewedGitSync(cwd: string, args: readonly string[], options: { timeoutMs?: number; deadline?: number; maxBuffer?: number; binding?: GitBinding; buffer?: true; input?: Buffer; git?: string; write?: true } = {}): { status: number | null; stdout: string | Buffer; stderr?: string } {
-  const gitFile = options.git ?? "git";
+  const gitFile = resolveGitExecutable(options.git ?? "git");
   // `write`: a command that writes only objects and refs (SYNC_WRITE_COMMANDS), through a write view (gitView "write",
   // settled after: its worktree state carried back) and the write flags. It takes no checkout lock (that lock is
   // async): such a command changes no HEAD or index another plane command's carry-back could undo.
@@ -1130,17 +1139,49 @@ export function hardenedGit(inner: Runner = run, mode: "build" | "read" = "build
  */
 const lazyFetchByGit = new Map<string, boolean>();
 let lazyFetchOverride: boolean | undefined;
-/** The git executable `file` names, as the real path it runs (a bare name looked up on PATH), or `file` itself. */
-function gitExecutablePath(file: string): string {
-  const candidates = file.includes("/") ? [file] : (process.env["PATH"] ?? "").split(delimiter).filter(dir => isAbsolute(dir)).map(dir => join(dir, file));
+/** The macOS developer-dir git behind Apple's `/usr/bin/git` xcrun stub, resolved once via `xcode-select -p` (a few ms,
+ * avoiding xcrun's cold `xcodebuild` invocations which can take >15 s for a fresh user under load). Null when
+ * unavailable or not a regular non-world-writable binary inside `/Applications/` or `/Library/Developer/`. */
+let darwinSystemGit: string | null | undefined;
+function resolveDarwinSystemGit(): string | null {
+  if (darwinSystemGit !== undefined) return darwinSystemGit;
+  try {
+    const probed = spawnSync("/usr/bin/xcode-select", ["-p"], {
+      cwd: "/", encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"],
+      env: { PATH: "/usr/bin:/bin", HOME: "/nonexistent" },
+    });
+    const devDir = probed.status === 0 ? probed.stdout.trim() : "";
+    if (!isAbsolute(devDir)) return darwinSystemGit = null;
+    const devReal = realpathSync(devDir);
+    if (!devReal.startsWith("/Applications/") && !devReal.startsWith("/Library/Developer/")) return darwinSystemGit = null;
+    const direct = realpathSync(join(devReal, "usr", "bin", "git"));
+    if (!direct.startsWith(`${devReal}/`) || direct === "/usr/bin/git") return darwinSystemGit = null;
+    const held = lstatSync(direct);
+    if (!held.isFile() || (held.mode & 0o002) !== 0) return darwinSystemGit = null;
+    accessSync(direct, fsConstants.X_OK);
+    return darwinSystemGit = direct;
+  } catch {
+    return darwinSystemGit = null;
+  }
+}
+/** The git executable `file` names, as the real path it runs (a bare name looked up on `pathEnv`), or `file` itself. */
+function gitExecutablePath(file: string, pathEnv: string | undefined = process.env["PATH"]): string {
+  const candidates = file.includes("/") ? [file] : (pathEnv ?? "").split(delimiter).filter(dir => isAbsolute(dir)).map(dir => join(dir, file));
   for (const candidate of candidates) { try { accessSync(candidate, fsConstants.X_OK); return realpathSync(candidate); } catch { /* next */ } }
   return file;
+}
+/** `file` as Toolroll should execute it: unchanged unless on macOS it resolves to Apple's `/usr/bin/git` xcrun shim,
+ * in which case it returns the active developer directory's direct `git` binary instead of going through xcrun. */
+export function resolveGitExecutable(file = "git", pathEnv: string | undefined = process.env["PATH"]): string {
+  if (process.platform !== "darwin") return file;
+  const resolved = gitExecutablePath(file, pathEnv);
+  return resolved === "/usr/bin/git" ? (resolveDarwinSystemGit() ?? file) : file;
 }
 /** Asked once per git executable (eval-harness review 2, follow-up): a fixed git given to viewedGitSync is probed
  * itself, never answered for by the one PATH names. */
 export function lazyFetchSupported(gitFile = "git"): boolean {
   if (lazyFetchOverride !== undefined) return lazyFetchOverride;
-  const executable = gitExecutablePath(gitFile);
+  const executable = gitExecutablePath(resolveGitExecutable(gitFile));
   let known = lazyFetchByGit.get(executable);
   if (known === undefined) {
     const probe = spawnSync(executable, ["--no-lazy-fetch", "version"], { cwd: "/", encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],

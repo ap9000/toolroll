@@ -72,6 +72,7 @@ const CHAT_APPS = [["slack", "Slack", "slack", ["app-token", "bot-token"]], ["te
 
 export const PROOF_INVENTORY: readonly ProofRow[] = [
   // CSRF only.
+  { id: "skills-library", action: "Manage plug-ins", routes: ["/settings/skills/library"], form: "skillsLibrary", field: null, proof: "none", ...NONE, role: "approver", secrets: [], terms: ["action", "bundle", "pin", "held"], note: "applying a held update requires the exact installed pin and held commit shown" },
   { id: "quality-default", action: "Set the default quality for new tasks", routes: ["/settings/quality-default"], form: "qualityDefault", field: null, proof: "none", ...NONE, role: "any", secrets: [], terms: [] },
   { id: "notifications", action: "Choose what reaches you", routes: ["/settings/notifications"], form: "notifications", field: null, proof: "none", ...NONE, role: "any", secrets: [], terms: [] },
   { id: "notifications-mute", action: "Mute a project", routes: ["/settings/notifications/mute"], form: "notificationsMute", field: null, proof: "none", ...NONE, role: "any", secrets: [], terms: [] },

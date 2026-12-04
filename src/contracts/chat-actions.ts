@@ -28,6 +28,7 @@ const anyObject = z.object({}).catchall(z.unknown());
  * the selected branch and saves the same request bytes. No schema defaults or coercion may change its stamp.
  */
 export const chatActionRequestSchemas = {
+  plugin_install: z.strictObject({ repo: words, url: words }),
   skill_import: z.strictObject({ repo: words, content: words.optional(), files: z.array(skillFile).optional() }),
   skill_enable: z.strictObject({ repo: words, version: words }),
   skill_disable: z.strictObject({ repo: words, version: words }),

@@ -6,6 +6,7 @@
  *   and provides one-step rollback to the previous pinned commit & library revision.
  * - Integrates with `skill-local-sync.ts` ("Also install on this computer" for Claude Code, Codex, Gemini CLI).
  */
+import { bundleMetadata, resolvePluginSkillRoots, pluginSkillLocations, pluginSkillPathAllowed, fetchLocalSkillBundle, ignoredPluginPath, localPluginRoot, pluginManifestPath, readPluginMetadata, safeBundlePath, type PluginMetadata } from "./plugin-bundle-source.js";
 import { createHash } from "node:crypto";
 import { unreachableWhy } from "./unreachable.js";
 import { scanForSecrets } from "./evidence.js";
@@ -52,6 +53,8 @@ export type SkillBundleRecord = {
   repoName: string;
   branch: string;
   subpath: string;
+  sourceKind: "github" | "local";
+  metadata: PluginMetadata | null;
   pinnedCommit: string;
   previousCommit: string | null;
   previousRevision: number | null;
@@ -199,6 +202,8 @@ function rowToBundle(row: Record<string, unknown>): SkillBundleRecord {
     skillNames = [];
   }
   return {
+    sourceKind: row["source_kind"] === "local" ? "local" : "github",
+    metadata: readPluginMetadata(String(row["metadata_json"] ?? "{}")),
     id: String(row["id"]),
     repoUrl: String(row["repo_url"]),
     owner: String(row["owner"]),
@@ -222,7 +227,7 @@ function rowToBundle(row: Record<string, unknown>): SkillBundleRecord {
 
 export function listSkillBundles(store: Store): SkillBundleRecord[] {
   return store.handle
-    .prepare("SELECT * FROM skill_bundle ORDER BY id")
+    .prepare("SELECT * FROM skill_bundle WHERE removed_at IS NULL ORDER BY id")
     .all()
     .map((row) => rowToBundle(row));
 }
@@ -409,6 +414,7 @@ export type ParsedGithubBundleUrl = {
 /** Parse `https://github.com/owner/repo` or `https://github.com/owner/repo/tree/<branch>[/<subpath>]`. */
 export function parseGithubBundleUrl(rawUrl: string): ParsedGithubBundleUrl {
   let u: URL;
+  if (rawUrl.includes("\\") || rawUrl.split(/[/?#]/).some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw Error("Use a GitHub URL without traversal segments.");
   try {
     u = new URL(rawUrl.trim());
   } catch {
@@ -449,6 +455,8 @@ export type FetchedSkillBundle = {
   branch: string;
   subpath: string;
   commit: string;
+  sourceKind: "github" | "local";
+  metadata: PluginMetadata;
   skills: SkillPackage[];
   skipped: { folder: string; reason: string }[];
 };
@@ -473,10 +481,19 @@ async function githubJson<T>(
   if (!response.ok) {
     throw Error(`GitHub returned ${response.status} for ${owner}/${repoName}${path.split("?")[0]}.`);
   }
-  const text = await response.text();
-  budget.remaining -= Buffer.byteLength(text);
-  if (budget.remaining < 0) throw Error("GitHub bundle response exceeded the 24 MB size limit.");
-  return JSON.parse(text) as T;
+  if (!response.body) throw Error("GitHub returned an empty response.");
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      budget.remaining -= value.byteLength;
+      if (budget.remaining < 0) throw Error("GitHub bundle response exceeded the 24 MB size limit.");
+      chunks.push(value);
+    }
+  } finally { await reader.cancel(); }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8")) as T;
 }
 
 /**
@@ -487,10 +504,11 @@ export async function fetchGithubSkillBundle(
   url: string,
   fetcher: typeof fetch = fetch,
   explicitCommit?: string,
+  explicitBranch?: string,
 ): Promise<FetchedSkillBundle> {
   const parsed = parseGithubBundleUrl(url);
   const budget = { remaining: LIBRARY_LIMITS.maxBundleBytes };
-  let branch = parsed.ref ?? "";
+  let branch = explicitBranch ?? parsed.ref ?? "";
   if (!branch) {
     const repoInfo = await githubJson<{ default_branch?: string }>(parsed.owner, parsed.repoName, "", fetcher, budget);
     branch = typeof repoInfo.default_branch === "string" && repoInfo.default_branch.trim() ? repoInfo.default_branch.trim() : "main";
@@ -524,7 +542,14 @@ export async function fetchGithubSkillBundle(
   const prefix = parsed.subpath ? `${parsed.subpath}/` : "";
   type TreeBlob = { path: string; relPath: string; sha: string; size: number };
   const blobs: TreeBlob[] = [];
+  const componentPaths: string[] = [];
   for (const entry of treeObj.tree) {
+    if (typeof entry.path !== "string" || (prefix && !entry.path.startsWith(prefix))) continue;
+    const path = prefix ? entry.path.slice(prefix.length) : entry.path;
+    if (!path) continue;
+    if (!safeBundlePath(path)) throw Error("Unsafe plug-in file path in GitHub tree.");
+    componentPaths.push(path);
+    if (entry.mode === "120000") throw Error("Plug-in bundles cannot contain symlinks.");
     if (entry.type !== "blob" || (entry.mode !== "100644" && entry.mode !== "100755")) continue;
     if (typeof entry.path !== "string" || typeof entry.sha !== "string" || !/^[0-9a-f]{40}$/.test(entry.sha)) continue;
     if (prefix && !entry.path.startsWith(prefix)) continue;
@@ -533,48 +558,10 @@ export async function fetchGithubSkillBundle(
     blobs.push({ path: entry.path, relPath, sha: entry.sha, size: Number(entry.size ?? 0) });
   }
 
-  // Locate every skill folder by finding every `SKILL.md` (either root `SKILL.md` or `<folder>/SKILL.md`).
-  const skillRoots = blobs
-    .filter((b) => b.relPath === "SKILL.md" || b.relPath.endsWith("/SKILL.md"))
-    .map((b) => (b.relPath === "SKILL.md" ? "" : b.relPath.slice(0, -"/SKILL.md".length)))
-    .sort((a, b) => a.length - b.length || a.localeCompare(b));
-
-  if (skillRoots.length === 0) {
-    throw Error("No SKILL.md files were found in that GitHub repository or subfolder.");
-  }
-  if (skillRoots.length > LIBRARY_LIMITS.maxSkills) {
-    throw Error(`Repository contains ${skillRoots.length} skills, above the ${LIBRARY_LIMITS.maxSkills}-skill limit.`);
-  }
-
-  // Group files per skill folder (excluding hidden dotfiles/folders and nested child skill roots).
-  const bySkill = new Map<string, TreeBlob[]>();
-  for (const root of skillRoots) bySkill.set(root, []);
-  let totalFiles = 0;
-  for (const blob of blobs) {
-    // Find the deepest matching skill root for this blob.
-    let ownerRoot: string | null = null;
-    for (const root of skillRoots) {
-      if (root === "" || blob.relPath.startsWith(`${root}/`)) {
-        if (ownerRoot === null || root.length > ownerRoot.length) ownerRoot = root;
-      }
-    }
-    if (ownerRoot === null) continue;
-    const inner = ownerRoot === "" ? blob.relPath : blob.relPath.slice(ownerRoot.length + 1);
-    if (inner.split("/").some((seg) => seg.startsWith("."))) continue;
-    totalFiles += 1;
-    if (totalFiles > LIBRARY_LIMITS.maxBundleFiles) {
-      throw Error(`Bundle exceeds the ${LIBRARY_LIMITS.maxBundleFiles}-file limit.`);
-    }
-    bySkill.get(ownerRoot)!.push({ ...blob, relPath: inner });
-  }
-
-  // Fetch all needed blobs with bounded concurrency, verifying git blob SHA-1 on every downloaded blob.
-  const uniqueBlobs = new Map<string, TreeBlob>();
-  for (const list of bySkill.values()) {
-    for (const b of list) uniqueBlobs.set(b.sha, b);
-  }
+  const manifestBlobs = blobs.filter(blob => pluginManifestPath(blob.relPath));
+  for (const blob of manifestBlobs) if (blob.size > 64 * 1024) throw Error(`${blob.relPath} exceeds the 64 KB manifest limit.`);
   const blobBytes = new Map<string, Buffer>();
-  const queue = [...uniqueBlobs.keys()];
+  const queue: string[] = manifestBlobs.map(blob => blob.sha);
   const worker = async (): Promise<void> => {
     while (queue.length > 0) {
       const sha = queue.shift()!;
@@ -598,6 +585,45 @@ export async function fetchGithubSkillBundle(
   };
   await Promise.all(Array.from({ length: Math.min(LIBRARY_LIMITS.maxFetchConcurrency, Math.max(1, queue.length)) }, () => worker()));
 
+  const manifests = new Map(manifestBlobs.map(blob => [blob.relPath, blobBytes.get(blob.sha)!]));
+  const locations = pluginSkillLocations(manifests);
+  const skillRoots = resolvePluginSkillRoots(blobs.map(blob => blob.relPath), manifests);
+  if (skillRoots.length === 0) {
+    throw Error(componentPaths.includes(".claude-plugin/marketplace.json")
+      ? "This is a plug-in list; paste the link to one plug-in in it."
+      : "No SKILL.md files were found in that GitHub repository or subfolder.");
+  }
+  if (skillRoots.length > LIBRARY_LIMITS.maxSkills) {
+    throw Error(`Repository contains ${skillRoots.length} skills, above the ${LIBRARY_LIMITS.maxSkills}-skill limit.`);
+  }
+
+  // Group files per skill folder (excluding hidden dotfiles/folders and nested child skill roots).
+  const bySkill = new Map<string, TreeBlob[]>();
+  for (const root of skillRoots) bySkill.set(root, []);
+  let totalFiles = 0;
+  for (const blob of blobs) {
+    if (ignoredPluginPath(blob.relPath) || pluginManifestPath(blob.relPath)) continue;
+    // Find the deepest matching skill root for this blob.
+    let ownerRoot: string | null = null;
+    for (const root of skillRoots) {
+      if (root === "" || blob.relPath.startsWith(`${root}/`)) {
+        if (ownerRoot === null || root.length > ownerRoot.length) ownerRoot = root;
+      }
+    }
+    if (ownerRoot === null) continue;
+    const inner = ownerRoot === "" ? blob.relPath : blob.relPath.slice(ownerRoot.length + 1);
+    if (!pluginSkillPathAllowed(blob.relPath, locations)) continue;
+    totalFiles += 1;
+    if (totalFiles > LIBRARY_LIMITS.maxBundleFiles) {
+      throw Error(`Bundle exceeds the ${LIBRARY_LIMITS.maxBundleFiles}-file limit.`);
+    }
+    bySkill.get(ownerRoot)!.push({ ...blob, relPath: inner });
+  }
+
+  const uniqueBlobs = new Set<string>();
+  for (const list of bySkill.values()) for (const blob of list) if (!blobBytes.has(blob.sha)) uniqueBlobs.add(blob.sha);
+  queue.push(...uniqueBlobs);
+  await Promise.all(Array.from({ length: Math.min(LIBRARY_LIMITS.maxFetchConcurrency, Math.max(1, queue.length)) }, () => worker()));
   const skills: SkillPackage[] = [];
   const skipped: { folder: string; reason: string }[] = [];
   const seenNames = new Set<string>();
@@ -624,6 +650,8 @@ export async function fetchGithubSkillBundle(
     throw Error(`No valid skills could be imported from that repository${first}`);
   }
   return {
+    sourceKind: "github",
+    metadata: bundleMetadata(componentPaths, manifests, skills),
     id: parsed.id,
     repoUrl: parsed.repoUrl,
     owner: parsed.owner,
@@ -651,68 +679,79 @@ export async function importGithubSkillBundle(
 ): Promise<{ bundle: SkillBundleRecord; importedCount: number; skipped: { folder: string; reason: string }[]; revision: number; localSync: LocalSyncOutcome[] }> {
   if (!store.schemaCurrent()) throw Error("Skill library needs the current database version.");
   const fetched = await fetchGithubSkillBundle(args.url, fetcher);
+  return saveFetchedSkillBundle(store, fetched, args, now);
+}
+
+/** One writer for GitHub, folder, Settings, CLI and confirmed chat installs. */
+export function saveFetchedSkillBundle(
+  store: Store, fetched: FetchedSkillBundle,
+  args: { deferSync?: (sync: () => void) => void; source?: "bundle-import" | "auto-update"; authorize?: () => void; actor: string; autoUpdate?: boolean; home?: string; env?: Readonly<Record<string, string | undefined>>; expectedPin?: string; allowHeldPin?: string },
+  now = new Date(),
+): { bundle: SkillBundleRecord; importedCount: number; skipped: { folder: string; reason: string }[]; revision: number; localSync: LocalSyncOutcome[] } {
+  if (!store.schemaCurrent()) throw Error("Skill library needs the current database version.");
   const when = now.toISOString();
   const res = store.transact(() => {
-    const prevRow = store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id);
-    const prevBundle = prevRow ? rowToBundle(prevRow) : null;
+    args.authorize?.();
+    if (fetched.sourceKind === "local" && localPluginRoot(store, fetched.repoUrl) !== fetched.repoUrl) throw Error("Plug-in source moved.");
+    const row = store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id);
+    const previous = row && row["removed_at"] === null ? rowToBundle(row) : null;
+    if (args.expectedPin !== undefined && previous?.pinnedCommit !== args.expectedPin) throw Error("The plug-in changed while loading. Try again.");
+    if (args.allowHeldPin !== undefined && (previous?.heldCommit !== args.allowHeldPin || fetched.commit !== args.allowHeldPin)) throw Error("The held update changed. Review it again.");
     const cur = currentLibrary(store);
-    const next: LibrarySelection = { ...cur.selection };
-    // Remove skills previously owned by this bundle that no longer exist in the new commit.
-    if (prevBundle !== null) {
-      for (const oldName of prevBundle.skillNames) {
-        if (next[oldName]?.sourceId === fetched.id) delete next[oldName];
-      }
+    if (previous?.pinnedCommit === fetched.commit) {
+      store.handle.prepare("UPDATE skill_bundle SET repo_url=?, branch=?, subpath=?, actor=?, last_checked_at=?, auto_update=COALESCE(?,auto_update) WHERE id=?")
+        .run(fetched.repoUrl, fetched.branch, fetched.subpath, args.actor, when, args.autoUpdate === undefined ? null : args.autoUpdate ? 1 : 0, fetched.id);
+      return { bundle: rowToBundle(store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id)!), revision: cur.revision, importedCount: 0 };
     }
+    for (const choice of Object.values(cur.selection)) packageBySha(store, choice.sha);
+    const oldSkills = previous === null ? [] : Object.entries(cur.selection).filter(([, choice]) => choice.sourceId === previous.id).map(([, choice]) => packageBySha(store, choice.sha));
+    const suspicion = previous === null ? { suspicious: false as const } : assessBundleUpdateSuspicion(oldSkills, fetched.skills);
+    if (suspicion.suspicious && !(args.allowHeldPin === fetched.commit && previous?.heldCommit === fetched.commit)) {
+      store.handle.prepare("UPDATE skill_bundle SET last_checked_at=?, held_commit=?, held_reason=?, held_at=? WHERE id=?")
+        .run(when, fetched.commit, suspicion.reasons.join("; "), when, fetched.id);
+      return { bundle: rowToBundle(store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id)!), revision: cur.revision, importedCount: 0 };
+    }
+    // A bundle must never take another source's selected name, including disabled skills.
+    for (const pkg of fetched.skills) {
+      const choice = cur.selection[pkg.name];
+      if (choice !== undefined && choice.sourceId !== fetched.id) throw Error(`Skill "${pkg.name}" already belongs to another source.`);
+    }
+    const next: LibrarySelection = { ...cur.selection };
+    for (const [name, choice] of Object.entries(next)) if (choice.sourceId === fetched.id) delete next[name];
     const savedNames: string[] = [];
     for (const pkg of fetched.skills) {
       const saved = storeSkillPackage(store, pkg, args.actor, now);
-      next[saved.name] = { sha: saved.sha, enabled: true, sourceId: fetched.id };
+      next[saved.name] = { sha: saved.sha, enabled: cur.selection[saved.name]?.enabled ?? true, sourceId: fetched.id };
       savedNames.push(saved.name);
     }
     savedNames.sort();
-    const revision = writeLibraryRevision(store, next, args.actor, "bundle-import", now);
-    const autoUpdate = args.autoUpdate === undefined ? (prevBundle?.autoUpdate ?? true) : args.autoUpdate;
-    store.handle
-      .prepare(
-        `INSERT INTO skill_bundle
-          (id, repo_url, owner, repo_name, branch, subpath, pinned_commit, previous_commit, previous_revision,
-           skill_names_json, auto_update, last_checked_at, last_updated_at, held_commit, held_reason, held_at, actor, created_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,NULL,NULL,?,?)
-         ON CONFLICT(id) DO UPDATE SET
-           repo_url=excluded.repo_url, branch=excluded.branch, subpath=excluded.subpath,
-           previous_commit=skill_bundle.pinned_commit,
-           previous_revision=?,
-           pinned_commit=excluded.pinned_commit,
-           skill_names_json=excluded.skill_names_json,
-           auto_update=excluded.auto_update,
-           last_checked_at=excluded.last_checked_at,
-           last_updated_at=excluded.last_updated_at,
-           held_commit=NULL, held_reason=NULL, held_at=NULL`,
-      )
-      .run(
-        fetched.id,
-        fetched.repoUrl,
-        fetched.owner,
-        fetched.repoName,
-        fetched.branch,
-        fetched.subpath,
-        fetched.commit,
-        prevBundle?.pinnedCommit ?? null,
-        prevBundle !== null ? cur.revision : null,
-        JSON.stringify(savedNames),
-        autoUpdate ? 1 : 0,
-        when,
-        when,
-        args.actor,
-        prevBundle?.createdAt ?? when,
-        cur.revision,
-      );
-    const savedBundle = rowToBundle(store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id)!);
-    return { bundle: savedBundle, revision };
+    const revision = writeLibraryRevision(store, next, args.actor, args.source ?? "bundle-import", now);
+    store.handle.prepare(`INSERT INTO skill_bundle
+      (id, repo_url, owner, repo_name, branch, subpath, pinned_commit, previous_commit, previous_revision, skill_names_json,
+       auto_update, last_checked_at, last_updated_at, actor, created_at, source_kind, metadata_json, previous_metadata_json, removed_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)
+      ON CONFLICT(id) DO UPDATE SET repo_url=excluded.repo_url, branch=excluded.branch, subpath=excluded.subpath, actor=excluded.actor, pinned_commit=excluded.pinned_commit, previous_commit=excluded.previous_commit,
+        previous_revision=excluded.previous_revision, skill_names_json=excluded.skill_names_json, auto_update=excluded.auto_update,
+        last_checked_at=excluded.last_checked_at, last_updated_at=excluded.last_updated_at, metadata_json=excluded.metadata_json,
+        previous_metadata_json=excluded.previous_metadata_json, removed_at=NULL, held_commit=NULL, held_reason=NULL, held_at=NULL`)
+      .run(fetched.id, fetched.repoUrl, fetched.owner, fetched.repoName, fetched.branch, fetched.subpath, fetched.commit,
+        previous?.pinnedCommit ?? null, previous ? cur.revision : null, JSON.stringify(savedNames),
+        (args.autoUpdate ?? previous?.autoUpdate ?? true) ? 1 : 0, when, when, args.actor, previous?.createdAt ?? when,
+        fetched.sourceKind, JSON.stringify(fetched.metadata), previous?.metadata ? JSON.stringify(previous.metadata) : null);
+    return { bundle: rowToBundle(store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(fetched.id)!), revision, importedCount: fetched.skills.length };
   });
-  const enabled = enabledLibrarySkills(store).packages;
-  const localSync = syncEnabledLocalTools(store, { actor: args.actor, skills: enabled, libraryRevision: res.revision, ...(args.home === undefined ? {} : { home: args.home }), ...(args.env === undefined ? {} : { env: args.env }) }, now);
-  return { bundle: res.bundle, importedCount: fetched.skills.length, skipped: fetched.skipped, revision: res.revision, localSync };
+  let localSync: LocalSyncOutcome[] = [];
+  const sync = () => { if (res.importedCount !== 0) localSync = syncEnabledLocalTools(store, { actor: args.actor, skills: enabledLibrarySkills(store).packages, libraryRevision: res.revision,
+    ...(args.home === undefined ? {} : { home: args.home }), ...(args.env === undefined ? {} : { env: args.env }) }, now); };
+  if (args.deferSync) args.deferSync(sync); else sync();
+  return { ...res, skipped: fetched.skipped, localSync };
+}
+
+/** Local sources join the same selection, immutable packages and rollback history. */
+export async function installSkillBundle(store: Store, args: { authorize?: () => void; url: string; actor: string; autoUpdate?: boolean; home?: string; env?: Readonly<Record<string, string | undefined>> }, now = new Date(), fetcher: typeof fetch = fetch) {
+  const source = args.url.trim();
+  const fetched = /^https?:/i.test(source) ? await fetchGithubSkillBundle(source, fetcher) : fetchLocalSkillBundle(store, source);
+  return saveFetchedSkillBundle(store, fetched, args, now);
 }
 
 // ---- Daily Auto-Update Sweep, Suspicious Update Hold, and One-Step Rollback -----------------------------------------
@@ -795,12 +834,15 @@ export type BundleSweepResult = {
 export async function sweepSkillBundleUpdates(
   store: Store,
   options: {
+    authorize?: () => void;
     actor: string;
     now?: Date;
     fetcher?: typeof fetch;
     force?: boolean;
     onlyBundleId?: string;
     allowSuspiciousForId?: string;
+    expectedPin?: string;
+    allowHeldPin?: string;
     home?: string;
     env?: Readonly<Record<string, string | undefined>>;
   },
@@ -812,8 +854,6 @@ export async function sweepSkillBundleUpdates(
     options.onlyBundleId !== undefined ? b.id === options.onlyBundleId : b.autoUpdate,
   );
   const results: BundleSweepResult[] = [];
-  let anyUpdated = false;
-  let latestRevision = currentLibrary(store).revision;
 
   for (const bundle of bundles) {
     if (!options.force && bundle.lastCheckedAt !== null) {
@@ -824,95 +864,66 @@ export async function sweepSkillBundleUpdates(
       }
     }
     const when = now.toISOString();
+    let authorizationFailed = false;
+    const authorize = () => { try { options.authorize?.(); } catch (error) { authorizationFailed = true; throw error; } };
+    const expectedPin = options.expectedPin ?? bundle.pinnedCommit;
+    const check = () => {
+      authorize();
+      const current = listSkillBundles(store).find(one => one.id === bundle.id);
+      if (current?.pinnedCommit !== expectedPin) throw Error("The plug-in changed while loading. Try again.");
+      if (options.allowSuspiciousForId === bundle.id && (!options.allowHeldPin || current.heldCommit !== options.allowHeldPin)) throw Error("The held update changed. Review it again.");
+    };
+    const unchanged = () => store.transact(() => { check(); store.handle.prepare("UPDATE skill_bundle SET last_checked_at=? WHERE id=?").run(when, bundle.id); });
     try {
-      const budget = { remaining: 2 * 1024 * 1024 };
-      const latest = await githubJson<{ sha?: string }>(
-        bundle.owner,
-        bundle.repoName,
-        `/commits/${encodeURIComponent(bundle.branch)}`,
-        fetcher,
-        budget,
-      );
-      if (typeof latest.sha !== "string" || !/^[0-9a-f]{40}$/.test(latest.sha)) {
-        throw Error("GitHub returned no commit SHA for bundle branch.");
+      let incoming: FetchedSkillBundle;
+      if (bundle.sourceKind === "local") incoming = fetchLocalSkillBundle(store, bundle.repoUrl);
+      else {
+        const latest = await githubJson<{ sha?: string }>(bundle.owner, bundle.repoName, `/commits/${encodeURIComponent(bundle.branch)}`, fetcher, { remaining: 2 * 1024 * 1024 });
+        if (typeof latest.sha !== "string" || !/^[a-f0-9]{40}$/.test(latest.sha)) throw Error("GitHub returned no commit SHA for bundle branch.");
+        if (options.allowSuspiciousForId === bundle.id && latest.sha !== options.allowHeldPin) throw Error("The held update changed. Review it again.");
+        if (latest.sha === bundle.pinnedCommit) {
+          unchanged(); results.push({ id: bundle.id, status: "up-to-date", commit: bundle.pinnedCommit }); continue;
+        }
+        incoming = await fetchGithubSkillBundle(bundle.repoUrl, fetcher, latest.sha, bundle.branch);
       }
-      if (latest.sha === bundle.pinnedCommit) {
-        store.handle.prepare("UPDATE skill_bundle SET last_checked_at=? WHERE id=?").run(when, bundle.id);
+      if (options.allowSuspiciousForId === bundle.id && incoming.commit !== options.allowHeldPin) throw Error("The held update changed. Review the latest version first.");
+      if (incoming.commit === bundle.pinnedCommit) {
+        unchanged();
         results.push({ id: bundle.id, status: "up-to-date", commit: bundle.pinnedCommit });
         continue;
       }
-
-      const incoming = await fetchGithubSkillBundle(bundle.repoUrl, fetcher, latest.sha);
-      const cur = currentLibrary(store);
-      const prevSkills: SkillPackage[] = [];
-      for (const name of bundle.skillNames) {
-        const entry = cur.selection[name];
-        if (entry) prevSkills.push(packageBySha(store, entry.sha));
-      }
-
-      const check = assessBundleUpdateSuspicion(prevSkills, incoming.skills);
-      if (check.suspicious && options.allowSuspiciousForId !== bundle.id) {
-        store.handle
-          .prepare(
-            "UPDATE skill_bundle SET last_checked_at=?, held_commit=?, held_reason=?, held_at=? WHERE id=?",
-          )
-          .run(when, incoming.commit, check.reasons.join("; "), when, bundle.id);
-        results.push({ id: bundle.id, status: "held", commit: incoming.commit, previousCommit: bundle.pinnedCommit, reasons: check.reasons });
-        continue;
-      }
-
-      // Apply clean (or explicitly owner-approved) update atomically, recording rollback pointers.
-      latestRevision = store.transact(() => {
-        const current = currentLibrary(store);
-        const next: LibrarySelection = { ...current.selection };
-        for (const oldName of bundle.skillNames) {
-          if (next[oldName]?.sourceId === bundle.id) delete next[oldName];
-        }
-        const savedNames: string[] = [];
-        for (const pkg of incoming.skills) {
-          const saved = storeSkillPackage(store, pkg, options.actor, now);
-          const wasEnabled = current.selection[saved.name]?.enabled ?? true;
-          next[saved.name] = { sha: saved.sha, enabled: wasEnabled, sourceId: bundle.id };
-          savedNames.push(saved.name);
-        }
-        savedNames.sort();
-        const rev = writeLibraryRevision(store, next, options.actor, "auto-update", now);
-        store.handle
-          .prepare(
-            `UPDATE skill_bundle
-             SET previous_commit=?, previous_revision=?, pinned_commit=?, skill_names_json=?,
-                 last_checked_at=?, last_updated_at=?, held_commit=NULL, held_reason=NULL, held_at=NULL
-             WHERE id=?`,
-          )
-          .run(bundle.pinnedCommit, current.revision, incoming.commit, JSON.stringify(savedNames), when, when, bundle.id);
-        return rev;
-      });
-      anyUpdated = true;
-      results.push({ id: bundle.id, status: "updated", commit: incoming.commit, previousCommit: bundle.pinnedCommit });
+      const applied = saveFetchedSkillBundle(store, incoming, { actor: options.actor, source: "auto-update", authorize: check, expectedPin,
+        ...(options.allowSuspiciousForId === bundle.id ? { allowHeldPin: options.allowHeldPin ?? "" } : {}),
+        ...(options.home === undefined ? {} : { home: options.home }), ...(options.env === undefined ? {} : { env: options.env }) }, now);
+      if (applied.importedCount === 0) results.push({ id: bundle.id, status: "held", commit: incoming.commit, previousCommit: bundle.pinnedCommit, reasons: [applied.bundle.heldReason ?? "Update needs review."] });
+      else { results.push({ id: bundle.id, status: "updated", commit: incoming.commit, previousCommit: bundle.pinnedCommit }); }
     } catch (error) {
-      store.handle.prepare("UPDATE skill_bundle SET last_checked_at=? WHERE id=?").run(when, bundle.id);
+      if (authorizationFailed) throw error;
+      store.transact(() => {
+        authorize();
+        store.handle.prepare("UPDATE skill_bundle SET last_checked_at=? WHERE id=? AND pinned_commit=? AND removed_at IS NULL AND (? IS NULL OR held_commit=?)")
+          .run(when, bundle.id, expectedPin, options.allowSuspiciousForId === bundle.id ? options.allowHeldPin ?? "" : null, options.allowHeldPin ?? "");
+      });
       results.push({ id: bundle.id, status: "error", error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  if (anyUpdated) {
-    const enabled = enabledLibrarySkills(store).packages;
-    syncEnabledLocalTools(store, { actor: options.actor, skills: enabled, libraryRevision: latestRevision, ...(options.home === undefined ? {} : { home: options.home }), ...(options.env === undefined ? {} : { env: options.env }) }, now);
-  }
   return results;
 }
 
 /** One-step rollback of a bundle to its previous pinned commit and library revision. */
 export function rollbackSkillBundle(
   store: Store,
-  args: { id: string; actor: string; home?: string; env?: Readonly<Record<string, string | undefined>> },
+  args: { authorize?: () => void; expectedPin?: string; id: string; actor: string; home?: string; env?: Readonly<Record<string, string | undefined>> },
   now = new Date(),
 ): { bundle: SkillBundleRecord; revision: number; localSync: LocalSyncOutcome[] } {
   if (!store.schemaCurrent()) throw Error("Skill library needs the current database version.");
   const res = store.transact(() => {
-    const row = store.handle.prepare("SELECT * FROM skill_bundle WHERE id=?").get(args.id);
+    args.authorize?.();
+    const row = store.handle.prepare("SELECT * FROM skill_bundle WHERE id=? AND removed_at IS NULL").get(args.id);
     if (!row) throw Error("That skill bundle was not found.");
     const bundle = rowToBundle(row);
+    if (args.expectedPin !== undefined && args.expectedPin !== bundle.pinnedCommit) throw Error("This plug-in changed. Reload before trying again.");
     if (bundle.previousCommit === null || bundle.previousRevision === null) {
       throw Error("No previous version is available to roll back to.");
     }
@@ -932,6 +943,7 @@ export function rollbackSkillBundle(
     const restoredNames: string[] = [];
     for (const [name, choice] of Object.entries(previousSelection)) {
       if (choice.sourceId === bundle.id) {
+        if (next[name] !== undefined && next[name]?.sourceId !== bundle.id) throw Error(`Skill "${name}" now belongs to another source.`);
         next[name] = choice;
         restoredNames.push(name);
       }
@@ -942,7 +954,7 @@ export function rollbackSkillBundle(
     store.handle
       .prepare(
         `UPDATE skill_bundle
-         SET pinned_commit=?, previous_commit=NULL, previous_revision=NULL, skill_names_json=?,
+         SET pinned_commit=?, metadata_json=COALESCE(previous_metadata_json, '{}'), previous_metadata_json=NULL, previous_commit=NULL, previous_revision=NULL, skill_names_json=?,
              last_updated_at=?, held_commit=NULL, held_reason=NULL, held_at=NULL
          WHERE id=?`,
       )
@@ -957,13 +969,39 @@ export function rollbackSkillBundle(
 
 /** Dismiss a held suspicious update without applying it. */
 export function dismissHeldBundleUpdate(store: Store, id: string): void {
-  store.handle.prepare("UPDATE skill_bundle SET held_commit=NULL, held_reason=NULL, held_at=NULL WHERE id=?").run(id);
+  const result = store.handle.prepare("UPDATE skill_bundle SET held_commit=NULL, held_reason=NULL, held_at=NULL WHERE id=? AND removed_at IS NULL AND held_commit IS NOT NULL").run(id);
+  if (Number(result.changes) === 0) throw Error("No held update was found.");
 }
 
 /** Toggle automatic daily updates for one tracked bundle. */
 export function setBundleAutoUpdate(store: Store, id: string, enabled: boolean): void {
-  const res = store.handle.prepare("UPDATE skill_bundle SET auto_update=? WHERE id=?").run(enabled ? 1 : 0, id);
+  const res = store.handle.prepare("UPDATE skill_bundle SET auto_update=? WHERE id=? AND removed_at IS NULL").run(enabled ? 1 : 0, id);
   if (Number(res.changes) === 0) throw Error("That skill bundle was not found.");
 }
 
 export { syncEnabledLocalTools, type LocalSkillTool, type LocalSyncOutcome };
+
+/** Removal is a new selection and an inactive bundle, never a deletion of audit history or packages. */
+export function removeSkillBundle(store: Store, args: { authorize?: () => void; expectedPin?: string; id: string; actor: string; home?: string; env?: Readonly<Record<string, string | undefined>> }, now = new Date()) {
+  if (!store.schemaCurrent()) throw Error("Skill library needs the current database version.");
+  const revision = store.transact(() => {
+    args.authorize?.();
+    const bundle = listSkillBundles(store).find(one => one.id === args.id);
+    if (!bundle) throw Error("That plug-in was not found.");
+    if (args.expectedPin !== undefined && args.expectedPin !== bundle.pinnedCommit) throw Error("This plug-in changed. Reload before trying again.");
+    const current = currentLibrary(store), next = { ...current.selection };
+    // Verify all live selection references before changing it. Immutable snapshots retain their packages.
+    for (const [name, choice] of Object.entries(next)) {
+      packageBySha(store, choice.sha);
+      if (choice.sourceId === bundle.id) delete next[name];
+    }
+    for (const table of ["skill_bundle", "skill_package", "skill_library_change"])
+      if (store.handle.prepare(`PRAGMA foreign_key_check(${table})`).all().length) throw Error("Saved references are damaged; removal was refused.");
+    const revision = writeLibraryRevision(store, next, args.actor, "manual", now);
+    store.handle.prepare("UPDATE skill_bundle SET removed_at=?, auto_update=0 WHERE id=? AND removed_at IS NULL").run(now.toISOString(), bundle.id);
+    return revision;
+  });
+  const localSync = syncEnabledLocalTools(store, { actor: args.actor, skills: enabledLibrarySkills(store).packages, libraryRevision: revision,
+    ...(args.home === undefined ? {} : { home: args.home }), ...(args.env === undefined ? {} : { env: args.env }) }, now);
+  return { revision, localSync };
+}

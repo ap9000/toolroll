@@ -78,7 +78,7 @@ function step(label, file, args, env = process.env) {
 
 function main() {
   const args = process.argv.slice(2);
-  const base = args.includes("--base") ? args[args.indexOf("--base") + 1] : "HEAD~1";
+  const base = args.includes("--base") ? args[args.indexOf("--base") + 1] : process.env.TOOLROLL_TASK_BASE ?? "HEAD~1";
   const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   process.chdir(root);
   const changed = changedSince(base);

@@ -196,6 +196,10 @@ describe("argv dialects", () => {
     // Home configuration only Claude's file tools refuse rides the same deny list.
     const home = settingsOf(adapterFor("claude").argv({ ...ASK, fence: ["/s/db"], fileToolFence: ["/home/me/.claude.json"] }));
     expect(home.permissions.deny).toEqual(expect.arrayContaining(["Read(//s/db)", "Read(//home/me/.claude.json)", "Edit(//home/me/.claude.json/**)"]));
+    const attachment = "/feedback/run-1/image.png";
+    const granted = settingsOf(adapterFor("claude").argv({ ...ASK, fence: ["/state", "/feedback"], fileToolReadFiles: [attachment], fenceGrants: { readable: [attachment], lookup: [], readOnly: [attachment], exactFiles: [attachment] } }));
+    expect(granted.permissions.deny.filter((rule: string) => rule.startsWith("Read("))).toEqual(["Read(//state)", "Read(//state/**)"]);
+    expect(granted.permissions.deny).toContain(`Edit(/${attachment})`);
     // Every other provider relies on the brief's own rule to look.
     expect(adapterFor("codex").argv({ ...ASK, steerFolder }).join(" ")).not.toContain("STANDING-ORDERS-STEER-");
   });

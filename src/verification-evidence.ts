@@ -220,8 +220,8 @@ export function failedVerificationEvidence(store: Store, root: string, runId: nu
   if (!result.configured || (result.ran ? result.exitCode === 0 :
     result.failure !== "timed-out" && result.failure !== "retry-timed-out")) return { kind: "none" };
   const artifact = store.getArtifact(receipt.log.artifactId);
-  if (!artifact || artifact.truncated || artifact.redacted || artifact.captureStatus !== "ok") {
-    return { kind: "unavailable", problem: "Automatic repair needs the complete, unredacted failed-check log." };
+  if (!artifact || artifact.captureStatus !== "ok") {
+    return { kind: "unavailable", problem: "Automatic repair needs a successfully captured failed-check log." };
   }
   const read = readVerifiedArtifact(root, artifact);
   if (!read.ok) return { kind: "unavailable", problem: "The failed-check log no longer verifies." };

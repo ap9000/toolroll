@@ -8,6 +8,7 @@ pub mod model_helpers;
 pub mod models;
 pub mod sse;
 pub mod task_builder;
+pub mod task_overview;
 pub mod term;
 pub use ergonomics::{
     ChatTakeBackOutcome, DirectionAddOutcome, DirectionsListOutcome, StandingDirection,

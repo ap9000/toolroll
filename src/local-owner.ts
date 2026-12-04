@@ -191,7 +191,7 @@ export const LOCAL_OWNER_PROPOSALS: Readonly<Record<LeadProposalKind, "allow" | 
   scope: "refuse",
   repair: "refuse",
   agents: "refuse",
-  review: "refuse",
+  review: "allow",
   control: "refuse",
 });
 /** Kinds whose allow also needs the operation itself to be a local-owner act. */
@@ -299,13 +299,14 @@ export const PROPOSAL_LOCAL_ACTS: Readonly<Record<LeadProposalKind, LocalOwnerAc
   scope: null,
   repair: null,
   agents: null,
-  review: null,
+  review: "request-revision",
   control: null,
 });
 
 /** Every chat action (chat-actions.ts CHAT_ACTIONS), decided for the local owner: its act, or null (refused). A new
  * action fails to compile here until someone decides it. */
 export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct | null>> = Object.freeze({
+  plugin_install: "skill-library",
   skill_import: null, skill_enable: null, skill_disable: null, skill_restore: null, skill_test: null,
   knowledge_instructions: null, knowledge_save: null, knowledge_remove: null, knowledge_restore: null,
   tool_add: null, tool_remove: null,

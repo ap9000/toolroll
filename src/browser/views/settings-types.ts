@@ -499,6 +499,10 @@ export type SkillLibraryViewData = {
   bundles: ReadonlyArray<{
     id: string;
     repoLabel: string;
+    version: string | null;
+    description: string | null;
+    sourceKind: "github" | "local";
+    ignoredParts: readonly string[];
     url: string;
     pinnedCommit: string;
     previousCommit: string | null;
@@ -877,6 +881,7 @@ export type SettingsBrowserView =
     }
   | {
       kind: "settings-skills";
+      canManageLibrary?: boolean;
       mode: "main" | "revise" | "error";
       repo: string | null;
       projectName: string | null;

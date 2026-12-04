@@ -1,7 +1,7 @@
 /** The usage chip (docs/plans/agents-cockpit.md §3, R16): the most-used subscription window the providers reported,
  * its reset, stale by the reading's age, "resets: unknown" with no known reset, and a window that turned over reads 0%. */
 import { expect, test } from "vitest";
-import { usageChipOf } from "./settings-data.js";
+import { usageChipOf, spendLineOf } from "./settings-data.js";
 
 const now = new Date("2026-10-19T12:00:00.000Z");
 const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISOString();
@@ -12,6 +12,8 @@ test("the most-used window leads, with its reset", () => {
   expect(usageChipOf([window({ usedPercent: 40 }), window({ provider: "codex", window: "seven_day", usedPercent: 82, windowMinutes: 10_080, resetsAt: at(180) })], now))
     .toMatchObject({ text: "Codex Weekly · 82% · resets 3h", tone: "warning", stale: false, href: "/" });
   expect(usageChipOf([], now)).toBeNull();
+  expect(spendLineOf([], [window({ provider: "gemini", window: "five_hour", usedPercent: 5 }), window({ provider: "gemini", window: "five_hour_partner", usedPercent: 100, reached: true })], now).planPercent).toBe(5);
+  expect(usageChipOf([window({ provider: "gemini", window: "five_hour", usedPercent: 5 }), window({ provider: "gemini", window: "five_hour_partner", usedPercent: 100, reached: true })], now)?.text).toContain("Gemini 5-hour · 5%");
 });
 
 test("an old reading stays visibly stale; an unknown reset says so; a turned-over window starts again", () => {

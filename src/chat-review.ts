@@ -1,3 +1,4 @@
+import { revisionApproval } from "./server/send-back-build.js";
 import type { RevisionOrigin } from "./contracts/route-results.js";
 import type { Store } from "./store.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -40,7 +41,7 @@ export function readChatResult(store: Store, who: VerifiedApprover, evidenceRoot
   } };
 }
 
-export type ReviewRequest = { snapshot: ReviewSnapshot; operation: "note" | "revise"; note: string | null; path: string | null; line: number | null; notes: number[]; image?: FeedbackImage | null };
+export type ReviewRequest = { snapshot: ReviewSnapshot; operation: "note" | "revise"; note: string | null; path: string | null; line: number | null; notes: number[]; image?: FeedbackImage | null; approveNow?: boolean };
 
 export function reviewInputProblem(note: string | null, path: string | null, line: number | null): string | null {
   if (note !== null) { const valid = validateNote(note); if (!valid.ok) return valid.problem; }
@@ -80,7 +81,12 @@ export function applyChatReview(store: Store, who: VerifiedApprover, evidenceRoo
       }
       if (operation === "note") return { ok: true as const, taskId: live.root, run: live.run, said: "Feedback saved. No work started." };
       if (batch.length === 0) return fail("Add feedback or select saved notes before requesting changes.");
+      const approveNow = request.approveNow === true && origin === "person" ? revisionApproval(store, who.name, now) : undefined;
       const result = createResultRevision(store, evidenceRoot, {
+        ...(approveNow === undefined ? {} : { approveNow, currentResult: () => {
+          const current = readChatResult(store, who, evidenceRoot, saw.task);
+          return current.ok && current.snapshot.execution === saw.execution && current.snapshot.run === saw.run ? null : "A newer result is current. Review it before sending back.";
+        } }),
         run: live.run, batch: batch.join(","), source: live.source, actor: who.name, repos: who.repos, allowMode, origin,
       }, now);
       if (!result.ok) return fail(result.message);
@@ -88,7 +94,7 @@ export function applyChatReview(store: Store, who: VerifiedApprover, evidenceRoo
       const approved = scope?.approvedDigest != null && scope.approvedDigest === scope.digest;
       const planning = store.lookupRef(result.id)?.plan === "requested";
       return { ok: true as const, taskId: result.id, run: live.run,
-        said: approved ? "Revision created under your automatic approval settings." : planning ? "Revision created. Updating the plan with your notes; you'll approve it next." : "Revision created. Review and approve it to start." };
+        said: approved ? scope?.approvalBasis === "mode" ? "Revision created under your automatic approval settings." : "Revision created and approved. It builds next." : planning ? "Revision created. Updating the plan with your notes; you'll approve it next." : "Revision created. Review and approve it to start." };
     }));
   } catch (error) {
     if (error instanceof ReviewRefusal) return { ok: false, message: error.message };

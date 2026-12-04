@@ -149,7 +149,7 @@ function proposalLinesOf(
       const where = one.path === null ? "" : `${one.path}${one.line === null ? "" : `:${one.line}`} — `;
       push(`${where}${one.note}`);
     }
-    push(text("operation") === "revise" ? "Updates this task. Your approval settings apply." : "No work starts.");
+    push(text("operation") === "revise" ? (payload["approveNow"] === true ? "Builds again on the same terms with these notes." : "Updates this task. Your approval settings apply.") : "No work starts.");
   } else if (proposal.kind === "next") {
     push(`Move ${task} to the front`);
     fact("position", `${String(payload["position"] ?? "?")} of ${String(payload["of"] ?? "?")}`);

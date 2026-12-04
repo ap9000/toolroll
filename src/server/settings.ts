@@ -167,7 +167,7 @@ import { changeLearning } from "../project-learning.js";
 import { listDecisions,recordDecision,retireDecision } from "../project-memory.js";
 import type { SavedSkill } from "../contracts/project-skills.js";
 import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile,type SkillsView } from "../project-skills.js";
-import { changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, importGithubSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
+import { listSkillBundles, changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, installSkillBundle, removeSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
 import { LOCAL_SKILL_TOOLS, LOCAL_TOOL_LABELS, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool } from "../skill-local-sync.js";
 import { signedIn } from "../oauth-run-token.js";
 import { addToolTo,catalogTool,localAppOf,removeToolFrom,setToolSecret,splitCommandLine,testToolOf,toolSecretStorage,type ToolSpec } from "../project-tools.js";
@@ -3721,14 +3721,35 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const action = body.get("action") ?? "";
     const now = clock();
     try {
+      const authorize = () => {
+        const account = store.accountOf(who.name);
+        if (!sessions.holds(who.session) || !sessions.savedNow(who.session) || !sessionWithinLifetime(who.session, clock().getTime())) throw Error("Your session ended. Reconnect to manage plug-ins.");
+        if (who.authority === "local-owner" ? localActNow(store, "skill-library") === null
+          : !account || account.revokedAt !== null || account.generation !== who.session.generation || account.role !== "approver") throw Error("Your sign-in changed. Reconnect to manage plug-ins.");
+        if (action === "project-opt-out") {
+          if (!repo || !store.accountCanAccess(who.name, repo)) throw Error("That project is outside your access.");
+        } else if (account?.projects !== null) throw Error("Managing plug-ins needs access to every project.");
+      };
+      authorize();
+      const target = body.get("bundle");
+      const expectedPin = body.get("pin") ?? "";
+      const authorizeBundle = () => {
+        authorize();
+        const bundle = listSkillBundles(store).find(one => one.id === target);
+        if (!expectedPin || !bundle || bundle.pinnedCommit !== expectedPin) throw Error("This plug-in changed. Reload before trying again.");
+        if (action === "apply-held" && (!body.get("held") || bundle.heldCommit !== body.get("held"))) throw Error("The held update changed. Review it again.");
+      };
       let said = "Saved.";
       if (action === "import-bundle") {
-        const res = await importGithubSkillBundle(store, {
+        const source = (body.get("url") ?? "").trim();
+        if (!/^https?:/i.test(source) && !runtime.fromThisComputer(ctx.request)) throw Error("Install a local folder at this computer’s terminal with toolroll plugin install <folder>.");
+        const res = await installSkillBundle(store, {
           url: body.get("url") ?? "",
           actor: who.name,
+          authorize,
           autoUpdate: body.get("autoUpdate") === "1",
         }, now);
-        said = `Imported ${res.importedCount} skill${res.importedCount === 1 ? "" : "s"} from ${res.bundle.owner}/${res.bundle.repoName} (${res.bundle.pinnedCommit.slice(0, 12)}).`;
+        said = res.bundle.heldCommit ? "Update held for review." : `Installed ${res.importedCount} skills from ${res.bundle.metadata?.name ?? res.bundle.repoName}.`;
       } else if (action === "import-skill") {
         const method = body.get("method") ?? "paste";
         let files: SkillFile[], source: string;
@@ -3761,13 +3782,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         if (!repo) throw Error("Choose a project first.");
         const skillName = body.get("skill") ?? "*";
         const optOut = body.get("optedOut") === "1";
-        setProjectSkillOptOut(store, { repo, skillName, optOut, actor: who.name }, now);
+        store.transact(() => { authorize(); setProjectSkillOptOut(store, { repo, skillName, optOut, actor: who.name }, now); });
         said = skillName === "*"
           ? (optOut ? "This project opted out of the global skill library." : "Global skill library re-enabled for this project.")
           : (optOut ? `Opted this project out of ${skillName}.` : `Included ${skillName} in this project.`);
       } else if (action === "sweep-bundle") {
         const bundleId = body.get("bundle") ?? "";
-        const results = await sweepSkillBundleUpdates(store, { actor: who.name, ...(bundleId ? { onlyBundleId: bundleId } : {}), force: true, now });
+        const results = await sweepSkillBundleUpdates(store, { actor: who.name, authorize: bundleId ? authorizeBundle : authorize, ...(bundleId ? { onlyBundleId: bundleId, expectedPin } : {}), force: true, now });
         const hit = results[0];
         if (!hit) said = "No matching bundle found.";
         else if (hit.status === "updated") {
@@ -3781,19 +3802,22 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }
       } else if (action === "apply-held") {
         const bundleId = body.get("bundle") ?? "";
-        const results = await sweepSkillBundleUpdates(store, { actor: who.name, onlyBundleId: bundleId, allowSuspiciousForId: bundleId, force: true, now });
+        const results = await sweepSkillBundleUpdates(store, { actor: who.name, authorize: authorizeBundle, expectedPin, allowHeldPin: body.get("held") ?? "", onlyBundleId: bundleId, allowSuspiciousForId: bundleId, force: true, now });
         const hit = results[0];
         if (hit?.status === "error") throw Error(hit.error ?? "Could not apply held update.");
         said = hit?.status === "updated" ? `Applied held update (${hit.commit?.slice(0, 12) ?? ""}).` : "No held update to apply.";
       } else if (action === "dismiss-held") {
-        dismissHeldBundleUpdate(store, body.get("bundle") ?? "");
+        store.transact(() => { authorizeBundle(); dismissHeldBundleUpdate(store, body.get("bundle") ?? ""); });
         said = "Dismissed held update.";
       } else if (action === "bundle-auto-update") {
         const autoUpdate = body.get("autoUpdate") === "1";
-        setBundleAutoUpdate(store, body.get("bundle") ?? "", autoUpdate);
+        store.transact(() => { authorizeBundle(); setBundleAutoUpdate(store, body.get("bundle") ?? "", autoUpdate); });
         said = autoUpdate ? "Daily automatic updates enabled." : "Daily automatic updates paused.";
+      } else if (action === "remove-bundle") {
+        removeSkillBundle(store, { id: body.get("bundle") ?? "", actor: who.name, authorize: authorizeBundle, expectedPin }, now);
+        said = "Plug-in removed.";
       } else if (action === "rollback-bundle") {
-        const rolled = rollbackSkillBundle(store, { id: body.get("bundle") ?? "", actor: who.name }, now);
+        const rolled = rollbackSkillBundle(store, { id: body.get("bundle") ?? "", actor: who.name, authorize: authorizeBundle, expectedPin }, now);
         said = `Rolled back ${rolled.bundle.owner}/${rolled.bundle.repoName} to ${rolled.bundle.pinnedCommit.slice(0, 12)}.`;
       } else if (action === "local-sync") {
         const tool = body.get("tool") ?? "";
@@ -3831,7 +3855,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const libView = skillLibraryView(store, { repo: chosen || null });
       libraryData = buildSkillLibraryViewData(libView, chosen || null, chosen ? projectName(chosen) : null);
     } catch (error) {
-      return sendScreen(response, status, settingsViewScreen("Skills", {
+      return sendScreen(response, status, settingsViewScreen("Plug-ins", {
         kind: "settings-skills",
         mode: "error",
         repo: chosen || null,
@@ -3859,16 +3883,17 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         projectSkills = { problem: error instanceof Error ? error.message : "Skills are unavailable. Reload to retry." };
       }
     }
-    const title = chosen ? `Skills for ${projectName(chosen)}` : "Skills";
+    const title = chosen ? `Plug-ins for ${projectName(chosen)}` : "Plug-ins";
     return sendScreen(response, status, settingsViewScreen(title, {
       kind: "settings-skills",
       mode: "main",
+      canManageLibrary: ctx.who.role === "approver" && ctx.who.via === "cookie" && store.accountOf(ctx.who.name)?.projects === null,
       projectSkills,
       repo: chosen || null,
       projectName: chosen ? projectName(chosen) : null,
       projects: projects.map(repo => ({ repo, name: projectName(repo) })),
       library: libraryData,
-      ...(extra.bundleUrl !== undefined ? { bundleUrl: extra.bundleUrl } : {}),
+      ...((extra.bundleUrl ?? url.searchParams.get("install")) ? { bundleUrl: extra.bundleUrl ?? url.searchParams.get("install")! } : {}),
       ...(extra.pasteDraft !== undefined ? { pasteDraft: extra.pasteDraft } : {}),
       said: url.searchParams.get("saved") === "1" ? "Saved." : (extra.said ?? null),
       problem: extra.problem ?? null,
@@ -5075,7 +5100,11 @@ export function buildSkillLibraryViewData(libView: SkillLibraryView, repo: strin
     })),
     bundles: libView.bundles.map(b => ({
       id: b.id,
-      repoLabel: `${b.owner}/${b.repoName}`,
+      repoLabel: b.metadata?.name ?? b.repoName,
+      version: b.metadata?.version ?? null,
+      description: b.metadata?.description ?? null,
+      sourceKind: b.sourceKind,
+      ignoredParts: b.metadata?.ignoredParts ?? [],
       url: b.repoUrl,
       pinnedCommit: b.pinnedCommit,
       previousCommit: b.previousCommit,

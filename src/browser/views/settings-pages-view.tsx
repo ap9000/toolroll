@@ -3111,10 +3111,10 @@ export function ChatApprovalConfirmPageView({ view }: { view: Extract<SettingsBr
 export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, { kind: "settings-skills" }> }): React.ReactElement {
   if (state.mode === "error") {
     return (
-      <KSettingsShell group="agents" title="Skills" sub back="/settings/skills">
-        <KNotice>{state.errorText ?? "Could not update skills."}</KNotice>
+      <KSettingsShell group="agents" title="Plug-ins" sub back="/settings/skills">
+        <KNotice>{state.errorText ?? "Could not update plug-ins."}</KNotice>
         <KActs>
-          <KLinkButton href="/settings/skills" label="Back to Skills" />
+          <KLinkButton href="/settings/skills" label="Back to Plug-ins" />
         </KActs>
       </KSettingsShell>
     );
@@ -3141,7 +3141,7 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
   return (
     <KSettingsShell
       group="agents"
-      title="Skills"
+      title="Plug-ins"
       lead={state.projectName ? `Global skills and overrides for ${state.projectName}.` : "Reusable instructions for agents."}
       sub
       back="/settings/agents"
@@ -3149,7 +3149,63 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
       <SettingsAnswer said={state.said} problem={state.problem} />
       <SettingsProjectPicker action="/settings/skills" projects={state.projects} chosen={state.repo ?? ""} evenOne />
 
-      <KSettingsSection id="skills-library" title={`Skill library (${lib.skills.length})`}>
+      {state.canManageLibrary ? <KSettingsSection id="plugin-install" title="Install a plug-in">
+          <HiddenPostForm action="/settings/skills/library" hiddenFields={{ action: "import-bundle", ...(state.repo ? { repo: state.repo } : {}) }}>
+            <KFormRow label="GitHub URL or folder" hint="Only skills are installed. Other plug-in components stay inactive." variant="wide">
+              <KInput
+                id="bundle-url"
+                name="url"
+                type="text"
+                defaultValue={state.bundleUrl ?? ""}
+                required
+                placeholder="https://github.com/owner/repo"
+                aria-label="GitHub URL or folder"
+              />
+            </KFormRow>
+            <KDisclose summary="Automatic updates"><div className="k-checks">
+              <label>
+                <input type="checkbox" name="autoUpdate" value="1" defaultChecked />{" "}
+                Update clean skills daily
+              </label>
+            </div></KDisclose>
+            <KActs>
+              <KButton variant="primary" type="submit" label="Install plug-in" />
+            </KActs>
+          </HiddenPostForm>
+        </KSettingsSection> : null}
+
+      {lib.bundles.length > 0 ? (
+        <KSettingsSection id="skill-bundles" title="Installed plug-ins">
+          <div className="k-srecs">
+            {lib.bundles.map((b) => (
+              <KSettingsRecord
+                key={b.id}
+                title={`${b.repoLabel}${b.version ? ` · ${b.version}` : ""}`}
+                sub={`${b.skillCount} skill${b.skillCount === 1 ? "" : "s"}${b.description ? ` · ${b.description}` : ""}`}
+              >
+                {b.ignoredParts.length ? <KNote>{b.ignoredParts.map(part => ({ hooks: "Hooks", agents: "Subagents", commands: "Commands", mcp: "Tool servers" })[part]).join(", ")} in this plug-in don't run in Toolroll.</KNote> : null}
+                {b.heldUpdate ? <KNotice>Update held · <KCode>{b.heldUpdate.commit.slice(0, 12)}</KCode>. {b.heldUpdate.reasons.join("; ")}</KNotice> : null}
+                  {b.heldUpdate && state.canManageLibrary ? <KActs>
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "apply-held", bundle: b.id, held: b.heldUpdate.commit }} variant="outline" label="Apply held update" />
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "dismiss-held", bundle: b.id }} variant="ghost" label="Dismiss update" />
+                  </KActs> : null}
+                <KDisclose summary="Source and actions">
+                  <KFacts rows={[["Source", b.sourceKind === "github" ? <a href={b.url} rel="noreferrer">{b.url}</a> : b.url], [b.sourceKind === "github" ? "Commit" : "Content", <KCode>{b.pinnedCommit.slice(0, 12)}</KCode>]]} />
+                  {state.canManageLibrary ? <KActs>
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "sweep-bundle", bundle: b.id }} variant="outline" label={b.sourceKind === "local" ? "Reload" : "Update"} />
+                    {b.previousCommit ? <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "rollback-bundle", bundle: b.id }} variant="outline" label="Roll back" /> : null}
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "bundle-auto-update", bundle: b.id, autoUpdate: b.autoUpdate ? "0" : "1" }} variant="outline" label={b.autoUpdate ? "Pause auto-update" : "Enable auto-update"} />
+                    <PostButton action="/settings/skills/library" fields={{ repo: state.repo ?? "", revision: String(lib.revision), pin: b.pinnedCommit, action: "remove-bundle", bundle: b.id }} variant="outline" label="Remove" />
+                  </KActs> : null}
+                </KDisclose>
+              </KSettingsRecord>
+            ))}
+          </div>
+        </KSettingsSection>
+      ) : null}
+
+      <KDisclose summary={`Skills (${lib.skills.length})`}>
+      <div id="skills-library">
         {lib.skills.length === 0 ? (
           <KNote>No skills in the global library yet.</KNote>
         ) : (
@@ -3163,19 +3219,19 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                   </>
                 }
                 sub={`${sk.description} · ${sk.source}`}
-                action={
+                action={state.canManageLibrary ?
                   <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
                       action: sk.enabled ? "disable-skill" : "enable-skill",
                       sha: sk.sha,
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }} variant="outline" label={sk.enabled ? "Disable" : "Enable"} />
+                    }} variant="outline" label={sk.enabled ? "Disable" : "Enable"} /> : null
                 }
               />
             ))}
           </div>
         )}
 
-        <KDisclose summary="Add a single skill to all projects">
+        {state.canManageLibrary ? <KDisclose summary="Add a single skill to all projects">
           <HiddenPostForm
             action="/settings/skills/library"
             hiddenFields={{ action: "import-skill", method: "paste", repo: state.repo ?? "", revision: String(lib.revision) }}
@@ -3188,55 +3244,12 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
               <KButton sm type="submit" label="Add to global library" />
             </KActs>
           </HiddenPostForm>
-        </KDisclose>
-        <KDisclose summary="Import a GitHub skill bundle" open={Boolean(state.bundleUrl) || (lib.bundles.length === 0 && lib.skills.length === 0)}>
-          <HiddenPostForm action="/settings/skills/library" hiddenFields={{ action: "import-bundle", ...(state.repo ? { repo: state.repo } : {}) }}>
-            <KFormRow label="GitHub repository URL" hint="Imports every SKILL.md found in the repository, pinned to its exact commit SHA." variant="wide">
-              <KInput
-                id="bundle-url"
-                name="url"
-                type="url"
-                defaultValue={state.bundleUrl ?? ""}
-                required
-                placeholder="https://github.com/owner/repo"
-                aria-label="GitHub repository URL"
-              />
-            </KFormRow>
-            <div className="k-checks">
-              <label>
-                <input type="checkbox" name="autoUpdate" value="1" defaultChecked />{" "}
-                Check daily and apply clean updates automatically (suspicious changes are held for review)
-              </label>
-            </div>
-            <KActs>
-              <KButton variant="primary" type="submit" label="Import bundle" />
-            </KActs>
-          </HiddenPostForm>
-        </KDisclose>
-      </KSettingsSection>
+        </KDisclose> : null}
 
-      {lib.bundles.length > 0 ? (
-        <KSettingsSection id="skill-bundles" title="GitHub skill bundles">
-          <div className="k-srecs">
-            {lib.bundles.map((b) => (
-              <KSettingsRecord
-                key={b.id}
-                title={b.repoLabel}
-                sub={`${b.skillCount} skills · ${b.pinnedCommit.slice(0, 12)}`}
-                action={
-                  <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
-                      action: "sweep-bundle",
-                      bundle: b.id,
-                      ...(state.repo ? { repo: state.repo } : {}),
-                    }} variant="outline" label="Check updates" />
-                }
-              />
-            ))}
-          </div>
-        </KSettingsSection>
-      ) : null}
+      </div>
+      </KDisclose>
 
-      {lib.localSync.length > 0 ? (
+      {state.canManageLibrary && lib.localSync.length > 0 ? (
         <KSettingsSection id="skill-local-sync" title="Local tool sync">
           <div className="k-srecs">
             {lib.localSync.map((ls) => (
@@ -3244,13 +3257,13 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
                 key={ls.tool}
                 title={ls.label}
                 sub={`${ls.targetDir}${ls.lastSynced ? ` · synced ${ls.lastSynced}` : ""}`}
-                action={
+                action={state.canManageLibrary ?
                   <PostButton action="/settings/skills/library" fields={{ revision: String(lib.revision), repo: state.repo ?? "",
                       action: "local-sync",
                       tool: ls.tool,
                       enabled: ls.enabled ? "0" : "1",
                       ...(state.repo ? { repo: state.repo } : {}),
-                    }} variant="outline" label={ls.enabled ? "Turn off" : "Turn on"} />
+                    }} variant="outline" label={ls.enabled ? "Turn off" : "Turn on"} /> : null
                 }
               />
             ))}

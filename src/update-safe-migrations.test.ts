@@ -61,9 +61,10 @@ describe("update-safe migrations", () => {
     // v194 adds companion_push_token for paired iPhone APNs alert and Live Activity push tokens.
     // v195 widens seven provider CHECKs to admit Grok, Copilot, Kiro, Amp and Droid while keeping every row.
     // v196 widens the lead, Direct Chat and build provider CHECKs to every agent and restores Pi chats, keeping every row.
+    // v197 preserves bundle history while adding local content pins and inert plug-in metadata.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(196);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196]);
+    expect(SCHEMA_VERSION).toBe(197);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

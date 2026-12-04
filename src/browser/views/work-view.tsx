@@ -437,7 +437,7 @@ type ResultSnapshot = {
   accept: { action: string; receipt: string; withAcceptance: boolean; label: string } | null;
   /** Send back: the run's comment route with the diff it is about and this read's request token. Only with no saved notes
    * waiting: notes the panel doesn't show are never sealed into a revision from here. */
-  sendBack: { action: string; batch: string; source: string; request: string } | null;
+  sendBack: { action: string; batch: string; source: string; request: string; buildNow: boolean } | null;
   /** Saved notes on this result that a Send back would carry: read and sent on the result's own page. */
   notesWaiting: number;
 };
@@ -468,7 +468,7 @@ function resultSnapshotOf(workspace: BrowserWorkspace | null): ResultSnapshot | 
   return {
     taskId: view.id, run, revision: loaded.revision,
     accept: acceptOk ? { action: complete!.action, receipt: complete!.receipt, withAcceptance: complete!.accept != null, label: selected.decision?.label ?? "Accept" } : null,
-    sendBack: sendOk ? { action: back!.action, batch: back!.batch, source: back!.source, request: back!.request } : null,
+    sendBack: sendOk ? { action: back!.action, batch: back!.batch, source: back!.source, request: back!.request, buildNow: back!.buildNow === true } : null,
     notesWaiting,
   };
 }
@@ -565,7 +565,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
       body.set("receipt", shown.accept!.receipt); body.set("run", String(shown.run));
       if (shown.accept!.withAcceptance) body.set("accept", "1");
     } else {
-      body.set("intent", "revise"); body.set("batch", shown.sendBack!.batch); body.set("source", shown.sendBack!.source);
+      body.set("approve", shown.sendBack!.buildNow ? "1" : "0"); body.set("intent", "revise"); body.set("batch", shown.sendBack!.batch); body.set("source", shown.sendBack!.source);
       body.set("request", latest!.sendBack!.request); body.set("note", note.trim());
     }
     const action = kind === "accept" ? shown.accept!.action : shown.sendBack!.action;
@@ -641,7 +641,7 @@ function ResultDecision({ item, workspace, again, onDone, onSettled }: { item: I
     </div>}
     {snapshot.sendBack !== null && <form className="so-work-send" onSubmit={event => { event.preventDefault(); void press("send"); }} data-work-send-back="">
       <KComposer id={`send-back-${snapshot.taskId}`} label="What should change?" placeholder="What should change?" value={note} onChange={setNote}
-        onSend={() => { void press("send"); }} line rows={1} sendLabel="Send back" disabled={busy !== null} sendDisabled={!armed} />
+        onSend={() => { void press("send"); }} line rows={1} sendLabel={snapshot.sendBack.buildNow ? "Send back and build" : "Send back"} disabled={busy !== null} sendDisabled={!armed} />
     </form>}
     {said && <p className={`so-home-said${said.tone === "refused" ? " is-refused" : ""}`} role="status" data-work-said-act={said.tone}>{said.text}</p>}
   </div>;

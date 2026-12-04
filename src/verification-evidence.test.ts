@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { budgetedStatJson, parseNumstat, storeEvidence } from "./evidence.js";
+import { boundStreamHeadTail, budgetedStatJson, parseNumstat, storeEvidence } from "./evidence.js";
 import { openStore, type Store, type VerifyCommand } from "./store.js";
 import { failedVerificationEvidence, isVerificationReceipt, sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
 import { readVerificationView } from "./contracts/verification-view.js";
@@ -68,6 +68,27 @@ describe("verification receipts read through their schema", () => {
   test("the writer refuses a receipt its own schema would refuse", () => {
     expect(() => sealVerificationReceipt(store, dir, runId, HEAD, { ...command, id: 1.5 }, { configured: true, ran: true, exitCode: 0 }, T1))
       .toThrow("The verification receipt does not match its contract: command.id: must be an integer (got a number)");
+  });
+
+  test.each([
+    { shortened: false, redacted: false, damaged: false, captured: true, expected: "failed" },
+    { shortened: true, redacted: false, damaged: false, captured: true, expected: "failed" },
+    { shortened: true, redacted: true, damaged: false, captured: true, expected: "failed" },
+    { shortened: true, redacted: true, damaged: true, captured: true, expected: "unavailable" },
+    { shortened: false, redacted: false, damaged: false, captured: false, expected: "unavailable" },
+  ])("repair uses verified captured logs, including shortened and redacted output: %j", row => {
+    store.handle.prepare("DELETE FROM artifact WHERE run = ?").run(runId);
+    const content = row.shortened ? "head\n" + "failure detail\n".repeat(14000) + "final failure\n" : "failure\n";
+    const logId = storeEvidence(store, dir, runId, "check-log", "failed-check.txt", Buffer.from(boundStreamHeadTail(content, 24 * 1024)), "check exited 1", T1,
+      { captureStatus: row.captured ? "ok" : "failed", redacted: row.redacted, sourceBytesOriginal: Buffer.byteLength(content) });
+    sealVerificationReceipt(store, dir, runId, HEAD, command, { configured: true, ran: true, exitCode: 1 }, T1);
+    if (row.damaged) writeFileSync(join(dir, store.getArtifact(logId)!.key), "changed");
+    const failure = failedVerificationEvidence(store, dir, runId);
+    expect(failure.kind).toBe(row.expected);
+    if (failure.kind === "failed") {
+      expect(Buffer.byteLength(failure.log)).toBeLessThanOrEqual(160 * 1024);
+      if (row.shortened) { expect(failure.log).toContain("head"); expect(failure.log).toContain("final failure"); }
+    }
   });
 
   test("a legacy gate reads its log header and candidate inventory through their schemas; its view reads back as written", () => {

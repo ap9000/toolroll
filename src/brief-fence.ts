@@ -20,3 +20,9 @@ export function fence(text: string): string {
     .replace(/STANDING-ORDERS-/g, "NIGHTORDERS[quoted]-")
     .trim()}`;
 }
+
+/** Preserve a bounded source block's physical lines without letting any line
+ * escape the data prefix. Source readers retain their original size caps. */
+export function fenceLines(text: string): string {
+  return text.split("\n").map(fence).join("\n");
+}

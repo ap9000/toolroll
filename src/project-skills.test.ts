@@ -243,7 +243,7 @@ describe("managed project skills", () => {
       /YAML/,
     );
     expect(() =>
-      validateSkill([file("SKILL.md", main() + "x".repeat(25000))], "test"),
+      validateSkill([file("SKILL.md", main() + "x".repeat(66000))], "test"),
     ).toThrow();
     expect(() =>
       validateSkill(

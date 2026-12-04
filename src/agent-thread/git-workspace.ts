@@ -18,7 +18,7 @@ import { PROOF_LIMITS } from "../proof.js";
 import { ENV, ENV_ALLOWLIST } from "../remote-main.js";
 import { readProjectRegistryNow } from "../repos.js";
 import { projectRowKnown, type Store } from "../store.js";
-import { checkoutGit, hardenedGit, lazyFetchSetting, recordedCommonDir, refusal, TEARDOWN_FLAGS, viewedGitSync } from "../teardown-git.js";
+import { checkoutGit, hardenedGit, lazyFetchSetting, recordedCommonDir, refusal, resolveGitExecutable, TEARDOWN_FLAGS, viewedGitSync } from "../teardown-git.js";
 import type { Runner } from "../worktree.js";
 import { settleLaunch, unsettledLaunch, type CustodyIO } from "./custody.js";
 import { FLEXIBLE_UNAVAILABLE, flexibleAvailable } from "./guards.js";
@@ -128,7 +128,7 @@ function ensurePrivateDir(dir: string): void {
   if (!ownFolder(dir)) throw new Error(`${dir} isn't a private folder of yours`);
 }
 function freshInit(repo: string, branch: string): void {
-  const ran = spawnSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "init", "-q", "--template=", "-b", branch, repo], {
+  const ran = spawnSync(resolveGitExecutable("git"), ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "protocol.allow=never", "init", "-q", "--template=", "-b", branch, repo], {
     cwd: dirname(repo), encoding: "utf8", timeout: 30_000, env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LANG: "C" },
   });
   if (ran.status !== 0) throw new Error(`git init failed${ran.stderr ? `: ${ran.stderr.trim().slice(0, 200)}` : ""}`);

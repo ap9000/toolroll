@@ -1570,6 +1570,23 @@ impl Client {
         })
     }
 
+    pub async fn task_result(&self, task: &str) -> Result<Option<TaskResult>, ApiError> {
+        let (status, text) = self
+            .get_json_raw(&format!("/t/{}/result", encode(task)), 15)
+            .await?;
+        if status == 404 {
+            return Ok(None);
+        }
+        if status != 200 {
+            return Err(ApiError::Refused(format!(
+                "The task result returned HTTP {status}"
+            )));
+        }
+        let parsed = serde_json::from_str::<TaskResult>(&text)
+            .map_err(|_| ApiError::Contract("The task result is unreadable".into()))?;
+        versioned(parsed, |r| r.version).map(Some)
+    }
+
     pub async fn steps(&self, task: &str) -> Result<StepCards, ApiError> {
         versioned(
             self.get::<StepCards>(&format!("/t/{}/steps", encode(task)), "the task's steps")

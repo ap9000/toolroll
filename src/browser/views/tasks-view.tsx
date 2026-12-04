@@ -18,7 +18,8 @@ const go = (href: string): void => { window.location.assign(href); };
 export function usageSummary(limits: BrowserLimits): { key: string; text: string; tone: BrowserLimits["tiles"][number]["tone"]; percent: number }[] {
   const named = new Set<string>();
   return limits.tiles.map(tile => {
-    const word = named.has(tile.name) ? tile.window : tile.name;
+    const partner = tile.key.startsWith("gemini:") && tile.key.endsWith("_partner");
+    const word = partner ? (tile.key.includes("five_hour") ? "Antigravity 3P 5h" : "3P Weekly") : named.has(tile.name) ? tile.window : tile.name;
     named.add(tile.name);
     const percent = Math.round(Math.max(0, tile.percent));
     return { key: tile.key, text: `${word} ${percent}%`, tone: tile.tone, percent };

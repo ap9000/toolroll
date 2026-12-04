@@ -1015,8 +1015,13 @@ export class ExactFileChanged extends Error {}
 
 /** Claude's own file tools refuse the fenced paths in every mode (its shell is fenced by the macOS sandbox), and
  * never edit a read-only one. */
-export function claudeFenceSettings(fence: readonly string[], readOnly: readonly string[] = []): string {
-  const rules = [...fence.flatMap(path => [`Read(/${path})`, `Read(/${path}/**)`, `Edit(/${path})`, `Edit(/${path}/**)`]), ...readOnly.flatMap(path => [`Edit(/${path})`, `Edit(/${path}/**)`])];
+export function claudeFenceSettings(fence: readonly string[], readOnly: readonly string[] = [], exactFiles: readonly string[] = []): string {
+  // Claude denies override allows, and Read rules can't express holes. Only the exact file's own run folder and the
+  // dedicated attachments root above it lose their Read deny (the OS fence still grants nothing there but the verified
+  // exact files). Any broader denied ancestor keeps its deny, so a file under one simply stays unreadable.
+  // Every Edit deny stays, including for each exact file.
+  const near = (path: string) => exactFiles.some(file => dirname(file) === path || dirname(dirname(file)) === path);
+  const rules = [...fence.flatMap(path => [...(near(path) ? [] : [`Read(/${path})`, `Read(/${path}/**)`]), `Edit(/${path})`, `Edit(/${path}/**)`]), ...[...readOnly, ...exactFiles].flatMap(path => [`Edit(/${path})`, `Edit(/${path}/**)`])];
   return JSON.stringify({ permissions: { deny: rules } });
 }
 

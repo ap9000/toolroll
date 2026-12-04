@@ -1,3 +1,6 @@
+import { createDecisionServer } from "./serve.js";
+import { serverRequest } from "../test/server-request.js";
+import { workspaceOf } from "../test/serve-kit.js";
 /**
  * Complete → pull request → merge, against a scripted git and gh (never the network): setup checks gh sign-in
  * and push rights, "Complete and open a pull request" owes a PR for the exact accepted commit, green CI reads
@@ -9,6 +12,8 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { PASSWORDLESS_ACTION } from "./passwordless.js";
+import { freshFacts } from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
@@ -208,6 +213,14 @@ describe("pull requests from Complete", () => {
     // Once per green head.
     expect((await followPullRequests(store, (await observeChecks(store, { exec: green.exec, clock: () => T0 })).seen, { evidenceRoot: dir, exec: green.exec, clock: () => T0 })).ready).toBe(0);
     expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "ready", label: "Ready to merge", canMerge: true });
+    const server = createDecisionServer({ store, repos: [REPO], allowedHosts: ["127.0.0.1:4180"], clock: () => T0, evidenceRoot: dir });
+    try {
+      const login = await serverRequest(server, "/login", { origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ name: "alex", token }).toString() });
+      const cookie = login.headers.getSetCookie().map(value => value.split(";")[0]).join("; ");
+      const page = workspaceOf((await serverRequest(server, "/t/fix-total", { cookie })).body);
+      expect(page.sensitive).toBe(true);
+      expect(page.refreshSeconds).toBeUndefined();
+    } finally { server.close(); }
     const ready = store.listNotifications("all").filter(one => one.kind === "pull-request-ready");
     expect(ready).toHaveLength(1);
     expect(ready[0]).toMatchObject({ pushClass: "merge", link: "/t/fix-total#merge", subject: "Ready to merge: fix-total (PR #12)" });
@@ -246,6 +259,11 @@ describe("pull requests from Complete", () => {
     const gh = scripted([["gh pr view", { stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS") }) }]]);
     expect(await mergeAsPerson(store, { runId, name: "alex", password: "", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password", message: "Enter your password to merge." });
     expect(await mergeAsPerson(store, { runId, name: "alex", password: "not-the-password", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password" });
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
+    await freshFacts.run({ actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
+      ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} }, async () => {
+      expect(await mergeAsPerson(store, { runId, name: "alex", password: "", exec: gh.exec, clock: () => T0 })).toMatchObject({ ok: false, reason: "password" });
+    });
     expect(gh.calls).toEqual([]);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = ?").get(MERGED_ACTION)).toEqual({ n: 0 });
   });

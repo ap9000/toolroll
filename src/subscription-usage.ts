@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
-import { claudeLimitsOf, type LimitReading } from "./provider-limits.js";
+import { claudeLimitsOf, geminiLimitsOf, type LimitReading } from "./provider-limits.js";
 import { billingOf } from "./spend.js";
 import type { Store } from "./store.js";
 import { directChatRunning } from "./plan-limits-demand.js";
@@ -20,6 +20,8 @@ export type GeminiSubscriptionStatus = {
   note: string | null;
 };
 
+type GeminiSubscriptionReading = GeminiSubscriptionStatus & { limits?: LimitReading | null };
+
 export type SubscriptionRefreshResult = {
   claude: LimitReading | null;
   codex: LimitReading | null;
@@ -31,7 +33,7 @@ export type SubscriptionRefreshResult = {
 export type SubscriptionReaders = {
   claude?: () => Promise<LimitReading | null>;
   codex?: () => Promise<LimitReading | null>;
-  gemini?: (now: Date) => Promise<GeminiSubscriptionStatus>;
+  gemini?: (now: Date) => Promise<GeminiSubscriptionReading>;
 };
 
 const CLAUDE_STALE_MS = 30 * 60_000;
@@ -118,85 +120,54 @@ function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}
   });
 }
 
-function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus> {
-  const nowIso = (options.now ?? new Date()).toISOString();
+/** Both commands only inspect the sign-in; neither starts a model turn. */
+async function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus & { limits: LimitReading | null }> {
+  const status: GeminiSubscriptionStatus = { connected: false, provider: "antigravity", topModel: null, modelCount: 0, observedAt: (options.now ?? new Date()).toISOString(), note: null };
+  const bin = options.command ?? resolveExecutable("agy");
+  if (!bin) return { ...status, note: "Install Antigravity CLI (agy)", limits: null };
+  const models = await readAgyCommand(bin, ["models"], options.timeoutMs);
+  const modelLines = models.out.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").map(line => line.trim()).filter(line => /^gemini-/i.test(line));
+  if (models.code !== 0 || modelLines.length === 0) return { ...status, note: models.note ?? "Sign in with `agy acp --login`", limits: null };
+  status.connected = true;
+  status.modelCount = modelLines.length;
+  status.topModel = modelLines.some(line => /gemini-4-neon/i.test(line)) ? "Gemini 4 Neon" : (modelLines[0]?.split(/\s{2,}/)[1] ?? modelLines[0]?.split(/\s+/)[0] ?? null);
+  const usage = await readAgyCommand(bin, ["usage", "--json"], options.timeoutMs);
+  let limits: LimitReading | null = null;
+  if (usage.code === 0) {
+    try { limits = geminiLimitsOf(JSON.parse(usage.out)); } catch { /* An old CLI may return text instead of JSON. */ }
+  }
+  return { ...status, limits, note: limits === null ? usage.note ?? "Usage unavailable. Sign in to Antigravity or update agy to 1.5.23 or later." : null };
+}
+
+/** Bound output before retaining it; never echo CLI diagnostics or sign-in material into the console. */
+function readAgyCommand(bin: string, args: string[], timeoutMs = 12_000): Promise<{ code: number | null; out: string; note: string | null }> {
   return new Promise(resolve => {
-    const bin = options.command ?? resolveExecutable("agy");
-    if (!bin) {
-      resolve({
-        connected: false,
-        provider: "antigravity",
-        topModel: null,
-        modelCount: 0,
-        observedAt: nowIso,
-        note: "Install Antigravity CLI (agy)",
-      });
-      return;
-    }
-    const env = codingEnvironment();
     let child;
     try {
-      child = spawn(bin, ["models"], { cwd: tmpdir(), env, shell: false, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+      child = spawn(bin, args, { cwd: tmpdir(), env: codingEnvironment(), shell: false, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
     } catch {
-      resolve({ connected: false, provider: "antigravity", topModel: null, modelCount: 0, observedAt: nowIso, note: "Could not start agy" });
+      resolve({ code: null, out: "", note: "Could not start agy" });
       return;
     }
     let settled = false;
     let out = "";
-    let err = "";
-    const finish = (status: GeminiSubscriptionStatus) => {
+    let bytes = 0;
+    const finish = (code: number | null, note: string | null) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       try { child.kill("SIGTERM"); } catch {}
-      resolve(status);
+      resolve({ code, out: code === 0 ? out : "", note });
     };
-    const timer = setTimeout(() => finish({
-      connected: false,
-      provider: "antigravity",
-      topModel: null,
-      modelCount: 0,
-      observedAt: nowIso,
-      note: "Timed out checking Gemini",
-    }), options.timeoutMs ?? 12_000);
+    const timer = setTimeout(() => finish(null, "Timed out checking Gemini"), timeoutMs);
     child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", chunk => { out += chunk; });
-    child.stderr?.on("data", chunk => { err += chunk; });
-    child.once("error", () => finish({
-      connected: false,
-      provider: "antigravity",
-      topModel: null,
-      modelCount: 0,
-      observedAt: nowIso,
-      note: "Could not run agy",
-    }));
-    child.once("close", code => {
-      const cleaned = out.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
-      const modelLines = cleaned.split("\n").map(l => l.trim()).filter(l => /^gemini-/i.test(l));
-      const hasNeon = modelLines.some(l => /gemini-4-neon/i.test(l));
-      const topModel = hasNeon ? "Gemini 4 Neon" : (modelLines[0]?.split(/\s{2,}/)[1] ?? modelLines[0]?.split(/\s+/)[0] ?? null);
-      if (code === 0 && modelLines.length > 0) {
-        finish({
-          connected: true,
-          provider: "antigravity",
-          topModel,
-          modelCount: modelLines.length,
-          observedAt: nowIso,
-          note: null,
-        });
-      } else {
-        const msg = err.trim().split("\n").pop()?.slice(0, 120) || "Sign in with `agy acp --login`";
-        finish({
-          connected: false,
-          provider: "antigravity",
-          topModel: null,
-          modelCount: 0,
-          observedAt: nowIso,
-          note: msg,
-        });
-      }
+    child.stdout?.on("data", (chunk: string) => {
+      bytes += Buffer.byteLength(chunk);
+      if (bytes > 256 * 1024) { finish(null, "Gemini usage response was too large"); return; }
+      if (!settled) out += chunk;
     });
+    child.once("error", () => finish(null, "Could not run agy"));
+    child.once("close", code => finish(code, null));
   });
 }
 
@@ -244,7 +215,7 @@ export async function refreshSubscriptions(
     shouldClaude ? gate(() => (readers.claude ?? (() => readClaudeLimits()))(), () => Promise.resolve(null)) : Promise.resolve(null),
     readGemini
       ? (readers.gemini ?? (at => readGeminiSubscription({ now: at })))(now)
-      : Promise.resolve(
+      : Promise.resolve<GeminiSubscriptionReading>(
           (databaseFile !== null ? readStoredGeminiStatus(databaseFile) : null) ?? {
             connected: false,
             provider: "antigravity" as const,
@@ -258,7 +229,14 @@ export async function refreshSubscriptions(
 
   if (codex !== null) store.recordProviderLimits(codex, now);
   if (claude !== null) store.recordProviderLimits(claude, now);
-  if (databaseFile !== null && readGemini) writeStoredGeminiStatus(databaseFile, gemini);
+  if (readGemini) {
+    // A failed or timed-out read keeps the last reading: forgetting a spent window would route work into it.
+    if (gemini.limits) store.recordProviderLimits(gemini.limits, now);
+    if (databaseFile !== null) {
+      const { connected, provider, topModel, modelCount, observedAt, note } = gemini;
+      writeStoredGeminiStatus(databaseFile, { connected, provider, topModel, modelCount, observedAt, note });
+    }
+  }
 
   return { claude, codex, gemini, refreshedAt: now.toISOString() };
 }

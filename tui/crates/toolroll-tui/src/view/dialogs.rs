@@ -626,7 +626,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                     ink(),
                 )),
                 Line::raw(""),
-                Line::from(sheet::act("y", "Stop it", true)),
+                Line::from(sheet::act("Enter", "Stop it", true)),
                 Line::from(Span::styled("Any other key keeps it running.", dim())),
             ],
         ),
@@ -663,20 +663,11 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
             lines.extend(wrap(&clean(&o.consequence), w).into_iter().map(Line::raw));
             lines.push(Line::raw(""));
             lines.push(Line::from(sheet::act("Enter", "Send this answer", true)));
-            lines.push(Line::from(Span::styled("Any other key cancels.", dim())));
-            let fits = w >= 20 && lines.len() + 2 <= area.height as usize;
-            app.answer_shown = fits;
-            if fits {
-                (" Answer ", lines)
-            } else {
-                (
-                    " Answer ",
-                    wrap(crate::app::ANSWER_TOO_LONG, w.max(16))
-                        .into_iter()
-                        .map(|l| Line::from(Span::styled(l, ink())))
-                        .collect(),
-                )
-            }
+            lines.push(Line::from(Span::styled(
+                "Esc cancels · j/k or Space scrolls",
+                dim(),
+            )));
+            (" Answer ", lines)
         }
         Mode::Build { .. } | Mode::Approve { .. } => return draw_build(f, app, area),
         Mode::CommandSheet { .. } => return draw_command_sheet(f, app, area),
@@ -797,21 +788,23 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                     false,
                 )));
             }
-            lines.push(Line::from(Span::styled("Any other key cancels.", dim())));
-            let fits = lines.len() + 2 <= area.height as usize;
-            app.batch_shown = fits;
-            if fits || !app.accept_attach {
-                (" Accept ", lines)
-            } else {
-                (
-                    " Accept ",
-                    wrap(crate::app::NOTES_TOO_LONG, w.max(16))
-                        .into_iter()
-                        .map(|l| Line::from(Span::styled(l, ink())))
-                        .collect(),
-                )
+            lines.push(Line::from(Span::styled(
+                "Esc cancels · j/k or Space scrolls",
+                dim(),
+            )));
+            if !app.accept_reason.is_empty() {
+                wrapped(&mut lines, "Reason", &app.accept_reason, ink());
             }
+            (" Accept ", lines)
         }
+        Mode::AcceptReason(_, text) => (
+            " Exception reason ",
+            vec![
+                Line::raw("Why accept despite these issues?"),
+                Line::raw(clean(text)),
+                Line::raw("Enter reviews your reason · Esc cancels"),
+            ],
+        ),
         Mode::SendBack(pin, typed) => {
             // The notes going back, and the words for the whole change being typed. Not yet a send: Enter shows the
             // whole text to read to its end (SendReview), and only that text is posted.
@@ -869,7 +862,13 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled("▏", ink()),
             ]));
             lines.push(Line::raw(""));
-            let mut keys = sheet::act("Enter", "Read it all, then send", true);
+            let builds = pin.build_now;
+            if builds {
+                lines.push(Line::raw(
+                    "Builds again on the same terms with these notes.",
+                ));
+            }
+            let mut keys = sheet::act("Enter", "Review notes", true);
             keys.push(Span::raw("   "));
             keys.extend(sheet::act("Esc", "Keep the notes", false));
             lines.push(Line::from(keys));
@@ -898,6 +897,46 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
         }
         _ => return,
     };
+    let confirmation = matches!(app.mode, Mode::ConfirmAnswer(_) | Mode::ConfirmAccept(_));
+    let fits = lines.len() + 2 <= area.height as usize && area.width >= 40;
+    if confirmation && fits {
+        app.confirm_scroll = 0;
+        if matches!(app.mode, Mode::ConfirmAnswer(_)) {
+            app.answer_shown = true;
+        } else {
+            app.batch_shown = true;
+        }
+    }
+    if confirmation && !fits {
+        let (r, inner_w) = modal_rect(area, 92);
+        let visible = r.height.saturating_sub(9) as usize;
+        let body = lines;
+        let mut seen = if matches!(app.mode, Mode::ConfirmAnswer(_)) {
+            app.answer_shown
+        } else {
+            app.batch_shown
+        };
+        render_scroll_modal(
+            f,
+            r,
+            inner_w,
+            title,
+            visible == 0 || inner_w < 20,
+            "Window too small to show here. Press w to review in the browser.",
+            &mut app.confirm_scroll,
+            visible,
+            &mut seen,
+            false,
+            || (Line::raw(""), body),
+            |_, _, _, _, _, _| {},
+        );
+        if matches!(app.mode, Mode::ConfirmAnswer(_)) {
+            app.answer_shown = seen;
+        } else {
+            app.batch_shown = seen;
+        }
+        return;
+    }
     let w = lines
         .iter()
         .map(|l| l.width())
@@ -1444,6 +1483,14 @@ pub(super) fn draw_send_review(f: &mut Frame, app: &mut App, area: Rect) {
         true,
         || {
             let mut body: Vec<Line<'static>> = vec![];
+            if pin.build_now {
+                body.extend(
+                    wrap("Builds again on the same terms with these notes.", inner_w)
+                        .into_iter()
+                        .map(Line::raw),
+                );
+                body.push(Line::raw(""));
+            }
             for part in text.split('\n') {
                 body.extend(wrap(part, inner_w).into_iter().map(Line::raw));
             }
@@ -1457,7 +1504,15 @@ pub(super) fn draw_send_review(f: &mut Frame, app: &mut App, area: Rect) {
         },
         |_end, _total, seen, _block, _r, lines| {
             if seen {
-                lines.push(Line::from(sheet::act("Enter", "Send back", true)));
+                lines.push(Line::from(sheet::act(
+                    "Enter",
+                    if pin.build_now {
+                        "Send back and build"
+                    } else {
+                        "Send back"
+                    },
+                    true,
+                )));
             } else {
                 lines.push(Line::from(Span::styled(
                     "Enter sends once you've read to the end.",

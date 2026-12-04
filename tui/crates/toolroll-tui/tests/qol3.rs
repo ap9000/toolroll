@@ -588,6 +588,7 @@ fn accept_with_notes_switched_is_shown_before_enter() {
     use toolroll_tui::app::{ReviewPin, UNDRAWN};
     let mut app = on("t-done");
     app.mode = Mode::ConfirmAccept(ReviewPin {
+        build_now: false,
         task: "t-done".into(),
         version: "t-done".into(),
         run: 2,
@@ -664,6 +665,7 @@ fn an_undrawn_dialog_takes_no_keys() {
             "t-done",
             Box::new(|a: &mut App| {
                 a.mode = Mode::ConfirmAccept(ReviewPin {
+                    build_now: false,
                     task: "t-done".into(),
                     version: "t-done".into(),
                     run: 2,

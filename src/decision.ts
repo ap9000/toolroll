@@ -1,3 +1,4 @@
+import { normalizeStructuredJson } from "./structured-json.js";
 /**
  * The decision payload, validated (§7).
  *
@@ -317,7 +318,7 @@ export function parseHandoff(
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = JSON.parse(normalizeStructuredJson(raw).text);
   } catch (error) {
     return {
       ok: false,

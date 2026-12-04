@@ -169,6 +169,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "chat.proposal.confirm": "lead-send",
   "chat.proposal.dismiss": "lead-send",
   "task.act.steer": "lead-send",
+  "task.act.follow-through": "request-revision",
   "task.act.approve": "approve-plan",
   "task.act.keep-grown": "approve-plan",
   "decision.answer": "answer-question",

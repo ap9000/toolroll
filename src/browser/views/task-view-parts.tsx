@@ -18,7 +18,7 @@ import { cn } from "../ui/kit/utils.js";
 import { renderNow, renderZone } from "../render-env.js";
 import { BeforeAfterProof, PlanSheet, PostForm, ReauthProof } from "../ui/index.js";
 import { EvidenceRecordParts } from "./evidence-record.js";
-import { KLinkButton } from "../ui/kit/index.js";
+import { KButton, KLinkButton } from "../ui/kit/index.js";
 import {
   CompletionReceiptCard,
   CoordinatorProposalCard,
@@ -195,7 +195,7 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
           <p className="meta">
             {view.mergeMethod === "squash" ? "Squash-merges" : view.mergeMethod === "rebase" ? "Rebase-merges" : "Merges"} PR #{view.prNumber} into {view.targetBranch} and deletes its branch.
           </p>
-          <ReauthProof kind="step-up" field="token">
+          <ReauthProof kind="typed-password" field="token">
             <label>Password<input type="password" name="token" autoComplete="current-password" required /></label>
           </ReauthProof>
           {view.needsAnyway ? <>
@@ -524,11 +524,16 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
       </div>;
     case "repairs":
       return <div className={className}>
-        {c.items.map((item, idx) => <p key={idx} className="row">
+        {c.items.map((item, idx) => <div key={idx} className="row">
           <span className="badge">{item.state}</span> {item.words}{" "}
           {item.repairTask !== null && <a href={`/t/${encodeURIComponent(item.repairTask)}`}>Open repair →</a>}
           {" · "}<a href={`/r/${item.sourceRun}`}>Build #{item.sourceRun}</a>
-        </p>)}
+          {c.canAct && item.repairTask === null && ["waiting", "parked", "with-person"].includes(item.state) && <PostForm action={`${c.taskHref}/follow-through`} className="inline">
+            <input type="hidden" name="act" value="repair" />
+            <input type="hidden" name="run" value={item.sourceRun} />
+            <KButton type="submit" label="Start repair" variant="outline" sm />
+          </PostForm>}
+        </div>)}
       </div>;
     case "evidence":
       return <div className={className}>

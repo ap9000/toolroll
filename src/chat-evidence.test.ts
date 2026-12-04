@@ -1,3 +1,6 @@
+import { builderRevisionContext } from "./builder-revision.js";
+import { skillsGrant, checkSkillsManifest } from "./skills-manifest.js";
+import { fenceFor, runFolders } from "./agent-fence.js";
 /**
  * The shared evidence selection every chat surface reads a result's images
  * through: project access and exact task/run/artifact identity, honest
@@ -7,10 +10,12 @@
  */
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, mkdirSync, realpathSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Artifact, type Store } from "./store.js";
+import { PASSWORDLESS_ACTION } from "./passwordless.js";
+import { freshFacts } from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { readAcceptanceEvidence } from "./chat-acceptance.js";
@@ -87,6 +92,20 @@ describe("shared result image selection", () => {
   test("image feedback keeps two targets through saved notes, confirmation and one retried revision", () => {
     const ref = task("alpha", repos.a), run = finished("alpha", ref, "l-alpha");
     diff(run, "alpha");
+    const base = "a".repeat(40), head = "b".repeat(40);
+    store.stampRun(run, { baseRevision: base });
+    store.recordOutcomeFacts(run, { headRevision: head });
+    const report = { version: 1, taskId: "alpha", runId: run, provider: "claude", sessionId: null,
+      branch: "so/alpha", worktree: repos.a, base, head, outcome: "built", committed: true, decisionsIncorporated: [],
+      conclusion: "Kept the existing checkout flow", decisions: ["Reuse the approval action"], assumptions: ["The saved task stays current"],
+      notDone: ["No image viewer"], risks: ["Check phone labels"], freshness: { stampedAt: T0.toISOString(), currentAsOf: head } };
+    artifact(run, "handoff", "handoff.json", Buffer.from(JSON.stringify(report)));
+    const planRoute = store.routeAuthorityFor(ref, "planner");
+    if (!planRoute?.ok) throw Error("plan route");
+    const planRun = store.startRun({ taskRef: ref, route: planRoute.stamp, role: "planner", leaseId: "plan-alpha", runner: "planner", branch: "so/alpha", worktree: repos.a, now: T0 });
+    mkdirSync(join(evidenceRoot, String(planRun)));
+    artifact(planRun, "plan", "plan.md", Buffer.from("## Approach\nKeep the saved result identity.\n"));
+    store.finishRun(planRun, { outcome: "built", now: T0 });
     const first = artifact(run, "screenshot", "one.png", PNG), second = artifact(run, "screenshot", "two.jpg", JPEG);
     const target = (id: number) => ({ run, artifact: id, sha256: store.getArtifact(id)!.sha256 });
     const read = readChatResult(store, who([repos.a]), evidenceRoot, "alpha", run);
@@ -108,6 +127,70 @@ describe("shared result image selection", () => {
     const source = store.revisionSourceOf(store.lookupRef(revised.id)!.id)!;
     const brief = JSON.parse(readFileSync(join(evidenceRoot, source.briefArtifact.key), "utf8"));
     expect(brief.comments.map((one: { image: unknown }) => one.image)).toEqual([target(first), target(second)]);
+    const context = builderRevisionContext(store, evidenceRoot, store.lookupRef(revised.id)!.id, 999, true);
+    expect(context.text).toContain(`| "familyBase": "${base}"`);
+    for (const word of [...report.decisions, ...report.assumptions, ...report.notDone, ...report.risks, "## Approach"]) expect(context.text).toContain(word);
+    expect(context.text).toContain("| Keep the saved result identity.");
+    const withoutPlan = builderRevisionContext(store, evidenceRoot, store.lookupRef(revised.id)!.id, 998, false);
+    expect(withoutPlan.text).not.toContain("## Approach");
+    if (withoutPlan.attachments !== null) rmSync(withoutPlan.attachments.directory, { recursive: true, force: true });
+    const files = context.attachments!.files;
+    expect(files.map(one => readFileSync(one.path))).toEqual([PNG, JPEG]);
+    expect(files.every(one => !one.path.startsWith(evidenceRoot + "/") && (lstatSync(one.path).mode & 0o222) === 0)).toBe(true);
+    expect(checkSkillsManifest(context.attachments!).ok).toBe(true);
+    const grants = skillsGrant({ root: evidenceRoot, manifest: null, attachments: context.attachments });
+    const launch = fenceFor("build", { databaseFile: store.databaseFile(), evidenceRoot, worktree: null, boundary: null,
+      binding: null, runFolders: runFolders(null), poolRoots: [], extra: grants.deny, exactFiles: grants.files, exactDigests: grants.digests, exactFolders: grants.folders });
+    expect(launch.fenceGrants.exactFiles).toEqual(files.map(one => one.path));
+    expect(launch.fenceGrants.readOnly).toEqual(expect.arrayContaining(files.map(one => one.path)));
+    expect(launch.fenceGrants.readable).not.toContain(context.attachments!.directory);
+    chmodSync(files[0]!.path, 0o600);
+    writeFileSync(files[0]!.path, JPEG);
+    expect(checkSkillsManifest(context.attachments!).ok).toBe(false);
+    expect(() => skillsGrant({ root: evidenceRoot, manifest: null, attachments: context.attachments })).toThrow("Feedback attachments changed");
+    expect(() => fenceFor("build", { databaseFile: store.databaseFile(), evidenceRoot, worktree: null, boundary: null,
+      binding: null, runFolders: runFolders(null), poolRoots: [], extra: grants.deny, exactFiles: grants.files, exactDigests: grants.digests, exactFolders: grants.folders })).toThrow("changed");
+    // The plane may clean up its private attachment folders; the agent's exact file grants never write them.
+    rmSync(context.attachments!.directory, { recursive: true, force: true });
+  });
+
+  test.each(["unchanged", "changed-terms", "planned"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
+    const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
+    diff(run, "chat-revision");
+    const me = who([repos.a]);
+    const read = readChatResult(store, me, evidenceRoot, "chat-revision", run);
+    if (!read.ok) throw Error(read.message);
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
+    let payload: Record<string, unknown> = {};
+    const ctx = { store, who: me, now: T0, evidenceRoot, step: 2, readDecisions: new Map<number, number>(),
+      readResults: new Map([[run, { step: 1, snapshot: read.snapshot }]]),
+      draft: (_kind: unknown, value: Record<string, unknown>) => { payload = value; return 1; } };
+    // The lead drafts outside a browser request; it cannot spend a session's proof.
+    expect(freshFacts.run(null, () => executeLeadTool(ctx, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line." })).ok).toBe(true);
+    expect(payload["approveNow"]).toBe(true);
+    expect(executeLeadTool({ ...ctx, channel: "telegram" }, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line." }).ok).toBe(true);
+    expect(payload["approveNow"]).toBe(false);
+    expect(executeLeadTool(ctx, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line.", build_now: false }).ok).toBe(true);
+    expect(payload["approveNow"]).toBe(false);
+    const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: [], approveNow: true };
+    const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
+      ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
+    if (condition === "changed-terms") store.setProjectWrites(repos.a, "anywhere", "alex", T0);
+    if (condition === "planned") {
+      const route = store.routeAuthorityFor(ref, "planner");
+      if (!route?.ok) throw Error("plan route");
+      const planRun = store.startRun({ taskRef: ref, route: route.stamp, role: "planner", leaseId: "revision-plan", runner: "planner", branch: "so/chat-revision", worktree: repos.a, now: T0 });
+      mkdirSync(join(evidenceRoot, String(planRun)));
+      artifact(planRun, "plan", "plan.md", Buffer.from("## Approach\nKeep the current behaviour.\n"));
+      store.finishRun(planRun, { outcome: "built", now: T0 });
+      request.note = "Also add multiply(a, b), with its own test.";
+    }
+    const result = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, request, T0, false, "person"));
+    expect(result.ok).toBe(true);
+    if (!result.ok) throw Error(result.message);
+    const scope = store.getScope(result.taskId)!;
+    expect(scope.approvedDigest === scope.digest).toBe(condition === "unchanged");
+    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(condition !== "unchanged");
   });
 
   test.each(["wrong-run", "digest", "private", "deleted", "stale", "changed-after-proposal"])("image feedback refuses %s without saving or consuming notes", cause => {

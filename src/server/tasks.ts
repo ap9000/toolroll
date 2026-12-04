@@ -138,9 +138,9 @@ import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChan
 import { type Who } from "./session.js";
 import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding } from "../local-landing.js";
-import { localActNow, localOwnerRefusal, withLocalAct } from "../local-owner.js";
+import { localActNow, localOwnerRefusal } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
-import { sessionYesPossible } from "./send-back-build.js";
+import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { plural } from "../design/kit.js";
 
@@ -1494,10 +1494,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null
               : "A newer build of this task came in since this page was drawn. Open the current result, then send it back.";
           },
-          approveNow: localBuild ? (child: string) => withLocalAct("approve-plan", () => {
-            const filed = store.getScope(child);
-            return filed !== null && !approvalOf(filed).approved && approveScope(store, child, who.name, now, filed.digest, "").ok;
-          }) : (child: string) => sessionYesNow(store, child, who.name, now),
+          approveNow: (child: string) => sessionYesNow(store, child, who.name, now),
         } : {}),
         run: id, batch: body.get("batch"), source: body.get("source"), actor: who.name,
         repos: admissionList(), includeUnplaced: visible(null), allowMode: who.via === "cookie",
@@ -1606,17 +1603,21 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const revise = /^\/r\/([0-9]{1,15})\/revise$/.exec(url.pathname);
     if (revise === null) return noPage(who, response);
     const body = readForm(posted, CONSOLE_FORMS.revise);
-    // Seal the live comment batch into ONE unapproved revision task with
-    // an immutable brief (M6.8). Deterministic — no model reads anything
-    // here — and every revision takes its own approval: comments can
-    // semantically widen work, and no path check can prove they did not.
+    // Seal exactly the displayed notes into a revision. An eligible person may approve it in the same act;
+    // otherwise its new plan waits for approval. No model runs here.
     const id = Number(revise[1]);
     const found = store.getRun(id);
     if (found === null || !visible(taskRepoOf(found.taskRef))) {
       return refuse(response, who, 404, "no such run");
     }
     const back = resultReturnTarget(body.get("return"), id, runTasks(found.taskRef));
+    const approveNow = body.get("approve") === "1" && who.via === "cookie" && who.role === "approver" ? revisionApproval(store, who.name, now) : undefined;
     const result = createResultRevision(store, evidenceRoot, {
+      ...(approveNow === undefined ? {} : { approveNow, currentResult: () => {
+        const task = store.externalIdFor(found.taskRef);
+        const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
+        return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null : "A newer result is current. Open it before sending back.";
+      } }),
       run: id, batch: body.get("batch"), source: body.get("source"), actor: who.name,
       repos: admissionList(), includeUnplaced: visible(null), allowMode: who.via === "cookie",
       origin: who.via === "cookie" ? "person" : "machine",
@@ -3342,6 +3343,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const { taskId } = act;
     // Chat's gate, here too (findings.ts familyInReach): every project in this task's family, not only this page's.
     if (familyInWebReach(store, who, taskId, visible) === null) return refuse(response, who, 403, "That task is outside your access.", "/");
+    if (who.via === "cookie" && who.authority === "local-owner" && body.get("act") !== "repair") return refuse(response, who, 403, "Set a password to change findings or evidence.", taskHref(taskId));
     const number = (name: "finding" | "run" | "capture") => Number(body.get(name) ?? "");
     const back = () => redirect(response, `${taskHref(taskId)}#findings`);
     const refused = (message: string) => taskScreen(response, who, taskId, message, 409);
@@ -3874,8 +3876,6 @@ export function localOwnerRoute(store: Store, taskId: string, body: { get(name: 
   return done.ok ? { ok: true, words: done.words } : done;
 }
 
-/** Thrown inside a savepoint to take a refused yes back whole. */
-const NOT_SEALED = Symbol("not sealed");
 /**
  * Send back and build for a signed-in approver (everyday 9 A6): the revision approved through the ordinary approve() with
  * an empty password field (its proof read there, as the Approve button's: a session standing in, a re-check, a password
@@ -3884,19 +3884,7 @@ const NOT_SEALED = Symbol("not sealed");
  * src/password-freshness.test.ts pins this file's functions by position.
  */
 function sessionYesNow(store: Store, child: string, by: string, now: Date): boolean {
-  try {
-    return store.savepoint(() => {
-      const filed = store.getScope(child);
-      if (filed === null || approvalOf(filed).approved) throw NOT_SEALED;
-      // The Approve button's own road: approve() reads the proof (session, re-check, remembered password) and its limits.
-      const yes = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => approveScope(store, child, by, now, filed.digest, "")), result => !result.ok);
-      if (!yes.ok) throw NOT_SEALED;
-      return true;
-    });
-  } catch (error) {
-    if (error === NOT_SEALED) return false;
-    throw error;
-  }
+  return revisionApproval(store, by, now)?.(child) ?? false;
 }
 
 const CODE_STATUS_LABELS: Readonly<Record<CodingSession["status"], string>> = {

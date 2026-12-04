@@ -997,8 +997,8 @@
     },
     {
       "action": "run-checks",
-      "keys": [],
-      "feature": "Run checks again on a result whose checks failed, are out of date or couldn't be read (the palette's Run checks again; the task page's own Run checks post)",
+      "keys": ["f6"],
+      "feature": "Run checks again on a result whose checks failed, are out of date or couldn't be read (F6 or the palette's Run checks again; the task page's own Run checks post)",
       "reason": "Needs a result whose project check holds it back; covered by Rust tests/run_checks.rs and the everyday-9 authority attack suite."
     },
     {

@@ -1220,7 +1220,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // The task card names the miss, its evidence line and the build's result — on the task's own Result tab (one page
     // per task); Retry's note starts with the suggestion.
     const task = workspaceOf(await (await fetch(url("/t/t-fail"), { headers: { cookie } })).text()).view as import("./browser-workspace.js").BrowserTaskView;
-    expect(task.failure).toEqual({ line: `Missed a requirement: ${statement}`, evidence: "The agent's own note says: src/admin.ts still reads LEGACY for the override toggle.",
+    expect(task.failure).toEqual({ kind: "requirement", line: `Missed a requirement: ${statement}`, evidence: "The agent's own note says: src/admin.ts still reads LEGACY for the override toggle.",
       suggestion, link: { label: `See build #${run}`, href: `/t/t-fail?tab=result&run=${run}` } });
     expect(task.result).toMatchObject({ selected: { build: run, failure: { line: `Missed a requirement: ${statement}` } } });
     expect(task.retry).toEqual({ action: "/t/t-fail/requeue", note: suggestion, pins: { run: expect.any(Number), digest: expect.stringMatching(/^[a-f0-9]{32}$/) } });

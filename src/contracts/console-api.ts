@@ -157,7 +157,7 @@ export const CONSOLE_FORMS = {
   agentsCheck: formContract("POST /engine/agents/check", []),
   skillsRevise: formContract("POST /settings/skills/revise", ["run", "repo", "feedback", "nonce"]),
   skillsChange: formContract("POST /settings/skills/import, /settings/skills/change", ["repo", "identity", "revision", "method", "content", "files", "url", "action", "sha", "sample", "nonce", "restore"]),
-  skillsLibrary: formContract("POST /settings/skills/library", ["action", "repo", "url", "skill", "sha", "bundle", "tool", "enabled", "autoUpdate", "optedOut", "method", "content", "files", "revision"]),
+  skillsLibrary: formContract("POST /settings/skills/library", ["action", "repo", "url", "skill", "sha", "bundle", "pin", "held", "tool", "enabled", "autoUpdate", "optedOut", "method", "content", "files", "revision"]),
   kit: formContract("POST /kits/<kit>/<act>", ["repo", "password"]),
   subagents: formContract("POST /settings/lead/subagents/new, /settings/lead/subagents/<id>/<part>, /settings/lead/subagents/questions/<id>/answer", ["choice", "text", "repo", "template", "name", "soul", "op", "id", "schedule", "tool", "state", "note", "model", "dailyTurns", "manager", "password", "backupPresent", "codexBackupModel"], { prefixes: ["use.", "undo.", "field.", "over."] }),
   galleryUse: formContract("POST /flows/new/<template>", ["repo", "send-result", "name", "intent", "previewed", "password"], { dynamic: true }),
@@ -310,7 +310,7 @@ export const CONSOLE_FORMS = {
   // `approve`: Send back and build, the local owner's yes to the revision in the same act (everyday-8 #7).
   diffComment: formContract("POST /r/<run>/comment", ["return", "tab", "intent", "batch", "source", "context", "note", "path", "line", "request", "image", "comment", "approve"]),
   editorLinks: formContract("POST /session/editor-links", ["on", "return"]),
-  revise: formContract("POST /r/<run>/revise", ["return", "batch", "source"]),
+  revise: formContract("POST /r/<run>/revise", ["return", "batch", "source", "approve"]),
   followUp: formContract("POST /r/<run>/checks|add-tests", ["return", "level"]),
   resolveIncident: formContract("POST /i/<id>/resolve", ["return"]),
   taskArchive: formContract("POST /t/<task>/archive", ["reason", "return"]),

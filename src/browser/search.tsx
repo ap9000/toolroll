@@ -20,7 +20,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Lead and subagents", "/settings/lead", "Settings → Agents and models", "lead chat subagent"],
   ["Tools", "/settings/tools", "Settings → Agents and models", "mcp"],
   ["Knowledge", "/settings/knowledge", "Settings → Agents and models", "instructions project knowledge"],
-  ["Skills", "/settings/skills", "Settings → Agents and models", "skill tests"],
+  ["Plug-ins", "/settings/skills", "Settings → Agents and models", "skills plugin plugins skill tests"],
   ["Learning", "/settings/learning", "Settings → Agents and models", "lessons"],
   ["Chat apps", "/settings/alerts#chat-apps", "Settings → Chat apps and alerts", "telegram slack discord teams phone"],
   ["Operating mode", "/mode", "Settings → Approvals and safety", "hands-off mode"],

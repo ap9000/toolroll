@@ -296,7 +296,7 @@ describe("every answer is its contract's shape", () => {
     }
     // Nothing owed, nothing blocking, and nobody else needed: Accept is this person's plain completion (said before the dialog).
     const steps = stepCardsSchema.parse((await read("operator", "/t/t-ready/steps")).body);
-    expect(steps.review).toEqual({ run, receipt: expect.stringMatching(/^[0-9a-f]{64}$/), source: store.getScope("t-ready")!.digest,
+    expect(steps.review).toEqual({ buildNow: true, run, receipt: expect.stringMatching(/^[0-9a-f]{64}$/), source: store.getScope("t-ready")!.digest,
       accept: { owed: null, blockers: [], needs: null } });
     // The result waiting has its saved commit: a build shell can be opened on it.
     expect(steps.shell).toEqual({ run, why: null });

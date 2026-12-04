@@ -277,6 +277,8 @@ public extension ProviderLimit {
         switch window.lowercased() {
         case "seven_day", "weekly", "week": return "Weekly"
         case "five_hour", "5h": return "5-hour"
+        case "five_hour_partner": return "5-hour (Claude & GPT via Antigravity)"
+        case "seven_day_partner": return "Weekly (Claude & GPT via Antigravity)"
         case "one_day", "daily", "day": return "Daily"
         case "monthly", "month", "thirty_day": return "Monthly"
         default:
@@ -312,6 +314,8 @@ public extension ProviderLimit {
     static func tightestPerProvider(_ all: [ProviderLimit]) -> [ProviderLimit] {
         var best: [String: ProviderLimit] = [:]
         for one in all {
+            // Partner models have separate Antigravity windows; the compact Gemini summary is its own quota.
+            if one.provider == "gemini", one.window.hasSuffix("_partner") { continue }
             if let current = best[one.provider], (current.reached ? 101 : current.usedPercent) >= (one.reached ? 101 : one.usedPercent) { continue }
             best[one.provider] = one
         }
