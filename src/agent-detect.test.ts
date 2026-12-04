@@ -360,6 +360,10 @@ describe("the other agents: looked at, never run", () => {
         signIn: "agy acp --login",
       });
 
+      // 4b. Many later checks on OTHER runners never push this computer's failure out of view (no history cap).
+      for (let i = 0; i < 60; i++) store.requestAcpCheck({ provider: "antigravity", runner: "remote-mac", model: "gemini-4-neon-high", by: "alex" }, T1);
+      expect(acpCheckedHere(store, { host: localHost, env: { PATH: bin, HOME: home }, home })("antigravity")).toBe(false);
+
       // 5. A newer passing check after that failure restores signed-in.
       store.recordAcpAttestation({
         provider: "antigravity", runner: "local-mac", launch: launchV2,

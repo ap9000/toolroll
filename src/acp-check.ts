@@ -262,6 +262,13 @@ async function runSteps(job: AcpCheckJob, request: AcpCheckRequest, at: StepCont
   const options = (network: NetworkProfile, extra: Partial<RunOptions>): Parameters<typeof invokeAgent>[4] => ({
     cwd: at.worktree, idleTimeoutMs: 60_000, timeoutMs: 300_000, clock,
     network: { policy: network },
+    // After invokeAgent's own setup awaits, right before the spawn: the project may have narrowed since this step began.
+    networkStillHolds: () => {
+      const current = resolveNetwork(request.provider, store.projectNetwork(at.repo), repositoryEcosystems(at.repo), request.model);
+      return JSON.stringify(intersectNetworks(network, current)) === JSON.stringify(intersectNetworks(network, network))
+        ? null
+        : "the project's network was narrowed while this check was being set up — nothing was started; run the check again";
+    },
     ...(job.keyHome === undefined ? {} : { keyHome: job.keyHome }),
     ...(job.agent === undefined ? {} : { runner: job.agent }),
     ...extra,

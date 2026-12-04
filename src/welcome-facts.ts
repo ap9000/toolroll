@@ -128,12 +128,11 @@ export function acpCheckEvidenceHere(
         && sameMachineHost(one.host, here)
         && (options.runner === undefined || one.name === options.runner),
     );
-    const checks = store.acpChecksFor(provider, 50);
     let stale: { recordedAt: string; reason: "changed-launch" | "failed-since" } | null = null;
     for (const runner of localRunners) {
       const att = store.acpAttestationFor(provider, runner.name);
       if (att === null) continue;
-      const runnerChecks = checks.filter(one => one.runner === runner.name);
+      const runnerChecks = store.acpChecksFor(provider, 0, runner.name);
       if (failedAfterAttestation(runnerChecks, att.recordedAt)) {
         if (stale === null || att.recordedAt > stale.recordedAt) stale = { recordedAt: att.recordedAt, reason: "failed-since" };
         continue;

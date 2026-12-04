@@ -292,6 +292,23 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
       expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy).toMatchObject({ mode: "allowlist", loopback: "any" });
       expect((seenCase1[1] as { policy: NetworkProfile } | undefined)?.policy.hosts).toContain("api.example.com");
 
+      // Case 1b: narrowed DURING invokeAgent's own setup (after the step began, before the spawn): the spawn-time
+      // re-check says so, and invokeAgent starts nothing.
+      fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
+      fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);
+      const holds: Array<string | null> = [];
+      await runAcpChecks({
+        store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env, platform: "darwin",
+        invoke: async (_s, _r, _spec, _inv, opts) => {
+          holds.push(opts?.networkStillHolds === undefined ? "missing" : opts.networkStillHolds());
+          fileStore.setProjectNetwork(repoA, { mode: "allowlist", hosts: ["api.example.com"], loopback: "any" }, "alex", now);
+          holds.push(opts?.networkStillHolds === undefined ? "missing" : opts.networkStillHolds());
+          return { kind: "refused", reason: "stopped", providerVersion: null, diagnostic: "stop step spy" };
+        },
+      });
+      expect(holds[0]).toBeNull();
+      expect(holds[1]).toMatch(/narrowed while this check was being set up/);
+
       // Case 2: open → allowlist + loopback:"proxy-only" between step 1 and step 2 on darwin refuses step 2 without spawning.
       fileStore.setProjectNetwork(repoA, { mode: "open", hosts: [], loopback: "any" }, "alex", now);
       const id2 = fileStore.requestAcpCheck({ provider: "antigravity", runner: RUNNER, model: "gemini-4-neon", repo: repoA, by: "alex" }, now);

@@ -9057,7 +9057,13 @@ export class Store {
   acpCheck(id: number): AcpCheckRequest | null { return this.mapOne("SELECT * FROM acp_check_request WHERE id = ?", readAcpCheck, id); }
 
   /** The checks asked for an agent, newest first (for the providers screen). */
-  acpChecksFor(provider: string, limit = 10): AcpCheckRequest[] { return this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? ORDER BY id DESC LIMIT ?", readAcpCheck, provider, limit); }
+  /** The latest checks of `provider`, newest first. With `runner`: every check on that runner, uncapped (a failure since
+   * an attestation must never age out of view behind other runners' checks). */
+  acpChecksFor(provider: string, limit = 10, runner?: string): AcpCheckRequest[] {
+    return runner === undefined
+      ? this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? ORDER BY id DESC LIMIT ?", readAcpCheck, provider, limit)
+      : this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? AND runner = ? ORDER BY id DESC", readAcpCheck, provider, runner);
+  }
 
   /** The SQL that proves a watch still holds its lease (runner, repo, owner) at `?` — appended with its bindings. */
   private static readonly WATCH_LIVE = "EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = acp_check_request.runner AND w.repo = acp_check_request.watch_repo AND w.owner = acp_check_request.watch_owner AND w.expires_at > ?)";
