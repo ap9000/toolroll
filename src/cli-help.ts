@@ -216,7 +216,7 @@ Tasks (\`toolroll task --help\` lists every task command)
   toolroll task ready <id>  can I merge it? each check, and what clears a blocker
   toolroll task wait <id> [--timeout <seconds>]
                                wait for this attempt to finish or need a person
-  toolroll task scope <id> --goal <text>
+  toolroll task scope <id> --goal <text> --acceptance "<statement>|<evidence,kinds>"
                                write a task's plan from the command line
 
 Agent guides

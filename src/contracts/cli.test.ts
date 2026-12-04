@@ -173,7 +173,9 @@ describe("the CLI's --json contract", () => {
       execFileSync("mkdir", [outside]);
       const was = process.cwd();
       process.chdir(outside);
-      try { await cli(["--json"]); } finally { process.chdir(was); }
+      // Temp folders may live inside the checkout. This sample requires no repository; quick-start's own tests cover discovery.
+      try { await record(["--json"], write => main(["--json"], write, { quickStart: { findRepo: async () => null } })); }
+      finally { process.chdir(was); }
       await operate(["task", "add", "Tidy the README", "--id", "t-readme", "--repo", repo, "--json"]);
       await operate(["task", "add", "Fix the login form", "--id", "t-login", "--repo", repo, "--json"]);
       await operate(["task", "list", "--json"]);

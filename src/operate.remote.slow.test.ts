@@ -141,6 +141,18 @@ function triggerFor(flow: number): number {
 }
 
 describe("runOperateAs", () => {
+  it.each([
+    ["--goal", "--plan"], ["--body", "--just-code"],
+  ])("remote filing preserves %s and %s", async (goalFlag, planFlag) => {
+    const goal = "Preserve the goal sent by the Mac app.";
+    expect(await as(sam, ["task", "add", "Fix remote filing", "--repo", A, goalFlag, goal, planFlag, "--json"]), out.join("\n")).toBe(0);
+    const id = String((last()["task"] as { id: string }).id);
+    expect(store.lookupRef(id)).toMatchObject({ repo: A, plan: planFlag === "--plan" ? "requested" : null });
+    expect(store.getScope(id)).toMatchObject({ goal, approvedAt: null, approvedDigest: null,
+      acceptance: [{ id: "c1", statement: goal, how: null, evidence: ["manual-review"] }] });
+    expect(loginReads).toEqual([]);
+  });
+
   it("runs an act token's command as its person, in their project, with the token in the action history", async () => {
     expect(await as(sam, ["task", "add", "Tidy the remote docs", "--repo", A, "--json"])).toBe(0);
     const filed = last();

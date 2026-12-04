@@ -1961,7 +1961,8 @@ public actor ToolrollClient {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
             if let project, !project.isEmpty { argv += ["--repo", project] }
-            if !body.isEmpty { argv += ["--body", body] }
+            if !body.isEmpty { argv += ["--goal", body] }
+            argv.append(planFirst ? "--plan" : "--just-code")
             return (try await runRemoteCli(argv: argv, defaultDone: "Task filed."), nil)
         }
         var fields = [
