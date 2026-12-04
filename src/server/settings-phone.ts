@@ -25,7 +25,7 @@ import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api
 import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
 import { encodeQr } from "../qr.js";
 import { authenticateAccount } from "../scope.js";
-import { fastOwnerMay, fastPrincipalOf } from "../owner-mode.js";
+import { fastOwnerMay } from "../owner-mode.js";
 import { relativeAge } from "./chrome-helpers.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -136,7 +136,7 @@ export interface PhoneSettingsDeps {
 /** What the page is drawing on: the QR (the pair POST's answer only), or a problem to say first. */
 type PageOptions = { problem?: string; qr?: { payload: string; pairSessionId: string; expiresAtMs: number } };
 
-export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store" | "clock" | "sendScreen" | "chromeFor">, deps: PhoneSettingsDeps) {
+export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store" | "clock" | "sendScreen" | "chromeFor" | "fastPrincipalOf">, deps: PhoneSettingsDeps) {
   const { store } = runtime;
   const mac = (deps.platform ?? process.platform) === "darwin";
   const thisMac = mac ? "this Mac" : "this computer", ThisMac = mac ? "This Mac" : "This computer";
@@ -395,7 +395,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     if (!store.isInstanceOperator(who.name)) return render(ctx.response, 403, who, { problem: "An instance operator turns phone access on or off." });
     // Turning remote/hosted access on remains proof-gated even in fast mode (plan-v2 §Slice B #2).
     const turnsRemoteOn = act === "hosted-on" || (act === "on" && body.get("hosted") === "1");
-    const fastOk = !turnsRemoteOn && fastOwnerMay("phone-settings", fastPrincipalOf(store, who), runtime.clock());
+    const fastOk = !turnsRemoteOn && fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), runtime.clock());
     if (!fastOk && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     // "on" carries the hosted choice from its checkbox; hosted-on/off change only that, and only while access is on
     // (decided inside the access queue, after any change posted before this one).
@@ -411,7 +411,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const body = readForm(ctx.posted, CONSOLE_FORMS.phonePair);
     if (body.getAll("password").length > 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
     // Pairing a phone is a credential act in secure mode; fast mode admits the owner's session.
-    if (!fastOwnerMay("phone-settings", fastPrincipalOf(store, who), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
+    if (!fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     const service = deps.access.service();
     if (service === null) return render(ctx.response, 409, who, { problem: "Turn on phone access first." });
     const binding = bindingOf(who);
@@ -492,7 +492,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       const before = phoneApprovalPolicyOf(store, deviceId);
       if (before.minutes === minutes && before.source === "phone") return "same";
       // Asking less often — a longer window, or a fixed one made renewable — takes the password typed now in secure mode.
-      if (loosens(before, minutes) && !fastOwnerMay("phone-settings", fastPrincipalOf(store, who), now) && !passwordHolds(who, body.get("password") ?? "")) return "password";
+      if (loosens(before, minutes) && !fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), now) && !passwordHolds(who, body.get("password") ?? "")) return "password";
       setPhoneApprovalPolicy(store, { deviceId, minutes, by: who.name, via: "mac", now });
       return "changed";
     });
@@ -506,7 +506,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phoneRemove);
     if (body.getAll("password").length > 1 || body.getAll("device").length !== 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
-    if (!fastOwnerMay("phone-settings", fastPrincipalOf(store, who), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
+    if (!fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     // Only the person's own phone, removed now: its sessions end before this answers; the relay hears in the background.
     if (!removePhone(deps.access.service(), store, body.get("device") ?? "", who.name, runtime.clock())) return render(ctx.response, 404, who, { problem: "That phone isn't paired." });
     return redirect(ctx.response, "/settings/phone#phone-devices");
@@ -516,7 +516,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phonePasskeyEnable);
     if (body.getAll("password").length > 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
-    if (!fastOwnerMay("phone-settings", fastPrincipalOf(store, who), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
+    if (!fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     const service = deps.access.service();
     if (service === null) return render(ctx.response, 409, who, { problem: "Turn on phone access first." });
     if (openPasskeyEnrollment(service, who.name) === null) return render(ctx.response, 409, who, { problem: "Passkey enrollment isn't available right now." });
@@ -527,7 +527,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const who = browserCaller(ctx.who);
     const body = readForm(ctx.posted, CONSOLE_FORMS.phonePasskeyRevoke);
     if (body.getAll("password").length > 1 || body.getAll("credential").length !== 1) return render(ctx.response, 400, who, { problem: "Submit one value for each field." });
-    if (!fastOwnerMay("phone-settings", fastPrincipalOf(store, who), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
+    if (!fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), runtime.clock()) && !passwordHolds(who, body.get("password") ?? "")) return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     if (!revokePasskey(store, body.get("credential") ?? "", who.name, runtime.clock(), deps.access.service())) return render(ctx.response, 404, who, { problem: "That passkey isn't active." });
     return redirect(ctx.response, "/settings/phone#phone-passkeys");
   }
@@ -544,7 +544,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const now = runtime.clock();
     const saved = store.transact((): "operator" | "password" | "same" | "changed" => {
       if (!store.isInstanceOperator(who.name)) return "operator";
-      if (!fastOwnerMay("phone-settings", fastPrincipalOf(store, who), now) && !passwordHolds(who, body.get("password") ?? "")) return "password";
+      if (!fastOwnerMay("phone-settings", fastPrincipal(who, ctx.request), now) && !passwordHolds(who, body.get("password") ?? "")) return "password";
       const before = passkeyWindowMinutes(store);
       if (before === wanted) return "same";
       savePasskeyWindow(store, wanted);
@@ -555,6 +555,10 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     if (saved === "password") return render(ctx.response, 403, who, { problem: passwordProblem(who) });
     if (saved === "changed") endPasskeyWindows(deps.access.service());
     return redirect(ctx.response, "/settings/phone#phone-passkeys");
+  }
+
+  function fastPrincipal(who: CookieWho, request: HandlerContext["request"]) {
+    return typeof runtime.fastPrincipalOf === "function" ? runtime.fastPrincipalOf(who, request) : null;
   }
 
   return {

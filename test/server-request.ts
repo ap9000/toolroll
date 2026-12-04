@@ -3,11 +3,12 @@ import type { Socket } from 'node:net';
 import { Duplex } from 'node:stream';
 
 /** Exercise the real HTTP request handler without opening a port. Transport and browser behavior need separate checks. */
-export function serverRequest(server: Server, path: string, headers: Record<string, string> = {}, options: { method?: string; body?: string; remoteAddress?: string } = {}): Promise<{ status: number; headers: Headers; body: string }> {
+export function serverRequest(server: Server, path: string, headers: Record<string, string> = {}, options: { method?: string; body?: string; remoteAddress?: string; localAddress?: string } = {}): Promise<{ status: number; headers: Headers; body: string }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     const socket = new Duplex({ read() {}, write(chunk, _encoding, done) { chunks.push(Buffer.from(chunk)); done(); } });
     Object.defineProperty(socket, 'remoteAddress', { value: options.remoteAddress ?? '127.0.0.1' });
+    Object.defineProperty(socket, 'localAddress', { value: options.localAddress ?? (options.remoteAddress === undefined ? '127.0.0.1' : undefined) });
     const request = new IncomingMessage(socket as Socket);
     request.method = options.method ?? 'GET'; request.url = path; request.headers = { host: '127.0.0.1:4180', ...headers };
     const response = new ServerResponse(request);
@@ -15,10 +16,20 @@ export function serverRequest(server: Server, path: string, headers: Record<stri
     response.on('error', reject);
     response.on('finish', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
-      const body = raw.slice(raw.indexOf('\r\n\r\n') + 4);
+      const headEnd = raw.indexOf('\r\n\r\n');
+      const headBlock = headEnd === -1 ? '' : raw.slice(0, headEnd);
+      const body = headEnd === -1 ? raw : raw.slice(headEnd + 4);
       const responseHeaders = new Headers();
-      for (const [name, value] of Object.entries(response.getHeaders())) {
-        if (value !== undefined) for (const one of Array.isArray(value) ? value : [value]) responseHeaders.append(name, String(one));
+      const rawLines = headBlock.split('\r\n').slice(1);
+      if (rawLines.length > 0) {
+        for (const line of rawLines) {
+          const sep = line.indexOf(':');
+          if (sep > 0) responseHeaders.append(line.slice(0, sep).trim(), line.slice(sep + 1).trim());
+        }
+      } else {
+        for (const [name, value] of Object.entries(response.getHeaders())) {
+          if (value !== undefined) for (const one of Array.isArray(value) ? value : [value]) responseHeaders.append(name, String(one));
+        }
       }
       socket.destroy();
       resolve({ status: response.statusCode, headers: responseHeaders, body });

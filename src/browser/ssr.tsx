@@ -9,7 +9,7 @@ import type { BrowserFocusTask, BrowserStepUp, BrowserWorkspace } from "../brows
 import { WorkspaceApp } from "./app.js";
 import { provideParts } from "./lazy-views.js";
 import { withRenderEnv, type RenderEnv } from "./render-env.js";
-import { FormToken, LocalStepUpContext, Passwordless, StepUpContext } from "./ui/post-form.js";
+import { FastOwnerActsContext, FormToken, LocalStepUpContext, Passwordless, StepUpContext } from "./ui/post-form.js";
 import { FocusTaskCard } from "./ui/task-parts.js";
 import { ViewHost } from "./views/index.js";
 import * as views from "./views/bundle.js";
@@ -40,16 +40,18 @@ export function renderViewMarkup(
   view: NonNullable<BrowserWorkspace["view"]>,
   csrf: string,
   env: RenderEnv,
-  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+  options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string },
 ): string {
   return withRenderEnv(env, () => renderToStaticMarkup(
     <FormToken.Provider value={csrf}>
       <Passwordless.Provider value={options?.passwordless === true}>
-        <StepUpContext.Provider value={options?.stepUp}>
-          <LocalStepUpContext.Provider value={options?.localStepUp}>
-            <ViewHost view={view} csrf={csrf} />
-          </LocalStepUpContext.Provider>
-        </StepUpContext.Provider>
+        <FastOwnerActsContext.Provider value={new Set(options?.fastActs ?? [])}>
+          <StepUpContext.Provider value={options?.stepUp}>
+            <LocalStepUpContext.Provider value={options?.localStepUp}>
+              <ViewHost view={view} csrf={csrf} />
+            </LocalStepUpContext.Provider>
+          </StepUpContext.Provider>
+        </FastOwnerActsContext.Provider>
       </Passwordless.Provider>
     </FormToken.Provider>,
   ));
@@ -60,16 +62,18 @@ export function renderFocusTaskMarkup(
   focus: BrowserFocusTask,
   csrf: string,
   env: RenderEnv,
-  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+  options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string },
 ): string {
   return withRenderEnv(env, () => renderToStaticMarkup(
     <FormToken.Provider value={csrf}>
       <Passwordless.Provider value={options?.passwordless === true}>
-        <StepUpContext.Provider value={options?.stepUp}>
-          <LocalStepUpContext.Provider value={options?.localStepUp}>
-            <FocusTaskCard focus={focus} />
-          </LocalStepUpContext.Provider>
-        </StepUpContext.Provider>
+        <FastOwnerActsContext.Provider value={new Set(options?.fastActs ?? [])}>
+          <StepUpContext.Provider value={options?.stepUp}>
+            <LocalStepUpContext.Provider value={options?.localStepUp}>
+              <FocusTaskCard focus={focus} />
+            </LocalStepUpContext.Provider>
+          </StepUpContext.Provider>
+        </FastOwnerActsContext.Provider>
       </Passwordless.Provider>
     </FormToken.Provider>,
   ));

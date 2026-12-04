@@ -1699,6 +1699,8 @@ export type BrowserWorkspace = {
   scripted?: boolean;
   /** Passwordless is on for this signed-in browser: ceremony password fields are left out (docs/plans/passwordless.md). */
   passwordless?: boolean;
+  /** Fast-mode acts currently authorized for this exact browser session + transport (`fastOwnerMay` in `serve.ts`). */
+  fastActs?: readonly string[];
   /** Signed in with the identity provider: step-up status (confirmed or confirm link) for workspace forms. */
   stepUp?: BrowserStepUp;
   /** Easy start: local owner with no password yet — href to /password/set carrying this page on. */

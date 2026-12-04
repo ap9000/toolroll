@@ -9,8 +9,8 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openStore, type Store } from "./store.js";
-import { addApprover, propose, type Scope } from "./scope.js";
+import { openStore, releaseAuthorityOfTask, type Store } from "./store.js";
+import { addApprover, propose, RELEASE_PASSKEY_REQUIRED, type Scope } from "./scope.js";
 import { releaseTermsFor } from "./release-carry.js";
 import { setChatApproval } from "./chat-approval.js";
 import { verifyApproverStanding } from "./principal.js";
@@ -67,14 +67,12 @@ function recordRelease(merge: string, version: string): void {
 }
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
-/** A deploy gate filed as `toolroll release` files one, and its card's Continue, on message 77. */
+/** A candidate-only deploy gate (no release terms), and its card's Continue, on message 77. */
 function continueToken(): string {
   const candidate = git("rev-parse", "HEAD");
   store.createTask({ id: "release-0.9.73", title: "Release 0.9.73" }, NOW);
   store.placeTask(store.refFor("built-in", "release-0.9.73").id, repo, {}, NOW);
-  const terms = releaseTermsFor(store, { repo, version: "0.9.73", branch: "release-0.9.73", pr: 260, candidate, now: NOW });
-  if (!terms.ok) throw new Error(terms.why);
-  propose(store, { taskId: "release-0.9.73", goal: "Verify 0.9.73", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: terms.terms, now: NOW });
+  propose(store, { taskId: "release-0.9.73", goal: "Verify 0.9.73", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], now: NOW });
   const binding = store.liveTelegramBinding(BOT)!;
   const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
   if (!who.ok) throw new Error("standing");
@@ -114,11 +112,12 @@ test.each(["refuse", "throw"] as const)("a terms file Telegram %ss leaves no App
   expect(live(first.tokens[0]!)).toBe(false);
 });
 
-test.each([null, "refuse", "throw"] as const)("a release that changed while it was read is shown again through the same gate (upload %s) (0.9.73 review round 2, finding 4)", async fault => {
+test.each([null, "refuse", "throw"] as const)("a deploy gate that changed while it was read is shown again through the same gate (upload %s) (0.9.73 review round 2, finding 4)", async fault => {
   const continued = await tap(continueToken());
   expect(continued.labels).toEqual(["Approve", "Cancel"]);
-  // The release changes before Approve: a later release is now the last verified one, so the change list differs.
-  recordRelease(git("rev-parse", "HEAD"), "0.9.72-1");
+  // The gate changes before Approve: its scope terms change so the card digest differs.
+  const candidate = git("rev-parse", "HEAD");
+  propose(store, { taskId: "release-0.9.73", goal: "Verify 0.9.73 (updated)", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], now: NOW });
   documentFault = fault;
   const documents = calls.filter(call => call.method === "sendDocument").length;
   const refreshed = await tap(continued.tokens[0]!);
@@ -161,15 +160,11 @@ test("a folder on this computer named only in the full-terms file sends no file,
   expect(sealed()).toBe(false);
 });
 
-test("a release whose full terms come to name a folder on this computer while it is read sends no file and leaves no button", async () => {
-  const before = git("rev-parse", "HEAD");
-  git("commit", "-q", "--allow-empty", "-m", "Rotate the deploy key in ~/.ssh/deploy");
-  for (let n = 1; n <= 5; n++) git("commit", "-q", "--allow-empty", "-m", `Tidy step ${n}`);
-  // The last verified release is after that commit: the card shown first doesn't list it.
-  recordRelease(git("rev-parse", "HEAD~1"), "0.9.72-1");
+test("a deploy gate whose full terms come to name a folder on this computer while it is read sends no file and leaves no button", async () => {
   const token = continueToken();
-  // While it is read, an older release becomes the last verified one: the change list now reaches the private commit.
-  recordRelease(before, "0.9.72-2");
+  // While it is read, its terms come to name a private folder on this computer.
+  const candidate = git("rev-parse", "HEAD");
+  propose(store, { taskId: "release-0.9.73", goal: "Rotate the deploy key in ~/.ssh/deploy", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], now: NOW });
   const documents = calls.filter(call => call.method === "sendDocument").length;
   const after = await tap(token);
   expect(calls.filter(call => call.method === "sendDocument")).toHaveLength(documents);
@@ -180,23 +175,42 @@ test("a release whose full terms come to name a folder on this computer while it
   expect(sealed()).toBe(false);
 });
 
-test("a release card names its project, never its folder, and still reaches Telegram with its file and Approve", async () => {
+test("a deploy-gate card names its project, never its folder; a real release in Telegram refuses chat approval and links to Toolroll (Finding 1)", async () => {
   const continued = await tap(continueToken());
   expect(continued.labels).toEqual(["Approve", "Cancel"]);
   const documents = calls.filter(call => call.method === "sendDocument");
   expect(documents).toHaveLength(1);
   // The file names the project by its GitHub owner/name; the folder is nowhere in anything sent.
   expect(documents[0]!.upload).toContain("Project: project (example-invalid/project)");
-  expect(documents[0]!.upload).toContain("Repository: example-invalid/project");
   const sent = JSON.stringify(calls);
   expect(sent).not.toContain(repo);
   expect(sent).not.toContain(dir);
   // The web and the CLI keep the path: the same card worded for them names the folder.
   expect(releaseCardOf(store, store.getScope("release-0.9.73")!, "f".repeat(64), { profile: permissionPlainWords }).full).toContain(repo);
-  // Approving from chat works as before: the binding is the card's digest, not its words.
-  const approved = await tap(continued.tokens[0]!);
-  expect(approved.text).toContain("Release approved");
-  expect(sealed()).toBe(true);
+
+  // A real release (with signed release terms): NEVER offers Continue/Approve in Telegram, links to Toolroll's release
+  // sheet, never leaks the local folder, and refuses any forged Telegram callback tap.
+  const candidate = git("rev-parse", "HEAD");
+  store.createTask({ id: "release-real", title: "Release 0.9.74" }, NOW);
+  store.placeTask(store.refFor("built-in", "release-real").id, repo, {}, NOW);
+  const terms = releaseTermsFor(store, { repo, version: "0.9.74", branch: "release-0.9.74", pr: 261, candidate, now: NOW });
+  if (!terms.ok) throw new Error(terms.why);
+  propose(store, { taskId: "release-real", goal: "Verify 0.9.74", candidate, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: terms.terms, now: NOW });
+  const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+  if (!who.ok) throw new Error("standing");
+  const offer = decideOffer(store, { kind: "plan", taskId: "release-real" }, who.who, NOW, "telegram", root)!;
+  expect(offer.text).toContain(RELEASE_PASSKEY_REQUIRED);
+  expect(offer.text).not.toContain(repo);
+  expect(offer.text).not.toContain(dir);
+  expect(offer.rows.flat()).toEqual([{ label: "Approve in Toolroll", path: "/t/release-real/release" }]);
+  const card = releaseCardOf(store, store.getScope("release-real")!, "f".repeat(64), { profile: permissionPlainWords, chat: true });
+  const binding = store.liveTelegramBinding(BOT)!;
+  store.handle.prepare("INSERT INTO chat_decide_action (token, channel, binding, chat, message, act, phase, task_id, run, digest, created_at, expires_at) VALUES ('d:1112131415161718191a1b1c','telegram',?,'31337','77','approve','yes','release-real',NULL,?,?,?)")
+    .run(binding.id, `release:${card.digest}`, NOW.toISOString(), new Date(NOW.getTime() + 60_000).toISOString());
+  const refused = await tap("d:1112131415161718191a1b1c");
+  expect(refused.text).toContain(RELEASE_PASSKEY_REQUIRED);
+  expect(store.getScope("release-real")!.approvedAt).toBeNull();
+  expect(releaseAuthorityOfTask(store, "release-real")).toBeNull();
 });
 
 test("in a chat app a project under a home folder is its name and owner/name; the web and the CLI keep the folder", () => {

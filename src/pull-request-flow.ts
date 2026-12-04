@@ -503,7 +503,23 @@ export async function mergeAsPerson(
   const fastAuthorized = input.fastOwner != null && input.fastOwner.name === input.name && fastOwnerMay("pr-merge", input.fastOwner, clock());
   if (fastAuthorized) {
     if (!store.accountCanAccess(input.name, repo)) return refuse("password", "You can't merge in this project.");
-    return mergePullRequest(store, { runId: input.runId, by: input.name, ...(input.anyway === true ? { anyway: true } : {}), ...(input.exec === undefined ? {} : { exec: input.exec }), ...(input.clock === undefined ? {} : { clock: input.clock }) });
+    const fastOwner = input.fastOwner!;
+    return mergePullRequest(store, {
+      runId: input.runId,
+      by: input.name,
+      ...(input.anyway === true ? { anyway: true } : {}),
+      ...(input.exec === undefined ? {} : { exec: input.exec }),
+      ...(input.clock === undefined ? {} : { clock: input.clock }),
+      // Codex slice B finding 3: re-prove Fast-owner standing, mode, session, account generation and project access
+      // inside the merge-reservation transaction after async GitHub reads settle.
+      beforeReserve: () => {
+        const now = clock();
+        if (fastOwner.name !== input.name || !fastOwnerMay("pr-merge", fastOwner, now) || !store.accountCanAccess(input.name, repo)) {
+          return { ok: false, reason: "password", message: "Fast mode or your access changed before the merge started. Sign in or enter your password to merge." };
+        }
+        return { ok: true };
+      },
+    });
   }
   if (input.password === undefined || input.password === "") return refuse("password", "Enter your password to merge.");
   const proved = authenticateApprover(store, input.name, input.password, repo);

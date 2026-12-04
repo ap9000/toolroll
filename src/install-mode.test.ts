@@ -18,6 +18,7 @@ import { fastAcceptance, fastStartRules } from "./fast-start.js";
 import { verifiedDatabaseBackup } from "./update-primitives.js";
 import { approvalPasswordField } from "./approval-password.js";
 import { declareJustMe, declareSoloOnUpgrade, installModeNow, INSTALL_MODE_ACTION, justMeAllowed, sessionStandsIn, SOLO_ON_UPGRADE_WORDS, soloNow } from "./install-mode.js";
+import { ownerMode, setOwnerMode } from "./owner-mode.js";
 import { setPasswordless } from "./passwordless.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
 import { applyDecideTap } from "./chat-decide.js";
@@ -113,20 +114,21 @@ describe("what is solo", () => {
     laptop.close();
   });
 
-  test("an install from before solo (no declaration) is team: nothing widens by itself", () => {
+  test("an install from before solo (no declaration) is team and Secure: nothing widens by itself", () => {
     const old = setup(openStore(":memory:"));
     const alex = addApprover(old, "alex", NOW);
     expect(alex.ok).toBe(true);
     expect(installModeNow(old)).toEqual({ mode: "team", facts: ["existing-install"], declared: null });
     const prior = store; store = old;
     try {
+      expect(ownerMode(old, NOW)).toBe("secure");
       expect(shortcut()).toBe(false);
       filed("old");
       expect(approveEmpty("old")).toEqual({ ok: false, reason: "not-an-approver" });
     } finally { store = prior; old.close(); }
   });
 
-  test("the owner's own tokens, lead and coordinators keep solo (a token never approves); so does their own chat app", () => {
+  test("the owner's own tokens keep installModeNow solo, while live ownerMode & sessionStandsIn both become secure when an external token exists (Finding 7)", () => {
     tokenFor("alex", "alex");
     tokenFor("alex", "alex", "read");
     store.mintLeadCredential("alex", "alex", NOW);
@@ -134,6 +136,10 @@ describe("what is solo", () => {
     pair("alex-phone");
     // A phone is the same account: a second session and a push subscription add no one.
     expect(installModeNow(store)).toMatchObject({ mode: "solo", facts: [] });
+    // One mode derivation: external tokens make BOTH ownerMode and sessionStandsIn secure/false.
+    expect(ownerMode(store, NOW)).toBe("secure");
+    expect(sessionStandsIn(store)).toBe(false);
+    expect(shortcut()).toBe(false);
   });
 
   test("anything unreadable is team", () => {
@@ -160,11 +166,13 @@ describe("every way an install becomes multi-person flips it to team in the act'
     expect(approveEmpty("after")).toEqual({ ok: false, reason: "not-an-approver" });
   });
 
-  test("an invitation withdrawn: still team until It's just me", () => {
+  test("an invitation withdrawn: installModeNow stays team until It's just me; live ownerMode/sessionStandsIn refuses while open and restores after withdrawal", () => {
     const invite = store.mintInvite("viewer", "alex", new Date());
+    expect(shortcut()).toBe(false);
     expect(store.revokeInvite(invite.id, new Date())).toBe(true);
     expect(installModeNow(store)).toMatchObject({ mode: "team", facts: ["invite-added"] });
-    expect(shortcut()).toBe(false);
+    expect(ownerMode(store, NOW)).toBe("fast");
+    expect(shortcut()).toBe(true);
     expect(declareJustMe(store, "alex", NOW)).toEqual({ ok: true });
     expect(soloNow(store)).toBe(true);
   });
@@ -200,8 +208,11 @@ describe("every way an install becomes multi-person flips it to team in the act'
 
   test("a second person in a chat app with authority", () => {
     const own = pair("alex-phone");
+    // Two live chat identities flip both installModeNow and live ownerMode/sessionStandsIn inside the transaction.
+    flipsInItsTransaction(() => { pair("robin-phone", "alex", "slack"); }, "chat-person");
+    // Even after revoking the first binding, installModeNow keeps historical chat-person-added.
     chat().revokeBinding({ id: own }, NOW, "alex");
-    flipsInItsTransaction(() => { pair("robin-phone"); }, "chat-person-added");
+    expect(installModeNow(store).facts).toContain("chat-person-added");
   });
 
   test("a chat group following the install", () => {
@@ -242,11 +253,13 @@ describe("every way an install becomes multi-person flips it to team in the act'
 });
 
 describe("never back to solo silently", () => {
-  test("a second person removed leaves the install team; only It's just me returns it, recorded", () => {
+  test("a second person removed leaves installModeNow team until It's just me; live ownerMode refuses while active and restores on revocation", () => {
     expect(addApprover(store, "robin", NOW, { name: "alex", token: PW }).ok).toBe(true);
+    expect(shortcut()).toBe(false);
     store.revokeAccount("robin", "alex", NOW);
     expect(installModeNow(store)).toMatchObject({ mode: "team", facts: ["person-added"] });
-    expect(shortcut()).toBe(false);
+    expect(ownerMode(store, NOW)).toBe("fast");
+    expect(shortcut()).toBe(true);
     expect(justMeAllowed(installModeNow(store))).toBe(true);
     expect(declareJustMe(store, "alex", later(1000))).toEqual({ ok: true });
     expect(installModeNow(store)).toEqual({ mode: "solo", facts: [], declared: { by: "alex", at: later(1000).toISOString(), why: "just-me" } });

@@ -22,7 +22,7 @@ import { ADVANCED_PAGES } from "../advanced-view.js";
 import { accentNote, ACCENT_PRESETS } from "../accent-colors.js";
 import type { Authority } from "../local-owner.js";
 import { installModeLine, justMeAllowed, TEAM_FACT_WORDS, type InstallModeRead, type TeamFact } from "../install-mode.js";
-import { OWNER_MODE_WARNING, type OwnerModeRead } from "../owner-mode.js";
+import { OWNER_MODE_OTHER_ACCESS_WORDS, OWNER_MODE_WARNING, type OwnerModeRead } from "../owner-mode.js";
 import { signInCheckWords, statusCheck, type SignInStatus } from "../agent-thread/sign-in.js";
 import { evaluateRoutePolicy, holdsRole, type RoutePrincipal } from "./route-policy.js";
 import type { LimitedAccess, ProjectResolver } from "./route-table.js";
@@ -633,14 +633,14 @@ function installModeSection(deps: GeneralDeps): SectionImpl<InstallModeSummary> 
   };
 }
 
-type OwnerModeSummary = { mode: OwnerModeRead["mode"]; explicit: boolean; canSwitch: boolean };
+type OwnerModeSummary = { mode: OwnerModeRead["mode"]; explicit: boolean; otherAccess: boolean; canSwitch: boolean };
 /** Fast or Secure owner mode (plan-v2 §Slice B #1 & Decision 7): switching to Secure is one tap; switching to Fast
  * asks for a password or passkey once on its change document. */
 function ownerModeSection(deps: GeneralDeps): SectionImpl<OwnerModeSummary> {
   return {
     loadSummary: ctx => {
-      const read = deps.ownerMode?.() ?? { mode: "secure" as const, explicit: false, updatedBy: null, updatedAt: null, reason: "not-solo" as const };
-      return { mode: read.mode, explicit: read.explicit, canSwitch: ctx.can["switch"] === true };
+      const read = deps.ownerMode?.() ?? { mode: "secure" as const, explicit: false, updatedBy: null, updatedAt: null, reason: "other-access" as const, owner: null, otherAccess: true };
+      return { mode: read.mode, explicit: read.explicit, otherAccess: read.otherAccess === true, canSwitch: ctx.can["switch"] === true };
     },
     renderBlock: ({ declaration, summary }) => ({
       id: "owner-mode",
@@ -648,8 +648,10 @@ function ownerModeSection(deps: GeneralDeps): SectionImpl<OwnerModeSummary> {
       state: summary.mode === "fast" ? " · Fast" : " · Secure",
       lead: summary.mode === "fast"
         ? `Fast (no passwords for you). ${OWNER_MODE_WARNING}`
-        : `Secure (password for setup and approvals). ${OWNER_MODE_WARNING}`,
-      items: !summary.canSwitch
+        : summary.otherAccess
+          ? `${OWNER_MODE_OTHER_ACCESS_WORDS}. ${OWNER_MODE_WARNING}`
+          : `Secure (password for setup and approvals). ${OWNER_MODE_WARNING}`,
+      items: !summary.canSwitch || summary.otherAccess
         ? []
         : summary.mode === "fast"
           ? [{
@@ -670,6 +672,18 @@ function ownerModeSection(deps: GeneralDeps): SectionImpl<OwnerModeSummary> {
       const title = isFast ? "Switch to Secure mode" : "Switch to Fast mode";
       if (summary === null) {
         return { group: "general", title, sectionId: "owner-mode", backHref: home, paragraphs: [OWNER_MODE_WARNING], cancelHref: home, cancelLabel: "Back to General" };
+      }
+      if (summary.otherAccess) {
+        return {
+          group: "general",
+          title,
+          sectionId: "owner-mode",
+          backHref: home,
+          problem,
+          paragraphs: [`${OWNER_MODE_OTHER_ACCESS_WORDS}.`, OWNER_MODE_WARNING],
+          cancelHref: home,
+          cancelLabel: "Back to General",
+        };
       }
       if (isFast) {
         return {

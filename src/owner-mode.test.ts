@@ -13,17 +13,19 @@ import { hashPassword } from "./scope.js";
 import { mintApiToken } from "./api-tokens.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ChatCore } from "./chat-core.js";
-import { declareJustMe } from "./install-mode.js";
+import { sessionStandsIn } from "./install-mode.js";
 import { setPasswordless } from "./passwordless.js";
 import { createDecisionServer } from "./serve.js";
 import {
   FAST_OWNER_ACTS,
+  OWNER_MODE_OTHER_ACCESS_WORDS,
   OWNER_MODE_WARNING,
   fastOwnerMay,
   fastPrincipalOf,
   ownerMode,
   ownerModeSetting,
   setOwnerMode,
+  setRegisteredTailscaleLogins,
 } from "./owner-mode.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
@@ -83,19 +85,19 @@ describe("ownerMode(store) precedence rules", () => {
       const inv = store.mintInvite("viewer", "alex", NOW);
       expect(store.consumeInviteAndCreateAccount({ tokenValue: inv.token, name: "sam", credentialHash: hashPassword("sam-pw-1") }, NOW).ok).toBe(true);
       expect(ownerMode(store, NOW)).toBe("secure");
-      // Revoking the second account stays secure (never widens silently) until the owner declares solo again.
+      expect(ownerModeSetting(store, NOW)).toMatchObject({ mode: "secure", reason: "other-access", otherAccess: true, owner: null });
+      // Live facts: once the second account is revoked and no other access remains, single-owner Fast mode resumes.
       store.revokeAccount("sam", "alex", LATER(1_000));
-      expect(ownerMode(store, LATER(2_000))).toBe("secure");
-      expect(declareJustMe(store, "alex", LATER(2_000))).toEqual({ ok: true });
-      expect(ownerMode(store, LATER(3_000))).toBe("fast");
+      expect(ownerMode(store, LATER(2_000))).toBe("fast");
       store.close();
     }
-    // External person API token
+    // External person API token: both ownerMode and sessionStandsIn agree on Secure (Finding 7)
     {
       const { store } = singleOwnerStore();
       const tok = mintApiToken();
       store.createApiToken({ id: tok.id, account: "alex", name: "ci-bot", secretHash: tok.hash, access: "act", expiresAt: LATER(86_400_000).toISOString(), by: "alex" }, NOW);
       expect(ownerMode(store, NOW)).toBe("secure");
+      expect(sessionStandsIn(store)).toBe(false);
       store.close();
     }
     // Coordinator token
@@ -160,27 +162,90 @@ describe("ownerMode(store) precedence rules", () => {
     }
   });
 
+  test("explicit Fast mode is overridden to Secure when another person or token has access, and restored backups re-evaluate live (Finding 2a)", () => {
+    const dir = scratch();
+    const file = join(dir, "orders.db");
+    const { store } = singleOwnerStore(file);
+    try {
+      setOwnerMode(store, "fast", "alex", NOW);
+      expect(ownerModeSetting(store, NOW)).toMatchObject({ mode: "fast", explicit: true, reason: "explicit", owner: "alex", otherAccess: false });
+
+      // Adding a second unrestricted approver forces Secure even when Fast was explicitly saved.
+      store.saveApprover("robin", hashPassword("robin-pw-1"), LATER(1_000));
+      expect(ownerModeSetting(store, LATER(1_000))).toMatchObject({ mode: "secure", reason: "other-access", owner: null, otherAccess: true });
+      const alexGen = store.accountOf("alex")!.generation;
+      const robinGen = store.accountOf("robin")!.generation;
+      const alexPrincipal = fastPrincipalOf(store, {
+        name: "alex", via: "cookie", role: "approver", authority: "full",
+        session: { authority: "full", generation: alexGen, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
+      }, null, { kind: "loopback" });
+      const robinPrincipal = fastPrincipalOf(store, {
+        name: "robin", via: "cookie", role: "approver", authority: "full",
+        session: { authority: "full", generation: robinGen, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
+      }, null, { kind: "loopback" });
+      expect(fastOwnerMay("project-network", alexPrincipal, LATER(1_000))).toBe(false);
+      expect(fastOwnerMay("project-network", robinPrincipal, LATER(1_000))).toBe(false);
+    } finally {
+      store.close();
+    }
+
+    // Restored backup with owner_mode = 'fast' and 2nd approver re-evaluates live to Secure.
+    const restoredFile = join(dir, "restored-fast.db");
+    copyFileSync(file, restoredFile);
+    const restored = openStore(restoredFile);
+    try {
+      expect(ownerModeSetting(restored, LATER(2_000))).toMatchObject({ mode: "secure", reason: "other-access", otherAccess: true });
+      // Pending invite, external token, and second chat identity also override explicit Fast.
+      restored.revokeAccount("robin", "alex", LATER(3_000));
+      expect(ownerMode(restored, LATER(3_000))).toBe("fast");
+      const inv = restored.mintInvite("approver", "alex", LATER(4_000));
+      expect(ownerModeSetting(restored, LATER(4_000))).toMatchObject({ mode: "secure", reason: "other-access", otherAccess: true });
+      restored.revokeInvite(inv.id, LATER(5_000));
+      expect(ownerMode(restored, LATER(5_000))).toBe("fast");
+      const tok = mintApiToken();
+      restored.createApiToken({ id: tok.id, account: "alex", name: "ext", secretHash: tok.hash, access: "act", expiresAt: LATER(86_400_000).toISOString(), by: "alex" }, LATER(6_000));
+      expect(ownerModeSetting(restored, LATER(6_000))).toMatchObject({ mode: "secure", reason: "other-access", otherAccess: true });
+    } finally {
+      restored.close();
+    }
+  });
+
   test("fail closed: unreadable store returns secure", () => {
     expect(ownerMode({ handle: { prepare: () => { throw new Error("boom"); } } } as unknown as Store)).toBe("secure");
   });
 });
 
 describe("fastOwnerMay(act, principal)", () => {
-  test("allows every act in FAST_OWNER_ACTS for owner full session in fast mode; denies in secure mode and denies excluded acts", () => {
+  test("allows every act in FAST_OWNER_ACTS for owner full session on verified loopback/Tailscale in fast mode; denies omitted/public transport, secure mode, and excluded acts", () => {
     const { store } = singleOwnerStore();
     try {
       const gen = store.accountOf("alex")!.generation;
-      const fullPrincipal = fastPrincipalOf(store, {
+      const cookie = {
         name: "alex",
-        via: "cookie",
-        role: "approver",
-        authority: "full",
-        session: { authority: "full", generation: gen, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
-      });
+        via: "cookie" as const,
+        role: "approver" as const,
+        authority: "full" as const,
+        session: { authority: "full" as const, generation: gen, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
+      };
+      const fullPrincipal = fastPrincipalOf(store, cookie, null, { kind: "loopback" });
 
       for (const act of FAST_OWNER_ACTS) {
         expect(fastOwnerMay(act, fullPrincipal, NOW), act).toBe(true);
       }
+
+      // Omitted transport or non-loopback/non-Tailscale (public HTTPS / LAN) is ALWAYS denied in the shared predicate.
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie), NOW)).toBe(false);
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "other" }), NOW)).toBe(false);
+
+      // Tailscale Serve requires a registered owner login.
+      const servePrincipal = fastPrincipalOf(store, cookie, null, { kind: "tailscale-serve", userLogin: "alex@example.com" });
+      expect(fastOwnerMay("project-network", servePrincipal, NOW)).toBe(false);
+      setRegisteredTailscaleLogins(store, ["alex@example.com"], "alex", NOW);
+      expect(fastOwnerMay("project-network", servePrincipal, NOW)).toBe(true);
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "tailscale-serve", userLogin: "other@example.com" }), NOW)).toBe(false);
+
+      // Direct Tailscale peer received on a Tailscale interface is allowed for owner full session.
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(true);
 
       // Excluded acts are always denied even in fast mode.
       for (const excluded of ["accounts", "invites", "tokens", "remote-access", "owner-mode-fast", "release-approve", "unknown"]) {
@@ -188,7 +253,7 @@ describe("fastOwnerMay(act, principal)", () => {
       }
 
       // Bearer / CLI / non-cookie principals are always denied even in fast mode.
-      const bearer = fastPrincipalOf(store, { name: "alex", via: "bearer", role: "approver", generation: gen });
+      const bearer = fastPrincipalOf(store, { name: "alex", via: "bearer", role: "approver", generation: gen }, null, { kind: "loopback" });
       expect(fastOwnerMay("project-network", bearer, NOW)).toBe(false);
 
       // In secure mode every act is denied.
@@ -201,28 +266,30 @@ describe("fastOwnerMay(act, principal)", () => {
     }
   });
 
-  test("admits standing local-owner session in fast mode and refuses once local mode turns off", () => {
+  test("admits standing local-owner session on loopback only in fast mode, refuses Tailscale/other transport and stale local generation", () => {
     const store = openStore(":memory:");
     try {
       expect(initLocalMode(store, { owner: "alex", fenceAvailable: true, now: NOW }).ok).toBe(true);
       const account = store.accountOf("alex")!;
-      const localPrincipal = fastPrincipalOf(store, {
+      setRegisteredTailscaleLogins(store, ["alex@example.com"], "alex", NOW);
+      const localCookie = {
         name: "alex",
-        via: "cookie",
-        role: "approver",
-        authority: "local-owner",
-        session: { authority: "local-owner", generation: account.generation, localGeneration: 1, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
-      });
-      expect(fastOwnerMay("project-network", localPrincipal, NOW)).toBe(true);
+        via: "cookie" as const,
+        role: "approver" as const,
+        authority: "local-owner" as const,
+        session: { authority: "local-owner" as const, generation: account.generation, localGeneration: 1, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
+      };
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "loopback" }), NOW)).toBe(true);
+      // Local-owner session is loopback-only: never admitted over Tailscale or public transport.
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-serve", userLogin: "alex@example.com" }), NOW)).toBe(false);
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(false);
+      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "other" }), NOW)).toBe(false);
 
       // Stale local generation is denied.
       const stale = fastPrincipalOf(store, {
-        name: "alex",
-        via: "cookie",
-        role: "approver",
-        authority: "local-owner",
-        session: { authority: "local-owner", generation: account.generation, localGeneration: 99, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
-      });
+        ...localCookie,
+        session: { ...localCookie.session, localGeneration: 99 },
+      }, null, { kind: "loopback" });
       expect(fastOwnerMay("project-network", stale, NOW)).toBe(false);
     } finally {
       store.close();
@@ -274,6 +341,18 @@ describe("Settings → General Fast/Secure switch over HTTP", () => {
       expect(toFast.status).toBe(303);
       expect(decodeURIComponent(toFast.headers.get("location") ?? "")).toMatch(/said=Fast mode is on/);
       expect(ownerMode(store)).toBe("fast");
+
+      // Adding another person forces Fast mode off and shows "Fast mode is off: another person has access" in Settings.
+      store.saveApprover("robin", hashPassword("robin-pw-1"), LATER(10_000));
+      const generalOther = (await serverRequest(server, "/settings/general", { cookie })).body;
+      expect(generalOther).toContain(OWNER_MODE_OTHER_ACCESS_WORDS);
+      const blockedFast = await serverRequest(server, "/settings/owner-mode", { cookie, origin, "content-type": "application/x-www-form-urlencoded" }, {
+        method: "POST",
+        body: new URLSearchParams({ csrf, mode: "fast", password }).toString(),
+      });
+      expect(blockedFast.status).toBe(303);
+      expect(decodeURIComponent(blockedFast.headers.get("location") ?? "")).toContain(OWNER_MODE_OTHER_ACCESS_WORDS);
+      expect(ownerMode(store)).toBe("secure");
     } finally {
       await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();

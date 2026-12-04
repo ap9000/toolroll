@@ -12,7 +12,7 @@ import { buildsOnly } from "./acp-agents.js";
 import { currentLocalOwner, localActNow, localModeOn, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
 import { INSTALLATION_SCOPE, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
 import { seenModels, type SeenModel } from "./model-catalog.js";
-import { sessionStandsIn, soloNow } from "./install-mode.js";
+import { sessionStandsIn } from "./install-mode.js";
 import { ownerMode } from "./owner-mode.js";
 import { exactModelId, recommendRoute, routeProblems, type EarnedRule, type PhaseRoute, type RouteCandidates } from "./phase-routing.js";
 import { liveEarnedRules } from "./route-store.js";
@@ -488,14 +488,14 @@ function withRepairFollowing(store: Store, scope: string, change: readonly Model
 }
 
 /** Re-verify instance-operator authority inside the write transaction (used by model saves and Secure-mode re-routes). */
-export function verifyModelAuthority(store: Store, authority: ModelAuthority): boolean {
+export function verifyModelAuthority(store: Store, authority: ModelAuthority, now: Date = new Date()): boolean {
   const account = store.accountOf(authority.actor);
   // A local owner (the terminal workbench's session) stands only on a solo install, acting now as exactly
   // `change-models`, re-read here inside this transaction (local-owner.ts localActNow): never any other act, never
   // a team install's local sign-in.
   const local = authority.method === "local-owner" ? localActNow(store, "change-models") : null;
   const standsNow = authority.method === "local-owner"
-    ? local !== null && local.account === authority.actor && (soloNow(store) || ownerMode(store) === "fast")
+    ? local !== null && local.account === authority.actor && ownerMode(store, now) === "fast"
     : PERSON_PROOFS.has(authority.method) && ((authority.method !== "session" && authority.method !== "cli-login") || sessionStandsIn(store));
   return account !== null && account.revokedAt === null && account.generation === authority.generation && store.isInstanceOperator(authority.actor) && authority.live() && standsNow;
 }
@@ -503,7 +503,7 @@ export function verifyModelAuthority(store: Store, authority: ModelAuthority): b
 function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number; repairFollowed?: RepairFollow[] } {
   {
     {
-      if (!verifyModelAuthority(store, authority)) {
+      if (!verifyModelAuthority(store, authority, now)) {
         throw new Refused({ ok: false, reason: "authority", problem: "Only an instance operator, signed in now, can change models." });
       }
       const scope = input.scope;

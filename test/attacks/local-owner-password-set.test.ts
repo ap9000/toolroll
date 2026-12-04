@@ -11,7 +11,8 @@ import { afterEach, describe, expect, test } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SettingsView } from "../../src/browser/views/settings-view.js";
-import { LocalStepUpContext, Passwordless, StepUpContext } from "../../src/browser/ui/step-up.js";
+import { FastOwnerActsContext, LocalStepUpContext, Passwordless, StepUpContext } from "../../src/browser/ui/step-up.js";
+import { setOwnerMode } from "../../src/owner-mode.js";
 import type { BrowserWorkspace } from "../../src/browser-workspace.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -355,6 +356,14 @@ describe("step-up forms for an owner with no password", () => {
   test("Settings → Models shows how to set a password instead of a password field; once set, the field is back", async () => {
     world = await openLocalWorld();
     const { cookie, csrf } = await world.localSession();
+    // In Fast mode, forms outside FAST_OWNER_ACTS (e.g. task-sizing) still tell a local owner to set a password.
+    const excludedFast = await world.send("/settings/change/task-sizing", "GET", { cookie });
+    expect(excludedFast.status).toBe(200);
+    expect(excludedFast.body).not.toMatch(/autocomplete="current-password"/i);
+    expect(excludedFast.body).toContain("data-local-step-up");
+    expect(excludedFast.body).toContain('href="/password/set?next=%2Fsettings%2Fchange%2Ftask-sizing"');
+    // In Secure mode, Settings → Models requires a password, so a local owner without one sees how to set one instead.
+    setOwnerMode(world.store, "secure", "alex", LOCAL_T0);
     for (const path of ["/settings/models", "/settings/models?format=workspace"]) {
       const page = await world.send(path, "GET", { cookie });
       expect(page.status, path).toBe(200);
@@ -362,10 +371,12 @@ describe("step-up forms for an owner with no password", () => {
         ? ((): string => {
             const ws = JSON.parse(page.body) as BrowserWorkspace;
             return renderToStaticMarkup(
-              createElement(LocalStepUpContext.Provider, { value: ws.localStepUp },
-                createElement(Passwordless.Provider, { value: ws.passwordless === true },
-                  createElement(StepUpContext.Provider, { value: ws.stepUp },
-                    createElement(SettingsView, { view: ws.view as Parameters<typeof SettingsView>[0]["view"] }),
+              createElement(FastOwnerActsContext.Provider, { value: new Set(ws.fastActs ?? []) },
+                createElement(LocalStepUpContext.Provider, { value: ws.localStepUp },
+                  createElement(Passwordless.Provider, { value: ws.passwordless === true },
+                    createElement(StepUpContext.Provider, { value: ws.stepUp },
+                      createElement(SettingsView, { view: ws.view as Parameters<typeof SettingsView>[0]["view"] }),
+                    ),
                   ),
                 ),
               ),

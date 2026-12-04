@@ -41,8 +41,7 @@ const JUST_CODE_SIZING_OFF = `${SIZING_OFF_REASON}; Just code, as you chose`;
 import { issueImported } from "./task-source.js";
 import { titleWithin } from "./task-text.js";
 import { viewedGitSync } from "./teardown-git.js";
-import { soloNow } from "./install-mode.js";
-import { defaultChainFor } from "./owner-mode.js";
+import { defaultChainFor, hasExplicitPlanner, ownerMode } from "./owner-mode.js";
 import { withLocalAct } from "./local-owner.js";
 
 /** The constants, in one place, versioned together in every marker. */
@@ -136,8 +135,8 @@ function fastStartEligible(store: Store, input: FastInput & { taskId: string; si
 export function fastStartRules(store: Store, input: FastInput & { taskId: string; sizing: TaskSizing; proof: FastProof; rule?: StartRule }, now: Date): { ok: true; scope: Scope } | { ok: false; reason: FastRefusal } {
   const no = (reason: FastRefusal) => ({ ok: false as const, reason });
   const solo = input.rule === "solo";
-  // Solo's "Just code" stands on the install being solo now, derived here (inside the filing's transaction at Build).
-  if (solo && ("chat" in input.proof || !soloNow(store))) return no("team");
+  // Solo's "Just code" stands on Fast mode (single owner, live facts), derived here (inside the filing's transaction at Build).
+  if (solo && ("chat" in input.proof || ownerMode(store, now) !== "fast")) return no("team");
   if (!fastStartOn(store, input.repo)) return no("setting");
   const account = store.accountOf(input.actor);
   if (account === null || account.revokedAt !== null || account.role !== "approver" || !store.accountCanAccess(input.actor, input.repo)) return no("rules");
@@ -227,15 +226,18 @@ export async function prepareFastStart(store: Store, input: FastInput & { via: E
   // A chat start is prepared in the lead's turn (prepareChatStart), bound to it.
   if ((input.via as FastVia) === "chat") return { eligible: false, reason: "rules" };
   if (!fastStartOn(store, input.repo)) return { eligible: false, reason: "setting" };
+  // Exclude the small-task / Just-code shortcut whenever the effective filing choice is Plan first: either the person
+  // explicitly chose Plan first, or fast mode with an explicit planner defaults omitted filings to Plan first.
+  const effectivePlanFirst = input.planFirst === true
+    || (input.planFirst === undefined && ownerMode(store, now) === "fast" && hasExplicitPlanner(store, input.repo));
+  if (effectivePlanFirst) return { eligible: false, reason: "plan" };
   const small = filingSizing(store, { title: input.title, goal: input.title }).size === "small";
   // Solo's Just code (SOLO_START_RULE): any size when no explicit planner defaults the chain to plan-first,
   // or when the person explicitly chose not to plan first (`planFirst === false`). Read for the form only;
   // Build derives the mode again inside its own transaction.
-  const solo = input.planFirst === true
-    ? false
-    : input.planFirst === false
-      ? soloNow(store)
-      : defaultChainFor(store, input.repo, now) === "just-code";
+  const solo = input.planFirst === false
+    ? ownerMode(store, now) === "fast"
+    : defaultChainFor(store, input.repo, now) === "just-code";
   if (!small && !solo) return { eligible: false, reason: taskSizingOn(store) ? "size" : "sizing-off" };
   // A mode that auto-approves filings comes first: its own road, its own seal.
   const mode = store.activeMode(input.repo, now);

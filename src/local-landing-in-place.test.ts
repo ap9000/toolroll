@@ -12,13 +12,17 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { initLocalMode, openStore, type Store } from "./store.js";
 import { approve, hashPassword, propose } from "./scope.js";
 import { routeDigestOf, routeFromJson } from "./phase-routing.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { verifyApproverStanding } from "./principal.js";
-import { land, pendingLocalLandOf, readLanding, runPendingLocalLands } from "./local-landing.js";
+import { asLocalOwner } from "./local-owner.js";
+import { land, LAND_INTENT, pendingLocalLandOf, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, runPendingLocalLands, unresolvedLandingOf } from "./local-landing.js";
+import { recordActionWhole } from "./action-ledger.js";
+import type { Runner } from "./backend.js";
+import { run as execRun } from "./exec.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
 const ORIGIN = "http://127.0.0.1:4180";
@@ -263,5 +267,255 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
     } finally {
       store.close();
     }
+  });
+
+  test("Finding 4: checkout switched to another branch mid-landing never advances the other branch, rolls back when caught before read-tree, and truthfully journals unresolved if switched during read-tree", async () => {
+    // Timing 1: checkout switches right after conditional `update-ref` (before `read-tree`) -> caught by mid-check, rolls back `main` cleanly!
+    {
+      const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-race-mid-");
+      try {
+        const mainBefore = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim();
+        const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+        if (!verified.ok) throw new Error("standing");
+        const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+        if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
+        expect(preview.plan.mode).toBe("files");
+
+        let sawUpdateRef = false;
+        let switched = false;
+        const racingGit: Runner = async (file, args, opts) => {
+          const res = await execRun(file, args, opts);
+          if (!switched && !sawUpdateRef && args.includes("update-ref") && args.includes("refs/heads/main")) {
+            sawUpdateRef = true;
+            switched = true;
+            execFileSync("git", ["checkout", "-q", "-b", "side", mainBefore], { cwd: repo });
+          }
+          return res;
+        };
+        const result = await land(store, taskId, { key: preview.plan.key }, { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot, git: racingGit });
+        expect(switched).toBe(true);
+        expect(result.ok).toBe(false);
+        // `side` was NEVER advanced, and `refs/heads/main` was rolled back to `mainBefore`!
+        expect(execFileSync("git", ["rev-parse", "refs/heads/side"], { cwd: repo, encoding: "utf8" }).trim()).toBe(mainBefore);
+        expect(execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim()).toBe(mainBefore);
+        expect(unresolvedLandingOf(store, taskId)).toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+
+    // Timing 2: checkout switches even later, right as `read-tree` runs -> `side` is STILL never advanced, and partial write is truthfully journaled as `unresolved` (never falsely claiming "nothing landed")!
+    {
+      const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-race-late-");
+      try {
+        const mainBefore = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim();
+        const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+        if (!verified.ok) throw new Error("standing");
+        const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+        if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
+
+        let switched = false;
+        const racingGit: Runner = (file, args, opts) => {
+          if (!switched && args.includes("read-tree")) {
+            switched = true;
+            execFileSync("git", ["checkout", "-q", "-b", "side", mainBefore], { cwd: repo });
+          }
+          return execRun(file, args, opts);
+        };
+        const result = await land(store, taskId, { key: preview.plan.key }, { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot, git: racingGit });
+        expect(switched).toBe(true);
+        expect(result).toMatchObject({ ok: false, reason: "unresolved" });
+        // `side` was NEVER advanced, and the partial write is truthfully journaled as unresolved!
+        expect(execFileSync("git", ["rev-parse", "refs/heads/side"], { cwd: repo, encoding: "utf8" }).trim()).toBe(mainBefore);
+        expect(unresolvedLandingOf(store, taskId)).not.toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+  });
+
+  test("Finding 5: pending Land persists local-owner authority & local_gen; disabling local mode or switching to Secure cancels cleanly (never promotes to person or handoff)", async () => {
+    // Part A: local-owner queued pending land is cancelled when local mode is turned off / local_gen rotates.
+    {
+      const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-pending-local-");
+      try {
+        // Switch store to local mode (single owner alex, local_gen = 1).
+        store.handle.prepare("DELETE FROM local_mode").run();
+        store.handle.prepare("INSERT INTO local_mode (id, owner, generation, enabled, initialized_at, changed_at) VALUES (1, 'alex', 1, 1, ?, ?)").run(NOW.toISOString(), NOW.toISOString());
+        const dirtyPath = join(repo, "wip.txt");
+        writeFileSync(dirtyPath, "wip\n");
+        const localOwner = { account: "alex", localGeneration: 1, accountGeneration: store.accountOf("alex")!.generation, transport: "browser" as const, act: "land-task" as const, sessionHash: null, request: null };
+        const queued = await asLocalOwner(localOwner, () => queueLandWhenClean(store, taskId, {}, { kind: "local" }, { repos: [repo] }, NOW, { root: evidenceRoot }));
+        expect(queued.ok).toBe(true);
+        const row = pendingLocalLandOf(store, taskId);
+        expect(row).toMatchObject({ authorityKind: "local", localGen: 1, accountGen: store.accountOf("alex")!.generation });
+
+        // Clean working tree, then disable local mode -> retry MUST cancel, NEVER promote to person!
+        unlinkSync(dirtyPath);
+        store.handle.prepare("UPDATE local_mode SET enabled = 0, generation = 2 WHERE id = 1").run();
+        const tick = await runPendingLocalLands(store, NOW, { root: evidenceRoot });
+        expect(tick).toEqual({ landed: [], waiting: [], cancelled: [taskId] });
+        expect(pendingLocalLandOf(store, taskId)).toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+
+    // Part B: switching to Secure cancels queued pending land (never produces a handoff and never counts handoff as landed!).
+    {
+      const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-pending-secure-");
+      try {
+        const dirtyPath = join(repo, "wip.txt");
+        writeFileSync(dirtyPath, "wip\n");
+        const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+        if (!verified.ok) throw new Error("standing");
+        const queued = await queueLandWhenClean(store, taskId, {}, { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot });
+        expect(queued.ok).toBe(true);
+
+        unlinkSync(dirtyPath);
+        setOwnerMode(store, "secure", "alex", NOW);
+        const tick = await runPendingLocalLands(store, NOW, { root: evidenceRoot });
+        expect(tick).toEqual({ landed: [], waiting: [], cancelled: [taskId] });
+        expect(pendingLocalLandOf(store, taskId)).toBeNull();
+        // Verify no handoff row was created and feature.txt was not landed.
+        expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = 'local land handoff'").get()).toEqual({ n: 0 });
+      } finally {
+        store.close();
+      }
+    }
+  });
+
+  test("Finding 6: crash after completed in-place Land recovers cleanly; crash between update-ref and read-tree keeps explicit unresolved state resolved in console with zero terminal commands", async () => {
+    // Part A: crash AFTER both update-ref and read-tree finished -> recovers as landed:recovered!
+    {
+      const { repo, evidenceRoot, store, taskId, head } = setupCompletedTask("so-land-recover-ok-");
+      try {
+        const oldSha = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim();
+        const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+        if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
+        // Advance main + files cleanly, then plant an unsettled mode="files" land intent (simulating crash right before settlement).
+        execFileSync("git", ["merge", "-q", "--ff-only", head], { cwd: repo });
+        recordActionWhole(store.handle, {
+          at: NOW.toISOString(),
+          actor: "operator:alex",
+          repo,
+          taskId,
+          runId: preview.plan.runId,
+          action: LAND_INTENT,
+          outcome: "pending",
+          source: "request",
+        }, {
+          v: 1, kind: "land", key: preview.plan.key, ref: "refs/heads/main", old: oldSha, commit: head,
+          mode: "files", candidate: head, base: oldSha, tree: preview.plan.squash!.tree, checkedTree: preview.plan.squash!.checkedTree,
+        });
+        const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+        if (!verified.ok) throw new Error("standing");
+        expect(await reconcileUnfinishedLandings(store, repo, { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot })).toBe(true);
+        const after = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+        expect(after.ok).toBe(true);
+        if (after.ok) expect("landed" in after).toBe(true);
+        expect(unresolvedLandingOf(store, taskId)).toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+
+    // Part B: crash BETWEEN update-ref and read-tree (main at commit, index/files still at old) -> explicit unresolved state, resolved via console with ZERO terminal commands!
+    {
+      const { dir, repo, evidenceRoot, store, password, taskId, head } = setupCompletedTask("so-land-recover-partial-");
+      const oldSha = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim();
+      const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+      if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
+      // Move refs/heads/main to `head` WITHOUT updating index or working tree!
+      execFileSync("git", ["update-ref", "--no-deref", "refs/heads/main", head, oldSha], { cwd: repo });
+      recordActionWhole(store.handle, {
+        at: NOW.toISOString(),
+        actor: "operator:alex",
+        repo,
+        taskId,
+        runId: preview.plan.runId,
+        action: LAND_INTENT,
+        outcome: "pending",
+        source: "request",
+      }, {
+        v: 1, kind: "land", key: preview.plan.key, ref: "refs/heads/main", old: oldSha, commit: head,
+        mode: "files", candidate: head, base: oldSha, tree: preview.plan.squash!.tree, checkedTree: preview.plan.squash!.checkedTree,
+      });
+
+      const server: Server = createDecisionServer({
+        store,
+        evidenceRoot,
+        repos: [repo],
+        terminalHost: null,
+        configDir: dir,
+        allowedHosts: ["127.0.0.1:4180"],
+        clock: () => NOW,
+      } as Parameters<typeof createDecisionServer>[0]);
+      try {
+        const login = await serverRequest(server, "/login", { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+          method: "POST",
+          body: new URLSearchParams({ name: "alex", token: password }).toString(),
+        });
+        const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+        const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await serverRequest(server, "/settings/general", { cookie })).body)?.[1] ?? "";
+
+        // Opening Land reconciles to explicit unresolved state with console resolution buttons and ZERO terminal commands.
+        const page = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+          method: "POST",
+          body: new URLSearchParams({ csrf }).toString(),
+        });
+        expect(page.status).toBe(409);
+        expect(page.body).toContain("Finish landing");
+        expect(page.body).toContain("Restore branch");
+        expect(page.body).toContain("Clear notice");
+        expect(page.body).not.toMatch(/git status|git log|git -C/);
+        expect(unresolvedLandingOf(store, taskId)).not.toBeNull();
+
+        // Console resolve=complete finishes updating files in place and settles landed:recovered!
+        const completed = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+          method: "POST",
+          body: new URLSearchParams({ csrf, resolve: "complete" }).toString(),
+        });
+        expect(completed.status).toBe(303);
+        expect(unresolvedLandingOf(store, taskId)).toBeNull();
+        expect(readFileSync(join(repo, "feature.txt"), "utf8")).toBe("hello world\n");
+      } finally {
+        await new Promise<void>(resolve => server.close(() => resolve()));
+        store.close();
+      }
+    }
+
+    // Part C: resolveUnresolvedLanding("rollback") restores refs/heads/main back to old cleanly!
+    {
+      const { repo, evidenceRoot, store, taskId, head } = setupCompletedTask("so-land-recover-rollback-");
+      try {
+        const oldSha = execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim();
+        const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
+        if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
+        execFileSync("git", ["update-ref", "--no-deref", "refs/heads/main", head, oldSha], { cwd: repo });
+        recordActionWhole(store.handle, {
+          at: NOW.toISOString(),
+          actor: "operator:alex",
+          repo,
+          taskId,
+          runId: preview.plan.runId,
+          action: LAND_INTENT,
+          outcome: "pending",
+          source: "request",
+        }, {
+          v: 1, kind: "land", key: preview.plan.key, ref: "refs/heads/main", old: oldSha, commit: head,
+          mode: "files", candidate: head, base: oldSha, tree: preview.plan.squash!.tree, checkedTree: preview.plan.squash!.checkedTree,
+        });
+        const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+        if (!verified.ok) throw new Error("standing");
+        const rolled = await resolveUnresolvedLanding(store, taskId, "rollback", { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot });
+        expect(rolled).toMatchObject({ ok: true, outcome: "rolled-back" });
+        expect(execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim()).toBe(oldSha);
+        expect(unresolvedLandingOf(store, taskId)).toBeNull();
+      } finally {
+        store.close();
+      }
+    }
+    void initLocalMode;
   });
 });

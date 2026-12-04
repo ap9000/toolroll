@@ -78,8 +78,8 @@ const COOKIE_ONLY_POSTS = [
   'edge.connect-pair-confirm',
   // Check agent from console (plan-v2 §Slice B #2 & #8): operator cookie session only, never a token.
   'engine.agents-attest',
-  // Start release from console (plan-v2 §Slice B #4): approver cookie session only, never a token.
-  'release.start',
+  // Start release & console release passkey / phone-push handoff (plan-v2 §Slice B #4, Codex finding 8): approver cookie session only, never a token.
+  'release.start', 'task.release.passkey-challenge', 'task.release.push-phone',
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
   'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',

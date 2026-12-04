@@ -50,6 +50,8 @@ import { type ChatEnablement,type LiveTurn,type ReplacedThread,type TaskChatFocu
 import { type ProjectPeek, type PlanContractView, type PlanRevisionLedgerView, type RevisionDocView, type RevisionView, type RouteView } from "../task-projection.js";
 import { type ResultDetail } from "../result-projection.js";
 import { type TaskViewInput } from "./task-view-data.js";
+import { type FastOwnerPrincipal } from "../owner-mode.js";
+import { type FastOwnerTransport } from "../public-access.js";
 import { PersistentSessions,type Session,type SsoIntent,type Who } from "./session.js";
 
 export interface ServerRuntime {
@@ -187,6 +189,8 @@ export interface ServerRuntime {
   browserKeys: import("./mutation-key.js").BrowserKeys;
   linkKey: (code: string) => string;
   fromThisComputer: (request: IncomingMessage) => boolean;
+  fastTransportOf: (request: IncomingMessage) => FastOwnerTransport;
+  fastPrincipalOf: (who: Who | null | undefined, request: IncomingMessage) => FastOwnerPrincipal | null;
   /** Cockpit B2: the request's live password-freshness facts (null off a browser session). */
   freshFactsOf: (request: IncomingMessage, who: Who | null) => FreshFacts | null;
   passwordAllowed: (name: string) => boolean;

@@ -32,7 +32,8 @@ import { pullRequestFollowOf } from "./pull-request-flow.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import type { Scope } from "./scope.js";
-import { APPROVAL_PROOF, approvalOf, approvalProofDetail, approve, deployGateScope, quarantinedAuthor } from "./scope.js";
+import { APPROVAL_PROOF, RELEASE_PASSKEY_REQUIRED, approvalOf, approvalProofDetail, approve, deployGateScope, quarantinedAuthor, releaseCheckScope } from "./scope.js";
+import { releaseSheetHref } from "./release-approval.js";
 import { gateWords } from "./approval-policy.js";
 import { releaseCardOf, type ReleaseCard } from "./release-card.js";
 import type { Store } from "./store.js";
@@ -436,6 +437,20 @@ function decideOfferUnchecked(store: Store, target: DecideTarget, who: VerifiedA
         catch { head = [title(store, target.taskId)]; }
         return { text: [...head, "", needsFullCard(plan.scope)].join("\n"), rows: [[{ label: "Approve in Toolroll", path: chatControlHref("approval", target.taskId) }]] };
       }
+      // Releases require a live exact-action passkey on Toolroll or a paired iPhone — never a chat tap (plan-v2 §Slice B #4).
+      if (releaseCheckScope(plan.scope)) {
+        if (nightlyTaskRef(store, ref.id)) return null;
+        let head: string[];
+        try {
+          const card = releaseCardOf(store, plan.scope, plan.digest, { profile: permissionPlainWords, chat: true });
+          if (outboundPrivate([card.short, card.full])) {
+            const link = decideFallbackLink(target);
+            return { text: `${title(store, target.taskId)}\n\n${PRIVATE_CARD}`, rows: link === null ? [] : [[link]] };
+          }
+          head = card.short.split("\n").slice(0, 3);
+        } catch { head = [title(store, target.taskId)]; }
+        return { text: [...head, "", RELEASE_PASSKEY_REQUIRED].join("\n"), rows: [[{ label: "Approve in Toolroll", path: releaseSheetHref(target.taskId) }]] };
+      }
       // A deploy gate is approved from chat only through its release card (chat-management.md §0a.5).
       if (release) {
         const release = releaseInChat(store, target.taskId, who.name, now, channel, "offer", root);
@@ -611,6 +626,7 @@ function releaseInChat(store: Store, taskId: string, approver: string, now: Date
   const plan = planInChat(store, taskId, approver, now, channel, root);
   if (!plan.ok) return plan;
   if (!deployGateScope(plan.scope)) return { ok: false, why: "This plan isn't a release." };
+  if (releaseCheckScope(plan.scope)) return { ok: false, why: RELEASE_PASSKEY_REQUIRED };
   if (passwordOnlySeal(plan.scope)) return { ok: false, why: needsFullCard(plan.scope) };
   const ref = store.lookupRef(taskId);
   if (ref === null || nightlyTaskRef(store, ref.id)) return { ok: false, why: NIGHTLY_CHECK_ONLY };
@@ -953,6 +969,7 @@ function decideTapUnchecked(store: Store, seat: DecideSeat, input: { token: stri
     }
     case "approve": {
       if (row.digest.startsWith(RELEASE_DIGEST)) {
+        if (releaseCheckScope(store.getScope(row.taskId))) return notDone(RELEASE_PASSKEY_REQUIRED);
         const ciHold = releaseCiHoldOf(store, row.taskId);
         if (ciHold !== null) return notDone(releaseCiHoldWords(ciHold));
         const release = releaseInChat(store, row.taskId, who.name, now, seat.channel, seat, input.root);
@@ -977,6 +994,7 @@ function decideTapUnchecked(store: Store, seat: DecideSeat, input: { token: stri
       if (row.digest.startsWith(REQUESTS_DIGEST)) return approveRequests(store, seat, who, row.taskId, row.digest, target, body, input.message, input.root, now);
       const plan = planInChat(store, row.taskId, who.name, now, seat.channel, input.root);
       if (!plan.ok) return notDone(plan.why);
+      if (releaseCheckScope(plan.scope)) return notDone(RELEASE_PASSKEY_REQUIRED);
       if (deployGateScope(plan.scope)) return notDone("This is a release: approve it from its release card.");
       if (passwordOnlySeal(plan.scope)) return notDone(needsFullCard(plan.scope));
       // The one approval every road shares (scope.ts approve): the rules, two-person votes and the proof, as this person.

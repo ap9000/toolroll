@@ -8,14 +8,14 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
-import { tmpdir } from "node:os";
+import { tmpdir, type NetworkInterfaceInfo } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, type Store } from "./store.js";
 import { hashPassword } from "./scope.js";
-import { FAST_OWNER_ACTS, fastOwnerMay, fastPrincipalOf, ownerMode, setOwnerMode } from "./owner-mode.js";
+import { FAST_OWNER_ACTS, fastOwnerMay, fastPrincipalOf, ownerMode, setOwnerMode, setRegisteredTailscaleLogins } from "./owner-mode.js";
 import { mergeAsPerson } from "./pull-request-flow.js";
 
 const NOW = new Date("2026-12-04T12:00:00.000Z");
@@ -32,15 +32,19 @@ type Harness = {
   cookie: string;
   csrf: string;
   close: () => Promise<void>;
-  post: (path: string, fields: Record<string, string>, opts?: { remoteAddress?: string; host?: string; origin?: string }) => Promise<{ status: number; location: string; body: string }>;
-  get: (path: string, opts?: { remoteAddress?: string; host?: string }) => Promise<{ status: number; body: string }>;
+  post: (path: string, fields: Record<string, string>, opts?: { remoteAddress?: string; localAddress?: string; host?: string; origin?: string; headers?: Record<string, string> }) => Promise<{ status: number; location: string; body: string }>;
+  get: (path: string, opts?: { remoteAddress?: string; localAddress?: string; host?: string; headers?: Record<string, string> }) => Promise<{ status: number; body: string }>;
 };
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function makeHarness(mode: "fast" | "secure"): Promise<Harness> {
+const TAILNET_IFACES = (): NodeJS.Dict<NetworkInterfaceInfo[]> => ({
+  utun4: [{ address: "100.64.0.1", netmask: "255.192.0.0", family: "IPv4", mac: "00:00:00:00:00:00", internal: false, cidr: "100.64.0.1/10" }],
+});
+
+async function makeHarness(mode: "fast" | "secure", extra: { publicUrl?: string; allowedHosts?: string[]; tailnetInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]> } = {}): Promise<Harness> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), `so-fast-gates-${mode}-`)));
   dirs.push(dir);
   const repo = join(dir, "shop");
@@ -72,7 +76,9 @@ async function makeHarness(mode: "fast" | "secure"): Promise<Harness> {
     configDir: dir,
     platform: "darwin",
     fenceAvailable: () => true,
-    allowedHosts: ["127.0.0.1:4180", "100.64.0.9:4180"],
+    allowedHosts: extra.allowedHosts ?? ["127.0.0.1:4180", "100.64.0.9:4180"],
+    ...(extra.publicUrl === undefined ? {} : { publicUrl: extra.publicUrl }),
+    tailnetInterfaces: extra.tailnetInterfaces ?? TAILNET_IFACES,
   } as Parameters<typeof createDecisionServer>[0]);
 
   const login = await serverRequest(server, "/login", { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
@@ -104,18 +110,21 @@ async function makeHarness(mode: "fast" | "secure"): Promise<Harness> {
         host,
         origin,
         "content-type": "application/x-www-form-urlencoded",
+        ...(opts?.headers ?? {}),
       }, {
         method: "POST",
         body: new URLSearchParams({ csrf, ...fields }).toString(),
         ...(opts?.remoteAddress === undefined ? {} : { remoteAddress: opts.remoteAddress }),
+        ...(opts?.localAddress === undefined ? {} : { localAddress: opts.localAddress }),
       });
       return { status: res.status, location: decodeURIComponent(res.headers.get("location") ?? ""), body: res.body };
     },
     get: async (path, opts) => {
       const host = opts?.host ?? "127.0.0.1:4180";
-      const res = await serverRequest(server, path, { cookie, host }, {
+      const res = await serverRequest(server, path, { cookie, host, ...(opts?.headers ?? {}) }, {
         method: "GET",
         ...(opts?.remoteAddress === undefined ? {} : { remoteAddress: opts.remoteAddress }),
+        ...(opts?.localAddress === undefined ? {} : { localAddress: opts.localAddress }),
       });
       return { status: res.status, body: res.body };
     },
@@ -225,25 +234,34 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       const caSaveSec = await secure.post("/settings/chat-approval/save", { nonce: "missing", digest: "missing", scope: "standard", token: "" });
       expect(caSaveSec.body + caSaveSec.location).toMatch(/takes your password|password|nonce|expired/i);
 
-      // 11. pr-merge (mergeAsPerson: fast mode bypasses password; secure mode refuses empty password)
+      // 11. pr-merge (mergeAsPerson: fast mode on loopback bypasses password; public/other transport & secure mode refuse empty password)
       const fastPrincipal = fastPrincipalOf(fast.store, {
         via: "cookie",
         name: "alex",
         role: "approver",
         authority: "full",
         session: { authority: "full", generation: fast.store.accountOf("alex")!.generation, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
-      });
+      }, null, { kind: "loopback" });
+      const fastPublicPrincipal = fastPrincipalOf(fast.store, {
+        via: "cookie",
+        name: "alex",
+        role: "approver",
+        authority: "full",
+        session: { authority: "full", generation: fast.store.accountOf("alex")!.generation, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
+      }, null, { kind: "other" });
       const secPrincipal = fastPrincipalOf(secure.store, {
         via: "cookie",
         name: "alex",
         role: "approver",
         authority: "full",
         session: { authority: "full", generation: secure.store.accountOf("alex")!.generation, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
-      });
+      }, null, { kind: "loopback" });
       const mergeFast = await mergeAsPerson(fast.store, { runId: 999999, name: "alex", password: "", fastOwner: fastPrincipal, clock: () => NOW });
       expect(mergeFast.ok).toBe(false);
       // In fast mode it gets past auth and fails on missing publication ("no-pr"), NOT "password"!
       if (!mergeFast.ok) expect(mergeFast.reason).not.toBe("password");
+      const mergePublic = await mergeAsPerson(fast.store, { runId: 999999, name: "alex", password: "", fastOwner: fastPublicPrincipal, clock: () => NOW });
+      expect(mergePublic).toMatchObject({ ok: false, reason: "password" });
       const mergeSec = await mergeAsPerson(secure.store, { runId: 999999, name: "alex", password: "", fastOwner: secPrincipal, clock: () => NOW });
       expect(mergeSec).toMatchObject({ ok: false, reason: "password" });
 
@@ -259,30 +277,56 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
     }
   });
 
-  test("Tailscale remote admission (B3): direct-chat, take-over terminals & agent setup panes, and local plugin installs allowed in fast mode, denied in secure mode", async () => {
-    const fast = await makeHarness("fast");
+  test("Tailscale remote admission (B3) + transport verification (Finding 2b): direct Tailscale on tailnet interface & registered Tailscale Serve allowed in fast mode; spoofed peer-range, unregistered Serve, public HTTPS, and secure mode denied", async () => {
+    const fast = await makeHarness("fast", {
+      publicUrl: "https://console.example.com",
+      allowedHosts: ["127.0.0.1:4180", "100.64.0.9:4180", "console.example.com"],
+    });
     const secure = await makeHarness("secure");
     try {
-      const tailnet = { remoteAddress: "100.64.0.9", host: "100.64.0.9:4180", origin: TAILSCALE_ORIGIN };
+      const tailnet = { remoteAddress: "100.64.0.9", localAddress: "100.64.0.1", host: "100.64.0.9:4180", origin: TAILSCALE_ORIGIN };
+      const spoofedTailnet = { remoteAddress: "100.64.0.9", localAddress: "192.168.1.5", host: "100.64.0.9:4180", origin: TAILSCALE_ORIGIN };
+      const tailscaleServe = { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1", headers: { "tailscale-user-login": "alex@example.com", "x-forwarded-for": "100.64.0.9" } };
+      const publicHttps = { remoteAddress: "127.0.0.1", localAddress: "127.0.0.1", host: "console.example.com", origin: "https://console.example.com", headers: { "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.10" } };
 
-      // Direct Chat over Tailscale
+      // Direct Chat over direct Tailscale received on tailnet interface -> allowed in fast, denied in secure.
       const dcFast = await fast.get("/engine/direct-chats", tailnet);
       expect(dcFast.status).toBe(200);
       const dcSec = await secure.get("/engine/direct-chats", tailnet);
       expect(dcSec.status).toBe(403);
       expect(dcSec.body).toMatch(/loopback/);
 
-      // Terminals & Agent Setup Panes over Tailscale (no password in fast; refused in secure)
-      // Note: terminalHost is not installed on this test harness (no pty), so check auth/workbench admission via agent sign-in
-      // and term/start against a fake host-free or check status message! Better: check workbenchNow + password directly by
-      // giving a stub terminalHost or checking refusal text: in fast mode it passes workbenchNow + password; in secure mode
-      // it fails workbenchNow ("Sign in to agents from your own terminal") / password ("Enter your Toolroll password").
+      // Peer in 100.64/10 received on a non-Tailscale interface -> refused even in Fast mode!
+      const dcSpoofed = await fast.get("/engine/direct-chats", spoofedTailnet);
+      expect(dcSpoofed.status).toBe(403);
+
+      // Tailscale Serve: refused until login is registered, then allowed!
+      const dcServeBefore = await fast.get("/engine/direct-chats", tailscaleServe);
+      expect(dcServeBefore.status).toBe(403);
+      setRegisteredTailscaleLogins(fast.store, ["alex@example.com"], "alex", NOW);
+      const dcServeAfter = await fast.get("/engine/direct-chats", tailscaleServe);
+      expect(dcServeAfter.status).toBe(200);
+      // Unregistered login on Tailscale Serve stays refused.
+      const dcServeOther = await fast.get("/engine/direct-chats", { ...tailscaleServe, headers: { "tailscale-user-login": "intruder@example.com" } });
+      expect(dcServeOther.status).toBe(403);
+
+      // Public HTTPS arriving via proxy in Fast mode: settings bypass is REFUSED (falls back to password)!
+      const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
+      expect(netNarrow.status).toBe(303);
+      expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
+      const netPublic = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" }, publicHttps);
+      expect(netPublic.location).toMatch(/Enter your Toolroll password|password/i);
+      expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
+
+      // Terminals & Agent Setup Panes over Tailscale (refused in secure)
       const termSec = await secure.post("/term/agent/sign-in", { agent: "claude", password: "" }, tailnet);
       expect(termSec.status).toBe(403);
       // Local plugin install (import-bundle with local path) over Tailscale
       const pluginPath = join(fast.dir, "missing-plugin-folder");
       const plugFast = await fast.post("/settings/skills/library", { action: "import-bundle", url: pluginPath }, tailnet);
       expect(plugFast.body).not.toMatch(/at this computer.s terminal/);
+      const plugSpoofed = await fast.post("/settings/skills/library", { action: "import-bundle", url: pluginPath }, spoofedTailnet);
+      expect(plugSpoofed.body).toMatch(/at this computer.s terminal/);
       const plugSec = await secure.post("/settings/skills/library", { action: "import-bundle", url: pluginPath }, tailnet);
       expect(plugSec.body).toMatch(/at this computer.s terminal/);
     } finally {
@@ -328,6 +372,7 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
         terminalHost: stubHost as unknown as NonNullable<Parameters<typeof createDecisionServer>[0]["terminalHost"]>,
         configDir: dir,
         allowedHosts: ["127.0.0.1:4180", "100.64.0.9:4180"],
+        tailnetInterfaces: TAILNET_IFACES,
       } as Parameters<typeof createDecisionServer>[0]);
       try {
         const login = await serverRequest(server, "/login", { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
@@ -338,15 +383,24 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
         const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await serverRequest(server, "/settings/general", { cookie })).body)?.[1] ?? "";
         const tailnetHeaders = { cookie, host: "100.64.0.9:4180", origin: TAILSCALE_ORIGIN, "content-type": "application/x-www-form-urlencoded" };
 
-        // Take-over terminal start over Tailscale without password
+        // Take-over terminal start over Tailscale (received on a real Tailscale interface) without password
         const termRes = await serverRequest(server, "/term/start", tailnetHeaders, {
           method: "POST",
           remoteAddress: "100.64.0.9",
+          localAddress: "100.64.0.1",
           body: new URLSearchParams({ csrf, repo, program: "shell", password: "" }).toString(),
         });
         if (mode === "fast") {
           expect(termRes.status).toBe(200);
           expect(JSON.parse(termRes.body)).toEqual({ ok: true, id: termId });
+          // Peer in 100.64/10 received on a non-Tailscale interface is STILL refused even in fast mode.
+          const spoofedTerm = await serverRequest(server, "/term/start", tailnetHeaders, {
+            method: "POST",
+            remoteAddress: "100.64.0.9",
+            localAddress: "192.168.1.5",
+            body: new URLSearchParams({ csrf, repo, program: "shell", password: "" }).toString(),
+          });
+          expect(spoofedTerm.status).toBe(403);
         } else {
           expect(termRes.status).toBe(403);
           expect(JSON.parse(termRes.body).error).toMatch(/Enter your Toolroll password/);
@@ -356,6 +410,7 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
         const agentRes = await serverRequest(server, "/term/agent/sign-in", tailnetHeaders, {
           method: "POST",
           remoteAddress: "100.64.0.9",
+          localAddress: "100.64.0.1",
           body: new URLSearchParams({ csrf, agent: "claude", password: "" }).toString(),
         });
         if (mode === "fast") {

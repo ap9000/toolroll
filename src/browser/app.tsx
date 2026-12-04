@@ -6,7 +6,7 @@ import { createRoot, hydrateRoot } from "react-dom/client";
 import type { BrowserCrewItem, BrowserProjectState, BrowserRailTask, BrowserWorkspace } from "../browser-workspace.js";
 import { DISPLAY_STATES, STATE_WORDS, type DisplayState } from "../agent-state-words.js";
 import {
-  Alert, Artifact, ArtifactContent, Disclosure, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
+  Alert, Artifact, ArtifactContent, Disclosure, FastOwnerActsContext, LocalStepUpContext, MessageContent, FormToken, Passwordless, PostForm, StepUpContext } from "./ui/index.js";
 import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
@@ -937,7 +937,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     phone.addEventListener("change", sync);
     return () => { phone.removeEventListener("change", sync); column.removeAttribute("inert"); };
   }, [sheet]);
-  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
+  return <FormToken.Provider value={workspace.csrf}><Passwordless.Provider value={workspace.passwordless === true}><FastOwnerActsContext.Provider value={new Set(workspace.fastActs ?? [])}><StepUpContext.Provider value={workspace.stepUp}><LocalStepUpContext.Provider value={workspace.localStepUp}><PresenceSeed.Provider value={workspace.presence ?? null}><PagePath.Provider value={workspace.path}><Toaster /><AttentionMarks workspace={workspace} /><div className={`so-workspace${hidePanel ? " so-workspace--single" : ""}${kitPage ? " so-workspace--kit" : ""}${settingsFrame ? " so-workspace--settings" : ""}${docked || (taskView !== null && !kitPage) ? " so-workspace--docked" : ""}${taskView !== null && !kitPage ? " so-workspace--details" : ""}`} data-workspace-shell data-workspace-phone-view={phoneView} data-workspace-has-result={workspace.result !== null}>
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
     <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
@@ -1031,7 +1031,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
     <SearchMenu workspace={workspace} />
-  </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></Passwordless.Provider></FormToken.Provider>;
+  </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></FastOwnerActsContext.Provider></Passwordless.Provider></FormToken.Provider>;
 }
 
 // The cross-fade between pages is a nicety: when the browser skips it (the next

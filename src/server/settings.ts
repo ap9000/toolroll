@@ -3,8 +3,7 @@ import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thr
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
-import { fastOwnerMay, fastPrincipalOf, ownerMode, ownerModeSetting, setOwnerMode } from "../owner-mode.js";
-import { requestFromTailscale } from "../public-access.js";
+import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
 import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
@@ -563,7 +562,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const release = chosen === "" ? null : releaseApprovalSetting(store, chosen);
     const notice = { said: url.searchParams.get("said"), problem: url.searchParams.get("problem") };
     const csrf = who.via === "cookie" ? who.session.csrf : "";
-    const releases = chosen !== "" && (advancedShownNow() || release!.auto);
+    const releases = chosen !== "";
     const limited = restricted();
     const permission = store.permissionDefault(), quality = store.qualityDefault();
     const changed = (at: string | null, by: string | null) => at === null ? null : `Changed ${when(at)}${by === null ? "" : ` by ${by}`}`;
@@ -1264,7 +1263,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const hosts = request !== "" ? [] : (body.get("hosts") ?? "").split(/[\s,]+/).filter(Boolean).map(normalizeHost);
     if (hosts.some(one => one === null)) return back("problem", "A host is a name like api.stripe.com or *.stripe.com: no address, port or path. Nothing changed.");
     if (hosts.length > MAX_NETWORK_HOSTS) return back("problem", `A project lists at most ${MAX_NETWORK_HOSTS} hosts. Nothing changed.`);
-    const fastOk = fastOwnerMay("project-network", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastOk = fastOwnerMay("project-network", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastOk) {
       if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change what builds may reach.");
     }
@@ -1535,7 +1534,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (who.role !== "approver" || store.isDemo()) return refuse(response, who, 403, "An approver sets a project's checks.", "/projects");
     const back = sayTo(response, `/settings/checks?repo=${encodeURIComponent(repo)}`);
     const act = body.get("act");
-    const fastReviewOk = act === "review" && fastOwnerMay("review-switch", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastReviewOk = act === "review" && fastOwnerMay("review-switch", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastReviewOk) {
       if (!authenticateApprover(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to change checks.");
     }
@@ -2228,7 +2227,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       }, { chrome: chromeFor(projectOf(who, request) ?? null, "settings"), sensitive: true }));
     }
     if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, "chat-approval", body.get("digest") ?? "") || body.get("digest") !== digest) return refuse(response, who, 409, "That form is stale. Read the terms again.", "/settings");
-    const fastOk = fastOwnerMay("chat-approval", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastOk = fastOwnerMay("chat-approval", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastOk) {
       const proved = authenticateAccount(store, who.name, body.get("token") ?? "");
       if (!proved.ok || proved.role !== "approver" || proved.generation !== who.session.generation) return refuse(response, who, 403, "Turning on approving from chat takes your password, typed again.", "/settings");
@@ -2245,7 +2244,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (body.getAll("password").length > 1) return show("Submit one value for each field.");
     if (botId === null) return show("Connect the Telegram bot first.", 409);
     if (op === "unpair" && authenticateApprover(who, body.get("password") ?? "").ok) { store.unpairTelegram(botId, who.name, now); return redirect(response, "/settings/telegram"); }
-    const fastPhoneOk = fastOwnerMay("phone-settings", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastPhoneOk = fastOwnerMay("phone-settings", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastPhoneOk) {
       const pairingIdentity = authenticateAccount(store, who.name, body.get("password") ?? "");
       if (!pairingIdentity.ok || pairingIdentity.role !== "approver" || pairingIdentity.generation !== who.session.generation) return show("Enter your Toolroll password to change your phone pairing.", 403);
@@ -2647,7 +2646,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     const token = body.get("token") ?? "";
     // A mode that lets a chat app approve, or repairs start by themselves, opens a way to act: a credential act. Any other mode is an ordinary one.
-    const fastModeOk = fastOwnerMay("mode-sign", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastModeOk = fastOwnerMay("mode-sign", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastModeOk) {
       if (!(body.get("chat-approve") === "1" || body.get("repair-auto") === "1" ? authenticateCredential(who, token) : authenticateApprover(who, token)).ok) {
         return refuse(response, who, 403, "signing a mode takes your password, typed again", "/mode");
@@ -2893,7 +2892,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           runners: activeRunners,
           projects: projects.map(one => ({ repo: one, name: projectName(one) })),
           recent: recentChecks,
-          needsPassword: ownerMode(store, now) !== "fast",
+          needsPassword: (() => {
+            const facts = requestContext.getStore();
+            if (facts?.fastActs !== undefined) return !facts.fastActs.includes("check-agent");
+            return ownerMode(store, now) !== "fast";
+          })(),
         };
       })(),
     };
@@ -3183,7 +3186,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (wanted === "sign-ins" && widening && store.projectNetwork(repo).mode === "open" && body.get("confirm-open") !== "yes") {
       return back("problem", "This project's network is open: confirm that its checks could send your sign-ins to any host. Nothing changed.");
     }
-    const fastAccessOk = fastOwnerMay("check-access", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastAccessOk = fastOwnerMay("check-access", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastAccessOk) {
       const proved = authenticateCredential(who, body.get("password") ?? "");
       if (!proved.ok) return back("problem", "Enter your Toolroll password to change how far checks reach.");
@@ -3209,7 +3212,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const lines = (name: "read-deny" | "mach") => (body.get(name) ?? "").split(/\r?\n/);
     const parsed = { readDeny: parseReadDeny(lines("read-deny")), machLookup: parseMachLookup(lines("mach")) };
     for (const one of Object.values(parsed)) if (!one.ok) return back("problem", `${one.problem.charAt(0).toUpperCase()}${one.problem.slice(1)}. Nothing changed.`);
-    const fastSandboxOk = fastOwnerMay("sandbox", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+    const fastSandboxOk = fastOwnerMay("sandbox", runtime.fastPrincipalOf(who, ctx.request), now);
     if (!fastSandboxOk) {
       if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("problem", "Enter your Toolroll password to change the project's sandbox.");
     }
@@ -3268,7 +3271,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, response, now } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
-    const canChange = operator && (who.authority === "full" || soloNow(store) || ownerMode(store) === "fast");
+    const canChange = operator && (who.authority === "full" || ownerMode(store, now) === "fast");
     const view = modelsView(canChange, who.session.csrf, now, null, null);
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
@@ -3857,8 +3860,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       let said = "Saved.";
       if (action === "import-bundle") {
         const source = (body.get("url") ?? "").trim();
-        const fastPluginOk = requestFromTailscale(ctx.request, runtime.joinSourceOf(ctx.request))
-          && fastOwnerMay("local-plugin-install", fastPrincipalOf(store, who, sessions.hashOf(who.session)), now);
+        const fastPluginOk = fastOwnerMay("local-plugin-install", runtime.fastPrincipalOf(who, ctx.request), now);
         if (!/^https?:/i.test(source) && !runtime.fromThisComputer(ctx.request) && !fastPluginOk) throw Error("Install a local folder at this computer’s terminal with toolroll plugin install <folder>.");
         const res = await installSkillBundle(store, {
           url: body.get("url") ?? "",
@@ -4206,6 +4208,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const saved = store.transact((): { ok: true; changed: boolean } | { ok: false; message: string } => {
       if (!store.isInstanceOperator(who.name)) return { ok: false, message: "An instance operator changes Fast or Secure mode." };
       if (wanted === "fast") {
+        const ownerLive = liveInstallOwner(store, now);
+        if (!ownerLive.ok || ownerLive.owner !== who.name) {
+          return { ok: false, message: `${OWNER_MODE_OTHER_ACCESS_WORDS}.` };
+        }
         if (parsedPasskey !== null) {
           const checked = checkPasskeyAction(store, { accountName: who.name, repo: null, verb: "policy", expectedBinding: { verb: "policy", ownerMode: "fast" }, proof: parsedPasskey, now });
           if (!checked.ok) return { ok: false, message: checked.message };

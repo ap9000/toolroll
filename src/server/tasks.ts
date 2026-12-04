@@ -9,7 +9,7 @@ import type {
   BrowserRunView,
 } from "../browser/views/extra-types.js";
 import { checkAccessWords } from "../check-access.js";
-import { ciWords, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
+import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, retireReleaseReady, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
 import type { ApprovalFacts } from "../design/kit.js";
 import type { Decision } from "../store.js";
 import type { RouteStamp } from "../phase-routing.js";
@@ -53,7 +53,9 @@ import { fastTermsRows } from "../fast-terms.js";
 import { fileGithubItem, readGithubItem } from "../github-import.js";
 import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
 import { startReleaseAction } from "../release-start.js";
-import type { PasskeyActionProof } from "../companion/passkey-gate.js";
+import { CONSOLE_PASSKEY_DEVICE_ID, type PasskeyActionProof } from "../companion/passkey-gate.js";
+import { listActiveAccountPasskeys, listPairedDevices, savePasskeyChallenge } from "../companion/store.js";
+import { buildActionChallenge, PASSKEY_CHALLENGE_TTL_MS, PASSKEY_RP_ID } from "../companion/webauthn.js";
 import { startCheckRepair } from "../check-repair.js";
 import { askFailingFirst, dropFailingFirst, rerunEvidence, saveEvidencePair } from "../evidence-pair.js";
 import { closeFinding, familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, resendFinding, runOnTask, sendFinding, sendReviewFinding } from "../findings.js";
@@ -91,13 +93,13 @@ parseResultTab,
 resultReturnTarget
 } from "../result-review.js";
 import { soloNow } from "../install-mode.js";
-import { defaultChainFor, fastOwnerMay, fastPrincipalOf } from "../owner-mode.js";
+import { defaultChainFor, fastOwnerMay } from "../owner-mode.js";
 import { passwordlessSessionFor,
 acceptanceLinesToInput,
 acceptanceToLines,
 approvalOf,
 approve as approveScope,
-freshnessFor, freshlyApprovable, localApprovalEligible, spendingOnlyOnSuccess, ssoNowAvailable, withFreshness,
+freshnessFor, localApprovalEligible, spendingOnlyOnSuccess, ssoNowAvailable, withFreshness,
 modeFilingCoverage,PLACEHOLDER_RUBRIC,
 proposeGuarded,
 type UnattendedPermissionMode
@@ -125,7 +127,7 @@ import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { requestContext } from "./request-context.js";
 import { oneLineOf } from "../plain-words.js";
-import { approvalFactsNow,QUEUE_VIEW,sentenceCase,viewScreen,whenTime,type Screen } from "./screen.js";
+import { QUEUE_VIEW,sentenceCase,viewScreen,whenTime,type Screen } from "./screen.js";
 import { buildTasksView } from "./work-view-data.js";
 import { refuse } from "./refuse.js";
 import { retiredHandler, retiredRedirect, TASK_VIEW_REDIRECTS } from "./retired-routes.js";
@@ -140,7 +142,7 @@ import { approvalSummaryFor } from "../approval-summary.js";
 import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
 import { type Who } from "./session.js";
 import { drawView,viewerOf } from "../workspace-ssr.js";
-import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, queueLandWhenClean, readLanding } from "../local-landing.js";
+import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, type UnresolvedLanding } from "../local-landing.js";
 import { localActNow, localOwnerRefusal } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
 import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
@@ -1382,7 +1384,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (run === null || runTask === null || familyOf(runTask)?.root.id !== (familyOf(act.taskId)?.root.id ?? act.taskId)) {
       return taskScreen(response, who, act.taskId, "That pull request isn't part of this task.", 409);
     }
-    const fastOwner = who.via === "cookie" ? fastPrincipalOf(store, who, runtime.sessions.hashOf(who.session)) : null;
+    const fastOwner = who.via === "cookie" ? runtime.fastPrincipalOf(who, ctx.request) : null;
     if (who.via === "cookie" && who.authority === "local-owner" && !fastOwnerMay("pr-merge", fastOwner, clock())) {
       return taskScreen(response, who, act.taskId, "Sign in with your password to merge.", 403);
     }
@@ -2607,7 +2609,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const digest = body.get("digest") ?? "";
         const token = body.get("token") ?? "";
         const nonce = body.get("nonce") ?? "";
-        const passkey = parsePasskeyFormField(body.get("passkey"));
+        const passkey = parsePasskeyFormField(body.get("passkey"), request);
         if (!consumeApprovalNonce(nonce, who.name, taskId, digest)) {
           return approvalProblem("refused", "that approval form is stale — read it again", 409);
         }
@@ -3447,6 +3449,30 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       dirtyFiles,
       openPrHref: `${taskHref(shown)}#merge`,
     }, { chrome: chromeFor(ref.repo, "tasks") }));
+    const renderUnresolvedScreen = (message: string, unresolved: UnresolvedLanding) => sendScreen(response, 409, viewScreen("Unfinished landing needs attention", {
+      kind: "task-land",
+      title: "Unfinished landing needs attention",
+      action: `${taskHref(act.taskId)}/land`,
+      cancelHref: taskHref(shown),
+      lines: [message],
+      submitLabel: "Finish landing",
+      key: "",
+      into,
+      undo: false,
+      unresolved: { intentId: unresolved.intentId, branch: unresolved.branch, commit: unresolved.commit, old: unresolved.old },
+    }, { chrome: chromeFor(ref.repo, "tasks") }));
+    const resolveAction = (body.get("resolve") ?? "").trim();
+    if (resolveAction === "complete" || resolveAction === "rollback" || resolveAction === "dismiss") {
+      const resolved = await resolveUnresolvedLanding(store, act.taskId, resolveAction, authority, access, now, { root: evidenceRoot });
+      if (!resolved.ok) {
+        if (resolved.reason === "unresolved" && resolved.unresolved !== undefined && !answersInPlace(ctx.request)) {
+          return renderUnresolvedScreen(resolved.message, resolved.unresolved);
+        }
+        return taskScreen(response, who, shown, resolved.message, resolved.reason === "authority" ? 403 : 409);
+      }
+      if (answersInPlace(ctx.request)) return answerActInPlace(response, "done", resolved.message, 200);
+      return redirect(response, `${taskHref(shown)}?said=${encodeURIComponent(resolved.message)}`);
+    }
     if (whenClean && !undo) {
       const queued = await queueLandWhenClean(store, act.taskId, into === "" ? {} : { into }, authority, access, now, { root: evidenceRoot });
       if (!queued.ok) return taskScreen(response, who, shown, queued.message, queued.reason === "authority" ? 403 : 409);
@@ -3455,8 +3481,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     const key = body.get("key") ?? "";
     if (key === "") {
+      if (ref.repo !== null) await reconcileUnfinishedLandings(store, ref.repo, authority, access, now, { root: evidenceRoot });
       const read = await readLanding(store, act.taskId, access, now, options);
       if (!read.ok) {
+        if (read.reason === "unresolved" && read.unresolved !== undefined && !answersInPlace(ctx.request)) {
+          return renderUnresolvedScreen(read.message, read.unresolved);
+        }
         if (read.reason === "dirty" && read.dirtyFiles && read.dirtyFiles.length > 0 && !answersInPlace(ctx.request)) {
           return renderDirtyScreen(read.message, read.dirtyFiles);
         }
@@ -3484,6 +3514,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     const done = await land(store, act.taskId, { key, ...(into === "" ? {} : { into }), ...(undo ? { undo: true } : {}) }, authority, access, now, { root: evidenceRoot });
     if (!done.ok) {
+      if (done.reason === "unresolved" && done.unresolved !== undefined && !answersInPlace(ctx.request)) {
+        return renderUnresolvedScreen(done.message, done.unresolved);
+      }
       if (done.reason === "dirty" && done.dirtyFiles && done.dirtyFiles.length > 0 && !answersInPlace(ctx.request)) {
         return renderDirtyScreen(done.message, done.dirtyFiles);
       }
@@ -3702,16 +3735,13 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     // This computer's local owner can't approve a release: the full sign-in comes first (scope.ts localApprovalEligible).
     const local = who.via === "cookie" && who.authority === "local-owner" ? localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, releaseSheetHref(taskId)) : null;
     const nonce = open && local === null && who.via === "cookie" && who.role === "approver" ? mintApprovalNonce(who.name, taskId, card.digest) : "";
-    const remembered = (() => {
-      if (!open || who.via !== "cookie") return false;
-      const fresh = withFreshness("approve-standard", () => freshnessFor(who.name, Date.now(), true));
-      if (fresh === null) return false;
-      const gate = store.approvalGate(taskId, who.name, "person");
-      return freshlyApprovable(store, taskId, card.scope, gate.verdict === "seal" && !gate.protectedWork);
-    })();
+    const identity = store.workspaceIdentity();
+    const hasPasskey = listActiveAccountPasskeys(store.handle, identity.id, who.name, identity.recoveryGeneration).length > 0;
+    const hasPhone = listPairedDevices(store.handle).some(d => d.accountName === who.name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration);
     const held = who.role === "approver" ? autoPublishHeld(store, taskId) : null;
-    const view = releaseSheetViewData({ card, nonce, facts: approvalFactsNow({ remembered }), local, problem, held });
-    const sensitive = (open && local === null && !remembered) || held !== null;
+    // Releases ALWAYS require a live exact-action passkey: never promise passwordless or a remembered password.
+    const view = releaseSheetViewData({ card, nonce, facts: { passwordless: false, remembered: false }, local, problem, held, hasPasskey, hasPhone });
+    const sensitive = held !== null;
     return sendScreen(response, status, viewScreen(`Release ${card.seal.identity.packageVersion}`, view, { chrome: chromeFor(project ?? ref.repo, "work"), ...(sensitive ? { sensitive: true } : {}) }));
   }
 
@@ -3788,7 +3818,104 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     return redirect(response, `/work?said=${encodeURIComponent(started.message)}`);
   }
 
-  return { routes: { "task.release": showSheet, "task.release.go-on": goOn, "release.locate": locate, "release.start": startRelease }, sheetScreen, approveFromSheet };
+  /** POST /t/:id/release/passkey/challenge (Codex slice B finding 8): mint a live WebAuthn challenge bound to {approve, taskId, sawDigest}. Kept last to preserve ordinals. */
+  async function passkeyChallenge(ctx: HandlerContext): Promise<void> {
+    const { who, url, posted, now, response, request } = ctx;
+    const task = matchTaskPath(url.pathname, "/release/passkey/challenge$");
+    if (task === null || who.via !== "cookie" || who.authority !== "full" || who.role !== "approver") {
+      return respond(response, 403, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "Sign in with your full account to approve a release with your passkey." }));
+    }
+    const ref = store.lookupRef(task.taskId);
+    if (ref === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
+      return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
+    }
+    const built = releaseApprovalCard(store, task.taskId);
+    if (!built.ok) {
+      return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
+    }
+    const card = built.card;
+    if (card.approved !== null || card.refusal !== null) {
+      return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: card.refusal ?? "This release is already approved." }));
+    }
+    const body = readForm(posted, CONSOLE_FORMS.releasePasskeyChallenge);
+    const seenDigest = (body.get("digest") ?? "").trim();
+    if (seenDigest !== "" && seenDigest !== card.digest) {
+      return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "This release changed since the page loaded. Reload and try again." }));
+    }
+    const target = consoleWebAuthnTarget(request);
+    if (target === null) {
+      return respond(response, 400, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "Couldn't verify the browser origin for a passkey prompt." }));
+    }
+    const identity = store.workspaceIdentity();
+    const passkeys = listActiveAccountPasskeys(store.handle, identity.id, who.name, identity.recoveryGeneration);
+    if (passkeys.length === 0) {
+      return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "No passkey is active for your account yet. Set one up in Settings → Phone, or use Approve on your iPhone." }));
+    }
+    const builtChallenge = buildActionChallenge({
+      workspaceId: identity.id,
+      recoveryGeneration: identity.recoveryGeneration,
+      accountName: who.name,
+      deviceId: CONSOLE_PASSKEY_DEVICE_ID,
+      binding: { verb: "approve", taskId: task.taskId, sawDigest: card.scope.digest },
+    });
+    savePasskeyChallenge(store.handle, {
+      challenge: builtChallenge.challenge,
+      kind: "approve",
+      workspaceId: identity.id,
+      accountName: who.name,
+      deviceId: CONSOLE_PASSKEY_DEVICE_ID,
+      recoveryGeneration: identity.recoveryGeneration,
+      bindingJson: builtChallenge.bindingJson,
+      expiresAt: new Date(now.getTime() + PASSKEY_CHALLENGE_TTL_MS).toISOString(),
+    });
+    return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({
+      ok: true,
+      challenge: builtChallenge.challenge,
+      rpId: target.rpId,
+      userVerification: "required",
+      deviceId: CONSOLE_PASSKEY_DEVICE_ID,
+      digest: card.digest,
+      allowCredentials: passkeys.map(k => ({ id: k.credentialId, type: "public-key" as const })),
+    }));
+  }
+
+  /** POST /t/:id/release/push-phone (Codex slice B finding 8): send the companion release-approval push to the owner's iPhone. Kept last to preserve ordinals. */
+  async function pushPhone(ctx: HandlerContext): Promise<void> {
+    const { who, url, posted, now, response } = ctx;
+    const task = matchTaskPath(url.pathname, "/release/push-phone$");
+    if (task === null || who.via !== "cookie" || who.role !== "approver") {
+      return respond(response, 403, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "Sign in as an approver to send a release approval to your iPhone." }));
+    }
+    const ref = store.lookupRef(task.taskId);
+    if (ref === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
+      return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
+    }
+    const built = releaseApprovalCard(store, task.taskId);
+    if (!built.ok) {
+      return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
+    }
+    const card = built.card;
+    if (card.approved !== null || card.refusal !== null) {
+      return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: card.refusal ?? "This release is already approved." }));
+    }
+    const body = readForm(posted, CONSOLE_FORMS.releasePushPhone);
+    const seenDigest = (body.get("digest") ?? "").trim();
+    if (seenDigest !== "" && seenDigest !== card.digest) {
+      return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "This release changed since the page loaded. Reload and try again." }));
+    }
+    store.transact(() => {
+      retireReleaseReady(store, ref.id, now);
+      noteReleaseReady(store, { taskId: task.taskId, now });
+    });
+    const identity = store.workspaceIdentity();
+    const hasPhone = listPairedDevices(store.handle).some(d => d.accountName === who.name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration);
+    const message = hasPhone
+      ? "Sent a release approval prompt to your iPhone. Open it there to approve with Face ID or Touch ID."
+      : "Queued the release approval notification. Pair your iPhone in Settings → Phone to approve from your phone.";
+    return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ ok: true, hasPhone, message }));
+  }
+
+  return { routes: { "task.release": showSheet, "task.release.go-on": goOn, "release.locate": locate, "release.start": startRelease, "task.release.passkey-challenge": passkeyChallenge, "task.release.push-phone": pushPhone }, sheetScreen, approveFromSheet };
 }
 
 /** What a plan approval asked in place came to (live-pages-and-home.md B2.3): approved; a first yes on protected work
@@ -4292,6 +4419,8 @@ function releaseSheetViewData(data: {
   local: { message: string; action: string; href: string } | null;
   problem: string | null;
   held: string | null;
+  hasPasskey?: boolean;
+  hasPhone?: boolean;
 }): BrowserReleaseSheetView {
   const { card } = data;
   const id = card.seal.identity;
@@ -4303,6 +4432,7 @@ function releaseSheetViewData(data: {
   return {
     kind: "release-sheet",
     taskId: card.taskId,
+    repo: id.repo,
     packageVersion: id.packageVersion,
     projectName: projectName(id.repo),
     pr: id.pr,
@@ -4318,9 +4448,11 @@ function releaseSheetViewData(data: {
     local: data.local,
     nonce: data.nonce,
     digest: card.digest,
-    passwordless: data.facts.passwordless === true,
-    remembered: data.facts.remembered === true,
-    rememberedUntil: data.facts.rememberedUntil ?? null,
+    passwordless: false,
+    remembered: false,
+    rememberedUntil: null,
+    ...(data.hasPasskey === undefined ? {} : { hasPasskey: data.hasPasskey }),
+    ...(data.hasPhone === undefined ? {} : { hasPhone: data.hasPhone }),
     problem: data.problem,
     held: data.held,
     changes: {
@@ -4334,7 +4466,7 @@ function releaseSheetViewData(data: {
 }
 
 /** Parse a serialized live WebAuthn passkey assertion from a console approval POST (kept last to preserve ordinals). */
-function parsePasskeyFormField(raw: string | null): PasskeyActionProof | undefined {
+function parsePasskeyFormField(raw: string | null, request?: IncomingMessage | null): PasskeyActionProof | undefined {
   if (raw === null || raw.trim() === "") return undefined;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -4353,8 +4485,8 @@ function parsePasskeyFormField(raw: string | null): PasskeyActionProof | undefin
       typeof assertion["signature"] === "string" &&
       typeof assertion["userHandle"] === "string"
     ) {
-      return {
-        kind: "assertion",
+      const base = {
+        kind: "assertion" as const,
         deviceId: parsed["deviceId"],
         challenge: parsed["challenge"],
         assertion: {
@@ -4365,7 +4497,37 @@ function parsePasskeyFormField(raw: string | null): PasskeyActionProof | undefin
           userHandle: assertion["userHandle"],
         },
       };
+      if (base.deviceId === CONSOLE_PASSKEY_DEVICE_ID) {
+        const target = request == null ? null : consoleWebAuthnTarget(request);
+        if (target === null) return undefined;
+        // Origin and rpId are derived strictly from the server-validated request host/scheme, never from client form JSON.
+        return { ...base, rpId: target.rpId, expectedOrigin: target.expectedOrigin, consoleOrigin: true };
+      }
+      return base;
     }
   } catch { /* ignore invalid JSON */ }
   return undefined;
+}
+
+/** Derive trusted WebAuthn `{ rpId, expectedOrigin }` strictly from the server-validated HTTP request (kept last to preserve ordinals). */
+function consoleWebAuthnTarget(request: IncomingMessage): { rpId: string; expectedOrigin: string } | null {
+  const host = typeof request.headers.host === "string" ? request.headers.host.trim() : "";
+  if (host === "") return null;
+  const encrypted = (request.socket as { encrypted?: boolean } | undefined)?.encrypted === true;
+  const forwardedProto = typeof request.headers["x-forwarded-proto"] === "string"
+    ? request.headers["x-forwarded-proto"].split(",")[0]?.trim().toLowerCase()
+    : "";
+  const originHeader = typeof request.headers.origin === "string" ? request.headers.origin.trim() : "";
+  let scheme: "http" | "https" = encrypted || forwardedProto === "https" ? "https" : "http";
+  if (scheme === "http" && originHeader === `https://${host}`) scheme = "https";
+  let parsed: URL;
+  try {
+    parsed = new URL(`${scheme}://${host}`);
+  } catch {
+    return null;
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === "") return null;
+  const rpId = hostname === PASSKEY_RP_ID || hostname.endsWith(`.${PASSKEY_RP_ID}`) ? PASSKEY_RP_ID : hostname;
+  return { rpId, expectedOrigin: parsed.origin };
 }

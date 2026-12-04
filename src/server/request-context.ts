@@ -48,6 +48,8 @@ export type RequestFacts = {
   earlyValidator?: { key: string; revision: string; expiresAt: number };
   /** Passwordless is on and this is a signed-in browser: ceremony password fields render as nothing (html.ts reauth). */
   passwordless?: boolean;
+  /** Fast-mode acts currently authorized for this browser request (derived from `fastOwnerMay` at render time). */
+  fastActs?: readonly import("../owner-mode.js").FastOwnerAct[];
   /** Settings → Advanced: false when the signed-in person's pages leave out advanced entry points (advanced.ts). Absent:
    * shown. It only hides links; it never decides what may be read or done. */
   advanced?: boolean;
