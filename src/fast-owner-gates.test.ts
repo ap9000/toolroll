@@ -300,15 +300,25 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       const dcSpoofed = await fast.get("/engine/direct-chats", spoofedTailnet);
       expect(dcSpoofed.status).toBe(403);
 
-      // Tailscale Serve: refused until login is registered, then allowed!
-      const dcServeBefore = await fast.get("/engine/direct-chats", tailscaleServe);
-      expect(dcServeBefore.status).toBe(403);
+      // With public (non-tailnet) ingress configured, Tailscale Serve's header is never trusted, even for a registered login.
       setRegisteredTailscaleLogins(fast.store, ["alex@example.com"], "alex", NOW);
-      const dcServeAfter = await fast.get("/engine/direct-chats", tailscaleServe);
-      expect(dcServeAfter.status).toBe(200);
-      // Unregistered login on Tailscale Serve stays refused.
-      const dcServeOther = await fast.get("/engine/direct-chats", { ...tailscaleServe, headers: { "tailscale-user-login": "intruder@example.com" } });
-      expect(dcServeOther.status).toBe(403);
+      const dcServePublic = await fast.get("/engine/direct-chats", tailscaleServe);
+      expect(dcServePublic.status).toBe(403);
+
+      // Tailscale Serve on a console whose host is the tailnet name: refused until login is registered, then allowed!
+      const served = await makeHarness("fast", { publicUrl: "https://server.tail1234.ts.net:8443", allowedHosts: ["127.0.0.1:4180", "server.tail1234.ts.net:8443"] });
+      try {
+        const dcServeBefore = await served.get("/engine/direct-chats", tailscaleServe);
+        expect(dcServeBefore.status).toBe(403);
+        setRegisteredTailscaleLogins(served.store, ["alex@example.com"], "alex", NOW);
+        const dcServeAfter = await served.get("/engine/direct-chats", tailscaleServe);
+        expect(dcServeAfter.status).toBe(200);
+        // Unregistered login on Tailscale Serve stays refused.
+        const dcServeOther = await served.get("/engine/direct-chats", { ...tailscaleServe, headers: { "tailscale-user-login": "intruder@example.com" } });
+        expect(dcServeOther.status).toBe(403);
+      } finally {
+        await served.close();
+      }
 
       // Public HTTPS arriving via proxy in Fast mode: settings bypass is REFUSED (falls back to password)!
       const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });

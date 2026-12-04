@@ -3702,7 +3702,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                   <SettingsSectionForm
                     form={{
                       id: "phone-hosted-form",
-                      proof: "phone-access",
+                      proof: data.hostedEnabled ? "phone-access-off" : "phone-access",
                       action: "/settings/phone/access",
                       native: true,
                       hidden: { act: data.hostedEnabled ? "hosted-off" : "hosted-on" },
@@ -3718,7 +3718,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                 <SettingsSectionForm
                   form={{
                     id: "phone-access-form",
-                    proof: "phone-access",
+                    proof: "phone-access-off",
                     action: "/settings/phone/access",
                     native: true,
                     hidden: { act: "off" },

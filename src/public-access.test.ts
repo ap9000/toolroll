@@ -76,6 +76,20 @@ test("fastTransportOf proves loopback, Tailscale Serve identity, and Tailscale i
     headers: { "tailscale-user-login": "intruder@example.com" },
   }), { tailnetAddresses: tailnet })).toEqual({ kind: "tailscale-serve", userLogin: "intruder@example.com" });
 
+  // A forwarded public client, or a chain of proxies, is not Tailscale Serve.
+  for (const forwarded of ["203.0.113.7", "100.64.0.9, 203.0.113.7", ["100.64.0.9", "100.64.0.10"]]) {
+    expect(fastTransportOf(req({ remoteAddress: "127.0.0.1", localAddress: "127.0.0.1",
+      headers: { "tailscale-user-login": "alex@example.com", "x-forwarded-for": forwarded as string } }), { tailnetAddresses: tailnet })).toEqual({ kind: "other" });
+  }
+  // A tailnet name as the console's host is Tailscale Serve itself: still trusted.
+  expect(fastTransportOf(req({ remoteAddress: "127.0.0.1", localAddress: "127.0.0.1",
+    headers: { "tailscale-user-login": "alex@example.com", "x-forwarded-for": "100.64.0.9" } }),
+    { tailnetAddresses: tailnet, publicHost: "server.tail1234.ts.net:8443" })).toEqual({ kind: "tailscale-serve", userLogin: "alex@example.com" });
+  // With public ingress configured, Serve's header is never trusted, whatever the Host says.
+  expect(fastTransportOf(req({ remoteAddress: "127.0.0.1", localAddress: "127.0.0.1",
+    headers: { host: "rewritten.example", "tailscale-user-login": "alex@example.com", "x-forwarded-for": "100.64.0.9" } }),
+    { tailnetAddresses: tailnet, publicHost: "toolroll.example.com" })).toEqual({ kind: "other" });
+
   // Spoofed Tailscale-User-Login from non-loopback peer -> NOT tailscale-serve; rejected if not on tailnet interface.
   expect(fastTransportOf(req({
     remoteAddress: "192.168.1.10",

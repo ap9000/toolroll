@@ -43,6 +43,16 @@ function humanBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+
+/** Toolroll's passkeys are made for its own domain (companion/webauthn.ts PASSKEY_RP_ID): a browser can use them only on
+ * that domain or under it. Anywhere else (localhost, an IP, a tailnet name) the phone approves. */
+const PASSKEY_DOMAIN = "toolroll.dev";
+function browserPasskeyWorks(): boolean {
+  if (typeof location === "undefined") return false;
+  const host = location.hostname.toLowerCase();
+  return host === PASSKEY_DOMAIN || host.endsWith(`.${PASSKEY_DOMAIN}`);
+}
+
 export function LedgerView({ view }: { view: BrowserLedgerView }) {
   const activeCount = [view.filters.project, view.filters.actor, view.filters.source, view.filters.outcome, view.filters.task].filter(Boolean).length;
   return (
@@ -1609,7 +1619,7 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
     actsEl = <KLinkButton variant="primary" href={view.local.href} label={view.local.action} />;
     termsText = view.local.message;
   } else {
-    termsText = "Requires your live passkey. Passwords and browser sessions can't approve a release.";
+    termsText = "Requires your live passkey, on your iPhone. Passwords and browser sessions can't approve a release.";
     actsEl = view.nonce === "" ? null : (
       <PostForm
         action={`${taskHref}/approve`}
@@ -1626,16 +1636,10 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
         {passkeyError !== null && <KNotice>{passkeyError}</KNotice>}
         {phoneNotice !== null && <KInfoLine>{phoneNotice}</KInfoLine>}
         <KActs>
+          {/* Your passkeys belong to Toolroll's own domain (the iPhone app's), so a browser elsewhere can't use them:
+              the phone is the approval there, and this browser's passkey shows only where it can work. */}
           <KButton
-            variant="primary"
-            type="submit"
-            label="Approve release"
-            busy={passkeyBusy ? "Waiting for passkey…" : false}
-            disabled={passkeyBusy}
-            data-release-passkey-approve=""
-          />
-          <KButton
-            variant="outline"
+            variant={browserPasskeyWorks() ? "outline" : "primary"}
             type="button"
             label="Approve on your iPhone"
             busy={phoneBusy ? "Sending…" : false}
@@ -1643,6 +1647,16 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
             onClick={() => void pushToPhone()}
             data-release-phone-push=""
           />
+          {browserPasskeyWorks() && (
+            <KButton
+              variant="primary"
+              type="submit"
+              label="Approve with passkey here"
+              busy={passkeyBusy ? "Waiting for passkey…" : false}
+              disabled={passkeyBusy}
+              data-release-passkey-approve=""
+            />
+          )}
         </KActs>
       </PostForm>
     );
@@ -1894,6 +1908,10 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
           />
           <PostForm action={view.action}>
             {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
+            {/* The exact landing this page showed: a stale or different one is refused, never acted on. */}
+            <input type="hidden" name="intent" value={String(view.unresolved.intentId)} />
+            <input type="hidden" name="intent-commit" value={view.unresolved.commit} />
+            <input type="hidden" name="intent-old" value={view.unresolved.old} />
             <KActs>
               <KButton variant="primary" type="submit" name="resolve" value="complete" label="Finish landing" />
               <KButton variant="outline" type="submit" name="resolve" value="rollback" label="Restore branch" />

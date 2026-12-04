@@ -3463,7 +3463,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }, { chrome: chromeFor(ref.repo, "tasks") }));
     const resolveAction = (body.get("resolve") ?? "").trim();
     if (resolveAction === "complete" || resolveAction === "rollback" || resolveAction === "dismiss") {
-      const resolved = await resolveUnresolvedLanding(store, act.taskId, resolveAction, authority, access, now, { root: evidenceRoot });
+      const intentId = Number(body.get("intent") ?? "");
+      const shownIntent = Number.isSafeInteger(intentId) && intentId > 0
+        ? { intentId, commit: (body.get("intent-commit") ?? "").trim(), old: (body.get("intent-old") ?? "").trim() }
+        : null;
+      const resolved = await resolveUnresolvedLanding(store, act.taskId, resolveAction, authority, access, now, { root: evidenceRoot }, shownIntent);
       if (!resolved.ok) {
         if (resolved.reason === "unresolved" && resolved.unresolved !== undefined && !answersInPlace(ctx.request)) {
           return renderUnresolvedScreen(resolved.message, resolved.unresolved);
