@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { createCliWorld } from "../test/cli-world.js";
 import { EXIT, TASK_ADD_HELP } from "./operate.js";
@@ -25,7 +25,7 @@ describe("task add filing contract", () => {
         flag, ...(withGoal ? ["--goal", goal] : []), "--json"]), cli.out()).toBe(EXIT.ok);
       const store = openStore(cli.db);
       try {
-        expect(store.lookupRef(id)).toMatchObject({ repo: cli.dir, plan: flag === "--plan" ? "requested" : null });
+        expect(store.lookupRef(id)).toMatchObject({ repo: realpathSync(cli.dir), plan: flag === "--plan" ? "requested" : null });
         expect(store.getScope(id)?.goal ?? null).toBe(withGoal ? goal : null);
       } finally { store.close(); }
     }
