@@ -5,7 +5,7 @@
  * - Dirty checked-out main names dirty files, offers "Land when clean" or "Open PR", and retries on the next tick.
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -304,7 +304,8 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       }
     }
 
-    // Timing 2: checkout switches even later, right as `read-tree` runs -> `side` is STILL never advanced, and partial write is truthfully journaled as `unresolved` (never falsely claiming "nothing landed")!
+    // Timing 2: a checkout tried right as `read-tree` runs is refused by git itself (Toolroll holds HEAD.lock from the
+    // re-check through the file write), so the landing completes on the branch it checked and `side` never exists.
     {
       const { repo, evidenceRoot, store, taskId } = setupCompletedTask("so-land-race-late-");
       try {
@@ -314,20 +315,25 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
         const preview = await readLanding(store, taskId, { repos: [repo] }, NOW, { root: evidenceRoot });
         if (!preview.ok || !("plan" in preview)) throw new Error("expected plan");
 
-        let switched = false;
+        let tried = false;
+        let checkoutRefused = false;
         const racingGit: Runner = (file, args, opts) => {
-          if (!switched && args.includes("read-tree")) {
-            switched = true;
-            execFileSync("git", ["checkout", "-q", "-b", "side", mainBefore], { cwd: repo });
+          if (!tried && args.includes("read-tree")) {
+            tried = true;
+            try { execFileSync("git", ["checkout", "-q", "-b", "side", mainBefore], { cwd: repo, stdio: "pipe" }); } catch { checkoutRefused = true; }
           }
           return execRun(file, args, opts);
         };
         const result = await land(store, taskId, { key: preview.plan.key }, { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot, git: racingGit });
-        expect(switched).toBe(true);
-        expect(result).toMatchObject({ ok: false, reason: "unresolved" });
-        // `side` was NEVER advanced, and the partial write is truthfully journaled as unresolved!
-        expect(execFileSync("git", ["rev-parse", "refs/heads/side"], { cwd: repo, encoding: "utf8" }).trim()).toBe(mainBefore);
-        expect(unresolvedLandingOf(store, taskId)).not.toBeNull();
+        expect(tried).toBe(true);
+        expect(checkoutRefused).toBe(true);
+        expect(result).toMatchObject({ ok: true, mode: "files" });
+        expect(execFileSync("git", ["symbolic-ref", "HEAD"], { cwd: repo, encoding: "utf8" }).trim()).toBe("refs/heads/main");
+        // `checkout -b` may name `side` before failing to switch HEAD: it is never checked out and never advanced.
+        const side = (() => { try { return execFileSync("git", ["rev-parse", "--verify", "-q", "refs/heads/side"], { cwd: repo, encoding: "utf8", stdio: "pipe" }).trim(); } catch { return null; } })();
+        if (side !== null) expect(side).toBe(mainBefore);
+        expect(existsSync(join(repo, ".git", "HEAD.lock"))).toBe(false);
+        expect(unresolvedLandingOf(store, taskId)).toBeNull();
       } finally {
         store.close();
       }
@@ -518,4 +524,19 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
     }
     void initLocalMode;
   });
+});
+
+test("a HEAD.lock Toolroll left after a crash is removed by recovery; a git command's own lock is never touched", async () => {
+  const { releaseLeftoverHeadLock } = await import("./local-landing.js");
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-headlock-")));
+  try {
+    writeFileSync(join(dir, "HEAD.lock"), "toolroll-land 123\n");
+    releaseLeftoverHeadLock(dir);
+    expect(existsSync(join(dir, "HEAD.lock"))).toBe(false);
+    writeFileSync(join(dir, "HEAD.lock"), "ref: refs/heads/main\n");
+    releaseLeftoverHeadLock(dir);
+    expect(existsSync(join(dir, "HEAD.lock"))).toBe(true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

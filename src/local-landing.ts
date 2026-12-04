@@ -39,7 +39,7 @@
  * another git out, so the checkout is read again right before the swap, and the swap itself refuses a moved branch.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -316,6 +316,26 @@ type InPlaceGitState = {
   dirtyFiles: string[] | null;
   inProgressOps: string[] | null;
 };
+
+/** What Toolroll writes into a HEAD.lock it holds, so crash recovery removes only its own (git never reads a lock's text). */
+const HEAD_LOCK_MARK = "toolroll-land ";
+
+/** Take git's HEAD.lock for this checkout exclusively (refused when any git command holds it), or say it couldn't. */
+async function holdHeadLock(git: Git): Promise<{ ok: true; release: () => void } | { ok: false }> {
+  const dir = await git(["rev-parse", "--absolute-git-dir"]);
+  if (dir.code !== 0 || dir.stdout.trim() === "") return { ok: false };
+  const path = join(dir.stdout.trim(), "HEAD.lock");
+  try { writeFileSync(path, `${HEAD_LOCK_MARK}${process.pid}\n`, { flag: "wx", mode: 0o644 }); } catch { return { ok: false }; }
+  return { ok: true, release: () => { try { rmSync(path, { force: true }); } catch { /* recovery removes a marked leftover */ } } };
+}
+
+/** After a crash mid-landing: remove a HEAD.lock only when Toolroll's own mark says it left it (never a git command's). */
+export function releaseLeftoverHeadLock(gitDir: string): void {
+  const path = join(gitDir, "HEAD.lock");
+  try {
+    if (readFileSync(path, "utf8").startsWith(HEAD_LOCK_MARK)) rmSync(path, { force: true });
+  } catch { /* none, or not ours to read */ }
+}
 
 /** Reconcile exact ref, HEAD, checkouts, index and working tree for in-place landing & crash recovery. */
 async function inspectInPlaceState(git: Git, project: { repo: string; common: string }, ref: string, old: string, commit: string): Promise<InPlaceGitState> {
@@ -810,7 +830,12 @@ export async function reconcileUnfinishedLandings(
 ): Promise<boolean> {
   if (access.repos !== null && !access.repos.includes(repo)) return false;
   if (!standing(store, authority, repo).ok) return false;
-  await locked(repo, () => settleUnfinished(store, repo, now, options));
+  await locked(repo, async () => {
+    // A landing that crashed while holding HEAD.lock left it behind: only Toolroll's own, marked lock is removed.
+    const project = projectOf(store, repo);
+    if (project !== null) releaseLeftoverHeadLock(project.common);
+    return settleUnfinished(store, repo, now, options);
+  });
   return true;
 }
 
@@ -1173,10 +1198,15 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         settle("refused", words);
         return refuse("moved", words);
       }
+      // From here to the file write, hold git's own HEAD.lock: no git checkout or switch can move HEAD to another branch
+      // meanwhile, so the guarded read-tree below can only write the branch it re-checks. (The branch update above needs
+      // HEAD.lock itself for HEAD's reflog, so the lock is taken after it and let go before any rollback.)
+      const headLock = await holdHeadLock(git);
       // Re-verify HEAD still points at `plan.ref` and the index is still `plan.old` before touching index or worktree.
       const headSymMid = await git(["symbolic-ref", "-q", "HEAD"]);
       const idxMid = await git(["diff-index", "--cached", "--quiet", plan.old]);
-      if (headSymMid.code !== 0 || headSymMid.stdout.trim() !== plan.ref || idxMid.code !== 0) {
+      if (!headLock.ok || headSymMid.code !== 0 || headSymMid.stdout.trim() !== plan.ref || idxMid.code !== 0) {
+        if (headLock.ok) headLock.release();
         const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
         const midState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
         if (rolled.code === 0 && midState.refAt === plan.old) {
@@ -1191,6 +1221,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       }
       // Guarded 2-way index + working-tree update from exact `plan.old` to `commit`: refuses dirty/untracked collisions without clobbering.
       const updated = await git(["read-tree", "-m", "-u", plan.old, commit]);
+      headLock.release();
       if (updated.code !== 0) {
         const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
         const failState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
