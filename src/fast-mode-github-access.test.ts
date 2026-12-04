@@ -106,7 +106,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
     expect(grants.read).not.toContain(join(fakeHome, ".git-credentials"));
     expect(grants.mach).toEqual(["com.apple.trustd.agent"]);
 
-    const terms = srtTermsOf([join(dir, "orders.db")], { readable: [], readOnly: [], signIns: grants });
+    const terms = srtTermsOf([join(dir, "orders.db")], { readable: [], readOnly: [], lookup: [], signIns: grants });
     expect(terms.allowMachLookup).toContain("com.apple.trustd.agent");
     expect(terms.keychain).toBeUndefined();
   });
@@ -118,7 +118,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
 
     const runOnce = async (mode: "fast" | "secure") => {
       const taskId = `t-gh-${mode}`;
-      store.createTask({ id: taskId, title: `GH build ${mode}`, repo }, NOW);
+      store.createTask({ id: taskId, title: `GH build ${mode}` }, NOW);
       const ref = store.lookupRef(taskId)!.id;
       store.placeTask(ref, repo);
       const worktree = join(dir, `wt-gh-${mode}`);
@@ -133,7 +133,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
         leasedAt: NOW.toISOString(),
         releasedAt: null,
         verified: false,
-        leaseEpoch: 1,
+        leaseEpoch: "1",
       });
       setOwnerMode(store, mode, "alex", NOW);
       const leaseId = `lease-${mode}`;
@@ -170,7 +170,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
             },
           },
         );
-        expect(res.kind, res.kind === "refused" ? res.diagnostic : "").toBe("ran");
+        expect(res.kind, res.kind === "refused" ? res.diagnostic ?? "" : "").toBe("ran");
       } finally {
         store.finishRun(runId, { outcome: "built", committed: false, now: NOW });
         if (oldLead === undefined) delete process.env["TOOLROLL_LEAD_TOKEN"];
@@ -196,7 +196,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
   });
 
   test("mergePullRequest refuses when the PR head moved since it was checked (Decision 7 T3 guard)", async () => {
-    store.createTask({ id: "t-pr", title: "Ship feature", repo }, NOW);
+    store.createTask({ id: "t-pr", title: "Ship feature" }, NOW);
     const ref = store.lookupRef("t-pr")!.id;
     store.placeTask(ref, repo);
     const checkedSha = "a".repeat(40);
@@ -219,7 +219,7 @@ describe("Decision 7: GitHub access in fast mode vs secure mode", () => {
         remote: "origin",
         headPrefix: "task/",
         base: "main",
-        capabilities: ["branch", "pr"],
+        capabilities: ["push-branch", "open-pr"],
         selector: "ours",
         draft: false,
         grantedBy: "alex",

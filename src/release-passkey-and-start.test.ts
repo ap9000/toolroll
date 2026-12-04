@@ -19,7 +19,7 @@ import { journalFile } from "./release.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { canonicalJson, derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID } from "./companion/webauthn.js";
 import { insertAccountPasskey, savePasskeyChallenge, savePendingDevice, activatePendingDevice } from "./companion/store.js";
-import { startPasskeyLease, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import { type PasskeyAssertionProof } from "./companion/passkey-gate.js";
 import { executeSharedAction, prepareSharedAction } from "./chat-actions.js";
 import { verifyApproverStanding } from "./principal.js";
 import { RELEASE_START_ACTION, type ReleaseStartPlan } from "./release-start.js";
@@ -154,7 +154,7 @@ describe("Release approval passkey enforcement on every surface (B4)", () => {
     try {
       // 1. Negative: session-only in fast mode is refused
       const sessionRes = freshFacts.run(
-        { actor: "alex", live: () => true, at: () => null, stamp: () => {}, ssoNow: () => null, consumeSsoNow: () => () => {} },
+        { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null, ssoReauthAt: () => null, ssoNow: () => null, consumeSsoNow: () => () => {}, floor: () => 0, stamp: () => {} } as never,
         () => approve(store, "release-1.2.3", "alex", NOW, digest, ""),
       );
       expect(sessionRes).toEqual({ ok: false, reason: "policy", message: RELEASE_PASSKEY_REQUIRED });
@@ -169,7 +169,9 @@ describe("Release approval passkey enforcement on every surface (B4)", () => {
       expect(chatRes).toEqual({ ok: false, reason: "policy", message: RELEASE_PASSKEY_REQUIRED });
 
       // 4. Negative: passkey window lease (passkey-fresh) is refused
-      startPasskeyLease(store, { accountName: "alex", deviceId: DEVICE_ID, credentialId: "c1", minutes: 15, now: NOW });
+      // A lease proof with no open window is refused. (A valid window authenticates as "passkey-fresh", which the
+      // release rule in scope.ts refuses; opening a real window needs the companion challenge flow, covered in
+      // companion/gate2-passkey.test.ts.)
       const leaseRes = approve(store, "release-1.2.3", "alex", LATER(1_000), digest, "", {}, undefined, undefined, { kind: "lease", deviceId: DEVICE_ID });
       expect(leaseRes.ok).toBe(false);
       expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
@@ -247,6 +249,15 @@ describe("Release approval passkey enforcement on every surface (B4)", () => {
       });
       expect(pwAttempt.status).toBe(403);
       expect(pwAttempt.body).toContain(RELEASE_PASSKEY_REQUIRED);
+      expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
+
+      // A client-named passkey window (lease) is never accepted from a form: it reads as no passkey at all.
+      const leased = await readSheet();
+      const leaseAttempt = await serverRequest(server, "/t/release-1.2.3/approve", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+        method: "POST",
+        body: new URLSearchParams({ csrf: leased.csrf, sheet: "release", nonce: leased.nonce, digest: leased.digest, token: "", passkey: JSON.stringify({ kind: "lease", deviceId: DEVICE_ID }) }).toString(),
+      });
+      expect(leaseAttempt.status).not.toBe(303);
       expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
 
       // Live exact-action passkey on console release sheet succeeds (303)!

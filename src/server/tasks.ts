@@ -4338,9 +4338,8 @@ function parsePasskeyFormField(raw: string | null): PasskeyActionProof | undefin
   if (raw === null || raw.trim() === "") return undefined;
   try {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    if (parsed["kind"] === "lease" && typeof parsed["deviceId"] === "string") {
-      return { kind: "lease", deviceId: parsed["deviceId"] };
-    }
+    // Only a full WebAuthn assertion comes from a form. A passkey window (lease) is never named by a client: it is built
+    // server-side from an authenticated companion device, so a browser session can't claim a phone's open window.
     const assertion = parsed["assertion"] as Record<string, unknown> | undefined;
     if (
       typeof parsed["deviceId"] === "string" &&

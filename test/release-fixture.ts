@@ -74,7 +74,7 @@ export function mintReleasePasskeyAssertion(store: Store, taskId: string, actor:
   const authData = Buffer.concat([rpHash, Buffer.from([flags]), counter]);
   const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: PASSKEY_ORIGIN }), "utf8");
   const clientHash = createHash("sha256").update(clientRaw).digest();
-  const sig = cryptoSign("sha256", Buffer.concat([authData, clientHash]), enrolled.privateKey);
+  const sig = cryptoSign("sha256", Buffer.concat([authData, clientHash]), enrolled.privateKey as Parameters<typeof cryptoSign>[2]);
   return {
     kind: "assertion" as const,
     deviceId: enrolled.deviceId,
