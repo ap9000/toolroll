@@ -84,6 +84,9 @@ describe("CLI commands as the local owner", () => {
       // Alex, 2026-12-02: the shell does with no password what the workbench does with none. A note to a task's agent
       // (the steer's act), a handoff (the per-task model change's), and the phase agents (Settings → Models').
       "task send": "lead-send", "task handoff": "change-task-agents", "config set": "change-models", "config clear": "change-models",
+      // Alex, 2026-12-03 (plug-ins stage 1): plug-ins are the skill library's act, as Settings → Plug-ins is; refused under agents.
+      "plugin list": "read", "plugin validate": "read", "plugin install": "skill-library", "plugin update": "skill-library",
+      "plugin rollback": "skill-library", "plugin remove": "skill-library",
     });
     // Alex, 2026-12-03: Accept's other spelling, `task accept`, is the local owner's too (Complete's act, no password).
     // Not the local owner's: merging and re-running a check.
