@@ -507,8 +507,10 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
       expect(sheetRes.body).not.toContain('type="password"');
       expect(sheetRes.body).not.toContain("Passwordless is on");
       expect(sheetRes.body).not.toContain("Your password is remembered");
-      expect(sheetRes.body).toContain("Approve release");
-      expect(sheetRes.body).toContain("data-release-passkey-approve");
+      // Off Toolroll's own domain the phone approves; this browser's passkey isn't offered where it can't work.
+      expect(sheetRes.body).toContain("Approve on your iPhone");
+      expect(sheetRes.body).toContain("data-release-phone-push");
+      expect(sheetRes.body).not.toContain("data-release-passkey-approve");
       expect(sheetRes.body).toContain('name="sheet" value="release"');
       expect(sheetRes.body).toContain("Approve on your iPhone");
       expect(sheetRes.body).toContain('"hasPasskey":true');
