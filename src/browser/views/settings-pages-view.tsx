@@ -28,6 +28,7 @@ import {
   KTextarea,
 } from "../ui/kit/index.js";
 import { ReauthProof, StepUpField } from "../ui/index.js";
+import { keyed } from "../mutation-key.js";
 import {
   HiddenPostForm,
   PostButton,
@@ -1007,7 +1008,7 @@ function CheckAgentSection({
       const response = await fetch("/engine/agents/attest", {
         method: "POST",
         credentials: "same-origin",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
         body: fields.toString(),
       });
       const data = (await response.json()) as {
@@ -2454,11 +2455,16 @@ function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalVie
   return (
     <KSettingsSection id="release-approval" title="Releases" state={since} lead={current}>
       <SettingsSectionForm form={{ id: "release-form", proof: "release-approval", action: "/settings/release-approval", gate: true, hidden: { repo: view.repo }, proofWhen: ["action", "auto"], confirm: "Approve releases automatically", fields: [
-        { kind: "radios", name: "action", legend: "Releases", hint: "Turning this on asks for your password, every time, even with Passwordless on.", current: view.auto ? "auto" : "ask", items: [
-          { value: "ask", label: "Ask me", text: "A release deploys only after you approve it." },
+        { kind: "radios", name: "action", legend: "Releases", hint: "Turning this on asks for your password, every time, even in Fast mode.", current: view.auto ? "auto" : "ask", items: [
+          { value: "ask", label: "Ask me", text: "A release deploys only after you approve it with your passkey." },
           { value: "auto", label: "Approve automatically when checks pass", text: "You’re told when a release approves itself. A failed check, red CI or a CI failure after the deploy still stops and asks you." },
         ] },
       ] }} />
+      <HiddenPostForm action="/release/start" hiddenFields={{ repo: view.repo }} className="k-form" data-release-start-form="">
+        <KActs>
+          <KButton sm variant="outline" type="submit" label="Start release" />
+        </KActs>
+      </HiddenPostForm>
     </KSettingsSection>
   );
 }
@@ -3313,7 +3319,7 @@ export function ChatApprovalConfirmPageView({ view }: { view: Extract<SettingsBr
           <p>Your own taps in your paired chat approve plans and merges until you turn this off. It doesn't expire.</p>
           <p className="recap">Limits: {view.limitsWords}.</p>
           <p className="recap">Plans written for you, protected paths, two-person rules and your organisation's policy still open in Toolroll.</p>
-          <ReauthProof kind="typed-password" field="token">
+          <ReauthProof kind="typed-password" field="token" fastAct="chat-approval">
             <KField label="Your password">
               {(ids) => (
                 <input

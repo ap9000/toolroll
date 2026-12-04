@@ -43,7 +43,7 @@ import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Runner } from "./backend.js";
-import { ownerMode } from "./owner-mode.js";
+import { liveInstallOwner, ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import type { Store } from "./store.js";
@@ -51,7 +51,7 @@ import { assignmentOf } from "./assignment.js";
 import { projectCheckSet, quickVerifyKey } from "./check-levels.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
-import { localActNow, LOCAL_OWNER_LAPSED } from "./local-owner.js";
+import { asLocalOwner, localActNow, localBindingStands, localModeOn, LOCAL_OWNER_LAPSED } from "./local-owner.js";
 import { publishingOf } from "./pull-request-flow.js";
 import { readGit, wholeChangeBaseOf } from "./task-base.js";
 import { catchUpConflictOf } from "./revision-catch-up.js";
@@ -114,19 +114,32 @@ function checkBindingsOf(store: Store, repo: string): CheckBindings {
   return { full: store.liveVerifyCommand(repo)?.digest ?? null, quick: store.liveVerifyCommand(quickVerifyKey(repo))?.digest ?? null,
     setup: store.liveWorktreeSetup(repo)?.digest ?? null, access: String(store.projectCheckAccess(repo)) };
 }
+export type UnresolvedLanding = {
+  intentId: number;
+  taskId: string;
+  runId: number;
+  repo: string;
+  ref: string;
+  branch: string;
+  old: string;
+  commit: string;
+  candidate: string;
+  words: string;
+  at: string;
+};
 export type LandingRead =
   | { ok: true; plan: LandingPlan }
   | { ok: true; landed: { at: string; ref: string; commit: string; mode: "files" | "ref" | "handoff";
       /** A later commit on the branch exactly reverted it (revertedOnBranch): said as the task page says it. Display only. */
       reverted?: boolean } }
-  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[] };
-type LandRefusal = "pull-requests" | "not-found" | "not-complete" | "checks" | "destination" | "moved" | "occupied" | "dirty" | "unsupported" | "git" | "busy" | "stale" | "authority" | "nothing";
+  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[]; unresolved?: UnresolvedLanding };
+type LandRefusal = "pull-requests" | "not-found" | "not-complete" | "checks" | "destination" | "moved" | "occupied" | "dirty" | "unsupported" | "git" | "busy" | "stale" | "authority" | "nothing" | "unresolved";
 export type LandResult =
   | { ok: true; replayed: boolean; kind: "land" | "undo"; ref: string; branch: string; commit: string; old: string; mode: "files" | "ref" | "handoff"; warning: string | null;
       /** handoff: where the commit is kept and the exact command that brings it onto the branch (null when the folder's
        * name can't be written safely in a command; then the words say so). */
       handoff: { ref: string; command: string | null } | null }
-  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[] };
+  | { ok: false; reason: LandRefusal; message: string; dirtyFiles?: string[]; unresolved?: UnresolvedLanding };
 
 type Options = { root: string; git?: Runner; scratch?: string };
 const OID = /^[0-9a-f]{40}$/;
@@ -258,6 +271,17 @@ const IN_PROGRESS_GIT_OPS: readonly (readonly [string, string])[] = [
   ["BISECT_LOG", "bisect in progress"],
 ];
 
+async function inProgressOpsOf(git: Git, repo: string): Promise<{ ok: true; ops: string[] } | { ok: false }> {
+  const gitDir = await git(["rev-parse", "--git-dir"]);
+  if (gitDir.code !== 0 || gitDir.stdout.trim() === "") return { ok: false };
+  const resolvedGitDir = isAbsolute(gitDir.stdout.trim()) ? gitDir.stdout.trim() : join(repo, gitDir.stdout.trim());
+  const ops: string[] = [];
+  for (const [marker, label] of IN_PROGRESS_GIT_OPS) {
+    if (existsSync(join(resolvedGitDir, marker)) && !ops.includes(label)) ops.push(label);
+  }
+  return { ok: true, ops };
+}
+
 async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: string[] } | { ok: false }> {
   const status = await git(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]);
   if (status.code !== 0) return { ok: false };
@@ -272,13 +296,126 @@ async function dirtyFilesOf(git: Git, repo: string): Promise<{ ok: true; files: 
     if (path !== "") files.push(path);
     if ((x === "R" || x === "C" || y === "R" || y === "C") && i + 1 < parts.length) i += 1;
   }
-  const gitDir = await git(["rev-parse", "--git-dir"]);
-  if (gitDir.code !== 0 || gitDir.stdout.trim() === "") return { ok: false };
-  const resolvedGitDir = isAbsolute(gitDir.stdout.trim()) ? gitDir.stdout.trim() : join(repo, gitDir.stdout.trim());
-  for (const [marker, label] of IN_PROGRESS_GIT_OPS) {
-    if (existsSync(join(resolvedGitDir, marker)) && !files.includes(label)) files.push(label);
-  }
+  const ops = await inProgressOpsOf(git, repo);
+  if (!ops.ok) return { ok: false };
+  for (const label of ops.ops) if (!files.includes(label)) files.push(label);
   return { ok: true, files };
+}
+
+type InPlaceGitState = {
+  refSymbolic: boolean;
+  refReadable: boolean;
+  refAt: string | null;
+  headSym: string | null;
+  headAt: string | null;
+  checkouts: string[] | null;
+  repoReal: string;
+  indexMatchesOld: boolean;
+  indexMatchesCommit: boolean;
+  worktreeMatchesCommit: boolean;
+  dirtyFiles: string[] | null;
+  inProgressOps: string[] | null;
+};
+
+/** Reconcile exact ref, HEAD, checkouts, index and working tree for in-place landing & crash recovery. */
+async function inspectInPlaceState(git: Git, project: { repo: string; common: string }, ref: string, old: string, commit: string): Promise<InPlaceGitState> {
+  const symbolic = await git(["symbolic-ref", "-q", ref]);
+  const refSymbolic = symbolic.code === 0;
+  const refReadable = symbolic.code === 1;
+  const atRead = await git(["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
+  const refAt = atRead.code === 0 && OID.test(atRead.stdout.trim()) ? atRead.stdout.trim() : null;
+  const headSymRead = await git(["symbolic-ref", "-q", "HEAD"]);
+  const headSym = headSymRead.code === 0 ? headSymRead.stdout.trim() : null;
+  const headAtRead = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+  const headAt = headAtRead.code === 0 && OID.test(headAtRead.stdout.trim()) ? headAtRead.stdout.trim() : null;
+  const checkouts = await checkoutsOn(git, ref);
+  let repoReal = project.repo;
+  try { repoReal = realpathSync(project.repo); } catch { /* compared as recorded */ }
+  const indexMatchesOld = (await git(["diff-index", "--cached", "--quiet", old])).code === 0;
+  const indexMatchesCommit = (await git(["diff-index", "--cached", "--quiet", commit])).code === 0;
+  const worktreeMatchesCommit = (await git(["diff-index", "--quiet", commit])).code === 0;
+  const dirty = await dirtyFilesOf(git, project.repo);
+  const ops = await inProgressOpsOf(git, project.repo);
+  return {
+    refSymbolic,
+    refReadable,
+    refAt,
+    headSym,
+    headAt,
+    checkouts,
+    repoReal,
+    indexMatchesOld,
+    indexMatchesCommit,
+    worktreeMatchesCommit,
+    dirtyFiles: dirty.ok ? dirty.files : null,
+    inProgressOps: ops.ok ? ops.ops : null,
+  };
+}
+
+function isProvenInPlaceLanded(state: InPlaceGitState, ref: string, commit: string): boolean {
+  return !state.refSymbolic
+    && state.refReadable
+    && state.refAt === commit
+    && state.headSym === ref
+    && state.headAt === commit
+    && state.checkouts !== null
+    && state.checkouts.length === 1
+    && state.checkouts[0] === state.repoReal
+    && state.indexMatchesCommit
+    && state.worktreeMatchesCommit
+    && state.inProgressOps !== null
+    && state.inProgressOps.length === 0;
+}
+
+function stateSummaryOf(state: InPlaceGitState): Record<string, unknown> {
+  return {
+    refSymbolic: state.refSymbolic,
+    refAt: state.refAt,
+    headSym: state.headSym,
+    headAt: state.headAt,
+    indexMatchesOld: state.indexMatchesOld,
+    indexMatchesCommit: state.indexMatchesCommit,
+    worktreeMatchesCommit: state.worktreeMatchesCommit,
+    dirtyCount: state.dirtyFiles?.length ?? null,
+    inProgressOps: state.inProgressOps,
+  };
+}
+
+function toUnresolved(intent: Intent, settled: { outcome: string; at: string; detail: Record<string, unknown> }): UnresolvedLanding {
+  const words = typeof settled.detail["words"] === "string" && settled.detail["words"].trim() !== ""
+    ? settled.detail["words"]
+    : `An earlier landing on ${intent.ref.replace(/^refs\/heads\//, "")} stopped partway through. Choose how to resolve it below.`;
+  return {
+    intentId: intent.id,
+    taskId: intent.task,
+    runId: intent.run,
+    repo: intent.repo,
+    ref: intent.ref,
+    branch: intent.ref.replace(/^refs\/heads\//, ""),
+    old: intent.old,
+    commit: intent.commit,
+    candidate: intent.candidate,
+    words,
+    at: settled.at,
+  };
+}
+
+/** The newest unresolved landing intent in `repo`, or null when every intent settled cleanly. */
+export function unresolvedLandingForRepo(store: Store, repo: string): UnresolvedLanding | null {
+  for (const intent of intents(store, "repo = ?", [repo])) {
+    const settled = settledOf(store, intent.id);
+    if (settled?.outcome === "unresolved") return toUnresolved(intent, settled);
+  }
+  return null;
+}
+
+/** The newest unresolved landing intent for `rootId`, or null. */
+export function unresolvedLandingOf(store: Store, rootId: string): UnresolvedLanding | null {
+  for (const intent of intents(store, "task_id = ?", [rootId])) {
+    const settled = settledOf(store, intent.id);
+    if (settled?.outcome === "unresolved") return toUnresolved(intent, settled);
+  }
+  return null;
 }
 
 function dirtyRefuse(branch: string, files: string[]): { ok: false; reason: "dirty"; message: string; dirtyFiles: string[] } {
@@ -374,6 +511,8 @@ export async function readLanding(store: Store, taskId: string, access: { repos:
   if (assignment.repo !== null && publishesThroughPullRequests(store, assignment.repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
   const project = projectOf(store, assignment.repo);
   if (project === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
+  const unresolved = unresolvedLandingForRepo(store, project.repo);
+  if (unresolved !== null) return { ok: false, reason: "unresolved", message: unresolved.words, unresolved };
   const git = gitFor(project.repo, options.git);
   if (options.undo === true) return readUndo(store, assignment.rootId, project, git, options);
   const receipt = assignment.receipt;
@@ -602,26 +741,184 @@ export function landingWords(plan: LandingPlan): string[] {
     ...(plan.recorded ? [] : [`Toolroll remembers ${plan.branch} as where this project's work lands.`])];
 }
 
-/** Settle intents an earlier landing left unsettled (a crash between git and the record), from what the branch shows
- * now: only recorded, never repaired (no checkout's files are touched). A symbolic destination, or a branch neither
- * before nor after, is left to the person. Only `land` calls it, after proving the caller may land in this project. */
+/** Settle intents an earlier landing left unsettled (a crash between git and the record), from what the branch, index
+ * and checkout show now: only recorded, never repaired here (no checkout's files are touched during passive recovery).
+ * Proven completed landings recover as `landed:recovered`; anything partial or ambiguous records `unresolved` (plain
+ * English, no terminal commands) so the console can resolve it explicitly. */
 async function settleUnfinished(store: Store, repo: string, now: Date, options: Options): Promise<void> {
   const project = projectOf(store, repo);
   if (project === null) return;
   const git = gitFor(repo, options.git);
   for (const intent of intents(store, "repo = ?", [repo]).filter(one => settledOf(store, one.id) === null)) {
-    const symbolic = await git(["symbolic-ref", "-q", intent.ref]);
-    const read = await git(["rev-parse", "--verify", "-q", `${intent.ref}^{commit}`]);
-    const at = read.stdout.trim();
+    const branch = intent.ref.replace(/^refs\/heads\//, "");
+    const state = await inspectInPlaceState(git, project, intent.ref, intent.old, intent.commit);
     let outcome: string, words: string;
-    if (symbolic.code !== 1) { outcome = "needs-person"; words = `${intent.ref.replace(/^refs\/heads\//, "")} now points at another branch or can't be read. Look at ${repo} with git log.`; }
-    else if (at === intent.old) { outcome = "abandoned"; words = "It stopped before the branch moved; nothing changed."; }
-    // An earlier version's landing that also moved a checkout's files: its files are the person's to look at.
-    else if (at === intent.commit && intent.mode === "files") { outcome = "needs-person"; words = `The branch moved to ${short(intent.commit)}; check your folder's files with git status in ${repo}.`; }
-    else if (at === intent.commit) { outcome = "landed:recovered"; words = "It had finished; recorded now."; }
-    else { outcome = "needs-person"; words = `The branch is at ${OID.test(at) ? short(at) : "an unreadable commit"} now, neither before nor after the landing. Look at ${repo} with git log.`; }
-    recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo, taskId: intent.task, runId: intent.run, action: LAND_SETTLED, outcome: `${intent.id}:${outcome}`, source: "work" }, { v: 1, words });
+    let extra: Record<string, unknown> = {};
+    if (!state.refReadable || state.refAt === null) {
+      outcome = "unresolved";
+      words = `${branch} now points at another branch or can't be read. Choose how to resolve this unfinished landing below.`;
+      extra = { state: stateSummaryOf(state) };
+    } else if (state.refAt === intent.old) {
+      if (intent.mode === "files" && state.headSym === intent.ref && !state.indexMatchesOld) {
+        outcome = "unresolved";
+        words = `A previous landing on ${branch} stopped before moving the branch, but your checkout index doesn't match ${short(intent.old)}. Choose how to resolve it below.`;
+        extra = { state: stateSummaryOf(state) };
+      } else {
+        outcome = "abandoned";
+        words = "It stopped before the branch moved; nothing changed.";
+      }
+    } else if (state.refAt === intent.commit) {
+      if (intent.mode === "files") {
+        if (isProvenInPlaceLanded(state, intent.ref, intent.commit)) {
+          outcome = "landed:recovered";
+          words = "It had finished in place; recorded now.";
+        } else {
+          outcome = "unresolved";
+          words = `${branch} moved to ${short(intent.commit)}, but your project folder's index or files don't match that commit yet. Choose how to resolve it below.`;
+          extra = { state: stateSummaryOf(state) };
+        }
+      } else {
+        outcome = "landed:recovered";
+        words = "It had finished; recorded now.";
+      }
+    } else {
+      outcome = "unresolved";
+      words = `${branch} is at ${short(state.refAt)} now, neither before nor after the unfinished landing. Choose how to resolve it below.`;
+      extra = { state: stateSummaryOf(state) };
+    }
+    recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo, taskId: intent.task, runId: intent.run, action: LAND_SETTLED, outcome: `${intent.id}:${outcome}`, source: "work" }, { v: 1, words, ...extra });
   }
+}
+
+export type UnresolvedResolveAction = "complete" | "rollback" | "dismiss";
+export type ResolveUnresolvedResult =
+  | { ok: true; outcome: "landed" | "rolled-back" | "dismissed" | "already-clear"; message: string }
+  | { ok: false; reason: LandRefusal; message: string; unresolved?: UnresolvedLanding };
+
+/**
+ * Reconcile any unsettled landing intents for `repo` on behalf of an authorized caller (Codex finding 6).
+ * Safe to invoke before a console Land preview: checks authority & project access first so an unauthorized caller
+ * never triggers recovery, then runs `settleUnfinished` under the project lock.
+ */
+export async function reconcileUnfinishedLandings(
+  store: Store,
+  repo: string,
+  authority: LandAuthority,
+  access: { repos: readonly string[] | null },
+  now: Date,
+  options: Options,
+): Promise<boolean> {
+  if (access.repos !== null && !access.repos.includes(repo)) return false;
+  if (!standing(store, authority, repo).ok) return false;
+  await locked(repo, () => settleUnfinished(store, repo, now, options));
+  return true;
+}
+
+/**
+ * Resolve an explicit `unresolved` landing state from the console with no terminal commands (Codex finding 6):
+ * - `complete`: confirm an already-finished in-place landing, or finish updating files via guarded `read-tree -m -u`
+ *   when the ref is at `commit` and the checkout index is still cleanly at `old`;
+ * - `rollback`: restore `ref` to `old` via conditional `update-ref` (and roll back clean files when at `commit`);
+ * - `dismiss`: clear the unresolved blocker without claiming the task landed.
+ */
+export async function resolveUnresolvedLanding(
+  store: Store,
+  taskId: string,
+  action: UnresolvedResolveAction,
+  authority: LandAuthority,
+  access: { repos: readonly string[] | null },
+  now: Date,
+  options: Options,
+): Promise<ResolveUnresolvedResult> {
+  const ref = store.lookupRef(taskId);
+  const repo = ref?.repo ?? null;
+  if (repo === null || (access.repos !== null && !access.repos.includes(repo))) return refuse("not-found", `No task \`${taskId}\` in your projects.`);
+  const first = standing(store, authority, repo);
+  if (!first.ok) return first;
+  const project = projectOf(store, repo);
+  if (project === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
+  const rootId = store.taskFamilyOf(taskId, null, true)?.root.id ?? taskId;
+  return locked(repo, async (): Promise<ResolveUnresolvedResult> => {
+    await settleUnfinished(store, repo, now, options);
+    const unresolved = unresolvedLandingOf(store, rootId) ?? unresolvedLandingForRepo(store, repo);
+    if (unresolved === null) return { ok: true, outcome: "already-clear", message: "No unfinished landing needs attention." };
+    const git = gitFor(repo, options.git);
+    const settleNew = (outcome: string, words: string, extra: Record<string, unknown> = {}) => {
+      const check = store.transact(() => {
+        const who = standing(store, authority, repo);
+        if (!who.ok) return who;
+        recordActionWhole(store.handle, {
+          at: now.toISOString(),
+          actor: who.actor,
+          repo,
+          taskId: unresolved.taskId,
+          runId: unresolved.runId,
+          action: LAND_SETTLED,
+          outcome: `${unresolved.intentId}:${outcome}`,
+          source: "request",
+        }, { v: 1, words, ...extra });
+        return { ok: true as const };
+      });
+      return check;
+    };
+    if (action === "dismiss") {
+      const wrote = settleNew("dismissed", "Cleared by operator; landing was not recorded as completed.");
+      if (!wrote.ok) return wrote;
+      return { ok: true, outcome: "dismissed", message: "Cleared the unfinished landing notice. The task is not marked as landed." };
+    }
+    const state = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
+    if (action === "complete") {
+      if (isProvenInPlaceLanded(state, unresolved.ref, unresolved.commit)) {
+        const wrote = settleNew("landed:recovered", "Confirmed completed landing in place.");
+        if (!wrote.ok) return wrote;
+        return { ok: true, outcome: "landed", message: `Confirmed landing on ${unresolved.branch} (${short(unresolved.commit)}).` };
+      }
+      if (!state.refSymbolic && state.refReadable && state.refAt === unresolved.commit
+        && state.headSym === unresolved.ref && state.headAt === unresolved.commit
+        && state.checkouts !== null && state.checkouts.length === 1 && state.checkouts[0] === state.repoReal
+        && state.indexMatchesOld && state.inProgressOps !== null && state.inProgressOps.length === 0) {
+        const checkBefore = standing(store, authority, repo);
+        if (!checkBefore.ok) return checkBefore;
+        const updated = await git(["read-tree", "-m", "-u", unresolved.old, unresolved.commit]);
+        const after = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
+        if (updated.code === 0 && isProvenInPlaceLanded(after, unresolved.ref, unresolved.commit)) {
+          const wrote = settleNew("landed:recovered", "Finished updating files in place and recorded the landing.");
+          if (!wrote.ok) return wrote;
+          return { ok: true, outcome: "landed", message: `Finished landing on ${unresolved.branch} (${short(unresolved.commit)}).` };
+        }
+        return { ok: false, reason: "unresolved", message: "Your project folder has local changes that stop this landing from finishing automatically. Choose Restore branch or Clear notice.", unresolved };
+      }
+      return { ok: false, reason: "unresolved", message: "The branch or checkout state changed too far to finish this landing automatically. Choose Restore branch or Clear notice.", unresolved };
+    }
+    // action === "rollback"
+    if (!state.refSymbolic && state.refReadable && state.refAt === unresolved.old
+      && (state.headSym !== unresolved.ref || state.indexMatchesOld)) {
+      const wrote = settleNew("abandoned", "Confirmed branch is back at its previous commit.");
+      if (!wrote.ok) return wrote;
+      return { ok: true, outcome: "rolled-back", message: `${unresolved.branch} is back at ${short(unresolved.old)}.` };
+    }
+    if (!state.refSymbolic && state.refReadable && state.refAt === unresolved.commit) {
+      const checkBefore = standing(store, authority, repo);
+      if (!checkBefore.ok) return checkBefore;
+      if (state.headSym === unresolved.ref && state.indexMatchesCommit && state.worktreeMatchesCommit
+        && state.inProgressOps !== null && state.inProgressOps.length === 0) {
+        const restoredFiles = await git(["read-tree", "-m", "-u", unresolved.commit, unresolved.old]);
+        if (restoredFiles.code !== 0) {
+          return { ok: false, reason: "unresolved", message: "Couldn't restore the project folder's files cleanly. Choose Clear notice if you want to handle it manually.", unresolved };
+        }
+      } else if (state.headSym === unresolved.ref && !state.indexMatchesOld) {
+        return { ok: false, reason: "unresolved", message: "Your project folder has staged or modified files, so Toolroll won't overwrite them during rollback. Choose Clear notice after checking them.", unresolved };
+      }
+      const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${unresolved.taskId}`, unresolved.ref, unresolved.old, unresolved.commit]);
+      const after = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
+      if (rolled.code === 0 && after.refAt === unresolved.old && (after.headSym !== unresolved.ref || after.indexMatchesOld)) {
+        const wrote = settleNew("abandoned", `Restored ${unresolved.branch} to ${short(unresolved.old)}.`);
+        if (!wrote.ok) return wrote;
+        return { ok: true, outcome: "rolled-back", message: `Restored ${unresolved.branch} to ${short(unresolved.old)}.` };
+      }
+    }
+    return { ok: false, reason: "unresolved", message: `${unresolved.branch} moved past the unfinished landing, so Toolroll won't roll it back automatically. Choose Clear notice to clear this blocker.`, unresolved };
+  });
 }
 
 /** Who stands behind the act right now (re-read at the moment of use), or why not. */
@@ -662,7 +959,7 @@ async function locked<T>(repo: string, body: () => Promise<T>): Promise<T> {
  * The yes: land (or undo) exactly the plan whose `key` the person read. Everything is read again; a different key is
  * stale. The same key after it landed answers "already" and writes nothing.
  */
-export async function land(store: Store, taskId: string, input: { key: string; into?: string; undo?: boolean }, authority: LandAuthority, access: { repos: readonly string[] | null },
+export async function land(store: Store, taskId: string, input: { key: string; into?: string; undo?: boolean; requireInPlace?: boolean }, authority: LandAuthority, access: { repos: readonly string[] | null },
   now: Date, options: Options): Promise<LandResult> {
   if (!/^[0-9a-f]{16}$/.test(input.key)) return refuse("stale", "That landing isn't the one on screen. Look again, then land it.");
   const ref = store.lookupRef(taskId);
@@ -692,7 +989,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     }
     // The same yes to a handoff: its commit kept again if its ref went missing (the object still there), the record
     // settled if a crash left it pending, and only then reported; a commit that is gone is said plainly.
-    const handedOff = input.undo === true ? undefined : handoffRows(store, repo).find(one => one.key === input.key);
+    const handedOff = input.undo === true || input.requireInPlace === true ? undefined : handoffRows(store, repo).find(one => one.key === input.key);
     if (handedOff !== undefined) {
       const who = standing(store, authority, repo);
       if (!who.ok) return who;
@@ -711,6 +1008,9 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     if (!("plan" in read)) return refuse("nothing", read.landed.reverted === true ? landedLine(read.landed) : ALREADY_MSG(read.landed.ref, read.landed.commit));
     const plan = read.plan;
     if (plan.key !== input.key) return refuse("stale", "Something changed since you looked (the branch, the checks or the result). Look again, then land it.");
+    if (input.requireInPlace === true && (ownerMode(store, now) !== "fast" || plan.mode === "handoff")) {
+      return refuse("stale", "In-place landing requires Fast mode; nothing landed.");
+    }
     const project = projectOf(store, plan.repo)!;
     const git = gitFor(plan.repo, options.git);
     // An undo of a handed-off commit the person brought in: only now, the yes's key proved, exactly the handoff its
@@ -834,8 +1134,8 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       if (error instanceof Refused) return error.result;
       throw error;
     }
-    const settle = (outcome: string, words: string) => recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo: plan.repo, taskId: plan.rootId, runId: plan.runId,
-      action: LAND_SETTLED, outcome: `${intentId}:${outcome}`, source: "work" }, { v: 1, words });
+    const settle = (outcome: string, words: string, extra: Record<string, unknown> = {}) => recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo: plan.repo, taskId: plan.rootId, runId: plan.runId,
+      action: LAND_SETTLED, outcome: `${intentId}:${outcome}`, source: "work" }, { v: 1, words, ...extra });
     // Right before the write: verify destination standing (unoccupied for `ref`, or clean checked-out main folder for `files`),
     // then re-prove authority, receipt and check bindings in one transaction.
     const place = await placeOf(git, project, plan.ref, plan.old);
@@ -855,18 +1155,65 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         settle("refused", words);
         return refuse("stale", words);
       }
+      // Verify exact HEAD ref, HEAD commit, and index match `plan.old` right before the conditional ref CAS.
+      const headSymBefore = await git(["symbolic-ref", "-q", "HEAD"]);
+      const headAtBefore = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+      const idxBefore = await git(["diff-index", "--cached", "--quiet", plan.old]);
+      if (headSymBefore.code !== 0 || headSymBefore.stdout.trim() !== plan.ref || headAtBefore.code !== 0 || headAtBefore.stdout.trim() !== plan.old || idxBefore.code !== 0) {
+        const words = `Your project folder's branch or index changed before landing; nothing landed. Look again, then land it.`;
+        settle("refused", words);
+        return refuse(idxBefore.code !== 0 ? "dirty" : "stale", words);
+      }
       const last = store.transact(stillStands);
       if (!last.ok) { settle("refused", last.message); return last; }
-      const merged = await git(["merge", "--ff-only", "--no-stat", commit]);
-      const atRef = await git(["rev-parse", "--verify", "-q", `${plan.ref}^{commit}`]);
-      const atHead = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
-      if (merged.code !== 0 || atRef.code !== 0 || atRef.stdout.trim() !== commit || atHead.code !== 0 || atHead.stdout.trim() !== commit) {
-        const words = `${plan.branch} couldn't fast-forward cleanly in place; nothing landed. Look again, then land it.`;
+      // Conditional CAS on ONLY the exact destination ref from `plan.old` to `commit` (never touches another checked-out branch).
+      const swapped = await git(["update-ref", "--no-deref", "-m", `toolroll: land ${plan.taskId}`, plan.ref, commit, plan.old]);
+      if (swapped.code !== 0) {
+        const words = `${plan.branch} moved while landing, so nothing changed. Look again, then land it.`;
         settle("refused", words);
         return refuse("moved", words);
       }
-      settle("landed", "Landed in place.");
-      return { ok: true, replayed: false, kind: plan.kind, ref: plan.ref, branch: plan.branch, commit, old: plan.old, mode: "files", warning: null, handoff: null };
+      // Re-verify HEAD still points at `plan.ref` and the index is still `plan.old` before touching index or worktree.
+      const headSymMid = await git(["symbolic-ref", "-q", "HEAD"]);
+      const idxMid = await git(["diff-index", "--cached", "--quiet", plan.old]);
+      if (headSymMid.code !== 0 || headSymMid.stdout.trim() !== plan.ref || idxMid.code !== 0) {
+        const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
+        const midState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
+        if (rolled.code === 0 && midState.refAt === plan.old) {
+          const words = `Your project folder switched branches or staged changes while landing, so nothing landed. Look again, then land it.`;
+          settle("refused", words);
+          return refuse("stale", words);
+        }
+        const words = `Landing on ${plan.branch} stopped after updating the branch because your project folder switched branches or staged changes. Resolve it below.`;
+        settle("unresolved", words, { state: stateSummaryOf(midState) });
+        const unresolved = unresolvedLandingForRepo(store, plan.repo) ?? undefined;
+        return { ok: false, reason: "unresolved", message: words, ...(unresolved === undefined ? {} : { unresolved }) };
+      }
+      // Guarded 2-way index + working-tree update from exact `plan.old` to `commit`: refuses dirty/untracked collisions without clobbering.
+      const updated = await git(["read-tree", "-m", "-u", plan.old, commit]);
+      if (updated.code !== 0) {
+        const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
+        const failState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
+        if (rolled.code === 0 && failState.refAt === plan.old && (failState.headSym !== plan.ref || failState.indexMatchesOld)) {
+          const words = `Your project folder changed while landing, so nothing landed. Look again, then land it.`;
+          settle("refused", words);
+          return refuse(failState.dirtyFiles !== null && failState.dirtyFiles.length > 0 ? "dirty" : "stale", words);
+        }
+        const words = `Landing on ${plan.branch} stopped partway through (${plan.branch} moved to ${short(commit)}, but your checkout files couldn't all be updated). Resolve it below.`;
+        settle("unresolved", words, { state: stateSummaryOf(failState) });
+        const unresolved = unresolvedLandingForRepo(store, plan.repo) ?? undefined;
+        return { ok: false, reason: "unresolved", message: words, ...(unresolved === undefined ? {} : { unresolved }) };
+      }
+      // Post-verify ref, HEAD, checkout binding, index, and working tree. Never claim "nothing landed" if anything moved.
+      const after = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
+      if (isProvenInPlaceLanded(after, plan.ref, commit)) {
+        settle("landed", "Landed in place.");
+        return { ok: true, replayed: false, kind: plan.kind, ref: plan.ref, branch: plan.branch, commit, old: plan.old, mode: "files", warning: null, handoff: null };
+      }
+      const words = `Landing on ${plan.branch} wrote changes, but the final checkout state didn't match ${short(commit)} cleanly. Resolve it below.`;
+      settle("unresolved", words, { state: stateSummaryOf(after) });
+      const unresolved = unresolvedLandingForRepo(store, plan.repo) ?? undefined;
+      return { ok: false, reason: "unresolved", message: words, ...(unresolved === undefined ? {} : { unresolved }) };
     }
     if (place.kind !== "free") {
       const words = place.kind === "problem" ? place.message : `${plan.branch} is checked out in your project folder now. Look again, then land it.`;
@@ -1146,12 +1493,16 @@ export type PendingLocalLandRow = {
   requestedBy: string;
   requestedAt: string;
   accountGen: number;
+  authorityKind: "person" | "local" | "passkey";
+  localGen: number | null;
   lastError: string | null;
   lastTryAt: string | null;
 };
 
 function readPendingRow(raw: Record<string, unknown> | undefined): PendingLocalLandRow | null {
   if (raw === undefined) return null;
+  const kind = raw["authority_kind"];
+  if (kind !== "person" && kind !== "local" && kind !== "passkey") return null;
   return {
     taskId: String(raw["task_id"]),
     repo: String(raw["repo"]),
@@ -1163,6 +1514,8 @@ function readPendingRow(raw: Record<string, unknown> | undefined): PendingLocalL
     requestedBy: String(raw["requested_by"]),
     requestedAt: String(raw["requested_at"]),
     accountGen: Number(raw["account_gen"]),
+    authorityKind: kind,
+    localGen: raw["local_gen"] == null ? null : Number(raw["local_gen"]),
     lastError: raw["last_error"] == null ? null : String(raw["last_error"]),
     lastTryAt: raw["last_try_at"] == null ? null : String(raw["last_try_at"]),
   };
@@ -1178,7 +1531,8 @@ export function cancelPendingLocalLand(store: Store, taskId: string): boolean {
 
 /**
  * Queue an accepted, checked, fast-forwardable task to land automatically on the next tick once the project's
- * checked-out folder becomes clean (`pending_local_land`). Re-verifies standing, acceptance, checks, and FF ancestry.
+ * checked-out folder becomes clean (`pending_local_land`). Re-verifies standing, Fast mode, acceptance, checks,
+ * authority kind, account generation, local generation (for local-owner requests), and FF ancestry.
  */
 export async function queueLandWhenClean(
   store: Store,
@@ -1189,6 +1543,12 @@ export async function queueLandWhenClean(
   now: Date,
   options: Options,
 ): Promise<{ ok: true; pending: PendingLocalLandRow; message: string } | { ok: false; reason: LandRefusal; message: string }> {
+  if (authority.kind === "passkey") {
+    return refuse("authority", "Land when clean isn't available for one-time passkey requests.");
+  }
+  if (ownerMode(store, now) !== "fast") {
+    return refuse("stale", "Land when clean is only available in Fast mode.");
+  }
   const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos, includeUnplaced: false }, options.root);
   if (assignment === null) return refuse("not-found", `No task \`${taskId}\` in your projects.`);
   const repo = assignment.repo;
@@ -1215,57 +1575,94 @@ export async function queueLandWhenClean(
   if (ancestor.code === 1) return refuse("moved", MOVED_MSG(branch, old));
   if (ancestor.code !== 0) return refuse("git", "Toolroll couldn't compare the commits.");
 
-  const accountName = who.actor.replace(/^operator:/, "");
-  const account = store.accountOf(accountName);
-  if (account === null || account.revokedAt !== null) return refuse("authority", "Your access changed. Sign in again.");
   const bindingsJson = JSON.stringify(checkBindingsOf(store, project.repo));
   const stamp = now.toISOString();
-  const pending = store.transact(() => {
-    const again = standing(store, authority, repo);
-    if (!again.ok) throw new Refused(again);
-    store.handle.prepare(`
-      INSERT INTO pending_local_land
-        (task_id, repo, ref, candidate, receipt, completion, bindings_json, requested_by, requested_at, account_gen, last_error, last_try_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
-      ON CONFLICT(task_id) DO UPDATE SET
-        repo = excluded.repo,
-        ref = excluded.ref,
-        candidate = excluded.candidate,
-        receipt = excluded.receipt,
-        completion = excluded.completion,
-        bindings_json = excluded.bindings_json,
-        requested_by = excluded.requested_by,
-        requested_at = excluded.requested_at,
-        account_gen = excluded.account_gen,
-        last_error = NULL,
-        last_try_at = NULL
-    `).run(taskId, project.repo, destination.ref, candidate, receipt.digest, assignment.completion!.digest, bindingsJson, accountName, stamp, account.generation);
-    store.recordAction({
-      at: stamp,
-      actor: who.actor,
-      repo: project.repo,
-      taskId: assignment.rootId,
-      runId: receipt.runId,
-      action: LAND_WHEN_CLEAN_QUEUED,
-      outcome: destination.ref,
-      source: "work",
-      detail: `${short(candidate)} queued to land on ${branch} once clean`,
+  let pending: PendingLocalLandRow;
+  try {
+    pending = store.transact(() => {
+      const modeNow = ownerModeSetting(store, now);
+      if (modeNow.mode !== "fast" || modeNow.owner === null) throw new Refused(refuse("stale", "Land when clean is only available in Fast mode."));
+      const again = standing(store, authority, repo);
+      if (!again.ok) throw new Refused(again);
+      const accountName = again.actor.replace(/^operator:/, "");
+      if (modeNow.owner !== accountName) throw new Refused(refuse("authority", "Only the install owner can queue Land when clean."));
+      const account = store.accountOf(accountName);
+      if (account === null || account.revokedAt !== null || account.role !== "approver") {
+        throw new Refused(refuse("authority", "Your access changed. Sign in again."));
+      }
+      let accountGen = account.generation;
+      let localGen: number | null = null;
+      if (authority.kind === "local") {
+        const local = localActNow(store, "land-task");
+        if (local === null || local.account !== accountName) throw new Refused(refuse("authority", LOCAL_OWNER_LAPSED));
+        accountGen = local.accountGeneration;
+        localGen = local.localGeneration;
+      } else {
+        accountGen = authority.who.generation;
+      }
+      store.handle.prepare(`
+        INSERT INTO pending_local_land
+          (task_id, repo, ref, candidate, receipt, completion, bindings_json, requested_by, requested_at, account_gen, authority_kind, local_gen, last_error, last_try_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+        ON CONFLICT(task_id) DO UPDATE SET
+          repo = excluded.repo,
+          ref = excluded.ref,
+          candidate = excluded.candidate,
+          receipt = excluded.receipt,
+          completion = excluded.completion,
+          bindings_json = excluded.bindings_json,
+          requested_by = excluded.requested_by,
+          requested_at = excluded.requested_at,
+          account_gen = excluded.account_gen,
+          authority_kind = excluded.authority_kind,
+          local_gen = excluded.local_gen,
+          last_error = NULL,
+          last_try_at = NULL
+      `).run(taskId, project.repo, destination.ref, candidate, receipt.digest, assignment.completion!.digest, bindingsJson, accountName, stamp, accountGen, authority.kind, localGen);
+      store.recordAction({
+        at: stamp,
+        actor: again.actor,
+        repo: project.repo,
+        taskId: assignment.rootId,
+        runId: receipt.runId,
+        action: LAND_WHEN_CLEAN_QUEUED,
+        outcome: destination.ref,
+        source: "work",
+        detail: `${short(candidate)} queued to land on ${branch} once clean (${authority.kind})`,
+      });
+      return pendingLocalLandOf(store, taskId)!;
     });
-    return pendingLocalLandOf(store, taskId)!;
-  });
+  } catch (error) {
+    if (error instanceof Refused) return error.result;
+    throw error;
+  }
   return { ok: true, pending, message: `Queued to land on ${branch} automatically once your project folder is clean.` };
 }
 
+function readLocalModeRow(store: Store): { owner: string; generation: number; enabled: boolean; initializedAt: string; changedAt: string } | null {
+  const row = store.handle.prepare("SELECT owner, generation, enabled, initialized_at, changed_at FROM local_mode WHERE id = 1").get();
+  if (row === undefined) return null;
+  return {
+    owner: String(row["owner"]),
+    generation: Number(row["generation"]),
+    enabled: Number(row["enabled"]) === 1,
+    initializedAt: String(row["initialized_at"]),
+    changedAt: String(row["changed_at"]),
+  };
+}
+
 /**
- * Tick pass: try every queued "Land when clean" entry. Re-proves standing, receipt, checks and cleanliness before
- * landing in place; leaves dirty entries waiting; cancels stale or unauthorized entries cleanly.
+ * Tick pass: try every queued "Land when clean" entry. Re-proves Fast mode, owner standing, persisted authority kind
+ * (including local-mode generation for local-owner requests), receipt, checks and cleanliness before landing in place;
+ * reconciles crashed in-place intents first; leaves dirty/unresolved entries waiting; cancels stale or unauthorized
+ * entries cleanly and never counts a manual handoff as a completed landing.
  */
 export async function runPendingLocalLands(
   store: Store,
   now: Date,
   options: Options,
 ): Promise<{ landed: string[]; waiting: string[]; cancelled: string[] }> {
-  const rows = store.handle.prepare("SELECT * FROM pending_local_land ORDER BY requested_at ASC").all().map(readPendingRow).filter((one): one is PendingLocalLandRow => one !== null);
+  const pendingRows = store.handle.prepare("SELECT * FROM pending_local_land ORDER BY requested_at ASC").all().map(readPendingRow).filter((one): one is PendingLocalLandRow => one !== null);
   const landed: string[] = [];
   const waiting: string[] = [];
   const cancelled: string[] = [];
@@ -1286,14 +1683,41 @@ export async function runPendingLocalLands(
     });
     cancelled.push(row.taskId);
   };
-  for (const row of rows) {
+  for (const row of pendingRows) {
     if (publishesThroughPullRequests(store, row.repo)) { cancelRow(row, PULL_REQUESTS_INSTEAD); continue; }
+    // Require Fast mode and single live install owner matching the requester at retry time.
+    const modeNow = ownerModeSetting(store, now);
+    const live = liveInstallOwner(store, now);
+    if (modeNow.mode !== "fast" || !live.ok || live.owner !== row.requestedBy) {
+      cancelRow(row, "Fast mode is off or ownership changed since Land when clean was requested.");
+      continue;
+    }
+    if (row.authorityKind !== "person" && row.authorityKind !== "local") {
+      cancelRow(row, "Saved authority kind can't be retried automatically.");
+      continue;
+    }
     const verified = verifyApproverStanding(store, row.requestedBy, row.accountGen, [row.repo]);
     if (!verified.ok) { cancelRow(row, "Approver standing or account generation changed."); continue; }
+    if (row.authorityKind === "local") {
+      const localMode = readLocalModeRow(store);
+      if (row.localGen === null || !localModeOn(store) || !localBindingStands(localMode, { account: row.requestedBy, localGeneration: row.localGen })) {
+        cancelRow(row, LOCAL_OWNER_LAPSED);
+        continue;
+      }
+    }
+    // Reconcile any crashed unfinished landing before reading the plan (Codex finding 6): a proven completed in-place
+    // landing recovers as landed instead of looking like a moved branch; partial states stay explicitly unresolved.
+    await locked(row.repo, () => settleUnfinished(store, row.repo, now, options));
+    const unresolved = unresolvedLandingForRepo(store, row.repo);
+    if (unresolved !== null) {
+      store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(unresolved.words, now.toISOString(), row.taskId);
+      waiting.push(row.taskId);
+      continue;
+    }
     const branch = row.ref.startsWith("refs/heads/") ? row.ref.slice("refs/heads/".length) : row.ref;
     const read = await readLanding(store, row.taskId, { repos: [row.repo] }, now, { ...options, into: branch });
     if (!read.ok) {
-      if (read.reason === "dirty") {
+      if (read.reason === "dirty" || read.reason === "unresolved") {
         store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(read.message, now.toISOString(), row.taskId);
         waiting.push(row.taskId);
         continue;
@@ -1312,15 +1736,36 @@ export async function runPendingLocalLands(
       continue;
     }
     const plan = read.plan;
+    if (plan.mode === "handoff") {
+      cancelRow(row, "In-place landing is no longer available (Fast mode is off).");
+      continue;
+    }
     if (plan.candidate !== row.candidate || plan.receipt !== row.receipt || plan.completion !== row.completion || plan.ref !== row.ref || JSON.stringify(plan.bindings) !== row.bindingsJson) {
       cancelRow(row, "The task result, destination, or project checks changed since Land when clean was requested.");
       continue;
     }
-    const done = await land(store, row.taskId, { key: plan.key, into: branch }, { kind: "person", who: verified.who }, { repos: [row.repo] }, now, options);
+    const done = row.authorityKind === "local"
+      ? await asLocalOwner(
+        {
+          account: row.requestedBy,
+          localGeneration: row.localGen!,
+          accountGeneration: row.accountGen,
+          transport: "browser",
+          act: "land-task",
+          sessionHash: null,
+          request: null,
+        },
+        () => land(store, row.taskId, { key: plan.key, into: branch, requireInPlace: true }, { kind: "local" }, { repos: [row.repo] }, now, options),
+      )
+      : await land(store, row.taskId, { key: plan.key, into: branch, requireInPlace: true }, { kind: "person", who: verified.who }, { repos: [row.repo] }, now, options);
     if (done.ok) {
-      store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
-      landed.push(row.taskId);
-    } else if (done.reason === "dirty") {
+      if (done.handoff !== null || done.mode === "handoff") {
+        cancelRow(row, "Landing produced a manual handoff instead of completing in place.");
+      } else {
+        store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
+        landed.push(row.taskId);
+      }
+    } else if (done.reason === "dirty" || done.reason === "unresolved") {
       store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(done.message, now.toISOString(), row.taskId);
       waiting.push(row.taskId);
     } else {

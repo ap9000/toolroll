@@ -12,7 +12,7 @@
  *   raised to unsandboxed after the request runs nothing of it.
  */
 import type { CheckAccess } from "./check-access.js";
-import { soloNow } from "./install-mode.js";
+import { ownerMode } from "./owner-mode.js";
 import { localModeOn } from "./local-owner.js";
 import { localWorkEligible, type LocalApprovalRefusal } from "./scope.js";
 import type { Store } from "./store.js";
@@ -35,7 +35,7 @@ const WORDS: Readonly<Record<LocalApprovalRefusal | "team", string>> = {
 
 /** Why the local owner may not run this task's checks without a password, or null. Read in the caller's transaction. */
 export function localChecksRefusal(store: Store, by: string, taskId: string): string | null {
-  if (!soloNow(store)) return WORDS.team;
+  if (ownerMode(store) !== "fast") return WORDS.team;
   const eligible = localWorkEligible(store, by, taskId, { act: "retry" });
   return eligible.ok ? null : WORDS[eligible.reason];
 }
@@ -44,7 +44,7 @@ export function localChecksRefusal(store: Store, by: string, taskId: string): st
  * request runs under, while the install still allows it: solo, local mode on, and the work still one the owner could
  * approve again now (a project's stored level read before any local-mode clamp: saved as unsandboxed, it runs nothing). */
 export function localChecksStanding(store: Store, input: { by: string; taskId: string }): { ok: true; access: CheckAccess } | { ok: false; problem: string } {
-  if (!soloNow(store) || !localModeOn(store)) return { ok: false, problem: "Asked for without a password, and the install is no longer solo with local mode on, so they didn't run." };
+  if (ownerMode(store) !== "fast" || !localModeOn(store)) return { ok: false, problem: "Asked for without a password, and the install is no longer solo with local mode on, so they didn't run." };
   const refused = localChecksRefusal(store, input.by, input.taskId);
   if (refused !== null) return { ok: false, problem: `Asked for without a password, and now: ${refused}` };
   return { ok: true, access: LOCAL_CHECKS_CEILING };

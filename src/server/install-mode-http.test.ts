@@ -128,11 +128,21 @@ describe("an existing install, then It's just me", () => {
     const page = await (await get("/settings/general")).text();
     expect(page).toContain("Just you.");
     expect(page).not.toContain('href="/settings/change/just-me"');
-    // Fast mode with an explicit planner configured (beforeAll sets plan) defaults to plan-first; secure solo keeps just-code.
+    // Fast mode with an explicit planner configured (beforeAll sets plan) defaults to plan-first;
+    // Secure mode stays plan-first (one mode derivation, Finding 7); Fast without an explicit planner defaults to just-code.
     expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));
-    setOwnerMode(store, "secure", "alex", new Date());
-    expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
-    store.handle.prepare("DELETE FROM owner_mode").run();
+    try {
+      setOwnerMode(store, "secure", "alex", new Date());
+      expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));
+    } finally {
+      store.handle.prepare("DELETE FROM owner_mode").run();
+    }
+    try {
+      store.handle.prepare("DELETE FROM phase_config WHERE scope = 'installation' AND phase = 'plan'").run();
+      expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
+    } finally {
+      store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date());
+    }
     const form = await drawn("solo-one");
     expect(form.page).not.toContain('name="token" type="password"');
     expect((await post(`/t/solo-one/approve`, { nonce: form.nonce, digest: form.digest, token: "" })).status).toBe(303);

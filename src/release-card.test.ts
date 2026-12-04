@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, releaseAuthorityOfTask, type Store } from "./store.js";
-import { addApprover, deployGateScope, digestOf, personApprovalOf, propose, type ExecutionProfile } from "./scope.js";
+import { addApprover, deployGateScope, digestOf, personApprovalOf, propose, RELEASE_PASSKEY_REQUIRED, type ExecutionProfile } from "./scope.js";
 import type { QualityMode } from "./quality.js";
 import { releaseTermsFor, setUnsandboxedCarry } from "./release-carry.js";
 import { setChatApproval } from "./chat-approval.js";
@@ -90,44 +90,39 @@ function continueCard(taskId: string, chat = "4242") {
 }
 
 describe("the release card", () => {
-  test("a gate with no authority row: the plain plan card refuses, Continue then Approve seals it as a person's chat yes and opens the authority", () => {
+  test("a release gate with release terms refuses chat approval on every path (offer, plain tap, crafted release tap, and primitive seal) and links to Toolroll's release sheet (Finding 1)", () => {
     const taskId = fileGate();
     expect(deployGateScope(store.getScope(taskId)!)).toBe(true);
     expect(releaseAuthorityOfTask(store, taskId)).toBeNull();
-    // The card: the common terms in a few lines, every term as a file, Continue first.
-    const { offer, minted, tapped } = continueCard(taskId);
-    expect(offer.text).toContain(`Release ${VERSION}: Release ${VERSION}`);
-    expect(offer.text).toContain(`Changes since the last verified release (${baseline.slice(0, 7)}):`);
-    expect(offer.text).toContain("Add the release card");
-    expect(offer.file?.name).toBe(`release-${VERSION}-terms.txt`);
-    expect(offer.file?.text).toContain(`Approved commit: ${candidate}`);
-    expect(minted.rows[0]![0]!.label).toBe("Continue");
-    // Continue: the file again, then Approve.
-    expect(tapped?.file?.text).toContain("Release check access: sandboxed");
-    const approve = tapped!.edit!.rows[0]![0]!;
-    expect(approve.label).toBe("Approve");
-    // The plain plan card's own token, minted as before: refused, pointing to the release card.
+    // Offer: shows summary + passkey requirement + link to Toolroll's release sheet, NEVER Continue or Approve.
+    const offer = decideOffer(store, { kind: "plan", taskId }, who(), NOW, "telegram", root);
+    expect(offer).not.toBeNull();
+    expect(offer!.text).toContain(`Release ${VERSION}: Release ${VERSION}`);
+    expect(offer!.text).toContain(RELEASE_PASSKEY_REQUIRED);
+    expect(offer!.rows.flat()).toEqual([{ label: "Approve in Toolroll", path: `/t/${encodeURIComponent(taskId)}/release` }]);
+    expect(mintDecideButtons(store, seat(), { kind: "plan", taskId }, offer!, NOW, "m1").tokens).toEqual([]);
+    // The plain plan card's own token: refused.
     const plan = planInChat(store, taskId, "alex", NOW, "telegram", root);
     if (!plan.ok) throw new Error(plan.why);
     const plain = mintDecideButtons(store, seat(), { kind: "plan", taskId }, { text: null, rows: [[{ act: "approve", run: null, digest: plan.digest }]] }, NOW, "m2");
     const refused = applyDecideTap(store, seat(), { token: plain.tokens[0]!, message: "m2", shown: "", repos: [repo], root, now: NOW });
-    expect(refused?.edit?.text).toContain("This is a release: approve it from its release card.");
-    // Any other chat seal of a deploy gate, without the release card's evidence, refuses in the primitive.
+    expect(refused?.edit?.text).toContain("This is a release");
+    // Crafted Continue and Approve tokens for the release card digest: BOTH refused.
+    const card = releaseCardOf(store, store.getScope(taskId)!, plan.digest, { profile: permissionPlainWords, chat: true });
+    const craftedOffer = mintDecideButtons(store, seat(), { kind: "plan", taskId }, { text: null, rows: [[{ act: "approve", run: null, digest: `release:${card.digest}`, label: "Continue" }]] }, NOW, "m3");
+    const offerTap = applyDecideTap(store, seat(), { token: craftedOffer.tokens[0]!, message: "m3", shown: "", repos: [repo], root, now: NOW });
+    expect(offerTap?.edit?.text).toContain(RELEASE_PASSKEY_REQUIRED);
+    expect(offerTap?.edit?.rows.flat().some(one => "token" in one)).toBe(false);
+    store.handle.prepare("INSERT INTO chat_decide_action (token, channel, binding, chat, message, act, phase, task_id, run, digest, created_at, expires_at) VALUES ('d:0102030405060708090a0b0c','telegram',1,'4242','m3','approve','yes',?,NULL,?,?,?)")
+      .run(taskId, `release:${card.digest}`, NOW.toISOString(), new Date(NOW.getTime() + 60_000).toISOString());
+    const yesTap = applyDecideTap(store, seat(), { token: "d:0102030405060708090a0b0c", message: "m3", shown: "", repos: [repo], root, now: NOW });
+    expect(yesTap?.edit?.text).toContain(RELEASE_PASSKEY_REQUIRED);
+    // Any chat seal of a release scope refuses in the store primitive too, even with a valid release card digest.
     expect(store.sealScopeApproval(taskId, "alex", NOW, {}, { kind: "chat", modeDigest: "m" })).toBe(false);
+    expect(store.sealScopeApproval(taskId, "alex", NOW, {}, { kind: "chat", modeDigest: "m", card: "release", cardDigest: card.digest })).toBe(false);
     expect(store.getScope(taskId)!.approvedAt).toBeNull();
-    // Approve.
-    const done = applyDecideTap(store, seat(), { token: "token" in approve ? approve.token : "", message: "m1", shown: tapped!.edit!.text, repos: [repo], root, now: NOW });
-    expect(done?.edit?.text).toContain("✓ Release approved");
-    const sealed = store.getScope(taskId)!;
-    expect(sealed).toMatchObject({ approvedBy: "alex", approvalBasis: "chat", approvedDigest: sealed.digest });
-    expect(releaseAuthorityOfTask(store, taskId)).not.toBeNull();
-    // A person's proof, which the release and deploy gates accept, and it names the card it came from.
-    expect(personApprovalOf(store, taskId)).toMatchObject({ ok: true, by: "alex", method: "chat" });
-    const proof = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'approval proved'").get(taskId);
-    expect(JSON.parse(String(proof!["detail"]))).toMatchObject({ v: 1, card: "release", digest: sealed.digest });
-    // Announced everywhere the person hears from Toolroll, naming the chat.
-    const notice = store.handle.prepare("SELECT subject, recipient, push_class FROM notification WHERE kind = 'release-approved'").get();
-    expect(notice).toMatchObject({ subject: `Release ${VERSION} approved from Telegram`, recipient: "alex", push_class: "attention" });
+    expect(releaseAuthorityOfTask(store, taskId)).toBeNull();
+    expect(personApprovalOf(store, taskId).ok).toBe(false);
   });
 
   test("a fallback gate filed with only a candidate is a deploy gate too, from its signed terms", () => {
@@ -138,19 +133,29 @@ describe("the release card", () => {
     expect(tapped?.edit?.rows[0]![0]!.label).toBe("Approve");
   });
 
-  test.each(["scope", "baseline", "changes"] as const)("a changed %s between Continue and Approve refuses, with the new card", what => {
-    const taskId = fileGate();
-    const { tapped } = continueCard(taskId);
+  test("a changed scope between Continue and Approve on a candidate-only gate refuses, and a changed scope/baseline/changes on a release alters its card digest", () => {
+    // Candidate-only fallback gate (no releaseTerms): scope change between Continue and Approve refuses.
+    const fallback = fileGate("gate-change", { terms: false });
+    const { tapped } = continueCard(fallback);
     const approve = tapped!.edit!.rows[0]![0]!;
-    if (what === "scope") propose(store, { taskId, goal: `Verify ${VERSION}, again`, candidate, now: NOW, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: store.getScope(taskId)!.releaseTerms! });
-    if (what === "baseline") recordMergedRelease(git("rev-parse", "HEAD~1"), "0.9.72-1");
-    // The list read differently now: the project's Git config gained a setting the release won't read with.
-    if (what === "changes") git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+    propose(store, { taskId: fallback, goal: `Verify ${VERSION}, again`, candidate, now: NOW, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }] });
     const done = applyDecideTap(store, seat(), { token: "token" in approve ? approve.token : "", message: "m1", shown: tapped!.edit!.text, repos: [repo], root, now: NOW });
-    expect(store.getScope(taskId)!.approvedAt).toBeNull();
-    // (A list that can't be read now refuses the card outright.)
-    if (what === "changes") expect(done?.edit?.text).toContain("list of changes couldn't be read");
-    else expect(done?.ack).toMatch(/changed/);
+    expect(store.getScope(fallback)!.approvedAt).toBeNull();
+    expect(done?.ack).toMatch(/changed/);
+
+    // Real release (with releaseTerms): card digest binds scope, baseline, and changes; chat never approves it.
+    const rel = fileGate("release-change");
+    const before = releaseCardOf(store, store.getScope(rel)!, "form", { profile: () => null });
+    propose(store, { taskId: rel, goal: `Verify ${VERSION}, again`, candidate, now: NOW, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseTerms: store.getScope(rel)!.releaseTerms! });
+    const afterScope = releaseCardOf(store, store.getScope(rel)!, "form", { profile: () => null });
+    expect(afterScope.digest).not.toBe(before.digest);
+    recordMergedRelease(git("rev-parse", "HEAD~1"), "0.9.72-1");
+    const afterBaseline = releaseCardOf(store, store.getScope(rel)!, "form", { profile: () => null });
+    expect(afterBaseline.digest).not.toBe(afterScope.digest);
+    git("config", "--local", "http.proxy", "http://127.0.0.1:9");
+    const afterChanges = releaseCardOf(store, store.getScope(rel)!, "form", { profile: () => null });
+    expect(afterChanges.changes.commits).toBeNull();
+    expect(afterChanges.digest).not.toBe(afterBaseline.digest);
   });
 
   test("a moved tag changes nothing: the list comes from the recorded merge commit, as objects", () => {
@@ -273,10 +278,15 @@ describe("the release card", () => {
     expect(store.getScope(taskId)!.approvedAt).toBeNull();
     // The seal itself agrees: this card's chat seal is refused; Toolroll or the lead's full approval card is the road.
     expect(store.sealScopeApproval(taskId, "alex", NOW, {}, { kind: "chat", modeDigest: "m", card: "release", cardDigest: card.digest })).toBe(false);
-    // The same release with sandboxed checks reaches Approve.
+    // Even with sandboxed checks, a real release requires a passkey in Toolroll (never chat Continue/Approve).
     expect(store.setProjectCheckAccess(repo, "sandboxed", "alex", NOW, { may: "narrow" })).not.toBeNull();
     const sandboxed = fileGate("release-sandboxed");
-    expect(continueCard(sandboxed).tapped?.edit?.rows[0]![0]!.label).toBe("Approve");
+    const sandboxedOffer = decideOffer(store, { kind: "plan", taskId: sandboxed }, who(), NOW, "telegram", root)!;
+    expect(sandboxedOffer.text).toContain(RELEASE_PASSKEY_REQUIRED);
+    expect(sandboxedOffer.rows.flat().some(one => "act" in one)).toBe(false);
+    // A candidate-only fallback gate (no release terms) with sandboxed checks still reaches Approve.
+    const fallback = fileGate("gate-sandboxed", { terms: false });
+    expect(continueCard(fallback).tapped?.edit?.rows[0]![0]!.label).toBe("Approve");
   });
 
   test("a plain plan whose checks run outside the sandbox: no Approve in chat, the card links to Toolroll, a crafted tap refuses", () => {
@@ -315,7 +325,7 @@ describe("the release card", () => {
   });
 
   test("a tap from a group, another chat or a forwarded card does nothing; a nightly check is never approved from chat", () => {
-    const taskId = fileGate();
+    const taskId = fileGate("gate-group", { terms: false });
     const offer = decideOffer(store, { kind: "plan", taskId }, who(), NOW, "telegram", root)!;
     const minted = mintDecideButtons(store, seat(), { kind: "plan", taskId }, offer, NOW, "m1");
     // The same button pressed in a group, or on another message (a forward): not for this chat.
@@ -325,10 +335,14 @@ describe("the release card", () => {
     const group = mintDecideButtons(store, seat("-100200"), { kind: "plan", taskId }, offer, NOW, "g1");
     const inGroup = applyDecideTap(store, seat("-100200"), { token: group.tokens[0]!, message: "g1", shown: "", repos: [repo], root, now: NOW });
     expect(inGroup?.edit?.text).toContain("only in your private chat");
-    // A nightly check: no card at all.
+    // A nightly check (both fallback gate and release): no card at all.
     store.handle.prepare("INSERT INTO nightly_check (repo, sha, task, at) VALUES (?,?,?,?)").run(repo, candidate, taskId, NOW.toISOString());
     expect(decideOffer(store, { kind: "plan", taskId }, who(), NOW, "telegram", root)).toBeNull();
     expect(store.getScope(taskId)!.approvedAt).toBeNull();
+    const releaseNightly = fileGate("release-nightly");
+    store.handle.prepare("INSERT INTO nightly_check (repo, sha, task, at) VALUES (?,?,?,?)").run(repo, candidate, releaseNightly, NOW.toISOString());
+    expect(decideOffer(store, { kind: "plan", taskId: releaseNightly }, who(), NOW, "telegram", root)).toBeNull();
+    expect(store.getScope(releaseNightly)!.approvedAt).toBeNull();
   });
 });
 

@@ -18,7 +18,7 @@ import { sessionYesPossible } from "./send-back-build.js";
  * agent's network and storage come from this console's launcher (flexible-launcher.ts).
  */
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider } from "../acp-agents.js";
-import { defaultChainFor, fastOwnerMay, fastPrincipalOf } from "../owner-mode.js";
+import { defaultChainFor, fastOwnerMay } from "../owner-mode.js";
 import { validModelId } from "../provider.js";
 import { readPiConfiguredModels } from "../agent-thread/providers.js";
 import { geminiChatAllowed } from "../agent-thread/gemini-chat.js";
@@ -941,10 +941,10 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }
     const checkRepo = repo ?? runtime.managedRepos().find(one => runtime.visible(one) && store.accountCanAccess(current.name, one)) ?? null;
     const password = body.get("password") ?? "";
-    const hash = runtime.sessions.hashOf(current.session);
+    const fastPrincipal = runtime.fastPrincipalOf(current, ctx.request);
     const done = store.transact((): { ok: true; id: number; billing: "subscription" | "metered" } | { ok: false; status: number; error: string; recovery?: { switchBilling?: "subscription"; spendHref: string } } => {
       if (!store.isInstanceOperator(current.name)) return { ok: false, status: 403, error: "Only an installation operator can check an agent." };
-      const fastOk = fastOwnerMay("check-agent", fastPrincipalOf(store, current, hash), now);
+      const fastOk = fastOwnerMay("check-agent", fastPrincipal, now);
       if (!fastOk) {
         if (current.authority !== "full" || !runtime.authenticateCredential(current, password).ok) {
           return { ok: false, status: 403, error: "Enter your Toolroll password to check an agent." };

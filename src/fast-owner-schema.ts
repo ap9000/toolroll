@@ -27,18 +27,21 @@ export const V199_OWNER_MODE_DDL = `CREATE TABLE owner_mode (
 )`;
 
 export const V199_PENDING_LOCAL_LAND_DDL = `CREATE TABLE pending_local_land (
-  task_id       TEXT PRIMARY KEY,
-  repo          TEXT NOT NULL,
-  ref           TEXT NOT NULL,
-  candidate     TEXT NOT NULL,
-  receipt       TEXT NOT NULL,
-  completion    TEXT NOT NULL,
-  bindings_json TEXT NOT NULL,
-  requested_by  TEXT NOT NULL,
-  requested_at  TEXT NOT NULL,
-  account_gen   INTEGER NOT NULL CHECK (account_gen >= 0),
-  last_error    TEXT,
-  last_try_at   TEXT
+  task_id        TEXT PRIMARY KEY,
+  repo           TEXT NOT NULL,
+  ref            TEXT NOT NULL,
+  candidate      TEXT NOT NULL,
+  receipt        TEXT NOT NULL,
+  completion     TEXT NOT NULL,
+  bindings_json  TEXT NOT NULL,
+  requested_by   TEXT NOT NULL,
+  requested_at   TEXT NOT NULL,
+  account_gen    INTEGER NOT NULL CHECK (account_gen >= 0),
+  authority_kind TEXT NOT NULL CHECK (authority_kind IN ('person','local','passkey')),
+  local_gen      INTEGER CHECK (local_gen IS NULL OR local_gen >= 0),
+  last_error     TEXT,
+  last_try_at    TEXT,
+  CHECK ((authority_kind = 'local' AND local_gen IS NOT NULL AND local_gen >= 0) OR (authority_kind IN ('person','passkey') AND local_gen IS NULL))
 )`;
 
 const canonical = (sql: string) => sql.replace(/\s+/g, " ").trim();

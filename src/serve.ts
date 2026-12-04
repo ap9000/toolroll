@@ -174,7 +174,7 @@ import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, firstTaskRouted } from "./welcome-facts.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS,givenRepos,statusProbe } from "./status-probe.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
-import { hstsFor,LOOPBACK_PEERS,plainHttpRefusal,requestFromThisComputer,transportOf } from "./public-access.js";
+import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
 import { attachReadExecutor,defaultReadWorkers,ReadExecutor } from "./read-executor.js";
 import { cachedRelease,isNewer,runnerVersions,updateChecksOff,type Release } from "./releases.js";
 import { limitWords,FLUSH_MS as REQUEST_BUDGET_FLUSH_MS,RequestBudget,SOURCE_BUDGET_DEFAULTS,SourceAdmission,type Admission } from "./request-budget.js";
@@ -221,7 +221,7 @@ import { readPurpose, requestContext } from "./server/request-context.js";
 import { inPlaceRoute, prefetchRoute } from "./server/in-place.js";
 import { advancedShownFor } from "./advanced.js";
 import { FAST_ONLY_LOCAL_ACTS,LOCAL_OWNER_ELSEWHERE,asLocalOwner,localModeOn,localOwnerRefusal,localOwnerStandsNow,type LocalPrincipal } from "./local-owner.js";
-import { ownerMode } from "./owner-mode.js";
+import { FAST_OWNER_ACTS, fastOwnerMay, fastOwnerTransportAllowed, fastPrincipalOf as buildFastPrincipal, ownerMode, ownerModeSetting, type FastOwnerPrincipal } from "./owner-mode.js";
 import { defaultAgentOf,fillDefaultRouting,fillRoutingOnSignIn } from "./model-choices.js";
 import { viewScreen,type Chrome,type Crumb,type Screen } from "./server/screen.js";
 import type { BrowserRefusalView } from "./browser/views/extra-types.js";
@@ -468,6 +468,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * any forwarding header at all (Forwarded, X-Forwarded-*, X-Real-IP, Via, …) disqualifies the request. The one reading
    * (public-access.ts), which guards.ts also applies to every request a local owner's session makes. */
   const fromThisComputer = (request: IncomingMessage): boolean => requestFromThisComputer(request);
+  const fastTransportOf = (request: IncomingMessage): FastOwnerTransport => classifyFastTransport(request, {
+    publicHost: publicOrigin?.host ?? null,
+    tailnetAddresses: () => tailnetInterfaceAddresses(options.tailnetInterfaces),
+  });
+  const fastPrincipalOf = (who: Who | null | undefined, request: IncomingMessage): FastOwnerPrincipal | null => {
+    if (who == null) return null;
+    const hash = who.via === "cookie" ? sessions.hashOf(who.session) : null;
+    return buildFastPrincipal(store, who, hash, fastTransportOf(request));
+  };
   /**
    * Cockpit B2: a request's password-freshness facts — the one place they are made (scope.ts honours them). Every
    * reader looks at the session as it is at the moment of the act, never a snapshot taken before the body arrived:
@@ -483,7 +492,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, now)
         && account !== null && account.revokedAt === null && account.generation === session.generation;
     };
-    return { actor: who.name, local, allowlisted, live,
+    return { actor: who.name, local, fastTransport: () => fastOwnerTransportAllowed(store, fastTransportOf(request), who.authority), allowlisted, live,
       passwordAt: () => session.passwordAt ?? null, ssoReauthAt: () => session.ssoReauthAt ?? null,
       ssoNow: () => session.ssoNowAt ?? null,
       consumeSsoNow: () => {
@@ -1040,10 +1049,19 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
       // Every signed-in page shares the workspace shell; pages showing a one-time secret opt out (forceSensitive).
       browser: who.via === 'cookie',
-      // Passwordless, or a solo install (read once for rendering; every act proves it again at the act): ceremony fields
-      // render as nothing. Never for a local owner's session: its proofs never stand on the session (scope.ts), so its
-      // forms keep saying how to set a password.
-      passwordless: who.via === 'cookie' && who.authority !== 'local-owner' && sessionStandsIn(store),
+      // Fast mode (single owner, verified loopback or Tailscale transport, read once for rendering; every act proves
+      // it again inside its transaction): step-up fields render as nothing, and `fastActs` lists the exact
+      // FAST_OWNER_ACTS authorized by `fastOwnerMay` so forms omit password fields for allowed acts only.
+      passwordless: who.via === 'cookie' && who.authority !== 'local-owner' && sessionStandsIn(store)
+        && ownerModeSetting(store, clock()).owner === who.name
+        && fastOwnerTransportAllowed(store, fastTransportOf(request), who.authority),
+      fastActs: who.via === 'cookie'
+        ? (() => {
+            const p = fastPrincipalOf(who, request);
+            const at = clock();
+            return FAST_OWNER_ACTS.filter(act => fastOwnerMay(act, p, at));
+          })()
+        : [],
       // Settings → Advanced: this person's own switch (read once for rendering; it hides links and never decides an act).
       advanced: advancedShownFor(store, who.name),
       openProject: who.via === 'cookie' ? who.session.project : null,
@@ -1115,7 +1133,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               !url.searchParams.has('task') && !url.searchParams.has('result') && !url.searchParams.has('request')) {
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
-              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null])).digest('hex');
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
@@ -1137,7 +1155,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, 'early', who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.theme ?? null, facts.accent ?? null,
-              facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null])).digest('hex');
+              facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
@@ -1757,10 +1775,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (s.workspace?.view?.kind === "flow") s = { ...s, workspace: { ...s.workspace, view: { ...s.workspace.view, stepUp: browserStepUp } } };
     }
     const localStepUp = requestFacts?.localStepUp;
+    const fastActs = requestFacts?.fastActs && requestFacts.fastActs.length > 0 ? requestFacts.fastActs : undefined;
     const viewer = requestFacts?.viewer ?? { zone: "UTC", locale: "en-US", width: 1280 };
     const bodyNow = s.body ?? html``;
     const rawView = s.sensitive === undefined && !s.forceSensitive && s.workspace?.view != null && htmlString(bodyNow) === ""
-      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) })
+      ? drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(fastActs === undefined ? {} : { fastActs }), ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) })
       : null;
     const authored = authoredSensitive(s)
       || (rawView !== null && (ONE_TIME_SECRET.test(htmlString(rawView)) || SENSITIVE_INPUT.test(htmlString(rawView))));
@@ -1838,6 +1857,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         openProject: openProjectFor(requestFacts.openProject ?? null, s.chrome.project, s.chrome.projects ?? []),
         ...(s.chrome.crumbs === undefined ? {} : { crumbs: s.chrome.crumbs }),
         ...(requestFacts.passwordless === true ? { passwordless: true } : {}),
+        ...(fastActs === undefined ? {} : { fastActs }),
         ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }),
         ...(localStepUp === undefined ? {} : { localStepUp }),
         ...(requestFacts.actor ? { leadName: leadNameOf(store, requestFacts.actor) } : {}),
@@ -1901,7 +1921,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const nonce = randomBytes(16).toString('base64');
       const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
         : (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
-          : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
+          : drawView(extras.view, requestFacts.csrf, viewer, clock().getTime(), { passwordless: requestFacts.passwordless === true, ...(fastActs === undefined ? {} : { fastActs }), ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow);
       const document = bareDocument({ title: s.title, body: fallbackBody });
       const drawn = requestFacts.viewer === undefined ? null : drawWorkspace(workspace, requestFacts.viewer);
       // The stylesheets the first paint waits on, named with the answer's headers: the browser asks for them as the
@@ -1920,7 +1940,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const functional = s.functional?.script ?? "";
     const rawBody = htmlString(bodyNow) === "" && s.workspace?.view != null
       ? (browserStepUp === undefined && localStepUp === undefined && rawView !== null ? rawView
-        : drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow)
+        : drawView(s.workspace.view, requestFacts?.csrf ?? "", viewer, clock().getTime(), { passwordless: requestFacts?.passwordless === true, ...(fastActs === undefined ? {} : { fastActs }), ...(browserStepUp === undefined ? {} : { stepUp: browserStepUp }), ...(localStepUp === undefined ? {} : { localStepUp }) }) ?? bodyNow)
       : bodyNow;
     const script = functional + keyFill;
     const nonce = script === "" ? undefined : randomBytes(16).toString("base64");
@@ -2435,7 +2455,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     connectionKnown, lastChecks, checkRelease, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, integrations,
     consoleOrigin, storagePool, ssoSettings, leadWords, settingsUpdates, phoneSetup, authenticateApprover, projectOf, bustBadge, revisionDestination,
     deletedRepos, lookupSession, authorizeMutation, leadSaid, armTaskResume, chatFetcher, chatCeilingDigest, consumeApprovalNonce, recordSignIn,
-    providerFor, providerKnown, connectVisits, googleVisits, ssoOffer, signInLinks, linkKey, fromThisComputer, freshFactsOf, passwordAllowed, arrival,
+    providerFor, providerKnown, connectVisits, googleVisits, ssoOffer, signInLinks, linkKey, fromThisComputer, fastTransportOf, fastPrincipalOf, freshFactsOf, passwordAllowed, arrival,
     cookieSecure, ssoVisits, ssoHandoffs, joinSourceOf, signInBudget, signInActor, minutesWords, joinBySource, CHAT_CANDIDATE_TTL_MS,
     CHAT_CANDIDATES_PER_APPROVER, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT,
     peekName, PEEK_FRAGMENT_BYTES, peekEvict, allowedHost, revisionViewOf, revisionLedgerOf, firstTasks, authenticateCredential, identities, keyEpoch,

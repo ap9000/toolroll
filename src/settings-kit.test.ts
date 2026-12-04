@@ -15,27 +15,31 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { FormToken, LocalStepUpContext, Passwordless, StepUpContext, StepUpField, isTypedOnlyProof, stepUpReady } from "./browser/ui/post-form.js";
+import { FastOwnerActsContext, FormToken, LocalStepUpContext, Passwordless, ReauthProof, StepUpContext, StepUpField, isTypedOnlyProof, stepUpReady } from "./browser/ui/post-form.js";
 import { CONSOLE_FORMS } from "./contracts/console-api.js";
+import { FAST_OWNER_ACTS, setOwnerMode } from "./owner-mode.js";
 import { passwordlessOn } from "./passwordless.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { matchRoute, ROUTES } from "./server/route-table.js";
 import { PROOF_INVENTORY, proofRow } from "./settings-proofs.js";
 import { openStore, type Store } from "./store.js";
+import { serverRequest } from "../test/server-request.js";
 import { T0 } from "../test/serve-kit.js";
 
 const GUARD = CONSOLE_FORMS.mutationGuard.fields;
 
-function renderProofField(id: string, options: { passwordless?: boolean; stepUp?: { label: string; fresh: boolean; confirmHref: string }; localStepUp?: string } = {}): string {
+function renderProofField(id: string, options: { passwordless?: boolean; fastActs?: ReadonlySet<string>; stepUp?: { label: string; fresh: boolean; confirmHref: string }; localStepUp?: string } = {}): string {
   const row = proofRow(id);
   if (row.field === null) return "";
   return renderToStaticMarkup(
     createElement(FormToken.Provider, { value: "c-1" },
       createElement(Passwordless.Provider, { value: options.passwordless === true },
-        createElement(StepUpContext.Provider, { value: options.stepUp },
-          createElement(LocalStepUpContext.Provider, { value: options.localStepUp },
-            createElement(StepUpField, { proof: id, value: "", onChange: () => {}, id: `f-${id}`, label: "Your password" }),
+        createElement(FastOwnerActsContext.Provider, { value: options.fastActs ?? new Set() },
+          createElement(StepUpContext.Provider, { value: options.stepUp },
+            createElement(LocalStepUpContext.Provider, { value: options.localStepUp },
+              createElement(StepUpField, { proof: id, value: "", onChange: () => {}, id: `f-${id}`, label: "Your password" }),
+            ),
           ),
         ),
       ),
@@ -142,6 +146,98 @@ describe("React StepUpField enforces each proof row's contract", () => {
     expect(stepUpReady("project-check-access-widen", "", { stepUp: { label: "Okta", fresh: true, confirmHref: "/login/sso?reauth=1" } })).toBe(false);
     expect(stepUpReady("project-check-access-widen", "pw", { passwordless: true })).toBe(true);
   });
+
+  test("Finding 9: in Fast mode, allowed FAST_OWNER_ACTS forms render no password field; excluded acts still prompt; Secure mode prompts for all", () => {
+    const allFastActs = new Set<string>(FAST_OWNER_ACTS);
+    const allowedIds = [
+      "mode-sign", "mode-sign-chat-approve", "mode-sign-repair",
+      "project-network", "project-sandbox", "project-check-access", "project-check-access-widen",
+      "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
+      "chat-approval-save", "push-subscribe", "lead-config",
+      "models-agent", "models-rules", "models-apply",
+    ];
+    for (const id of allowedIds) {
+      const fastHtml = renderProofField(id, { passwordless: true, fastActs: allFastActs });
+      expect(fastHtml, `${id} in Fast mode`).not.toContain('type="password"');
+      expect(stepUpReady(id, "", { passwordless: true, fastActs: allFastActs }), `${id} ready in Fast`).toBe(true);
+      // In Secure mode (empty fastActs, passwordless false), every proof row renders its password input.
+      const secureHtml = renderProofField(id, { passwordless: false, fastActs: new Set() });
+      expect(secureHtml, `${id} in Secure mode`).toContain('type="password"');
+      expect(stepUpReady(id, "", { passwordless: false, fastActs: new Set() }), `${id} blocked in Secure`).toBe(false);
+    }
+
+    // Excluded proof-gated acts ALWAYS render a password input even in Fast mode!
+    const excludedIds = ["owner-mode-fast", "people-invite", "people-projects", "sessions-token", "phone-access", "release-approval"];
+    for (const id of excludedIds) {
+      const fastHtml = renderProofField(id, { passwordless: true, fastActs: allFastActs });
+      expect(fastHtml, `${id} stays password-gated in Fast mode`).toContain('type="password"');
+      expect(stepUpReady(id, "", { passwordless: true, fastActs: allFastActs }), `${id} needs password in Fast mode`).toBe(false);
+    }
+
+    // Direct ReauthProof with fastAct (used by PR merge and chat-approval confirm): omitted in Fast, shown in Secure.
+    for (const act of ["pr-merge", "chat-approval"] as const) {
+      const fastWrap = renderToStaticMarkup(
+        createElement(FastOwnerActsContext.Provider, { value: allFastActs },
+          createElement(ReauthProof, {
+            kind: "typed-password",
+            field: "password",
+            fastAct: act,
+            children: createElement("input", { type: "password", name: "password" }),
+          }),
+        ),
+      );
+      expect(fastWrap, `ReauthProof(${act}) in Fast`).toBe("");
+      const secureWrap = renderToStaticMarkup(
+        createElement(FastOwnerActsContext.Provider, { value: new Set<string>() },
+          createElement(ReauthProof, {
+            kind: "typed-password",
+            field: "password",
+            fastAct: act,
+            children: createElement("input", { type: "password", name: "password" }),
+          }),
+        ),
+      );
+      expect(secureWrap, `ReauthProof(${act}) in Secure`).toContain('type="password"');
+    }
+  });
+
+  test("Finding 9 over HTTP: loopback Fast mode sends fastActs to the browser; Secure mode and public HTTPS send none", async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-settings-fast-ui-")));
+    const store = openStore(":memory:");
+    const added = addApprover(store, "alex", T0);
+    if (!added.ok) throw new Error("bootstrap failed");
+    setOwnerMode(store, "fast", "alex", T0);
+    const server = createDecisionServer({
+      store,
+      evidenceRoot: dir,
+      repos: [dir],
+      terminalHost: null,
+      configDir: dir,
+      publicUrl: "https://console.example.com",
+      allowedHosts: ["127.0.0.1:4180", "console.example.com"],
+    } as Parameters<typeof createDecisionServer>[0]);
+    try {
+      const login = await serverRequest(server, "/login", { origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" }, {
+        method: "POST",
+        body: new URLSearchParams({ name: "alex", token: added.token }).toString(),
+      });
+      const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+      const fastPhone = (await serverRequest(server, "/settings/phone", { cookie })).body;
+      expect(fastPhone).toContain('"fastActs":[');
+      expect(fastPhone).toContain('"phone-settings"');
+      // Over public HTTPS, fastActs is empty so browser forms prompt for passwords!
+      const publicPhone = (await serverRequest(server, "/settings/phone", { cookie, host: "console.example.com", "x-forwarded-proto": "https", "x-forwarded-for": "203.0.113.10" })).body;
+      expect(publicPhone).not.toContain('"fastActs":[');
+      // In Secure mode on loopback, fastActs is also absent.
+      setOwnerMode(store, "secure", "alex", T0);
+      const securePhone = (await serverRequest(server, "/settings/phone", { cookie })).body;
+      expect(securePhone).not.toContain('"fastActs":[');
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("over HTTP: Passwordless stands in for a step-up only", () => {
@@ -165,7 +261,7 @@ describe("over HTTP: Passwordless stands in for a step-up only", () => {
     return { status: response.status, location: decodeURIComponent(response.headers.get("location") ?? "") };
   };
 
-  test("one row of each kind, with Passwordless on and the proof field left empty", async () => {
+  test("one row of each kind: Fast mode admits step-up and FAST_OWNER_ACTS while refusing excluded acts; Secure mode refuses typed-password acts", async () => {
     const login = await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }), redirect: "manual" });
     const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0]!;
     const csrf = /name="csrf" value="([^"]+)"/.exec(await (await fetch(`${base}/settings/passwordless`, { headers: { cookie } })).text())?.[1] ?? "";
@@ -176,6 +272,8 @@ describe("over HTTP: Passwordless stands in for a step-up only", () => {
     expect(proofRow("people-invite").proof).toBe("credential");
     expect((await post(cookie, "/people/invite", { csrf, role: "viewer", token: "" })).status).toBe(403);
     expect(store.openInvites(new Date())).toEqual([]);
+    // In Secure mode, lead-config and push-subscribe refuse empty passwords even with Passwordless on.
+    setOwnerMode(store, "secure", "alex", T0);
     expect(proofRow("lead-config").proof).toBe("typed-password");
     expect((await post(cookie, "/chat/config", { csrf, token: "", off: "1" })).location).toMatch(/takes your password, typed again/);
     expect((await post(cookie, "/push/subscribe", { csrf, token: "" })).location).toMatch(/takes your password, typed again/);
@@ -217,13 +315,14 @@ describe("over HTTP: the stronger variants are what their handlers need", () => 
     return Object.fromEntries([...form.slice(0, form.indexOf("</form>")).matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"\s*\/?>/g)].map(m => [m[1]!, m[2]!.replace(/&amp;/g, "&")]).filter(([name]) => name !== "csrf"));
   };
 
-  test("an ordinary mode signs with the session; one that lets chat approve refuses an empty password", async () => {
+  test("an ordinary mode signs in Fast mode; in Secure mode one that lets chat approve refuses an empty password", async () => {
     const plain = await confirmed({});
     expect(plain["nonce"]).toBeTruthy();
     expect(proofRow("mode-sign").passwordless).toBe("accepted");
     expect((await post("/mode/sign", { ...plain, token: "" })).status).toBe(303);
     expect(store.activeMode(repo, new Date())).not.toBeNull();
     expect(store.revokeMode(repo, "alex", "test", new Date())).toBe(true);
+    setOwnerMode(store, "secure", "alex", T0);
     const chat = await confirmed({ "chat-approve": "1" });
     expect(chat["chat-approve"]).toBe("1");
     expect(proofRow("mode-sign-chat-approve").passwordless).toBe("refused");
@@ -232,7 +331,8 @@ describe("over HTTP: the stronger variants are what their handlers need", () => 
     expect(refused.text).toMatch(/signing a mode takes your password, typed again/);
   });
 
-  test("widening check access refuses the Passwordless session; a password typed now by an operator widens", async () => {
+  test("widening check access in Secure mode refuses an empty password; a password typed now by an operator widens", async () => {
+    setOwnerMode(store, "secure", "alex", T0);
     expect(proofRow("project-check-access-widen").passwordless).toBe("refused");
     expect((await post("/settings/project/check-access", { repo, level: "unsandboxed", password: "" })).location).toMatch(/Enter your Toolroll password/);
     expect(store.projectCheckAccess(repo)).toBe("sandboxed");

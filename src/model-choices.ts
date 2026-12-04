@@ -12,7 +12,7 @@ import { buildsOnly } from "./acp-agents.js";
 import { currentLocalOwner, localActNow, localModeOn, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
 import { INSTALLATION_SCOPE, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
 import { seenModels, type SeenModel } from "./model-catalog.js";
-import { sessionStandsIn, soloNow } from "./install-mode.js";
+import { sessionStandsIn } from "./install-mode.js";
 import { ownerMode } from "./owner-mode.js";
 import { exactModelId, recommendRoute, routeProblems, type EarnedRule, type PhaseRoute, type RouteCandidates } from "./phase-routing.js";
 import { liveEarnedRules } from "./route-store.js";
@@ -496,7 +496,7 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
       // a team install's local sign-in.
       const local = authority.method === "local-owner" ? localActNow(store, "change-models") : null;
       const standsNow = authority.method === "local-owner"
-        ? local !== null && local.account === authority.actor && (soloNow(store) || ownerMode(store) === "fast")
+        ? local !== null && local.account === authority.actor && ownerMode(store, now) === "fast"
         : PERSON_PROOFS.has(authority.method) && ((authority.method !== "session" && authority.method !== "cli-login") || sessionStandsIn(store));
       if (account === null || account.revokedAt !== null || account.generation !== authority.generation || !store.isInstanceOperator(authority.actor) || !authority.live() || !standsNow) {
         throw new Refused({ ok: false, reason: "authority", problem: "Only an instance operator, signed in now, can change models." });

@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { fastPrincipalOf, setOwnerMode } from "./owner-mode.js";
 import { PASSWORDLESS_ACTION } from "./passwordless.js";
 import { freshFacts } from "./scope.js";
 import { addApprover, approve, propose } from "./scope.js";
@@ -266,6 +267,71 @@ describe("pull requests from Complete", () => {
     });
     expect(gh.calls).toEqual([]);
     expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = ?").get(MERGED_ACTION)).toEqual({ n: 0 });
+  });
+
+  test("Finding 3: fast-owner PR merge re-proves Fast authority and project access inside the merge-reservation transaction (beforeReserve)", async () => {
+    await setUp();
+    const mkPrincipal = () => fastPrincipalOf(store, {
+      via: "cookie",
+      name: "alex",
+      role: "approver",
+      authority: "full",
+      session: { authority: "full", generation: store.accountOf("alex")!.generation, localGeneration: null, createdAt: T0.getTime(), lastSeen: T0.getTime() },
+    }, null, { kind: "loopback" });
+
+    // Case 1: Switching to Secure while `gh pr view` awaits -> refused in beforeReserve; `gh pr merge` never runs!
+    const run1 = await openedPr("fast-race-secure", HEAD, true, 21);
+    setOwnerMode(store, "fast", "alex", T0);
+    const ghSecure = scripted([
+      ["gh pr view", () => {
+        setOwnerMode(store, "secure", "alex", T0);
+        return { stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: null }) };
+      }],
+      ["gh pr merge", () => ({ stdout: "merged" })],
+    ]);
+    const res1 = await mergeAsPerson(store, { runId: run1, name: "alex", password: "", fastOwner: mkPrincipal(), exec: ghSecure.exec, clock: () => T0 });
+    expect(res1).toMatchObject({ ok: false, reason: "password" });
+    expect(ghSecure.ran("gh pr merge")).toEqual([]);
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM merge_in_flight").get()).toEqual({ n: 0 });
+
+    // Case 2: Dropping project access while `gh pr view` awaits -> refused in beforeReserve; `gh pr merge` never runs!
+    setOwnerMode(store, "fast", "alex", T0);
+    const ghScope = scripted([
+      ["gh pr view", () => {
+        store.handle.prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify(["/projects/other"]));
+        return { stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: null }) };
+      }],
+      ["gh pr merge", () => ({ stdout: "merged" })],
+    ]);
+    const res2 = await mergeAsPerson(store, { runId: run1, name: "alex", password: "", fastOwner: mkPrincipal(), exec: ghScope.exec, clock: () => T0 });
+    expect(res2).toMatchObject({ ok: false, reason: "password" });
+    expect(ghScope.ran("gh pr merge")).toEqual([]);
+    store.handle.prepare("UPDATE approver SET projects_json = NULL WHERE name = 'alex'").run();
+
+    // Case 3: Revoking account while `gh pr view` awaits -> refused in beforeReserve; `gh pr merge` never runs!
+    const ghRevoke = scripted([
+      ["gh pr view", () => {
+        store.handle.prepare("UPDATE approver SET revoked_at = ? WHERE name = 'alex'").run(T0.toISOString());
+        return { stdout: JSON.stringify({ state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: null }) };
+      }],
+      ["gh pr merge", () => ({ stdout: "merged" })],
+    ]);
+    const res3 = await mergeAsPerson(store, { runId: run1, name: "alex", password: "", fastOwner: mkPrincipal(), exec: ghRevoke.exec, clock: () => T0 });
+    expect(res3).toMatchObject({ ok: false, reason: "password" });
+    expect(ghRevoke.ran("gh pr merge")).toEqual([]);
+    store.handle.prepare("UPDATE approver SET revoked_at = NULL WHERE name = 'alex'").run();
+
+    // Case 4: Positive control — authority and project access intact throughout reservation -> merges cleanly without password!
+    let merged = false;
+    const ghOk = scripted([
+      ["gh pr merge", () => { merged = true; return {}; }],
+      ["gh pr view", () => ({ stdout: JSON.stringify(merged
+        ? { state: "MERGED", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: { oid: "c".repeat(40) } }
+        : { state: "OPEN", isDraft: false, headRefOid: HEAD, statusCheckRollup: rollup("SUCCESS"), mergeCommit: null }) })],
+    ]);
+    const res4 = await mergeAsPerson(store, { runId: run1, name: "alex", password: "", fastOwner: mkPrincipal(), exec: ghOk.exec, clock: () => T0 });
+    expect(res4).toEqual({ ok: true, commit: "c".repeat(40) });
+    expect(ghOk.ran("gh pr merge")).toEqual([["gh", "pr", "merge", "21", "--repo", "alex/shop", "--squash", "--match-head-commit", HEAD, "--delete-branch"]]);
   });
 
   test("c2: red CI files one revision per failing head with the check's name and a fenced log excerpt; at most twice, then a person is asked", async () => {

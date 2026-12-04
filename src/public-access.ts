@@ -8,6 +8,8 @@
  * believed. Any other peer's forwarded headers are ignored: it reached us over plain HTTP from where it stands.
  */
 
+import { networkInterfaces, type NetworkInterfaceInfo } from "node:os";
+
 /** One year, this exact host only: no includeSubDomains, no preload, so sibling names are never pinned. */
 export const HSTS_VALUE = "max-age=31536000";
 
@@ -52,6 +54,40 @@ export function isTailnetAddress(address: string): boolean {
   const v4 = ipv4Of(bare);
   if (v4 !== null) return v4[0] === 100 && v4[1]! >= 64 && v4[1]! <= 127;
   return /^fd7a:115c:a1e0(:|$)/.test(bare);
+}
+
+/** Normalized IP address for set comparisons (strips brackets, IPv6 zone, and IPv4-mapped `::ffff:` prefix). */
+export function normalizeIpAddress(address: string): string {
+  const bare = bareAddress(address);
+  return bare.startsWith("::ffff:") && ipv4Of(bare) !== null ? bare.slice("::ffff:".length) : bare;
+}
+
+/** Interface names Tailscale uses (macOS/BSD `utun*`, Linux `tailscale*`). */
+const TAILSCALE_INTERFACE_NAME = /^(utun\d+|tailscale\d*)$/i;
+
+/**
+ * Tailscale addresses currently bound to a Tailscale interface on this host.
+ * Respects `TOOLROLL_TAILNET=off` when no explicit `interfaces` seam is passed so tests never read the host's tailnet.
+ */
+export function tailnetInterfaceAddresses(interfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>): ReadonlySet<string> {
+  if (interfaces === undefined && (process.env.TOOLROLL_TAILNET ?? "").trim().toLowerCase() === "off") {
+    return new Set();
+  }
+  const found = new Set<string>();
+  try {
+    const map = (interfaces ?? networkInterfaces)();
+    for (const [name, entries] of Object.entries(map)) {
+      if (!TAILSCALE_INTERFACE_NAME.test(name)) continue;
+      for (const info of entries ?? []) {
+        if (isTailnetAddress(info.address)) {
+          found.add(normalizeIpAddress(info.address));
+        }
+      }
+    }
+  } catch {
+    return new Set();
+  }
+  return found;
 }
 
 /** How one request reached the server, as far as it can be proved. */
@@ -113,8 +149,8 @@ export function hstsFor(publicHost: string | null, host: string | undefined, tra
   return publicHost !== null && host === publicHost && transport.https ? HSTS_VALUE : null;
 }
 
-/** Any forwarding header at all (Forwarded, X-Forwarded-*, X-Real-IP, Via, …): a sign of a proxy in front. */
-const PROXY_HEADER = /^(forwarded|via|x-forwarded-.+|x-real-ip|x-client-ip|x-original-.+|x-cluster-client-ip|true-client-ip|cf-connecting-ip|fastly-client-ip|x-proxyuser-ip)$/i;
+/** Any forwarding header at all (Forwarded, X-Forwarded-*, X-Real-IP, Via, Tailscale-User-*, …): a sign of a proxy in front. */
+const PROXY_HEADER = /^(forwarded|via|x-forwarded-.+|x-real-ip|x-client-ip|x-original-.+|x-cluster-client-ip|true-client-ip|cf-connecting-ip|fastly-client-ip|x-proxyuser-ip|tailscale-user-.+)$/i;
 
 /** This computer, and nothing in front of it: a loopback peer that names a loopback address, with no sign of a proxy —
  * any forwarding header at all disqualifies the request. serve.ts's fromThisComputer, and guards.ts's check on every
@@ -127,15 +163,87 @@ export function requestFromThisComputer(request: { socket: { remoteAddress?: str
   return /^(localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}$/.test(typeof host === "string" ? host : "");
 }
 
-/** Whether a request arrived over Tailscale: directly from a tailnet peer, or relayed by a same-host proxy from a tailnet address. */
-export function requestFromTailscale(
-  request: { socket: { remoteAddress?: string | undefined }; headers: Record<string, string | string[] | undefined> },
-  joinSource?: string,
-): boolean {
+/** CDN / public-proxy headers that disqualify a loopback peer from being trusted as local Tailscale Serve. */
+const PUBLIC_PROXY_HEADER = /^(cf-connecting-ip|fastly-client-ip|true-client-ip|x-cluster-client-ip)$/i;
+const TAILSCALE_LOGIN = /^[a-z0-9._@+-]{1,254}$/i;
+
+/** Verified transport classification for fast-owner authorization (Codex slice B finding 2b). */
+export type FastOwnerTransport =
+  | { readonly kind: "loopback" }
+  | { readonly kind: "tailscale-serve"; readonly userLogin: string }
+  | { readonly kind: "tailscale-direct"; readonly peerAddress: string; readonly localAddress: string }
+  | { readonly kind: "other" };
+
+export type FastTransportRequest = {
+  socket: { remoteAddress?: string | undefined; localAddress?: string | undefined };
+  headers: Record<string, string | string[] | undefined>;
+};
+
+export type FastTransportOptions = {
+  /** Public HTTPS host (never trusted as Tailscale Serve even if a reverse proxy sits on loopback). */
+  publicHost?: string | null;
+  /** Tailnet addresses on this computer's Tailscale interface(s); defaults to `tailnetInterfaceAddresses()`. */
+  tailnetAddresses?: ReadonlySet<string> | (() => ReadonlySet<string>);
+};
+
+/**
+ * Classify a request's transport for fast-owner authority from socket facts alone:
+ * 1. Direct loopback from this computer with no proxy headers (`requestFromThisComputer`).
+ * 2. Tailscale Serve: loopback peer + single `Tailscale-User-Login` header (excluding public HTTPS host / CDN headers).
+ *    Caller MUST still verify `userLogin` matches a Tailscale login the owner registered (`fastOwnerMay`).
+ * 3. Direct Tailscale peer: peer in `100.64.0.0/10` or `fd7a:115c:a1e0::/48` AND local socket address is an address
+ *    assigned to a Tailscale interface on this computer, with no proxy headers.
+ * 4. Anything else (public HTTPS, LAN, spoofing, wrong interface): `{ kind: "other" }`.
+ */
+export function fastTransportOf(request: FastTransportRequest, options: FastTransportOptions = {}): FastOwnerTransport {
   const peer = request.socket.remoteAddress ?? "";
-  if (isTailnetAddress(peer)) return true;
-  if (isLoopbackPeer(peer) && joinSource !== undefined && joinSource.startsWith("fwd:")) {
-    return isTailnetAddress(joinSource.slice(4));
+  if (isLoopbackPeer(peer)) {
+    const rawHost = typeof request.headers["host"] === "string" ? request.headers["host"].trim().toLowerCase() : "";
+    const pubHost = options.publicHost?.trim().toLowerCase() ?? null;
+    if (pubHost !== null && pubHost !== "" && rawHost === pubHost) return { kind: "other" };
+    for (const name of Object.keys(request.headers)) {
+      if (PUBLIC_PROXY_HEADER.test(name)) return { kind: "other" };
+    }
+    const rawLogin = request.headers["tailscale-user-login"];
+    if (rawLogin !== undefined) {
+      if (typeof rawLogin === "string") {
+        const login = rawLogin.trim().toLowerCase();
+        if (TAILSCALE_LOGIN.test(login)) return { kind: "tailscale-serve", userLogin: login };
+      }
+      return { kind: "other" };
+    }
+    if (requestFromThisComputer(request)) return { kind: "loopback" };
+    return { kind: "other" };
+  }
+  if (isTailnetAddress(peer)) {
+    for (const name of Object.keys(request.headers)) {
+      if (PROXY_HEADER.test(name)) return { kind: "other" };
+    }
+    const local = request.socket.localAddress ?? "";
+    if (!isTailnetAddress(local)) return { kind: "other" };
+    const localNorm = normalizeIpAddress(local);
+    const known = typeof options.tailnetAddresses === "function"
+      ? options.tailnetAddresses()
+      : (options.tailnetAddresses ?? tailnetInterfaceAddresses());
+    if (!known.has(localNorm)) return { kind: "other" };
+    return { kind: "tailscale-direct", peerAddress: normalizeIpAddress(peer), localAddress: localNorm };
+  }
+  return { kind: "other" };
+}
+
+/**
+ * Whether a request arrived over verified Tailscale:
+ * - Tailscale Serve (loopback peer with `Tailscale-User-Login` matching one of `registeredLogins`), OR
+ * - Direct Tailscale peer in 100.64.0.0/10 or fd7a:115c:a1e0::/48 received on a Tailscale interface.
+ */
+export function requestFromTailscale(
+  request: FastTransportRequest,
+  options: FastTransportOptions & { registeredLogins?: readonly string[] } = {},
+): boolean {
+  const t = fastTransportOf(request, options);
+  if (t.kind === "tailscale-direct") return true;
+  if (t.kind === "tailscale-serve") {
+    return (options.registeredLogins ?? []).some(one => one.trim().toLowerCase() === t.userLogin);
   }
   return false;
 }

@@ -22,6 +22,7 @@ import { type SubscriptionLeadRunner } from "../subscription-chat.js";
 import { type launchRuntimeUpdate } from "../toolroll-update.js";
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
+import type { NetworkInterfaceInfo } from "node:os";
 import { SIGN_IN_LINK_PATH } from "./session.js";
 import { requestContext } from "./request-context.js";
 import { encodeBody, encodedHeaders, type Compression } from "./compress.js";
@@ -92,6 +93,8 @@ export type ServeOptions = {
    * --allow-host, and the phone card names the address. Absent = none.
    */
   tailnetNames?: () => Promise<readonly string[]>;
+  /** Test seam: network interfaces used to verify direct Tailscale socket local addresses. */
+  tailnetInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
   /**
    * The first-account road (setup review): while NO approver exists, the
    * login page offers "create the first account", gated by this code —

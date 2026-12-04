@@ -670,6 +670,7 @@ export type BrowserEvidenceView = {
 export type BrowserReleaseSheetView = {
   kind: "release-sheet";
   taskId: string;
+  repo?: string;
   packageVersion: string;
   projectName: string;
   pr: number;
@@ -688,6 +689,8 @@ export type BrowserReleaseSheetView = {
   passwordless: boolean;
   remembered: boolean;
   rememberedUntil: string | null;
+  hasPasskey?: boolean;
+  hasPhone?: boolean;
   problem: string | null;
   held: string | null;
   changes: { commits: { sha: string; subject: string }[] | null; baseline: string | null; baselineUnreadable: boolean; why?: string };
@@ -734,6 +737,12 @@ export type BrowserTaskLandView = {
   whenClean?: boolean;
   dirtyFiles?: string[];
   openPrHref?: string;
+  unresolved?: {
+    intentId: number;
+    branch: string;
+    commit: string;
+    old: string;
+  };
 };
 
 export type BrowserTaskHistoryProblemView = {

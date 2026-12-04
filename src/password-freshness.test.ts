@@ -392,7 +392,7 @@ describe("where freshness may be honoured", () => {
     // One-tap release approval: the release sheet's remembered-password preview (display only, task-views' rule) and its
     // Approve release (the task approval door's own standard-approval freshness and refund), both in tasks.ts.
     // Everyday 9 A6: Send back and build's offer (send-back-build.ts) and its shared yes (send-back-build.ts), the same class.
-    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 6 });
+    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 5 });
     expect(hits["consumeSsoNow()"]).toEqual({ "src/scope.ts": 1 });
     // Everyday 9 A6: Send back and build refunds around its yes and around the revision that holds it (tasks.ts 2 more).
     expect(hits["spendingOnlyOnSuccess()"]).toEqual({ "src/chat-actions.ts": 1, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 1, "src/server/tasks.ts": 4 });
@@ -463,7 +463,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/device-pair.ts#<module>": 3,
     "src/scope.ts#<module>": 2,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
     "src/server/remote.ts#<module>": 3,
     "src/server/runtime.ts#<module>": 3,
   },
@@ -701,7 +701,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "consumeSsoNow": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#proveAccountNow@38": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
   },
   "credentialHash": {
     // Deploy robustness (runner-process.ts): a digest of the runner's own stored hash names the incarnation in the
@@ -781,8 +781,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/team-chat.tsx#TeamChat@7>send@13": 1,
     "src/browser/team-chat.tsx#restore@2": 1,
     // Reviewed UI-only stepUp.fresh read for workspace forms (mirrors flow-view.tsx StepUp / stepUpReady).
-    "src/browser/ui/step-up.tsx#ReauthProof@4": 1,
-    "src/browser/ui/step-up.tsx#stepUpReady@2": 1,
+    "src/browser/ui/step-up.tsx#ReauthProof@5": 1,
+    "src/browser/ui/step-up.tsx#stepUpReady@3": 1,
     "src/browser/views/flow-view.tsx#StepUp@45": 1,
     "src/browser/views/flow-view.tsx#stepUpReady@46": 1,
     // Runtime client schema check on BrowserWorkspace.stepUp.fresh.
@@ -839,11 +839,11 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/run-closeout.ts#closeOutCheckouts@11": 4,
     "src/runner.ts#recoverDead@17>recovery:store.transact(_)@1": 3,
     "src/scope.ts#proveAccountNow@38": 4,
-    "src/serve.ts#buildDecisionServer@2>checkLocalAgents@111": 2,
+    "src/serve.ts#buildDecisionServer@2>checkLocalAgents@113": 2,
     "src/serve.ts#buildDecisionServer@2>connectionCheck@45": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105": 4,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131": 2,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107": 4,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133": 2,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 2,
     // Reviewed UI-only ssoFacts.fresh read in taskStatus for drawFocusTask display.
     "src/server/chat.ts#createChatHandlers@1>taskStatus@10": 2,
@@ -855,7 +855,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1>modelsView@104": 1,
     "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 2,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 2,
     "src/server/tasks.ts#createTasksHandlers@2>peekFragment@41>work@2": 11,
     // ModelsView type definition (`fresh: SeenModel[]`) moved from models-ui.ts to settings-data.ts.
     "src/settings-data.ts#<module>": 1,
@@ -893,9 +892,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105>requestFacts.sso.fresh@4": 1,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107": 2,
+    "src/serve.ts#buildDecisionServer@2>handle@107>requestFacts.sso.fresh@5": 1,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).confirm@14": 1,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10": 1,
@@ -905,7 +904,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30": 1,
   },
   "freshFloor": {
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>floor@6": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>floor@7": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
@@ -922,7 +921,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/task-views.ts#<module>": 2,
     "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1>fresh:withFreshness(approve-standard,_)@1": 1,
     // Build's password rule (fast-start.ts) reads what the approve forms read.
     "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62>freshAt:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42>withFreshness(approve-standard,_)@14": 1,
@@ -942,10 +940,10 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "passwordAt": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>passwordAt@2": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>stamp@7": 1,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>passwordAt@3": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>stamp@8": 1,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>loginSend@14": 1,
     // Easy-start C4: the first password typed on /password/set starts the fresh full session's window, as signing in does.
     "src/server/people-tokens.ts#createPeopleHandlers@2>passwordSetSend@29": 1,
@@ -989,12 +987,12 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
   },
   "ssoNowAt": {
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>consumeSsoNow@5": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>consumeSsoNow@5><anonymous>@1": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoNow@4": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>consumeSsoNow@6": 2,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>consumeSsoNow@6><anonymous>@1": 2,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>ssoNow@5": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
@@ -1003,7 +1001,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105>requestFacts.sso.fresh@4": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107>requestFacts.sso.fresh@5": 1,
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10>sso.fresh:freshFacts.run(runtime.freshFactsOf(request,who),_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
@@ -1015,8 +1013,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "ssoReauthAt": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoReauthAt@3": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>ssoReauthAt@4": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
@@ -1064,7 +1062,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5>answer:spendingOnlyOnSuccess(_,_)@1": 1,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>buildNow@63>built:spendingOnlyOnSuccess(_,_)@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,

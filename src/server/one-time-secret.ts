@@ -30,6 +30,7 @@ function shellBackLabel(group: SettingsGroup | "general" | "computers"): string 
 export type OneTimeContext = {
   csrf?: string;
   passwordless?: boolean;
+  fastActs?: readonly string[];
   localStepUp?: string | null;
   sso?: { label: string; fresh: boolean } | null;
   returnTo?: string;
@@ -40,6 +41,7 @@ function resolveCtx(ctx: OneTimeContext = {}) {
   return {
     csrf: ctx.csrf ?? store?.csrf ?? "",
     passwordless: ctx.passwordless ?? store?.passwordless === true,
+    fastActs: ctx.fastActs ?? store?.fastActs ?? [],
     localStepUp: ctx.localStepUp !== undefined ? ctx.localStepUp : (store?.localStepUp ?? null),
     sso: ctx.sso !== undefined ? ctx.sso : (store?.sso ?? null),
     returnTo: ctx.returnTo ?? store?.returnTo ?? "/",
@@ -312,6 +314,7 @@ function renderStepUpField(
 ): ReactElement | null {
   const row = proofRowOf(proof);
   if (!row || row.field === null || row.proof === "none") return null;
+  if (row.fastAct !== undefined && ctx.fastActs.includes(row.fastAct)) return null;
   const typedOnly = isTypedOnlyProof(row);
   if (ctx.localStepUp !== null && !typedOnly) {
     return h(

@@ -3289,7 +3289,7 @@ export class Store {
      * filed from outside text: `terms`, and the digest of every word the card showed (chat-terms.ts). */
     card?: "release" | "terms" | "shown"; cardDigest?: string;
     /** `shown`: the exact words a card showed whole, whose digest (kept when it was made) is `cardDigest`. */
-    shownTerms?: string }, approverKind?: ApproverKind): boolean {
+    shownTerms?: string }, approverKind?: ApproverKind, passkeyWitness?: ConsumedPasskeyApproval): boolean {
     // ONE TRANSACTION, the primitive's own (Codex review of the steps page, round 2): every check below is read in
     // the same write transaction as the seal and the release authority it opens, so a task cancelled or put away on
     // another connection can't slip between the check and the write, and a seal whose release authority can't open
@@ -3398,26 +3398,38 @@ export class Store {
         // with the release card's evidence (its act and card digest), never through the plain plan card or a generic
         // one. Read from the raw row, so a terms column that doesn't parse is a deploy gate too.
         const deployGate = (typeof working["candidate"] === "string" && working["candidate"] !== "") || working["release_terms_json"] != null || working["release_check_json"] != null;
-        // A RELEASE CHECK PURPOSE (v138) seals, like terms, only on a person's own yes: the ceremony or a paired-chat tap
-        // through the release card — never a mode, a grant, a carry or an automatic seal (those need terms).
+        // A RELEASE CHECK PURPOSE (v138) and RELEASE TERMS (release-once.md): shared release-authority boundary
+        // (plan-v2 §Slice B #4, Codex review finding 1). Every person seal of a release scope requires a live,
+        // exact-action passkey witness consumed inside this transaction — never a chat tap, password, session, CLI or
+        // direct store call. The one non-person exception is the project's opt-in auto-approve-when-green automation
+        // (`auto-check` / `auto-green`), which stands ONLY while enabled for that project by an active approver and
+        // backed by the plane's matching evidence row.
         const purpose = storedReleaseCheckPurpose(working["release_check_json"]);
         if (!purpose.ok) return false;
-        if (purpose.purpose !== null && basis !== undefined && basis.kind !== "chat") return false;
+        const isReleaseScope = terms.terms !== null || purpose.purpose !== null;
+        if (isReleaseScope && basis?.kind === "chat") return false;
+        if (purpose.purpose !== null && basis !== undefined) return false;
         if (deployGate && basis?.kind === "chat" && !(basis.card === "release" && typeof basis.cardDigest === "string" && /^[0-9a-f]{64}$/.test(basis.cardDigest))) return false;
         // The outside-request quarantine's chat road (above): the card showed every word of these live terms.
         if (basis?.kind === "chat" && !personReadTerms && (this.filedViaOf(taskId) === YOUIYOUX_FILED_VIA || issueImported(this, taskId))
           && !(basis.card === "terms" && typeof basis.cardDigest === "string" && basis.cardDigest === shownTermsDigest(readScope(working)))) return false;
         // AUTOMATIC RELEASE SEALS (auto-approve-green.md): only on a release task (a candidate and release terms signed
-        // in), only naming the evidence row the plane wrote for exactly this task, kind, digest and candidate.
+        // in), while the project's opt-in setting is enabled by an active approver, naming the evidence row the plane
+        // wrote for exactly this task, kind, digest and candidate.
         const automatic = basis?.kind === "auto-check" || basis?.kind === "auto-green";
         // A FAST START (fast-start.ts) stays a person's: no automatic release seal ever lands on one.
         if (automatic && this.exists("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND fast_start_at IS NOT NULL", BUILT_IN, taskId)) return false;
         if (automatic) {
           if (terms.terms === null || typeof working["candidate"] !== "string" || working["candidate"] === "") return false;
+          const autoSetting = releaseApprovalSetting(this, terms.terms.repo);
+          const autoActor = autoSetting.setBy === null ? null : this.accountOf(autoSetting.setBy);
+          if (!autoSetting.auto || autoSetting.setBy !== by || autoActor === null || autoActor.revokedAt !== null || autoActor.role !== "approver" || !this.accountCanAccess(by, terms.terms.repo)) return false;
           const evidence = autoEvidenceOf(this, taskId, basis!.modeDigest, basis!.kind as "auto-check" | "auto-green");
           if (evidence === null || evidence.digest !== String(working["digest"]) || evidence.candidate !== working["candidate"] || evidence.by !== by) return false;
+          if (basis!.kind === "auto-green" && (evidence.run === null || evidence.receipt === null || evidence.ci.length === 0)) return false;
         }
-        if (terms.terms !== null && basis !== undefined && basis.kind !== "chat" && !automatic) return false;
+        if (terms.terms !== null && basis !== undefined && !automatic) return false;
+        if (isReleaseScope && basis === undefined && !verifyConsumedPasskeyApproval(this, passkeyWitness, { accountName: by, taskId, digest: String(working["digest"]) })) return false;
         // Nor does a fast start ever anchor a release, whoever approves it.
         if (terms.terms !== null && this.exists("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND fast_start_at IS NOT NULL", BUILT_IN, taskId)) return false;
         if (terms.terms !== null && releaseSealProblem(this, terms.terms) !== null) return false;
@@ -3435,9 +3447,12 @@ export class Store {
                     -- copied, never re-resolved.
                     approved_route_json = proposed_route_json
               WHERE task_id = ?`, now.toISOString(), by, basis === undefined ? "password" : basis.kind, basis === undefined ? null : basis.modeDigest, taskId);
-        // `auto-check` only lets the check run: it opens no release authority (only `auto-green` and a person's yes do).
+        // `auto-check` only lets the check run: it opens no release authority (only `auto-green` and a live passkey do).
         if (changed.changes > 0 && terms.ok && terms.terms !== null && basis?.kind !== "auto-check") {
-          if (openReleaseAuthority(this, { taskId, digest: String(working["digest"]), terms: terms.terms, by, now }) === null) throw new ReleaseSealRefused();
+          const releaseProof = basis?.kind === "auto-green"
+            ? { kind: "auto-green" as const, modeDigest: basis.modeDigest, candidate: String(working["candidate"]) }
+            : { kind: "passkey" as const, witness: passkeyWitness! };
+          if (openReleaseAuthority(this, { taskId, digest: String(working["digest"]), terms: terms.terms, by, now, proof: releaseProof }) === null) throw new ReleaseSealRefused();
         }
         if (changed.changes > 0) {
           // A real seal is work a builder can take now: wake the loops (live-wakeups.md). Inside the seal's own
@@ -14984,16 +14999,34 @@ export {
   type ReleaseAuthority, type ReleaseCarry, type ReleaseOperation, type ReleaseState,
 } from "./release-authority.js";
 import {
-  LIVE_RELEASE_STATES, autoEvidenceOf, belongsToRelease, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
+  LIVE_RELEASE_STATES, autoEvidenceOf, belongsToRelease, releaseApprovalSetting, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
   type ReleaseCarry, type ReleaseOperation,
 } from "./release-authority.js";
+import { verifyConsumedPasskeyApproval, type ConsumedPasskeyApproval } from "./companion/passkey-gate.js";
+
+export type ReleaseAuthorityProof =
+  | { kind: "passkey"; witness: ConsumedPasskeyApproval }
+  | { kind: "auto-green"; modeDigest: string; candidate: string };
 
 /**
- * Open a release's authority for a person's seal of its terms (inside the seal's transaction): the next generation,
- * superseding the live one. False when it can't (releaseSealProblem), which refuses the seal.
+ * Open a release's authority for a live passkey seal or verified opt-in `auto-green` seal (inside the seal's
+ * transaction): the next generation, superseding the live one. Null when the proof or release state fails, which
+ * refuses the seal.
  */
-export function openReleaseAuthority(store: Store, input: { taskId: string; digest: string; terms: ReleaseTerms; by: string; now: Date }): number | null {
-  const { terms, now } = input;
+export function openReleaseAuthority(store: Store, input: { taskId: string; digest: string; terms: ReleaseTerms; by: string; now: Date; proof?: ReleaseAuthorityProof }): number | null {
+  const { terms, now, proof } = input;
+  if (proof === undefined) return null;
+  if (proof.kind === "passkey") {
+    if (!verifyConsumedPasskeyApproval(store, proof.witness, { accountName: input.by, taskId: input.taskId, digest: input.digest })) return null;
+  } else if (proof.kind === "auto-green") {
+    const setting = releaseApprovalSetting(store, terms.repo);
+    const actor = setting.setBy === null ? null : store.accountOf(setting.setBy);
+    if (!setting.auto || setting.setBy !== input.by || actor === null || actor.revokedAt !== null || actor.role !== "approver" || !store.accountCanAccess(input.by, terms.repo)) return null;
+    const evidence = autoEvidenceOf(store, input.taskId, proof.modeDigest, "auto-green");
+    if (evidence === null || evidence.digest !== input.digest || evidence.candidate !== proof.candidate || evidence.by !== input.by || evidence.run === null || evidence.receipt === null || evidence.ci.length === 0) return null;
+  } else {
+    return null;
+  }
   if (releaseSealProblem(store, terms) !== null) return null;
   const live = newestReleaseGeneration(store, terms.repo, terms.packageVersion, terms.pr);
   if (live !== null && LIVE_RELEASE_STATES.includes(live.state)) {

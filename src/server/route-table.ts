@@ -1003,6 +1003,9 @@ post("pages", "fleet.retire", "/fleet/runner/retire", { scope: "step-up" });
 post("tasks", "decision.answer", `^\\/d\\/${ID}\\/answer$`, { project: "decision", limited: "resource", scope: "act", sample: "/d/1/answer" });
 // A held automatic release goes on: a person, with their password typed now (release-auto.ts allowAutoPublish).
 post("tasks", "task.release.go-on", `^\\/t\\/${TASK}\\/release\\/go-on$`, { project: "task", limited: "resource", scope: "step-up", sample: "/t/one/release/go-on", ...approver("An approver lets a release go on.", "/tasks") });
+// Console release approval passkey challenge & iPhone push handoff (Codex slice B finding 8).
+post("tasks", "task.release.passkey-challenge", `^\\/t\\/${TASK}\\/release\\/passkey\\/challenge$`, { project: "task", limited: "resource", callers: ["cookie"], sample: "/t/one/release/passkey/challenge", ...approver("An approver starts a release passkey check.", "/tasks") });
+post("tasks", "task.release.push-phone", `^\\/t\\/${TASK}\\/release\\/push-phone$`, { project: "task", limited: "resource", callers: ["cookie"], sample: "/t/one/release/push-phone", ...approver("An approver sends a release approval to their iPhone.", "/tasks") });
 // Plan-v2 §Slice B #4: Start release from console (no terminal needed; release approval still takes a live passkey).
 post("tasks", "release.start", "/release/start", { limited: "collection", callers: ["cookie"], ...approver("Only an approver can start a release.", "/work") });
 post("tasks", "task.act.keep-grown", `^\\/t\\/${TASK}\\/keep-grown$`, { project: "task", limited: "resource", sample: "/t/one/keep-grown", callers: ["cookie"], ...approver("An approver keeps a change.", "/tasks") });

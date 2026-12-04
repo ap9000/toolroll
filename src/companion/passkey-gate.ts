@@ -29,6 +29,9 @@ import {
   type WebAuthnAssertionPayload,
 } from "./webauthn.js";
 
+/** Reserved deviceId for a live WebAuthn passkey assertion made directly from the console browser (never a lease). */
+export const CONSOLE_PASSKEY_DEVICE_ID = "console:browser";
+
 export interface PasskeyAssertionProof {
   readonly kind?: "assertion";
   readonly deviceId: string;
@@ -36,6 +39,8 @@ export interface PasskeyAssertionProof {
   readonly assertion: WebAuthnAssertionPayload;
   readonly rpId?: string;
   readonly expectedOrigin?: string;
+  /** True ONLY when the server itself constructed this proof for a browser WebAuthn assertion on its own origin. */
+  readonly consoleOrigin?: boolean;
 }
 
 /**
@@ -64,6 +69,19 @@ export function usesPasskeyLease(proof: PasskeyActionProof): proof is PasskeyLea
   return proof.kind === "lease";
 }
 
+/** Unforgeable witness produced only when `consumePasskeyAction` consumes a live exact-action `approve` assertion. */
+export type ConsumedPasskeyApproval = { readonly __brand: "ConsumedPasskeyApproval" };
+
+type ConsumedApprovalRecord = {
+  readonly workspaceId: string;
+  readonly recoveryGeneration: string;
+  readonly accountName: string;
+  readonly bindingJson: string;
+  readonly challenge: string;
+};
+
+const CONSUMED_APPROVALS = new WeakMap<object, ConsumedApprovalRecord>();
+
 export type PasskeyGateResult =
   | {
     ok: true;
@@ -75,6 +93,8 @@ export type PasskeyGateResult =
     bs: boolean;
     /** When the live assertion behind this act was verified (for a window, the assertion that opened it). */
     provedAtMs: number;
+    /** Present ONLY after `consumePasskeyAction` consumes a live `approve` assertion (never a lease). */
+    approvalWitness?: ConsumedPasskeyApproval;
   }
   | { ok: false; code: string; message: string };
 
@@ -82,12 +102,49 @@ export type PasskeyGateResult =
 export type PasskeyChecked = Extract<PasskeyGateResult, { ok: true }> & {
   readonly verb: PasskeyVerb;
   readonly challenge: string;
+  readonly bindingJson: string;
+  readonly consoleOrigin: boolean;
   readonly storedSignCount: number;
   readonly newSignCount: number;
 };
 
 /** The checked results this module made and nobody has consumed: a lookalike object built elsewhere is not one. */
 const CHECKED = new WeakSet<object>();
+
+/**
+ * Shared release-authority boundary check: proves `witness` came from `consumePasskeyAction` consuming a live
+ * exact-action `approve` WebAuthn challenge bound to `{ verb: "approve", taskId, sawDigest }` for `accountName`
+ * in this workspace and recovery generation, and confirms the consumed row in SQLite.
+ */
+export function verifyConsumedPasskeyApproval(
+  store: Pick<Store, "handle" | "workspaceIdentity">,
+  witness: ConsumedPasskeyApproval | null | undefined,
+  input: { accountName: string; taskId: string; digest: string },
+): boolean {
+  if (witness == null || typeof witness !== "object") return false;
+  const rec = CONSUMED_APPROVALS.get(witness);
+  if (rec === undefined) return false;
+  const identity = store.workspaceIdentity();
+  const expectedBinding = canonicalJson({ verb: "approve", taskId: input.taskId, sawDigest: input.digest });
+  if (
+    rec.workspaceId !== identity.id ||
+    rec.recoveryGeneration !== identity.recoveryGeneration ||
+    rec.accountName !== input.accountName ||
+    rec.bindingJson !== expectedBinding
+  ) {
+    return false;
+  }
+  const row = getPasskeyChallenge(store.handle, rec.challenge);
+  return (
+    row !== null &&
+    row.consumedAt !== null &&
+    row.kind === "approve" &&
+    row.workspaceId === identity.id &&
+    row.recoveryGeneration === identity.recoveryGeneration &&
+    row.accountName === input.accountName &&
+    row.bindingJson === expectedBinding
+  );
+}
 
 type GateInput = {
   accountName: string;
@@ -96,6 +153,7 @@ type GateInput = {
   anyProject?: true;
   deviceId: string;
   credentialId: string;
+  consoleOrigin?: boolean;
 };
 
 /** Account, project, paired-device and credential standing, read now. */
@@ -108,16 +166,22 @@ function standingProblem(store: Store, input: GateInput): { code: string; messag
   if (input.anyProject !== true && (input.repo === null || !store.accountCanAccess(input.accountName, input.repo))) {
     return { code: "not_an_approver", message: "You don't have access to this project." };
   }
-  const device = getPairedDevice(store.handle, input.deviceId);
-  if (
-    device === null ||
-    device.revokedAt !== null ||
-    device.activatedAt === null ||
-    device.accountName !== input.accountName ||
-    device.recoveryGeneration !== identity.recoveryGeneration ||
-    !deviceAccountStands(device, account)
-  ) {
-    return { code: "device_revoked", message: "This iPhone is no longer paired or your account changed." };
+  if (input.deviceId === CONSOLE_PASSKEY_DEVICE_ID) {
+    if (input.consoleOrigin !== true) {
+      return { code: "device_revoked", message: "That browser passkey confirmation isn't valid here." };
+    }
+  } else {
+    const device = getPairedDevice(store.handle, input.deviceId);
+    if (
+      device === null ||
+      device.revokedAt !== null ||
+      device.activatedAt === null ||
+      device.accountName !== input.accountName ||
+      device.recoveryGeneration !== identity.recoveryGeneration ||
+      !deviceAccountStands(device, account)
+    ) {
+      return { code: "device_revoked", message: "This iPhone is no longer paired or your account changed." };
+    }
   }
   const cred = getAccountPasskey(store.handle, input.credentialId);
   if (
@@ -156,7 +220,8 @@ export function checkPasskeyAction(
     || typeof proof.challenge !== "string" || proof.assertion === null || typeof proof.assertion !== "object" || typeof proof.assertion.credentialId !== "string") {
     return { ok: false, code: "invalid_proof", message: "That passkey confirmation isn't valid." };
   }
-  const standing = standingProblem(store, { ...input, deviceId: input.proof.deviceId, credentialId: input.proof.assertion.credentialId });
+  const consoleOrigin = input.proof.deviceId === CONSOLE_PASSKEY_DEVICE_ID && input.proof.consoleOrigin === true;
+  const standing = standingProblem(store, { ...input, deviceId: input.proof.deviceId, credentialId: input.proof.assertion.credentialId, consoleOrigin });
   if (!("account" in standing)) return { ok: false, ...standing };
 
   const challengeRow = getPasskeyChallenge(store.handle, input.proof.challenge);
@@ -180,7 +245,8 @@ export function checkPasskeyAction(
   ) {
     return { ok: false, code: "challenge_binding_mismatch", message: "Approval challenge does not match this device or account." };
   }
-  if (challengeRow.bindingJson !== canonicalJson(input.expectedBinding)) {
+  const expectedBindingJson = canonicalJson(input.expectedBinding);
+  if (challengeRow.bindingJson !== expectedBindingJson) {
     return { ok: false, code: "binding_mismatch", message: "The target changed since the approval challenge was issued." };
   }
 
@@ -207,6 +273,8 @@ export function checkPasskeyAction(
     provedAtMs: input.now.getTime(),
     verb: input.verb,
     challenge: challengeRow.challenge,
+    bindingJson: expectedBindingJson,
+    consoleOrigin,
     storedSignCount: cred.signCount,
     newSignCount: verified.newSignCount,
   };
@@ -234,7 +302,12 @@ export function consumePasskeyAction(
   // committed non-routine one never opens the stale window.
   const pending = registry(PENDING, store);
   pending.delete(checked.challenge);
-  const standing = standingProblem(store, { ...checked, repo: input.repo, ...(input.anyProject === true ? { anyProject: true as const } : {}) });
+  const standing = standingProblem(store, {
+    ...checked,
+    repo: input.repo,
+    consoleOrigin: checked.consoleOrigin,
+    ...(input.anyProject === true ? { anyProject: true as const } : {}),
+  });
   if (!("account" in standing)) return { ok: false, ...standing };
   if (standing.account.generation !== checked.accountGeneration) {
     return { ok: false, code: "device_revoked", message: "This iPhone is no longer paired or your account changed." };
@@ -252,13 +325,14 @@ export function consumePasskeyAction(
     throw error;
   }
   const provedAtMs = input.now.getTime();
-  if (input.startsLease !== undefined && (checked.verb === "approve" || checked.verb === "accept" || checked.verb === "unlock" || checked.verb === "resume")) {
+  const identity = store.workspaceIdentity();
+  if (checked.deviceId !== CONSOLE_PASSKEY_DEVICE_ID && input.startsLease !== undefined && (checked.verb === "approve" || checked.verb === "accept" || checked.verb === "unlock" || checked.verb === "resume")) {
     for (const [k, one] of pending) if (provedAtMs - one.provedAtMs > PASSKEY_CHALLENGE_TTL_MS) pending.delete(k);
     pending.set(checked.challenge, {
       deviceId: checked.deviceId,
       accountName: checked.accountName,
       credentialId: checked.credentialId,
-      recoveryGeneration: store.workspaceIdentity().recoveryGeneration,
+      recoveryGeneration: identity.recoveryGeneration,
       accountGeneration: checked.accountGeneration,
       provedAtMs,
       expiresAtMs: provedAtMs + input.startsLease.minutes * 60_000,
@@ -266,8 +340,20 @@ export function consumePasskeyAction(
       bs: checked.bs,
     });
   }
-  const { verb: _verb, challenge: _challenge, storedSignCount: _s, newSignCount: _n, ...result } = checked;
-  return { ...result, provedAtMs };
+  let approvalWitness: ConsumedPasskeyApproval | undefined;
+  if (checked.verb === "approve") {
+    const witness = Object.freeze({} as ConsumedPasskeyApproval);
+    CONSUMED_APPROVALS.set(witness, {
+      workspaceId: identity.id,
+      recoveryGeneration: identity.recoveryGeneration,
+      accountName: checked.accountName,
+      bindingJson: checked.bindingJson,
+      challenge: checked.challenge,
+    });
+    approvalWitness = witness;
+  }
+  const { verb: _verb, challenge: _challenge, bindingJson: _b, consoleOrigin: _c, storedSignCount: _s, newSignCount: _n, ...result } = checked;
+  return { ...result, provedAtMs, ...(approvalWitness === undefined ? {} : { approvalWitness }) };
 }
 
 /** Check and consume in one step (inside the verb's transaction). */

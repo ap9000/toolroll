@@ -22,7 +22,7 @@ import {
   KTextarea,
   type KButtonProps,
 } from "../ui/kit/index.js";
-import { isTypedOnlyProof, LocalStepUpContext, Passwordless, PostForm, StepUpContext, StepUpField } from "../ui/index.js";
+import { FastOwnerActsContext, fastActCovers, isTypedOnlyProof, LocalStepUpContext, Passwordless, PostForm, StepUpContext, StepUpField } from "../ui/index.js";
 import type { SettingsBlockItem, SettingsFieldSpec, SettingsFormSpec, SettingsProjectChoice, SettingsSectionBlock } from "./settings-types.js";
 
 
@@ -392,6 +392,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
   const leavingRef = useRef(false);
 
   const passwordless = useContext(Passwordless);
+  const fastActs = useContext(FastOwnerActsContext);
   const stepUp = useContext(StepUpContext);
   const localStepUp = useContext(LocalStepUpContext);
   const proofRow = form.proof ? proofRowOf(form.proof) : undefined;
@@ -466,6 +467,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
 
   const needsPasswordPrompt = (): boolean => {
     if (proofRow.field === null || proofRow.proof === "none") return false;
+    if (fastActCovers(proofRow, fastActs)) return false;
     if (proofRow.proof === "step-up" && passwordless) return false;
     if (localStepUp !== undefined) return true;
     if (!isTypedOnlyProof(proofRow) && stepUp !== undefined) return !stepUp.fresh;
