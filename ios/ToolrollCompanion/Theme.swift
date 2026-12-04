@@ -154,6 +154,11 @@ enum ToolrollTheme {
     static let neutralSoft = dynamic(0xEFEFEC, 0x222226)
     /// A highlight behind changed words (stale plan).
     static let changedMark = dynamic(0xE6E6E1, 0x34343A)
+    /// Decision card risk bars: low, medium and high differ in both length and lightness (zero amber).
+    static let riskTrack = dynamic(0xEAEAE6, 0x25252A)
+    static let riskLow = dynamic(0xA6A6A0, 0x575760)
+    static let riskMedium = dynamic(0x5E5E59, 0xA3A3AD)
+    static let riskHigh = dynamic(0x7A1A12, 0xFFC2B8)
 
     static let danger = dynamic(0xB42318, 0xFF8A7A)
     static let dangerSoft = dynamic(0xFBEAE8, 0xFF8A7A, darkAlpha: 0.14)

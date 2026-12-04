@@ -173,6 +173,9 @@ struct IPadRootView: View {
             if case .diff = path.last { path.removeLast() }
             path.append(route)
         })
+        .environment(\.replaceTaskRoute, { nextTaskId in
+            select(.task(nextTaskId))
+        })
         .discardingLinks()
     }
 

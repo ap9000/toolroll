@@ -216,6 +216,8 @@ final class CompanionAppState {
     @ObservationIgnored private var preparedFinishes: [MacAddressed<PreparedFinish>] = []
     /// Card approvals prepared on a Mac: confirmable only there, while it's the one on screen.
     @ObservationIgnored private var preparedCards: [MacAddressed<PreparedCardApproval>] = []
+    /// Tasks put aside during this session so Put aside cycles through waiting tasks before repeating.
+    @ObservationIgnored private var putAsideTasks: [String] = []
     /// When each other Mac was last read in the background (All Macs, widgets).
     @ObservationIgnored private var glanceReadAt: [String: Date] = [:]
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
@@ -1244,6 +1246,7 @@ final class CompanionAppState {
         passkeyMessage = nil
         signingWording = nil
         demoDoneTasks = []
+        putAsideTasks = []
         approvalsAccess = nil
         unlockProblem = nil
         approvalsSetup = nil
@@ -1503,6 +1506,125 @@ final class CompanionAppState {
     func planTaskAgain(taskId: String, incident: Int) async -> Bool {
         await runWorkControl(task: taskId, action: .plan(task: taskId, incident: incident), confirmMessage: "Planning again.") { source, key in
             _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: key))
+        }
+    }
+
+    // MARK: Decision card actions
+
+    private var orderedWaitingTaskIds: [String] {
+        let rawRows = inbox(.needsYou).value?.rows
+            ?? inbox(.all).value?.rows
+            ?? Array(cache.rows.values)
+        let waitingRows = rawRows.filter { $0.kind.isNeedsYou && !demoDoneTasks.contains($0.id) }
+        return NeedsEntry.sorted(tasks: waitingRows, asks: [], order: needsOrder).compactMap { entry in
+            if case .task(let row) = entry { return row.id }
+            return nil
+        }
+    }
+
+    /// Fallback `"1 of N waiting"` from loaded inbox rows when `decision.waiting` has no position.
+    func waitingPositionLine(for taskId: String) -> String? {
+        let ids = orderedWaitingTaskIds
+        guard let index = ids.firstIndex(of: taskId), !ids.isEmpty else { return nil }
+        return "\(index + 1) of \(ids.count) waiting"
+    }
+
+    /// Moves to the next waiting task without answering; returns `nil` when no other waiting task is available.
+    func putAside(from taskId: String) async -> String? {
+        if inbox(.needsYou).value == nil, !isOffline {
+            await loadInbox(.needsYou, quiet: true)
+        }
+        let ids = orderedWaitingTaskIds
+        let others = ids.filter { $0 != taskId }
+        guard !others.isEmpty else { return nil }
+        putAsideTasks.removeAll { $0 == taskId }
+        putAsideTasks.append(taskId)
+        let rotated: [String]
+        if let index = ids.firstIndex(of: taskId) {
+            rotated = (1..<ids.count).map { ids[(index + $0) % ids.count] }
+        } else {
+            rotated = others
+        }
+        if let unvisited = rotated.first(where: { !putAsideTasks.contains($0) }) {
+            return unvisited
+        }
+        putAsideTasks = [taskId]
+        return rotated.first
+    }
+
+    @discardableResult
+    func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let ok = await perform(.approve(task: taskId, digest: terms.key), shownTerms: terms)
+        guard ok else { return false }
+        if let cleanNote {
+            _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+        }
+        return true
+    }
+
+    @discardableResult
+    func planDifferently(taskId: String, cards: StepCards, note: String?) async -> Bool {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        if let stopped = cards.planStopped {
+            if let cleanNote, canRunActions {
+                _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+            }
+            return await planTaskAgain(taskId: taskId, incident: stopped.incident)
+        }
+        let servesChat = isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.feature) == true
+        if let cleanNote, servesChat, supportsWorkV2, canRunActions {
+            _ = try? await steerTask(taskId: taskId, run: nil, note: cleanNote)
+        }
+        return await runWorkControl(
+            task: taskId,
+            action: .replan(task: taskId, note: cleanNote),
+            confirmMessage: cleanNote == nil ? "Sent back to plan differently." : "Sent back to plan differently with your note."
+        ) { source, key in
+            if servesChat {
+                let message = cleanNote.map { "Plan this differently: \($0)" } ?? "Plan this differently."
+                _ = try await source.chatSend(thread: .task(taskId), text: message, idempotencyKey: key)
+            } else if let cleanNote {
+                _ = try await source.steerTask(TaskSteerRequest(task: taskId, run: nil, note: cleanNote, idempotencyKey: key))
+            } else {
+                throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a note or open this task on your Mac to change its plan.")
+            }
+        }
+    }
+
+    @discardableResult
+    func declineDecision(taskId: String, cards: StepCards, note: String?, onOpenOnMac: () -> Void) async -> Bool {
+        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        if let run = cards.liveRun {
+            if let cleanNote, canRunActions {
+                _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote)
+            }
+            return await runWorkControl(
+                task: taskId,
+                action: .stop(task: taskId, run: run),
+                confirmMessage: "Stopping this task."
+            ) { source, key in
+                _ = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
+            }
+        }
+        let servesChat = isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.feature) == true
+        if !servesChat, handoffURL(task: taskId) != nil {
+            onOpenOnMac()
+            return false
+        }
+        return await runWorkControl(
+            task: taskId,
+            action: .decline(task: taskId, note: cleanNote),
+            confirmMessage: "Asked to cancel this task."
+        ) { source, key in
+            guard servesChat else {
+                throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Cancel this task in Toolroll on your Mac.")
+            }
+            let message = cleanNote.map { "Cancel this task: \($0)" } ?? "Cancel this task."
+            _ = try await source.chatSend(thread: .task(taskId), text: message, idempotencyKey: key)
         }
     }
 
