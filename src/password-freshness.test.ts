@@ -854,7 +854,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/request-context.ts#<module>": 1,
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1>modelsView@104": 1,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 2,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 2,
     "src/server/tasks.ts#createTasksHandlers@2>peekFragment@41>work@2": 11,
     // ModelsView type definition (`fresh: SeenModel[]`) moved from models-ui.ts to settings-data.ts.
@@ -920,7 +920,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18>fresh:withFreshness(approve-standard,_)@1": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1>fresh:withFreshness(approve-standard,_)@1": 1,
     // Build's password rule (fast-start.ts) reads what the approve forms read.
@@ -1061,7 +1061,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30>opened:spendingOnlyOnSuccess(_,_)@10": 1,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5>answer:spendingOnlyOnSuccess(_,_)@1": 1,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 1,
