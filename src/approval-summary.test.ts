@@ -58,6 +58,18 @@ describe("decision card contract", () => {
   });
   const decision = (scope: Scope, extra: Partial<DecisionContext> = {}, terms = contextOf(scope)) => approvalDecisionOf(scope, context(extra), terms);
 
+  test("drops only the project's standing choices: every other warning in the full terms is in `unusual`", () => {
+    const base = file("every-warning", { touches: ["src/lessons.ts"] });
+    const scope: Scope = { ...base, profile: { ...base.profile!, checkAccess: "unsandboxed", machLookup: ["com.apple.trustd.agent"] } };
+    const terms = contextOf(scope);
+    const standing = (note: { fields: readonly string[]; words: string }) => note.fields.includes("profile.checkAccess") || note.words.startsWith("Planned first:");
+    const expected = approvalSummaryOf(scope, terms).warnings.filter(note => !standing(note)).map(note => note.words);
+    expect(expected.length).toBeGreaterThan(0);
+    const card = decision(scope, {}, terms);
+    for (const words of expected) expect(card.unusual).toContain(words);
+    expect(card.unusual.join(" ")).not.toMatch(/Project checks:|Planned first:/);
+  });
+
   test("reads question, short summary, counts and agents from the plan and sealed route", () => {
     const scope = file("decision", { touches: ["src/lessons.ts", "src/knowledge.ts"] });
     const planDocument = renderExecutionPlanDocument({ approach: `List waiting lessons. Keep and Drop save the decision. ${"A".repeat(100)}. A fourth sentence.`,

@@ -81,3 +81,4 @@ test("estimates from at least three finished similar tasks on this project, summ
   finish("t-c", 30, 5);
   expect(read("t-current").estimateMinutes).toBe(25);
 });
+

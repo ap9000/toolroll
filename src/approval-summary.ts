@@ -159,6 +159,12 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
   }
   if (terms.revision?.problem != null) unusual.push(`Toolroll can’t check what this revises (${terms.revision.problem}), so no fix runs on its own.`);
   if (context.planFailedChecks || parsed?.ok === false) unusual.push("The plan failed checks. Ask for a new plan.");
+  // Every other task-specific warning the full terms say is carried too: extra macOS services this task reaches, and a
+  // fallback chain's own access. Only the project's standing choices (check access, planned-first) stay out.
+  const mach = scope.profile == null ? null : sandboxTermsWords(scope.profile).mach;
+  if (mach !== null) unusual.push(`It ${mach}.`);
+  const chain = chainTermsLines(scope);
+  if (chain.length > 0) unusual.push([...chain, ...fallbackDifferences(scope)].join(" "));
   const lines = (plan?.approach ?? scope.goal).split(/\n+|(?<=[.!?])\s+/).map(one => one.trim()).filter(Boolean).slice(0, 3)
     .map(one => one.length <= 80 ? one : `${one.slice(0, 79).replace(/[\uD800-\uDBFF]$/, "")}…`);
   return {
