@@ -27,6 +27,7 @@ import { approvalOf, chainTermsLines, describeApproval, liveChainFromJson, relea
 import { writesWords } from "./writes-mode.js";
 import { quotaRoutingReasonForRoute } from "./model-routing.js";
 import type { RevisionLineage, Store } from "./store.js";
+import { parseExecutionPlanDocument } from "./plan.js";
 
 /** What a yes binds, field by field: the digest's own inputs, and each key of the sealed profile. */
 export type BoundField =
@@ -95,6 +96,86 @@ export type SummaryContext = {
   /** Plain-English 4-bucket quota-aware routing reason when headroom floor stepped down a non-Lead worker. */
   routingReason?: string | null;
 };
+
+/** Advisory card data. The existing complete terms and approval gates remain authoritative. */
+export type ApprovalDecision = {
+  question: string;
+  from: string | null;
+  summary: string[];
+  planSteps: number | null;
+  planFiles: number | null;
+  agents: { plan: string | null; build: string | null; review: string | null };
+  estimateMinutes: number | null;
+  risk: Record<"reach" | "undo" | "proof" | "secrets", "low" | "medium" | "high">;
+  unusual: string[];
+  recommended: "approve" | "replan";
+  waiting: { index: number; total: number };
+};
+
+export type DecisionContext = {
+  title: string;
+  planDocument: string | null;
+  planner: { provider: string; model: string | null } | null;
+  reviewOn: boolean;
+  replan: boolean;
+  planFailedChecks: boolean;
+  /** Only completed, similar tasks from this project, in minutes (build plus review). */
+  finishedSimilarMinutes: number[];
+  waiting: ApprovalDecision["waiting"];
+  /** Reserved for an approval whose execution itself changes the default branch. Ordinary builds use a branch. */
+  changesDefaultBranch?: boolean;
+};
+
+/** One deterministic reading of the scope and verified plan, shared by phone and web. */
+export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms: SummaryContext = NO_CONTEXT): ApprovalDecision {
+  const parsed = context.planDocument === null ? null : parseExecutionPlanDocument(context.planDocument);
+  const plan = parsed?.ok === true ? parsed.document : null;
+  const route = routeFromJson(scope.proposedRouteJson ?? null);
+  const name = (phase: "plan" | "build" | "review"): string | null => {
+    const leg = route?.legs.find(one => one.phase === phase);
+    return leg === undefined ? null : agentModelName(leg.provider, leg.model);
+  };
+  const protectedWork = terms.rules !== null && isProtectedWork(terms.rules, [...scope.touches]);
+  // A folder/glob or unrestricted scope does not establish a small file count.
+  const exactFiles = scope.touches.length > 0 && scope.touches.every(path => !/[*?\[{]/.test(path) && /\.[^/]+$/.test(path));
+  const reach = protectedWork || scope.touches.length > 25 ? "high" : exactFiles && scope.touches.length <= 5 ? "low" : "medium";
+  const migration = scope.touches.some(path => /(?:^|[/_.-])migrations?(?:[/_.-]|$)/i.test(path));
+  const noEvidence = scope.acceptance.length === 0 || scope.acceptance.some(one => one.evidence.length === 0);
+  const automatic = scope.acceptance.every(one => one.evidence.includes("check") || one.evidence.includes("changed-path"));
+  const profiles = [scope.profile, ...(liveChainFromJson(scope.proposedChainJson ?? null) ?? []).map(one => one.profile)].filter(one => one != null);
+  const escalated = profiles.some(one => scopeFullAccess(one) || one.writes === "anywhere");
+  const extraAccess = profiles.some(one => one.network?.mode === "open" || one.network?.loopback === "any" ||
+    one.checkAccess !== undefined || (one.machLookup ?? []).length > 0);
+  const durations = context.finishedSimilarMinutes.filter(one => Number.isFinite(one) && one > 0).sort((a, b) => a - b);
+  const middle = Math.floor(durations.length / 2);
+  const estimate = durations.length < 3 ? null : Math.round(durations.length % 2 === 1 ? durations[middle]! : (durations[middle - 1]! + durations[middle]!) / 2);
+  // Build unusual items from task facts, never by copying the standing-setting warnings.
+  const unusual: string[] = [];
+  if (protectedWork) unusual.push("This project protects this work: two people must approve it.");
+  if (terms.rules?.notRequester === true) unusual.push("The person who asked for this can’t approve it.");
+  const usualProfile = terms.usual?.profile;
+  if (escalated && usualProfile != null && !scopeFullAccess(usualProfile) && usualProfile.writes !== "anywhere") {
+    unusual.push("This task asks for escalated permissions. Review its access before approving.");
+  }
+  if (terms.revision?.problem != null) unusual.push(`Toolroll can’t check what this revises (${terms.revision.problem}), so no fix runs on its own.`);
+  if (context.planFailedChecks || parsed?.ok === false) unusual.push("The plan failed checks. Ask for a new plan.");
+  const lines = (plan?.approach ?? scope.goal).split(/\n+|(?<=[.!?])\s+/).map(one => one.trim()).filter(Boolean).slice(0, 3)
+    .map(one => one.length <= 80 ? one : `${one.slice(0, 79).replace(/[\uD800-\uDBFF]$/, "")}…`);
+  return {
+    question: context.replan ? `Approve the new plan for “${context.title}”?` : `Build “${context.title}”?`,
+    from: context.planner === null ? null : agentModelName(context.planner.provider, context.planner.model),
+    summary: lines,
+    planSteps: plan?.milestones.length ?? null,
+    planFiles: plan === null ? null : scope.touches.length,
+    agents: { plan: name("plan"), build: name("build") ?? (scope.profile == null ? null : agentModelName(scope.profile.provider, scope.profile.model)), review: context.reviewOn ? name("review") : null },
+    estimateMinutes: estimate,
+    risk: { reach, undo: migration || scope.releaseTerms != null || scope.releaseCheck != null ? "high" : context.changesDefaultBranch === true ? "medium" : "low",
+      proof: noEvidence ? "high" : automatic ? "low" : "medium", secrets: escalated ? "high" : extraAccess ? "medium" : "low" },
+    unusual,
+    recommended: noEvidence || context.planFailedChecks || parsed?.ok === false ? "replan" : "approve",
+    waiting: { ...context.waiting },
+  };
+}
 
 const NO_CONTEXT: SummaryContext = { usual: null, revision: null, rules: null };
 

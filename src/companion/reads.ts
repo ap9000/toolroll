@@ -198,7 +198,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskSteps: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params);
       const now = runtime.clock();
-      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false });
+      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false, canSee: repo => runtime.visible(repo) });
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
       // Open blocking question for this task (with per-option reversibility so the phone can arm irreversible choices).

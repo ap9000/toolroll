@@ -345,7 +345,7 @@ export type BrowserTaskApproval =
   | { key: string; kind: 'revision-problem'; leads: boolean; problem: string }
   | { key: string; kind: 'unresolved-profile'; leads: boolean; note: string; editHref: string }
   | { key: string; kind: 'consent-closed'; leads: boolean; title: string; why: string; href: string; actionLabel: string }
-  | { key: string; kind: 'sheet'; leads: boolean; sheet: BrowserPlanSheet };
+  | { key: string; kind: 'sheet'; leads: boolean; sheet: BrowserPlanSheet; decision?: import("./approval-summary.js").ApprovalDecision };
 export type BrowserTaskControl = {
   taskId: string;
   surface: 'task' | 'chat';
@@ -615,6 +615,7 @@ export type BrowserPlanTermRow = {
 
 export type BrowserPlanSheet = {
   digest: string;
+  decision?: import("./approval-summary.js").ApprovalDecision;
   deliverable: "report" | "branch";
   lead: string;
   approachRest: string;

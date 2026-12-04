@@ -7,7 +7,10 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover, canonicalChainJson, LIVE_CHAIN_VERSION, liveChainFromJson, propose, type Scope } from "./scope.js";
 import { runOperate } from "./operate.js";
-import { approvalSummaryFor, approvalSummaryOf, boundFieldsOf, describeScope, limitChanges, revisionWords, summaryContextOf, summaryFields, summaryLines, summaryText, type SummaryContext } from "./approval-summary.js";
+import { approvalDecisionOf, approvalSummaryFor, approvalSummaryOf, boundFieldsOf, describeScope, limitChanges, revisionWords, summaryContextOf, summaryFields, summaryLines, summaryText, type DecisionContext, type SummaryContext } from "./approval-summary.js";
+import { renderExecutionPlanDocument } from "./plan.js";
+import { agentModelName } from "./model-names.js";
+import { routeFromJson } from "./phase-routing.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { approvalFormDigest, revisionLineageWords } from "./task-projection.js";
@@ -47,6 +50,98 @@ const linesOf = (scope: Scope, extra: Partial<SummaryContext> = {}): string => s
 
 /** Words the old terms used that a person shouldn't have to decode. */
 const BANNED = /re-resolved|inherited terms|repair chain|attempt cap|exclusions|\broute\b|digest/i;
+
+describe("decision card contract", () => {
+  const context = (extra: Partial<DecisionContext> = {}): DecisionContext => ({
+    title: "Show learned lessons", planDocument: null, planner: null, reviewOn: true, replan: false,
+    planFailedChecks: false, finishedSimilarMinutes: [], waiting: { index: 1, total: 4 }, ...extra,
+  });
+  const decision = (scope: Scope, extra: Partial<DecisionContext> = {}, terms = contextOf(scope)) => approvalDecisionOf(scope, context(extra), terms);
+
+  test("reads question, short summary, counts and agents from the plan and sealed route", () => {
+    const scope = file("decision", { touches: ["src/lessons.ts", "src/knowledge.ts"] });
+    const planDocument = renderExecutionPlanDocument({ approach: `List waiting lessons. Keep and Drop save the decision. ${"A".repeat(100)}. A fourth sentence.`,
+      milestones: ["Read lessons", "List lessons", "Save decisions"], dependencies: ["None found."], risks: ["None found."], proof: ["Run checks"] });
+    const card = decision(scope, { planDocument, planner: { provider: "claude", model: "opus" } });
+    expect(card).toMatchObject({ question: "Build “Show learned lessons”?", from: "Claude Opus", planSteps: 3, planFiles: 2,
+      summary: ["List waiting lessons.", "Keep and Drop save the decision.", `${"A".repeat(79)}…`], waiting: { index: 1, total: 4 } });
+    for (const phase of ["plan", "build", "review"] as const) {
+      const leg = routeFromJson(scope.proposedRouteJson!)!.legs.find(one => one.phase === phase)!;
+      expect(card.agents[phase]).toBe(agentModelName(leg.provider, leg.model));
+    }
+    expect(decision(scope, { replan: true }).question).toBe("Approve the new plan for “Show learned lessons”?");
+    expect(decision(scope, { reviewOn: false }).agents.review).toBeNull();
+  });
+
+  test("without a plan, uses the goal and leaves plan facts and planner null", () => {
+    const scope = file("no-plan", { goal: "Show waiting lessons." });
+    expect(decision(scope)).toMatchObject({ summary: ["Show waiting lessons."], from: null, planSteps: null, planFiles: null, estimateMinutes: null });
+  });
+
+  test("reach: small exact file sets, larger or unknown areas, protected work and more than 25 files", () => {
+    const scope = file("reach", { touches: ["src/one.ts"] });
+    const cases = [
+      { touches: ["src/one.ts"], risk: "low" },
+      { touches: Array.from({ length: 5 }, (_, n) => `src/${n}.ts`), risk: "low" },
+      { touches: Array.from({ length: 6 }, (_, n) => `src/${n}.ts`), risk: "medium" },
+      { touches: [], risk: "medium" }, { touches: ["src/**"], risk: "medium" },
+      { touches: Array.from({ length: 25 }, (_, n) => `src/${n}.ts`), risk: "medium" },
+      { touches: Array.from({ length: 26 }, (_, n) => `src/${n}.ts`), risk: "high" },
+    ];
+    for (const one of cases) expect(decision({ ...scope, touches: one.touches }).risk.reach).toBe(one.risk);
+    expect(decision(scope, {}, { ...contextOf(scope), rules: { notRequester: false, protectProject: false, protectedPaths: ["src/one.ts"] } }).risk.reach).toBe("high");
+  });
+
+  test("undo: branch, default branch in place, migrations and releases", () => {
+    const scope = file("undo", { touches: ["src/one.ts"] });
+    expect(decision(scope).risk.undo).toBe("low");
+    expect(decision(scope, { changesDefaultBranch: true }).risk.undo).toBe("medium");
+    expect(decision({ ...scope, touches: ["db/migrations/001.sql"] }).risk.undo).toBe("high");
+    // Only presence is read by the advisory card; full release validation remains in the existing approval path.
+    expect(decision({ ...scope, releaseCheck: {} as NonNullable<Scope["releaseCheck"]> }).risk.undo).toBe("high");
+  });
+
+  test("proof and recommendation: automatic, manual only, missing evidence, and failed plan checks", () => {
+    const scope = file("proof");
+    expect(decision({ ...scope, acceptance: [criterion("c1", "Checked", ["check"])] })).toMatchObject({ risk: { proof: "low" }, recommended: "approve" });
+    expect(decision(scope)).toMatchObject({ risk: { proof: "medium" }, recommended: "approve" });
+    for (const acceptance of [[], [criterion("c1", "No evidence", [])]]) {
+      expect(decision({ ...scope, acceptance })).toMatchObject({ risk: { proof: "high" }, recommended: "replan" });
+    }
+    expect(decision(scope, { planFailedChecks: true }).recommended).toBe("replan");
+    expect(decision(scope, { planDocument: "not an execution plan" }).recommended).toBe("replan");
+  });
+
+  test("secrets: standard access, sign-ins, open network, unsandboxed checks, escalated permissions", () => {
+    const scope = file("secrets");
+    if (scope.profile?.provider !== "claude") throw new Error("fixture needs Claude");
+    const { checkAccess: _standingCheckAccess, ...standard } = scope.profile;
+    const profile = { ...standard, permissionArgv: "auto" as const, writes: "workspace" as const,
+      network: { version: 1 as const, mode: "allowlist" as const, hosts: [], loopback: "proxy-only" as const } };
+    expect(decision({ ...scope, profile }).risk.secrets).toBe("low");
+    for (const checkAccess of ["sign-ins", "unsandboxed"] as const) expect(decision({ ...scope, profile: { ...profile, checkAccess } }).risk.secrets).toBe("medium");
+    expect(decision({ ...scope, profile: { ...profile, network: { version: 1, mode: "open", hosts: [], loopback: "proxy-only" } } }).risk.secrets).toBe("medium");
+    expect(decision({ ...scope, profile: { ...profile, writes: "anywhere" } }).risk.secrets).toBe("high");
+    expect(decision({ ...scope, profile: { ...profile, provider: "claude", permissionArgv: "bypassPermissions" } }).risk.secrets).toBe("high");
+  });
+
+  test("unusual keeps task-specific protected-work and two-approver terms, excluding standing warnings", () => {
+    const scope = file("unusual", { touches: ["src/auth.ts"] });
+    const terms = { ...contextOf(scope), rules: { notRequester: false, protectProject: false, protectedPaths: ["src/auth.ts"] } };
+    const card = decision({ ...scope, profile: { ...scope.profile!, checkAccess: "unsandboxed" } }, {}, terms);
+    expect(card.unusual).toEqual(["This project protects this work: two people must approve it."]);
+    expect(card.unusual.join(" ")).not.toMatch(/Project checks|not sandboxed|Planned first|task sizing/);
+    expect(decision({ ...scope, touches: ["docs/readme.md"] }, {}, terms).unusual).toEqual([]);
+  });
+
+  test("estimate requires three usable finished similar tasks and takes their median", () => {
+    const scope = file("estimate");
+    expect(decision(scope, { finishedSimilarMinutes: [10, 20] }).estimateMinutes).toBeNull();
+    expect(decision(scope, { finishedSimilarMinutes: [60, 10, 25] }).estimateMinutes).toBe(25);
+    expect(decision(scope, { finishedSimilarMinutes: [10, 20, 30, 80] }).estimateMinutes).toBe(25);
+    expect(decision(scope, { finishedSimilarMinutes: [10, 20, Number.NaN, -1] }).estimateMinutes).toBeNull();
+  });
+});
 
 /** Every representative scope, filed for real, with the context it is shown with, read when it was filed. */
 function representative(): { name: string; scope: Scope; context: SummaryContext }[] {
