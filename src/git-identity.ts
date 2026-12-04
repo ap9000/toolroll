@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { run } from "./exec.js";
 import type { Runner } from "./worktree.js";
-import { hardenedGit, refusal } from "./teardown-git.js";
+import { hardenedGit, refusal, resolveGitExecutable } from "./teardown-git.js";
 import { unsafeInCommand } from "./local-landing.js";
 
 export type GitIdentity = { name: string; email: string };
@@ -57,7 +57,7 @@ function globalValues(home: string, env: Readonly<Record<string, string | undefi
   const found: Values = { name: null, email: null };
   for (const file of files) {
     if (!existsSync(file)) continue;
-    const ran = spawnSync("git", ["config", "--file", file, "--no-includes", "--list", "-z"], {
+    const ran = spawnSync(resolveGitExecutable("git"), ["config", "--file", file, "--no-includes", "--list", "-z"], {
       cwd: "/", encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1_048_576,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", LANG: "C" },
     });

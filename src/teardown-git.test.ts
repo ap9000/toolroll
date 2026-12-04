@@ -36,7 +36,7 @@ import { mkdtempSync, mkdirSync, realpathSync, writeFileSync, existsSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
-import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
+import { carriedSettings, checkoutGit, CONFIG_READ_BYTES, CONFIG_READ_MS, resolveGitExecutable, syncWriteArgv, teardownGit, TEARDOWN_FLAGS, viewedGitSync } from "./teardown-git.js";
 import { WorktreePool } from "./worktree.js";
 import { openStore } from "./store.js";
 
@@ -331,6 +331,23 @@ test("a config parse that Git doesn't finish in time still refuses, and says so,
   expect(Date.now() - started).toBeLessThan(25_000);
   rmSync(dir, { recursive: true, force: true }); rmSync(slow, { force: true });
 }, 40_000);
+
+test("resolveGitExecutable preserves custom PATH binaries and unwraps macOS /usr/bin/git xcrun stub", () => {
+  const bin = realpathSync(mkdtempSync(join(tmpdir(), "so-git-resolve-")));
+  const custom = join(bin, "git");
+  try {
+    writeFileSync(custom, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    expect(resolveGitExecutable("git", `${bin}:/usr/bin:/bin`)).toBe("git");
+    expect(resolveGitExecutable(custom, "/usr/bin:/bin")).toBe(custom);
+    if (process.platform === "darwin" && existsSync("/usr/bin/git")) {
+      const resolved = resolveGitExecutable("git", "/usr/bin:/bin");
+      expect(resolved).not.toBe("git");
+      expect(resolved).not.toBe("/usr/bin/git");
+      expect(resolved.startsWith("/Applications/") || resolved.startsWith("/Library/Developer/")).toBe(true);
+      expect(execFileSync(resolved, ["--version"], { cwd: "/", encoding: "utf8" })).toMatch(/^git version /);
+    }
+  } finally { rmSync(bin, { recursive: true, force: true }); }
+});
 
 // Runs 3316–3324: a project's .git/config grew past 2 KiB (one [branch] section per work branch) and builder.ts's
 // ls-tree read (maxBuffer 2048) passed its own limit to the hardened runner's config listing, which then failed — every
