@@ -163,6 +163,12 @@ export function requestFromThisComputer(request: { socket: { remoteAddress?: str
   return /^(localhost|127\.0\.0\.1|\[::1\]):[0-9]{1,5}$/.test(typeof host === "string" ? host : "");
 }
 
+/** Whether a host (with or without its port) is this tailnet's own: a MagicDNS name under ts.net, or a tailnet address. */
+function isTailnetHost(host: string): boolean {
+  const bare = host.replace(/^\[|\](:\d+)?$/g, "").replace(/:\d+$/, "").toLowerCase();
+  return bare.endsWith(".ts.net") || isTailnetAddress(bare);
+}
+
 /** CDN / public-proxy headers that disqualify a loopback peer from being trusted as local Tailscale Serve. */
 const PUBLIC_PROXY_HEADER = /^(cf-connecting-ip|fastly-client-ip|true-client-ip|x-cluster-client-ip)$/i;
 const TAILSCALE_LOGIN = /^[a-z0-9._@+-]{1,254}$/i;
@@ -206,6 +212,17 @@ export function fastTransportOf(request: FastTransportRequest, options: FastTran
     }
     const rawLogin = request.headers["tailscale-user-login"];
     if (rawLogin !== undefined) {
+      // With public ingress configured (a public host, not this tailnet's own name), a proxy on loopback could forward a
+      // forged login under a rewritten Host: Serve's header is then never trusted (the owner signs in with the normal
+      // proofs). A tailnet name (*.ts.net) or address as the console's host is Tailscale Serve itself, not public ingress.
+      if (pubHost !== null && pubHost !== "" && !isTailnetHost(pubHost)) return { kind: "other" };
+      // tailscaled forwards the tailnet client's address; any other forwarding evidence (a public client, a chain of
+      // proxies) is not Tailscale Serve.
+      const forwarded = request.headers["x-forwarded-for"];
+      if (forwarded !== undefined) {
+        const hops = (Array.isArray(forwarded) ? forwarded.join(",") : forwarded).split(",").map(one => one.trim()).filter(Boolean);
+        if (hops.length !== 1 || !isTailnetAddress(hops[0]!)) return { kind: "other" };
+      }
       if (typeof rawLogin === "string") {
         const login = rawLogin.trim().toLowerCase();
         if (TAILSCALE_LOGIN.test(login)) return { kind: "tailscale-serve", userLogin: login };
