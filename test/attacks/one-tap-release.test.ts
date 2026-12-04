@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
-import { releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../release-fixture.js";
+import { mintReleasePasskeyAssertion, releaseFixture, FIXTURE_PASSWORD, RELEASE_REFUSALS, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { createDecisionServer } from "../../src/serve.js";
 import { addApprover, personApprovalOf, propose } from "../../src/scope.js";
 import { recordReleaseCi } from "../../src/release-approval.js";
@@ -116,8 +116,8 @@ describe("the sheet and its one approval", () => {
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
   });
 
-  test("a remembered password stands only where freshlyApprovable lets it; the password typed now approves exactly the card", async () => {
-    // Signed in moments ago, so a remembered password is on this session; terms another machine wrote need one typed now.
+  test("remembered or typed password never approves a release; a live exact-action passkey approves exactly the card", async () => {
+    // Signed in moments ago, so a remembered password is on this session; neither empty nor typed password approves a release.
     f.store.handle.prepare("UPDATE task_scope SET proposed_via = 'mate' WHERE task_id = ?").run(f.taskId);
     const shown = sheetForm((await page(`/t/${f.taskId}/release`)).body);
     const empty = await approvePost({ ...shown, token: "" });
@@ -125,10 +125,15 @@ describe("the sheet and its one approval", () => {
     expect(empty.body).toContain("Ready for your approval");
     expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
     f.store.handle.prepare("UPDATE task_scope SET proposed_via = NULL WHERE task_id = ?").run(f.taskId);
+    const typedForm = sheetForm((await page(`/t/${f.taskId}/release`)).body);
+    const typed = await approvePost({ ...typedForm, token: FIXTURE_PASSWORD });
+    expect(typed.status).toBe(403);
+    expect(f.store.getScope(f.taskId)!.approvedAt).toBeNull();
     const again = sheetForm((await page(`/t/${f.taskId}/release`)).body);
-    const yes = await approvePost({ ...again, token: FIXTURE_PASSWORD });
+    const passkey = JSON.stringify(mintReleasePasskeyAssertion(f.store, f.taskId, "alex", new Date(), f.store.getScope(f.taskId)!.digest));
+    const yes = await approvePost({ ...again, token: "", passkey });
     expect([yes.status, yes.location]).toEqual([303, `/t/${f.taskId}/release`]);
-    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "password-now" });
+    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
     const after = await page(`/t/${f.taskId}/release`);
     expect(after.body).toContain("Release approved");
     expect(after.body).not.toContain('name="nonce"');
@@ -211,13 +216,17 @@ describe("every web road refuses what the sheet refuses", () => {
     } finally { await c.close(); }
   });
 
-  test("a clean release: the plain form and Home's in-place yes still approve it", async () => {
+  test("a clean release: the plain form and Home's in-place yes refuse typed passwords and approve with a live passkey", async () => {
     for (const headers of [{}, { "x-toolroll-act": "in-place", accept: "application/json" }]) {
       const c = await openConsole();
       try {
-        const answer = await c.post({ ...(await c.taskForm()), token: FIXTURE_PASSWORD }, headers);
+        const refused = await c.post({ ...(await c.taskForm()), token: FIXTURE_PASSWORD }, headers);
+        expect(refused.status).toBe(403);
+        notSealed(c.g);
+        const passkey = JSON.stringify(mintReleasePasskeyAssertion(c.g.store, c.g.taskId, "alex", new Date(), c.g.store.getScope(c.g.taskId)!.digest));
+        const answer = await c.post({ ...(await c.taskForm()), token: "", passkey }, headers);
         expect([200, 303]).toContain(answer.status);
-        expect(personApprovalOf(c.g.store, c.g.taskId)).toMatchObject({ ok: true, by: "alex", method: "password-now" });
+        expect(personApprovalOf(c.g.store, c.g.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
       } finally { await c.close(); }
     }
   });

@@ -10,6 +10,7 @@ import { runReleaseCommand } from "../../src/release-cli.js";
 import { runOperate } from "../../src/operate.js";
 import { autoPublishHeld, holdAutoPublish } from "../../src/release-auto.js";
 import { mintSecret } from "../../src/secret-mint.js";
+import { propose, RELEASE_PASSKEY_REQUIRED } from "../../src/scope.js";
 import { termsArgs } from "../approval-terms.js";
 
 let fixture: ReleaseFixture | null = null;
@@ -25,20 +26,32 @@ async function operate(f: ReleaseFixture, command: string, args: string[]) {
 const publishOk = (f: ReleaseFixture, ...token: string[]) => runReleaseCommand(["publish-ok", f.taskId, "--as", "alex", ...token, "--json"], () => {}, { database: f.databaseFile, now: () => LATER });
 
 describe("a secret that starts with \"--\"", () => {
-  test("approves a task through `task approve`, as the next argument and as --token=<value>", async () => {
+  test("approves a non-release task through `task approve`, as the next argument; release CLI approval stays refused", async () => {
     const f = (fixture = releaseFixture({ approve: false, password: DASHED }));
-    const digest = f.store.getScope(f.taskId)!.digest;
-    expect((await operate(f, "task", ["approve", f.taskId, "--digest", digest, ...termsArgs(f.databaseFile, f.taskId), "--as", "alex", "--token", "--wrong-but-dashed", "--yes", "--json"])).code).not.toBe(0);
-    expect(f.store.getScope(f.taskId)!.approvedAt ?? null).toBeNull();
-    const yes = await operate(f, "task", ["approve", f.taskId, "--digest", digest, ...termsArgs(f.databaseFile, f.taskId), "--as", "alex", "--token", DASHED, "--yes", "--json"]);
+    const taskId = "t-dash-arg";
+    f.store.createTask({ id: taskId, title: "Regular task" }, RELEASE_NOW);
+    f.store.placeTask(f.store.refFor("built-in", taskId).id, f.repo, {}, RELEASE_NOW);
+    const digest = propose(f.store, { taskId, goal: "Regular change", acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["manual-review"] }], now: RELEASE_NOW }).digest;
+    expect((await operate(f, "task", ["approve", taskId, "--digest", digest, ...termsArgs(f.databaseFile, taskId), "--as", "alex", "--token", "--wrong-but-dashed", "--yes", "--json"])).code).not.toBe(0);
+    expect(f.store.getScope(taskId)!.approvedAt ?? null).toBeNull();
+    const yes = await operate(f, "task", ["approve", taskId, "--digest", digest, ...termsArgs(f.databaseFile, taskId), "--as", "alex", "--token", DASHED, "--yes", "--json"]);
     expect(yes.code, yes.out).toBe(0);
-    expect(f.store.getScope(f.taskId)!.approvedBy).toBe("alex");
+    expect(f.store.getScope(taskId)!.approvedBy).toBe("alex");
+    // Release approval stays refused on CLI even with the right dash-led password (Slice B item 4).
+    const relDigest = f.store.getScope(f.taskId)!.digest;
+    const relNo = await operate(f, "task", ["approve", f.taskId, "--digest", relDigest, ...termsArgs(f.databaseFile, f.taskId), "--as", "alex", "--token", DASHED, "--yes", "--json"]);
+    expect(relNo.code).not.toBe(0);
+    expect(relNo.out).toContain(RELEASE_PASSKEY_REQUIRED);
+    expect(f.store.getScope(f.taskId)!.approvedAt ?? null).toBeNull();
   });
 
   test("--token=<value> carries it too", async () => {
     const f = (fixture = releaseFixture({ approve: false, password: DASHED }));
-    const digest = f.store.getScope(f.taskId)!.digest;
-    const yes = await operate(f, "task", ["approve", f.taskId, "--digest", digest, ...termsArgs(f.databaseFile, f.taskId), "--as", "alex", `--token=${DASHED}`, "--yes", "--json"]);
+    const taskId = "t-dash-eq";
+    f.store.createTask({ id: taskId, title: "Regular task" }, RELEASE_NOW);
+    f.store.placeTask(f.store.refFor("built-in", taskId).id, f.repo, {}, RELEASE_NOW);
+    const digest = propose(f.store, { taskId, goal: "Regular change", acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["manual-review"] }], now: RELEASE_NOW }).digest;
+    const yes = await operate(f, "task", ["approve", taskId, "--digest", digest, ...termsArgs(f.databaseFile, taskId), "--as", "alex", `--token=${DASHED}`, "--yes", "--json"]);
     expect(yes.code, yes.out).toBe(0);
   });
 

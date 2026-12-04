@@ -6,7 +6,7 @@
  * manual merge road. Each attack fails; the legitimate road beside it works, on a real plane database and repository.
  */
 import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, builtRun, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
+import { approveReleaseWithPasskey, releaseFixture, builtRun, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
 import { authorizeAutoCheck, ciProblem, giveUpAutoApproval, holdApprovalForCi, liftCiHold, sealAutoGreen, setReleaseApproval, type CiObservation } from "../../src/release-auto.js";
 import { noteCiRunning, releaseCiRunningOf, RELEASE_CI_RUNNING_WORDS } from "../../src/release-ci-hold.js";
 import { releaseAutoApproves } from "../../src/release-authority.js";
@@ -657,7 +657,7 @@ describe("codex r1 #3: the cap counts every attempt GitHub holds, read through t
     // The fallback still waits for exact-head CI, then lets a person decide.
     holdApprovalForCi(f.store, { taskId: f.taskId, candidate: f.approved, now: LATER });
     expect(await rel.auto!.ciPassed!(f.taskId, f.approved, true)).toEqual({ ok: true });
-    expect(approve(f.store, f.taskId, "alex", LATER, digestOf(f), f.password)).toMatchObject({ ok: true });
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, digestOf(f))).toMatchObject({ ok: true });
   });
 });
 
@@ -1164,14 +1164,14 @@ describe("codex round 1 #4: a release filed while CI runs is approvable by nobod
       [{ ...green(f.approved), runs: green(f.approved).runs.slice(1) }, /hasn't finished/],
     ] as const) {
       expect(liftCiHold(f.store, { taskId: f.taskId, candidate: f.approved, ci, ask: true, now: LATER })).toMatchObject({ ok: false, why: expect.stringMatching(words) });
-      expect(approve(f.store, f.taskId, "alex", LATER, digestOf(f), f.password)).toMatchObject({ ok: false, reason: "policy" });
+      expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, digestOf(f))).toMatchObject({ ok: false, reason: "policy" });
     }
     // A pass on another commit than the held one lifts nothing.
     expect(liftCiHold(f.store, { taskId: f.taskId, candidate: "e".repeat(40), ci: green("e".repeat(40)), ask: true, now: LATER })).toMatchObject({ ok: false });
     expect(notices(f).join("\n")).not.toMatch(/Approve it yourself/);
     expect(liftCiHold(f.store, { taskId: f.taskId, candidate: f.approved, ci: green(f.approved), ask: true, now: LATER })).toEqual({ ok: true });
     expect(notices(f).at(-1)).toMatch(/needs you: GitHub CI passed on .*Approve it yourself/);
-    expect(approve(f.store, f.taskId, "alex", LATER, digestOf(f), f.password)).toMatchObject({ ok: true });
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, digestOf(f))).toMatchObject({ ok: true });
   });
 });
 
@@ -1181,7 +1181,7 @@ describe("a person's release asks during CI (Alex, 2026-10-29): a person may app
 
   test.each(["reserve", "issue"] as const)("a direct deploy cannot %s while the approved release still waits for CI", phase => {
     const f = open();
-    expect(approve(f.store, f.taskId, "alex", LATER, digestOf(f), f.password)).toMatchObject({ ok: true });
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, digestOf(f))).toMatchObject({ ok: true });
     const a = f.authority();
     const reserve = () => reserveRelease(f.store, { authority: a.id, kind: "deploy", taskId: f.taskId, candidate: f.approved, epoch: null, operationId: "direct", now: LATER });
     if (phase === "issue") expect(reserve()).toMatchObject({ ok: true });
@@ -1194,13 +1194,13 @@ describe("a person's release asks during CI (Alex, 2026-10-29): a person may app
     expect(runReleaseOperation(f.store, "direct", a.leaseEpoch, LATER)).toBe(true);
   });
 
-  test("the note holds nothing: a person's typed yes seals while CI runs, and the automatic fallback asks them at once", () => {
+  test("the note holds nothing: a person's passkey yes seals while CI runs, and the automatic fallback asks them at once", () => {
     const f = open();
     noteCiRunning(f.store, { taskId: f.taskId, candidate: f.approved, now: RELEASE_NOW });
     expect(releaseCiRunningOf(f.store, f.taskId)).toEqual({ candidate: f.approved });
     giveUpAutoApproval(f.store, { taskId: f.taskId, why: "its checks run unsandboxed", now: LATER });
     expect(notices(f)).toEqual([expect.stringMatching(/needs you: .*Approve it yourself.*GitHub's checks are still running; nothing deploys until they pass\.$/)]);
-    expect(approve(f.store, f.taskId, "alex", LATER, digestOf(f), f.password)).toMatchObject({ ok: true });
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, digestOf(f))).toMatchObject({ ok: true });
     expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true });
   });
 

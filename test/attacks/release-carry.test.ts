@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { deflateSync } from "node:zlib";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-import { keepFixture, releaseFixture, builtRun, countingRunner, RELEASE_NOW, VERSION, type ReleaseFixture } from "../release-fixture.js";
+import { approveReleaseWithPasskey, keepFixture, releaseFixture, builtRun, countingRunner, RELEASE_NOW, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { proveCarry, preflightCarry, carriedTaskId, processesInside, setUnsandboxedCarry, type WriterScanIO } from "../../src/release-carry.js";
 import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "../../src/release-authority.js";
 import { addApprover, approve, liveReleaseOf, propose, releaseTermsSentence } from "../../src/scope.js";
@@ -395,7 +395,7 @@ describe("attack 13: a new generation leaves the old one without standing", () =
     const terms = releaseTermsFor(f.store, { repo: f.repo, version: VERSION, branch: "release-0.9.71", pr: 240, candidate: c, now: LATER });
     if (!terms.ok) throw new Error(terms.why);
     const scope = propose(f.store, { taskId: task, goal: "v", candidate: c, acceptance: [{ id: "c1", statement: "s", how: null, evidence: ["check"] }], releaseTerms: terms.terms, now: LATER });
-    expect(approve(f.store, task, "alex", LATER, scope.digest, f.password).ok).toBe(true);
+    expect(approveReleaseWithPasskey(f.store, task, "alex", LATER, scope.digest).ok).toBe(true);
     for (const old of [f.taskId, carried.taskId]) expect(liveReleaseOf(f.store, old, "dispatch", LATER)).toMatchObject({ applies: true, ok: false, why: "a newer approval of this release replaced this one" });
     expect(releaseAuthorityOfTask(f.store, task)?.authority.generation).toBe(2);
     expect(liveReleaseOf(f.store, task, "dispatch", LATER)).toMatchObject({ ok: true });
