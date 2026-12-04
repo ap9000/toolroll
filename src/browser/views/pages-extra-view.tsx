@@ -1894,6 +1894,10 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
           />
           <PostForm action={view.action}>
             {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
+            {/* The exact landing this page showed: a stale or different one is refused, never acted on. */}
+            <input type="hidden" name="intent" value={String(view.unresolved.intentId)} />
+            <input type="hidden" name="intent-commit" value={view.unresolved.commit} />
+            <input type="hidden" name="intent-old" value={view.unresolved.old} />
             <KActs>
               <KButton variant="primary" type="submit" name="resolve" value="complete" label="Finish landing" />
               <KButton variant="outline" type="submit" name="resolve" value="rollback" label="Restore branch" />

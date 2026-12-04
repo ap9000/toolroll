@@ -854,6 +854,9 @@ export async function resolveUnresolvedLanding(
   access: { repos: readonly string[] | null },
   now: Date,
   options: Options,
+  /** The exact unresolved landing the person saw (intent id, landing commit, previous commit). Required: an action is
+   * taken only on that landing, never on whatever is unresolved now in the same project. */
+  shown: { intentId: number; commit: string; old: string } | null = null,
 ): Promise<ResolveUnresolvedResult> {
   const ref = store.lookupRef(taskId);
   const repo = ref?.repo ?? null;
@@ -867,6 +870,9 @@ export async function resolveUnresolvedLanding(
     await settleUnfinished(store, repo, now, options);
     const unresolved = unresolvedLandingOf(store, rootId) ?? unresolvedLandingForRepo(store, repo);
     if (unresolved === null) return { ok: true, outcome: "already-clear", message: "No unfinished landing needs attention." };
+    if (shown === null || shown.intentId !== unresolved.intentId || shown.commit !== unresolved.commit || shown.old !== unresolved.old) {
+      return { ok: false, reason: "unresolved", message: "This page showed a different unfinished landing than the one there now; nothing changed. Look again, then choose.", unresolved };
+    }
     const git = gitFor(repo, options.git);
     const settleNew = (outcome: string, words: string, extra: Record<string, unknown> = {}) => {
       const check = store.transact(() => {

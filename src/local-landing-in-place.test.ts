@@ -477,10 +477,20 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
         expect(page.body).not.toMatch(/git status|git log|git -C/);
         expect(unresolvedLandingOf(store, taskId)).not.toBeNull();
 
+        // The page carries the exact landing it showed; the form posts it back.
+        const intentOf = (name: string) => page.body.match(new RegExp(`name="${name}" value="([^"]+)"`))?.[1] ?? "";
+        expect(intentOf("intent")).not.toBe("");
+        // Without the shown landing, nothing changes.
+        const blind = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+          method: "POST",
+          body: new URLSearchParams({ csrf, resolve: "complete" }).toString(),
+        });
+        expect(blind.status).toBe(409);
+        expect(unresolvedLandingOf(store, taskId)).not.toBeNull();
         // Console resolve=complete finishes updating files in place and settles landed:recovered!
         const completed = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
           method: "POST",
-          body: new URLSearchParams({ csrf, resolve: "complete" }).toString(),
+          body: new URLSearchParams({ csrf, resolve: "complete", intent: intentOf("intent"), "intent-commit": intentOf("intent-commit"), "intent-old": intentOf("intent-old") }).toString(),
         });
         expect(completed.status).toBe(303);
         expect(unresolvedLandingOf(store, taskId)).toBeNull();
@@ -514,7 +524,21 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
         });
         const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
         if (!verified.ok) throw new Error("standing");
-        const rolled = await resolveUnresolvedLanding(store, taskId, "rollback", { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot });
+        // The first look settles the crashed intent into the unresolved landing the page would show; with no shown
+        // landing it changes nothing.
+        const first = await resolveUnresolvedLanding(store, taskId, "rollback", { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot }, null);
+        expect(first).toMatchObject({ ok: false, reason: "unresolved" });
+        const shown = "unresolved" in first ? first.unresolved : undefined;
+        if (shown === undefined) throw new Error("expected an unresolved landing");
+        // A stale or different page (wrong intent, commit or previous commit) changes nothing.
+        for (const stale of [{ ...shown, intentId: shown.intentId + 1 }, { ...shown, commit: oldSha }, { ...shown, old: head }, null]) {
+          const refused = await resolveUnresolvedLanding(store, taskId, "rollback", { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot },
+            stale === null ? null : { intentId: stale.intentId, commit: stale.commit, old: stale.old });
+          expect(refused).toMatchObject({ ok: false, reason: "unresolved" });
+          expect(execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim()).toBe(head);
+        }
+        const rolled = await resolveUnresolvedLanding(store, taskId, "rollback", { kind: "person", who: verified.who }, { repos: [repo] }, NOW, { root: evidenceRoot },
+          { intentId: shown.intentId, commit: shown.commit, old: shown.old });
         expect(rolled).toMatchObject({ ok: true, outcome: "rolled-back" });
         expect(execFileSync("git", ["rev-parse", "refs/heads/main"], { cwd: repo, encoding: "utf8" }).trim()).toBe(oldSha);
         expect(unresolvedLandingOf(store, taskId)).toBeNull();
