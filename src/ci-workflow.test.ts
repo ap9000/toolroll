@@ -433,10 +433,10 @@ describe("the CI workflows", () => {
     const build = workflow("package-build.yml"), binary = build.jobs["binary"]!, assemble = build.jobs["assemble"]!;
     expect(publisher.needs).toEqual(["proof", "package"]);
     // Read-only token for the proof and the whole package build; only the publisher may write (the GitHub release) and
-    // mint npm's OIDC token.
+    // mint npm's OIDC token and dispatch the macOS release.
     expect(publish.permissions).toEqual({ contents: "read" });
     expect(proof.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
-    expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write" });
+    expect(publisher.permissions).toEqual({ contents: "write", "id-token": "write", actions: "write" });
     expect(pkg.permissions).toEqual({ contents: "read" });
     expect(build.permissions).toEqual({ contents: "read" });
     for (const job of [binary, assemble]) expect(job.permissions).toEqual({ contents: "read" });
@@ -468,6 +468,13 @@ describe("the CI workflows", () => {
     expect(publishStep?.run?.trim()).toBe(`${guard}\nnpm publish "$RUNNER_TEMP/package/$TARBALL" --access public --ignore-scripts --provenance`);
     expect(publishStep?.env).toEqual({ GITHUB_TOKEN: "${{ github.token }}" });
     expect(publisher.steps?.find(step => step.name === "GitHub release from the changelog")?.run).toContain(guard);
+    const dispatch = publisher.steps!.findIndex(step => step.name === "Dispatch signed macOS release");
+    const created = publisher.steps!.findIndex(step => /\bgh release create\b/.test(step.run ?? ""));
+    expect(created).toBeGreaterThanOrEqual(0);
+    expect(dispatch).toBeGreaterThan(created);
+    expect(publisher.steps![dispatch]?.env).toEqual({ GH_TOKEN: "${{ github.token }}" });
+    expect(publisher.steps![dispatch]?.run?.trim()).toBe('gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \\\n  -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false');
+    expect(Object.entries(publish.jobs).filter(([, job]) => job.permissions?.["actions"] === "write").map(([id]) => id)).toEqual(["publish"]);
     // The tag runs no tests: its only macOS runners build the workbench's macOS binaries (signing needs a Mac).
     expect(reported({ kind: "push", tag: "v0.9.80" }).filter(one => /macos/.test(one.runner)).map(one => one.name).sort()).toEqual(["package / binary · darwin-arm64", "package / binary · darwin-x64"]);
     expect([...runsOf(binary), ...runsOf(assemble)].filter(run => /vitest|npm (test|run test)\b/.test(run))).toEqual([]);
@@ -531,7 +538,7 @@ describe("the CI workflows", () => {
   });
 
   test("the release's actions are pinned to full commit SHAs, each with its version", () => {
-    for (const file of ["publish.yml", "package-build.yml", "tui-bundle.yml", "gate-changes.yml", "guard-checks.yml"]) {
+    for (const file of ["publish.yml", "mac-release.yml", "package-build.yml", "tui-bundle.yml", "gate-changes.yml", "guard-checks.yml"]) {
       const uses = Object.values(workflow(file).jobs).flatMap(job => (job.steps ?? []).map(step => step.uses).filter((one): one is string => one !== undefined));
       expect(uses.length, file).toBeGreaterThan(0);
       for (const one of uses) expect(one, `${file}: ${one}`).toMatch(/^actions\/[a-z-]+@[0-9a-f]{40}$/);

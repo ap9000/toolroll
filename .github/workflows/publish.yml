@@ -95,6 +95,7 @@ jobs:
     permissions:
       contents: write # the GitHub release
       id-token: write # npm trusted publishing
+      actions: write # dispatch the macOS release after creating the GitHub release
     env:
       TARBALL: ${{ needs.package.outputs.tarball }}
       TARBALL_SHA256: ${{ needs.package.outputs.sha256 }}
@@ -169,3 +170,13 @@ jobs:
           } >> release-notes.md
           node scripts/release-verify.mjs tag --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --tag "$GITHUB_REF_NAME"
           gh release create "$GITHUB_REF_NAME" --title "Toolroll $version" --notes-file release-notes.md --verify-tag
+
+      # GITHUB_TOKEN-created releases do not trigger release: published workflows.
+      - name: Dispatch signed macOS release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The npm package and GitHub release are already out: a failed dispatch warns, it never fails the publish.
+          gh workflow run mac-release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f tag="$GITHUB_REF_NAME" -f publish_release=true -f allow_unsigned=false \
+            || echo "::warning::Could not start the macOS release; run Actions → macOS Release for $GITHUB_REF_NAME."
