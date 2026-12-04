@@ -58,6 +58,19 @@ describe("what the planner's handoff can carry back", () => {
 });
 
 describe("earlier answers", () => {
+  test("person feedback is quoted losslessly and changes the planner's source identity", () => {
+    const contract = { scope: null, revision: null, task: { deliverable: "branch" } } as PlannerSource["contract"];
+    const note = "Keep the API.\nExplain the migration, including `old()` and `new()`.";
+    const feedback = [{ id: 1, author: "alex", note }];
+    const source = { ...sourceWith({}), revisionBrief: null, contract: { ...contract, feedback }, sourceDigest: plannerSourceDigest({ ...contract, feedback }) };
+    expect(decodePlannerSource(encodePlannerSource(source))?.contract.feedback).toEqual(feedback);
+    expect(source.sourceDigest).not.toBe(plannerSourceDigest(contract));
+    expect(plannerSourceBlock(source).join("\n")).toContain("These notes are not approval.");
+    const invalid = { ...source, contract: { ...contract, feedback: [{ id: 0, author: "alex", note }] } };
+    invalid.sourceDigest = plannerSourceDigest(invalid.contract);
+    expect(decodePlannerSource(encodePlannerSource(invalid))).toBeNull();
+  });
+
   test("any number of earlier answers is recorded and read back whole (Alex, 2026-11-30: no five-answer limit)", () => {
     const answers = Array.from({ length: 8 }, (_, i) => ({ question: `Q${i}?`, choice: `a${i}`, note: i % 2 === 0 ? null : `n${i}` }));
     const contract = { task: { deliverable: "branch" }, scope: null, revision: null } as unknown as PlannerSource["contract"];

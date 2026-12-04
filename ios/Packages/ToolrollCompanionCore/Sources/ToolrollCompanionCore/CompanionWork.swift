@@ -358,6 +358,45 @@ public struct TaskSteerRequest: Codable, Equatable, Sendable {
     }
 }
 
+/// `task.replan`: send an unstarted, unapproved plan back with feedback. This never approves a build.
+public struct TaskReplanRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let note: String
+    public let idempotencyKey: String
+
+    public init(task: String, note: String, idempotencyKey: String) {
+        self.task = task
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskReplanResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let planning: Bool
+    public let noteId: Int
+    public let replayed: Bool?
+}
+
+/// `task.decline`: cancel an unstarted, unapproved task with a reason of at most 500 characters.
+public struct TaskDeclineRequest: Codable, Equatable, Sendable {
+    public let task: String
+    public let note: String
+    public let idempotencyKey: String
+
+    public init(task: String, note: String, idempotencyKey: String) {
+        self.task = task
+        self.note = note
+        self.idempotencyKey = idempotencyKey
+    }
+}
+
+public struct TaskDeclineResult: Codable, Equatable, Sendable {
+    public let task: String
+    public let declined: Bool
+    public let replayed: Bool?
+}
+
 public struct TaskSteerResult: Codable, Equatable, Sendable {
     public let task: String
     public let run: Int?

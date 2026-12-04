@@ -379,6 +379,7 @@ export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
 export const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise",
   // Wave 2's acts and the cards' (Codex Wave 2 #5): a late replay must get its answer, never act again.
   "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",
+  "task.replan", "task.decline",
   // task.resume (Codex final #6): its receipt commits with the resume and lasts for the pairing.
   "task.resume"]);
 /** The most lasting receipts one phone holds. Past it the phone's new filings and send-backs are refused (pairing it

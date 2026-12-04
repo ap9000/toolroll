@@ -227,6 +227,8 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.unhold",
   "task.requeue",
   "task.plan",
+  "task.replan",
+  "task.decline",
   "task.steer",
   "task.stop",
   "task.pause",
