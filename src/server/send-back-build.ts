@@ -27,6 +27,10 @@ export function revisionApproval(store: Store, by: string, now: Date): ((child: 
           const scope = store.getScope(child);
           const ref = store.lookupRef(child);
           const source = ref?.revisionOf == null ? null : store.getScope(ref.revisionOf);
+          const sourceRef = ref?.revisionOf == null ? null : store.lookupRef(ref.revisionOf);
+          // Feedback can ask for more than a drafted plan allowed. Only the planner can compare that ask with the
+          // filed contract and record an amendment; a same-terms shortcut must never skip that negotiation.
+          if (sourceRef === null || sourceRef.plan !== null || store.latestPlanArtifact(sourceRef.id) !== null) throw REVISION_NOT_SEALED;
           // The child may resolve newer project defaults. A yes to the source terms never covers those.
           if (source === null || !approvalOf(source).approved || source.termsProblem != null || scope?.termsProblem != null
               || source.approvedProfile == null || scope?.profile == null

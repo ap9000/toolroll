@@ -622,6 +622,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(await tapPass(sent.button(/^Confirm$/), sent.messageId)).toMatchObject({ ok: true, report: { chatConfirmed: 1 } });
     const proposal = store.listLeadProposals(store.liveLeadThreadFor("alex")!.id)[0]!;
     expect(proposal.outcome).toMatchObject({ ok: true, via: "telegram", said: "Revision created under your automatic approval settings." });
+    expect(proposal.payload["approveNow"]).toBe(false);
     const child = (proposal.outcome as { taskId: string }).taskId;
     expect(store.taskFamilyOf("payout", [repo], false)?.versions.map(one => one.id)).toEqual(["payout", child]);
     expect(store.revisionSourceOf(store.lookupRef(child)!.id)).toMatchObject({ sourceRun: run, sourceTask: "payout" });

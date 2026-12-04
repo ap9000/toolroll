@@ -154,7 +154,7 @@ describe("shared result image selection", () => {
     rmSync(context.attachments!.directory, { recursive: true, force: true });
   });
 
-  test.each([false, true])("a solo chat revision freezes immediate approval in the proposal and requires the person's live confirmation (changed terms: %s)", changed => {
+  test.each(["unchanged", "changed-terms", "planned"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
     const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
     diff(run, "chat-revision");
     const me = who([repos.a]);
@@ -168,18 +168,29 @@ describe("shared result image selection", () => {
     // The lead drafts outside a browser request; it cannot spend a session's proof.
     expect(freshFacts.run(null, () => executeLeadTool(ctx, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line." })).ok).toBe(true);
     expect(payload["approveNow"]).toBe(true);
+    expect(executeLeadTool({ ...ctx, channel: "telegram" }, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line." }).ok).toBe(true);
+    expect(payload["approveNow"]).toBe(false);
     expect(executeLeadTool(ctx, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line.", build_now: false }).ok).toBe(true);
     expect(payload["approveNow"]).toBe(false);
     const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: [], approveNow: true };
     const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
       ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
-    if (changed) store.setProjectWrites(repos.a, "anywhere", "alex", T0);
+    if (condition === "changed-terms") store.setProjectWrites(repos.a, "anywhere", "alex", T0);
+    if (condition === "planned") {
+      const route = store.routeAuthorityFor(ref, "planner");
+      if (!route?.ok) throw Error("plan route");
+      const planRun = store.startRun({ taskRef: ref, route: route.stamp, role: "planner", leaseId: "revision-plan", runner: "planner", branch: "so/chat-revision", worktree: repos.a, now: T0 });
+      mkdirSync(join(evidenceRoot, String(planRun)));
+      artifact(planRun, "plan", "plan.md", Buffer.from("## Approach\nKeep the current behaviour.\n"));
+      store.finishRun(planRun, { outcome: "built", now: T0 });
+      request.note = "Also add multiply(a, b), with its own test.";
+    }
     const result = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, request, T0, false, "person"));
     expect(result.ok).toBe(true);
     if (!result.ok) throw Error(result.message);
     const scope = store.getScope(result.taskId)!;
-    expect(scope.approvedDigest === scope.digest).toBe(!changed);
-    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(changed);
+    expect(scope.approvedDigest === scope.digest).toBe(condition === "unchanged");
+    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(condition !== "unchanged");
   });
 
   test.each(["wrong-run", "digest", "private", "deleted", "stale", "changed-after-proposal"])("image feedback refuses %s without saving or consuming notes", cause => {

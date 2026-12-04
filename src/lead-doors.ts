@@ -716,7 +716,7 @@ function executeProposal(
   if (ref === null || !admitted(ref.repo)) return refuse("unknown-task", "no such task in your projects");
   if (kind === "review") {
     if (options.evidenceRoot === undefined) return refuse("refused", "The saved result is not available on this connection.");
-    const request = payload as unknown as ReviewRequest;
+    const request = { ...payload, approveNow: payload["approveNow"] === true && options.via === "web" && options.person === true } as unknown as ReviewRequest;
     if (request.snapshot == null || request.snapshot.task !== taskId || (request.operation !== "note" && request.operation !== "revise")) return refuse("refused", "This feedback card is incomplete. Ask again.");
     // A review card is the lead's (or a coordinator's) proposal; a person confirming it here decided the result needs
     // these changes, so the revision is theirs. Under the lead's own chain or a remote run nobody confirmed it: lead.

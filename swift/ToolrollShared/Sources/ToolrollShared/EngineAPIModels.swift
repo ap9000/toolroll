@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "bceac93df77ba6cf9ecdd3a5b03f2ed8a5856c37f46dce9973f6e9180484bc5f"
+    public static let engineContractDigest = "7c4f03f1da79308d6a0266f4ffafbcccd35436c2bb3f91778e2620521059391d"
     public static let engineAPIVersion = 1
 }
 
@@ -1149,12 +1149,14 @@ public struct StepReview: Codable, Equatable, Sendable {
         }
     }
 
+    public let buildNow: Bool?
     public let run: Int
     public let receipt: String
     public let source: String
     public let accept: StepReview.Accept?
 
-    public init(run: Int, receipt: String, source: String, accept: StepReview.Accept? = nil) {
+    public init(buildNow: Bool? = nil, run: Int, receipt: String, source: String, accept: StepReview.Accept? = nil) {
+        self.buildNow = buildNow
         self.run = run
         self.receipt = receipt
         self.source = source

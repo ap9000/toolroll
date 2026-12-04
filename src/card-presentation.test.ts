@@ -364,7 +364,7 @@ describe("WebUI clean cards & low-friction controls", () => {
     expect(stoppedHtml).not.toContain("Run #21");
   });
 
-  test("TaskLeadCard PR merge hides password inputs under low-friction Passwordless and names Merge PR #N", () => {
+  test("TaskLeadCard PR merge keeps its password input under Passwordless and names Merge PR #N", () => {
     const block: BrowserTaskLeadBlock = {
       key: "pull-request",
       pr: {
@@ -395,7 +395,8 @@ describe("WebUI clean cards & low-friction controls", () => {
       ),
     );
     expect(lowFriction).toContain("Merge PR #14");
-    expect(lowFriction).not.toContain('type="password"');
+    // Merge deliberately remains password-gated, including under Passwordless.
+    expect(lowFriction).toContain('type="password"');
 
     const highSecurity = renderToStaticMarkup(
       createElement(

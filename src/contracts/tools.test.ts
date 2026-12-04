@@ -44,10 +44,12 @@ const RENAMED: Record<Surface, Record<string, { from: string; fields: Record<str
 // No historical tools are removed without a replacement today. Future removals must record their decision here.
 const REMOVED: Record<Surface, Record<string, string>> = { lead: {}, gateway: {} };
 const DESCRIPTION_CHANGES: Record<string, string> = {
+  get_skills: "0.9.134: list installed plug-ins and name their Settings controls; source text grants no tools",
+  propose_action: "0.9.134: GitHub plug-in installation uses plugin_install; local folders use Settings",
   get_models: "results routing slices 2-3: also lists cheaper models a project's results suggest, its earned rules, Not now, trial offers, trials and Stop",
   propose_scope: "toolroll-cards: approval takes no password from chat",
   propose_task_action: "toolroll-cards: resuming is the person's own approval, on its card, no password",
-  propose_review: "v137: attach a verified screenshot to feedback or name the result Comment control",
+  propose_review: "0.9.134: build_now selects same-terms revision approval; preserve screenshot feedback and the Comment control fallback",
   get_flows: "D5: describe delegation through the lead and named subagents",
   propose_flow: "D5: teammate tools, steps and fields are named subagent",
   get_person: "D5: the people index calls teammates subagents",

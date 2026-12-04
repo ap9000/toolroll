@@ -816,7 +816,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: () => ({ok:true,body:{actions:Object.entries(CHAT_ACTIONS).filter(([operation])=>!operation.startsWith("flow_")&&!operation.startsWith("subagent_")&&operation!=='task_start').map(([operation,value])=>({operation,label:value.label,secureReview:value.protected,inputs:CHAT_ACTION_FIELDS[operation as keyof typeof CHAT_ACTIONS].filter(field=>field!=='nonce'&&field!=='files')})),notice:'Passwords and credentials never belong in a tool call or conversation. Secure review links complete protected actions.'}}),
   },
   propose_action: {
-    description: "Read get_actions and relevant skills/evidence first. Save an exact-state proposal only; protected or long terms require full secure review. Install a GitHub plug-in with plugin_install, repo and url. Local folders and plug-in controls: Settings → Plug-ins (/settings/skills).",
+    description: "Read get_actions and relevant skills/evidence first. Propose exact state; protected or long terms need secure review. GitHub plug-ins: plugin_install, repo, url. Local folders: Settings → Plug-ins (/settings/skills).",
     handle:(ctx,args)=>{
       const operation=args['operation'];if(!isChatAction(operation))return {ok:false,message:'Choose an action from get_actions.'};
       if(operation.startsWith("flow_"))return {ok:false,message:'Use propose_flow for flows.'};
@@ -1122,7 +1122,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_review: {
-    description: "Read get_result first. For an eligible solo owner, revise builds again immediately on the same terms by default; build_now false asks for a new plan and approval. revise uses selected saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stays untouched. To comment on a screenshot, use its image id from get_result_images. If this channel cannot select one, link to the result Comment control and say feedback still needs submitting there.",
+    description: "Read get_result first. revise uses saved_notes plus optional note on the SAME task; note saves only. Omitted saved_notes stay untouched. Eligible local revisions build on the same terms by default; planned work replans, build_now false always replans. Screenshot: use get_result_images ids, or link to Comment and say feedback still needs submitting.",
     handle: (ctx, args) => {
       const read = ctx.readResults?.get(Number(args["run"]));
       if (read === undefined || read.step >= ctx.step) return { ok: false, message: "Read this result with get_result in an earlier step first." };
@@ -1149,7 +1149,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       return draftProposal(ctx, "review", { task: read.snapshot.task, taskTitle: read.snapshot.title, run: read.snapshot.run,
         snapshot: read.snapshot, operation, note, path, line, notes, image,
-        approveNow: operation === "revise" && args["build_now"] !== false && (currentLocalOwner() !== null || (localOwnerBinding(ctx.store)?.account === ctx.who.name && ctx.store.accountOf(ctx.who.name)?.passwordSet === false) || sessionStandsIn(ctx.store) || sessionYesPossible(ctx.store, ctx.who.name, true)) }, { awaiting: "confirmation", operation });
+        approveNow: operation === "revise" && args["build_now"] !== false && (ctx.channel === undefined || ctx.channel === "chat") && (currentLocalOwner() !== null || (localOwnerBinding(ctx.store)?.account === ctx.who.name && ctx.store.accountOf(ctx.who.name)?.passwordSet === false) || sessionStandsIn(ctx.store) || sessionYesPossible(ctx.store, ctx.who.name, true)) }, { awaiting: "confirmation", operation });
     },
   },
   recap: {

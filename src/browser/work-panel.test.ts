@@ -415,14 +415,14 @@ const REQUEST = (n: number) => n.toString(16).padStart(32, "0");
 type Selected = NonNullable<BrowserTaskView["result"]>["selected"];
 /** A task whose current result waits: accepting it is its one act and it is ready; Send back is beside it. */
 const resultOf = (id: string, over: { revision?: string; receipt?: string; youCheck?: boolean; sensitive?: boolean; request?: number; accept?: boolean; batch?: string;
-  attention?: string[]; limits?: string[]; mismatch?: Selected["mismatch"]; problem?: string | null; complete?: boolean; build?: number } = {}): BrowserWorkspace => {
+  attention?: string[]; limits?: string[]; mismatch?: Selected["mismatch"]; problem?: string | null; complete?: boolean; build?: number; buildNow?: boolean } = {}): BrowserWorkspace => {
   const selected = {
     taskId: id, title: `Task ${id}`, project: "shop", build: over.build ?? 7, taskHref: `/t/${id}`, chatHref: `/chat?task=${id}`, status: { label: "Ready", tone: "ready", token: "ready" },
     problem: over.problem ?? null, next: null, decision: { label: "Accept", ready: true, why: null, effect: "", sentence: "" }, checks: { detail: "Checks passed.", problem: false, logHref: null },
     mismatch: over.mismatch ?? null, acts: { primary: over.complete ? null : over.accept === false ? "request-changes" : "accept", secondary: "request-changes", line: null }, runChecks: null, record: null, intent: null, noRun: null, notes: [],
     complete: over.accept === false || over.complete ? null : { action: `/t/${id}/complete`, receipt: over.receipt ?? RECEIPT, run: 7, accept: null },
     panel: { outcome: "Rounds every line at cent precision.", attention: over.attention ?? ["Older payouts are not recomputed."], limits: over.limits ?? [], youCheck: over.youCheck ? { lines: [], items: [{ id: "c1" }], accept: null } : null,
-      sendBack: { action: "/r/7/comment", batch: over.batch ?? "", source: "s1", request: REQUEST(over.request ?? 1) } },
+      sendBack: { action: "/r/7/comment", batch: over.batch ?? "", source: "s1", request: REQUEST(over.request ?? 1), buildNow: over.buildNow ?? false } },
   } as unknown as Selected;
   const status = over.complete ? { token: "assignment-complete", tone: "done", label: "Complete", status: { headline: "Complete", sentence: "Accepted." } } : null;
   return workspaceOf(id, null, over.sensitive ? { sensitive: true } : {}, { title: `Task ${id}`, status, result: { selected, current: true, attempts: [], revision: over.revision ?? "r1" } } as Partial<BrowserTaskView>);
@@ -521,9 +521,9 @@ test("no in-place Accept on a password page, with a check of the person's own st
   expect(posts()).toHaveLength(0);
 });
 
-test("Send back posts the note with the diff it was shown and the fresh read's request token, and no saved notes; a changed result posts nothing", async () => {
+test.each([false, true])("Send back posts buildNow=%s with the shown diff and fresh token, and no saved notes; a changed result posts nothing", async buildNow => {
   let reads_ = 0;
-  answer = call => call.method === "POST" ? json({ outcome: "done", words: "Sent back. The revision is filed." }) : json(resultOf("a", { request: ++reads_ }));
+  answer = call => call.method === "POST" ? json({ outcome: "done", words: "Sent back. The revision is filed." }) : json(resultOf("a", { request: ++reads_, buildNow }));
   await mount(homeOf([], ["a"]));
   await settle();
   await typeNote("Round half-cents up.");
@@ -532,7 +532,7 @@ test("Send back posts the note with the diff it was shown and the fresh read's r
   expect(posts()).toHaveLength(1);
   expect(posts()[0]!.url).toBe("/r/7/comment");
   expect(posts()[0]!.headers["x-toolroll-act"]).toBe("in-place");
-  expect([...new URLSearchParams(posts()[0]!.body)]).toEqual([["csrf", "csrf-1"], ["intent", "revise"], ["batch", ""], ["source", "s1"], ["request", REQUEST(2)], ["note", "Round half-cents up."]]);
+  expect([...new URLSearchParams(posts()[0]!.body)]).toEqual([["csrf", "csrf-1"], ["approve", buildNow ? "1" : "0"], ["intent", "revise"], ["batch", ""], ["source", "s1"], ["request", REQUEST(2)], ["note", "Round half-cents up."]]);
   expect(said()).toBe("Task a Sent back. The revision is filed.");
 
   await act(async () => root!.unmount()); root = null; document.body.innerHTML = ""; calls = [];

@@ -1054,6 +1054,10 @@ describe("the lead's turn", () => {
       // Read in an earlier step before a proposal (memory), work needing an agent (capabilities), a review (result) and
       // an answer (decision): a prerequisite is never behind find_tools.
       for (const prerequisite of ["search_project_memory", "get_capabilities", "get_result", "get_decision", "find_tools"]) expect(LEAD_CORE_TOOLS.has(prerequisite), prerequisite).toBe(true);
+      // Plug-in management is occasional: discover its listing, keep the shared proposal door in core.
+      expect(LEAD_CORE_TOOLS.has("get_skills")).toBe(false);
+      expect(findLeadTools("plug-ins").map(one => one.name)).toContain("get_skills");
+      expect(LEAD_CORE_TOOLS.has("propose_action")).toBe(true);
       const bytes = (list: readonly unknown[]) => list.reduce<number>((sum, one) => sum + JSON.stringify(one).length, 0);
       // 27,000 since the follow-through acts (finding_send, finding_resend: their finding, file, line and pointer fields)
       // joined propose_action, a core tool chat parity needs; was 26,000. 27,500 since propose_start (one-step chat): a

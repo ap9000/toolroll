@@ -720,7 +720,7 @@ export function RequestChangesSection({ request, className }: { request: Browser
       >
         <HiddenInputs fields={{ return: request.reviseFromComments.returnTo, batch: request.reviseFromComments.batch, source: request.reviseFromComments.source, approve: request.reviseFromComments.buildNow ? "1" : "0" }} />
         <div><strong>{plural(request.comments.length, "note", "notes")} ready</strong></div>
-        <button type="submit">{request.reviseFromComments.buildNow ? "Send back and build" : "Send back"}</button>
+        <KButton type="submit" label={request.reviseFromComments.buildNow ? "Send back and build" : "Send back"} />
       </PostForm>}
     </>}
     {request.pastComments.length > 0 && <details className="result-feedback-history">
