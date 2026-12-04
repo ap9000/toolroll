@@ -152,7 +152,7 @@ describe("React StepUpField enforces each proof row's contract", () => {
     const allowedIds = [
       "mode-sign", "mode-sign-chat-approve", "mode-sign-repair",
       "project-network", "project-sandbox", "project-check-access", "project-check-access-widen",
-      "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
+      "phone-access-off", "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
       "chat-approval-save", "push-subscribe", "lead-config",
       "models-agent", "models-rules", "models-apply",
     ];
