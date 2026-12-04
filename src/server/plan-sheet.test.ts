@@ -14,6 +14,7 @@ import { RELEASE_CI_RUNNING_WORDS } from "../release-ci-hold.js";
 import { canonicalChainJson, chainTermsLines, LIVE_CHAIN_VERSION, releaseAsksAgainWords, releaseCheckSentence, releaseTermsSentence, type ChainEntry, type Scope } from "../scope.js";
 import { EVIDENCE_SHEET, type PlanContractView, type RouteView } from "../task-projection.js";
 import { approvalSheetPartsData, type ApprovalSheetInput } from "./task-view-data.js";
+import { approvalDecisionOf } from "../approval-summary.js";
 
 const gemini = (model: string) => ({ provider: "gemini", model, approvalArgv: "auto_edit", maxTurns: "unsupported", repairMaxTurns: "unsupported",
   timeoutSeconds: 1800, repairTimeoutSeconds: 900, repairModel: "inherit" }) as unknown as ChainEntry["profile"];
@@ -53,6 +54,16 @@ const inputOf = (extra: Partial<ApprovalSheetInput> = {}): ApprovalSheetInput =>
   surface: "task", action: "/t/t-1/approve", csrf: "c", nonce: "n", digest: "d".repeat(32), returnTo: null, scope: scopeOf(), planDocument, planContract: null,
   revision: null, revisionSourceHref: "", repairChain: null, route: null, coordinator: null, origin: null, deliverable: "branch", editHref: "#", notNowHref: "#",
   sticky: false, earlier: { active: 0, running: 0 }, edit: null, ...extra,
+});
+
+test("web approval data exposes the same optional decision object without changing complete terms", () => {
+  const input = inputOf();
+  const decision = approvalDecisionOf(input.scope, { title: "Subtract", planDocument, planner: { provider: "claude", model: "opus" },
+    reviewOn: false, replan: false, planFailedChecks: false, finishedSimilarMinutes: [], waiting: { index: 2, total: 4 } });
+  const before = approvalSheetPartsData(input).sheetData;
+  const after = approvalSheetPartsData({ ...input, decision }).sheetData;
+  expect(after).toEqual({ ...before, decision });
+  expect(before.decision).toBeUndefined();
 });
 
 const chain = canonicalChainJson([{ profile: gemini("gemini-2.5-pro"), authMode: "subscription" }, { profile: gemini("gemini-2.5-flash"), authMode: "api-key" }], LIVE_CHAIN_VERSION);

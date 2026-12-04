@@ -79,6 +79,7 @@ import { decisionsFor, type TaskChatFocus } from "./chat-projection.js";
 import { type ProjectPeek,type WorkRow } from "../task-projection.js";
 import { completionReceiptView,diffFileAnchor,evidenceLinksFor,followUpsFor,orderChangedFiles,parseReviewDiff,proofBundleView,receiptStatusOf,withinSignedTouches,type CompletionReceiptView,type ResultDetail,type TaskPullRequest } from "../result-projection.js";
 import { approvalSummaryOf, summaryContextOf } from "../approval-summary.js";
+import { approvalDecisionFor } from "../approval-decision.js";
 import { approvalFormDigest,consentDoorOf,nonceHashOf,publicationFactsOf,resumeDigestOf,type MilestoneProgressView,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView,type LocalApprovalView } from "../task-projection.js";
 import { buildTaskView, followThroughData, type TaskViewInput } from "./task-view-data.js";
 import { type Who } from "./session.js";
@@ -515,6 +516,9 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         scope,
         approvalDigest,
         approvalSummary,
+        approvalDecision: scope === null ? null : approvalDecisionFor(runtime.store, taskId, scope, now, {
+          evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
+        }),
         // The phase route (v47): one projection for the card, the ceremony,
         // and the focused chat, with the readiness this task's runners report.
         route: routeView,

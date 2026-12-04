@@ -23,6 +23,7 @@ import { taskRoad, type RoadChecks } from "./first-run.js";
 import { stepRowsOf, type StepRowFacts } from "./workspace-projection.js";
 import { approvalOf } from "./scope.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
+import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
 import { parseReviewDiff, proofBundleView } from "./result-projection.js";
@@ -60,13 +61,15 @@ const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
   viewer?: string | null;
+  canSee?: (repo: string | null) => boolean;
   /** Compute `agentChoices` (the model picker asks with `?choices=1`); every other read leaves it null — it is the
    * costly part of the read and only the picker needs it. */
   withChoices?: boolean };
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, withChoices = false }: StepRead): StepCards {
+export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, withChoices = false,
+  canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
   const ref = store.lookupRef(current.id);
   const scope = store.getScope(current.id);
@@ -110,6 +113,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   const terms = scope === null || approved ? null : (() => {
     const summary = approvalSummaryOf(scope, summaryContextOf(store, current.id, scope, now));
     return { key: summary.key, revision: summary.revision,
+      decision: approvalDecisionFor(store, current.id, scope, now, { evidenceRoot, access, viewer, canSee }),
       rows: [...summary.revisionChanges, ...summary.decisions, ...(summary.why === null ? [] : [{ label: "Why model", words: summary.why }]), ...summary.differs].map(one => ({ label: one.label, words: one.words, lines: "lines" in one ? [...(one.lines ?? [])] : [] })),
       warnings: summary.warnings.map(one => one.words), usualLabel: summary.usualLabel, usual: summary.usual.map(one => ({ label: one.label, words: one.words })) };
   })();

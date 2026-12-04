@@ -10,7 +10,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { addApprover } from "../scope.js";
+import { addApprover, propose } from "../scope.js";
+import type { StepCards } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
@@ -69,6 +70,23 @@ afterEach(async () => {
 });
 
 describe("the phone's reads, as its account", () => {
+  test("approval terms add decision data without dropping the complete terms or counting hidden projects", async () => {
+    for (const [id, project] of [["t-card-one", repo], ["t-card-two", repo], ["t-card-hidden", hidden]] as const) {
+      place(id, project);
+      propose(store, { taskId: id, goal: "Show learned lessons", touches: ["src/lessons.ts"], outOfScope: null,
+        acceptance: [{ id: "c1", statement: "Lessons appear", evidence: ["check"], how: null }], now: T0 });
+    }
+    const cards = await reads.taskSteps(principal, { task: "t-card-one" }) as StepCards;
+    const terms = cards.cards?.find(one => one.key === "approve")?.terms;
+    expect(terms?.rows).toEqual(expect.arrayContaining([expect.objectContaining({ label: "Goal", words: "Show learned lessons" })]));
+    expect(terms?.warnings).toEqual(expect.any(Array));
+    expect(terms?.decision).toMatchObject({ question: "Build “Work t-card-one”?", from: null, planSteps: null, planFiles: null, estimateMinutes: null,
+      // The visible fixture t-mine also needs a scope; both hidden tasks stay out of the count.
+      waiting: { index: 1, total: 3 } });
+    const next = await reads.taskSteps(principal, { task: "t-card-two" }) as StepCards;
+    expect(next.cards?.find(one => one.key === "approve")?.terms?.decision?.waiting).toEqual({ index: 2, total: 3 });
+  });
+
   test("a project the account isn't admitted to answers exactly like a task or run that doesn't exist", async () => {
     const missingTask = await refusal(() => reads.taskSteps(principal, { task: "t-nowhere" }));
     expect(missingTask).toEqual({ code: "not_found", message: "No such task." });

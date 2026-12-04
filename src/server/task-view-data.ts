@@ -8,7 +8,7 @@ import { agentModelName } from "../model-names.js";
 import { coordinatorProposalData } from "./chat-projection.js";
 import type { RunActivity } from "../activity-line.js";
 import { gateWords } from "../approval-policy.js";
-import { approvalSummaryOf, REPAIR_BRIEF, type ApprovalSummary, type SummaryRow } from "../approval-summary.js";
+import { approvalSummaryOf, REPAIR_BRIEF, type ApprovalDecision, type ApprovalSummary, type SummaryRow } from "../approval-summary.js";
 import { assignmentCardOf, assignmentStatusOf, type AssignmentCard, type AssignmentCardOptions } from "../assignment-presentation.js";
 import type { AssignmentSnapshot } from "../assignment.js";
 import { holdOwnerWords } from "../board.js";
@@ -213,6 +213,7 @@ export type ApprovalSheetInput = {
   localOwner?: LocalApprovalView | null;
   releaseCiRunning?: boolean;
   summary?: ApprovalSummary | null;
+  decision?: ApprovalDecision | null;
 };
 
 export function approvalSheetPartsData(input: ApprovalSheetInput): {
@@ -321,6 +322,7 @@ export function approvalSheetPartsData(input: ApprovalSheetInput): {
   const usualSummaryText = summary.usual.length === 0 ? "" : (summary.usualSummary === "" ? summary.usualLabel : `${summary.usualLabel}: ${summary.usualSummary}`);
   const sheetData: BrowserPlanSheet = {
     digest: input.digest,
+    ...(input.decision == null ? {} : { decision: input.decision }),
     deliverable: input.deliverable,
     lead: sheetLead,
     approachRest,
@@ -654,6 +656,7 @@ export type TaskViewInput = {
   scope: Scope | null;
   approvalDigest?: string | null;
   approvalSummary?: ApprovalSummary | null;
+  approvalDecision?: ApprovalDecision | null;
   spendDefaults?: { buildPerRunMicrousd: number | null } | null;
   permissionDefault?: UnattendedPermissionMode;
   permissionMode?: UnattendedPermissionMode | null;
@@ -761,6 +764,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       nonce: data.nonce,
       digest: data.approvalDigest ?? scope.digest,
       summary: data.approvalSummary ?? null,
+      decision: data.approvalDecision ?? null,
       freshSince: data.approvalFresh ?? null,
       localOwner: data.approvalLocal ?? null,
       returnTo: null,
@@ -1293,7 +1297,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   ];
   const plannerRun = familyRuns.filter(run => run.role === "planner" && run.outcome !== null).sort((a, b) => b.id - a.id)[0];
   const sheetShown = scope === null ? null : sheetInput ?? {
-    surface: "task" as const, action: "", csrf: "", nonce: "", digest: scope.digest, returnTo: null, scope, summary: data.approvalSummary ?? null,
+    surface: "task" as const, action: "", csrf: "", nonce: "", digest: scope.digest, returnTo: null, scope, summary: data.approvalSummary ?? null, decision: data.approvalDecision ?? null,
     planDocument: data.planDocument ?? null, planContract: data.planContract ?? null,
     revision: data.revision == null || "problem" in data.revision ? null : data.revision,
     revisionSourceHref: data.revision == null || "problem" in data.revision ? "" : `/r/${data.revision.sourceRun}`,
@@ -1344,7 +1348,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     : !consentDoor.open
       ? { key: `closed:${consentDoor.road}:${consentDoor.title}`, kind: "consent-closed", leads: approvalLeads, title: consentDoor.title, why: consentDoor.why, href: `${taskHref(task.id)}#${consentDoor.road === "agents" ? "agents" : "scope"}`, actionLabel: consentDoor.road === "agents" ? "change the agents →" : "edit the plan →" }
     : sheetInput !== null && sheetParts !== null
-      ? { key: `sheet:${sheetInput.digest}`, kind: "sheet", leads: approvalLeads, sheet: sheetParts.sheetData }
+      ? { key: `sheet:${sheetInput.digest}`, kind: "sheet", leads: approvalLeads, sheet: sheetParts.sheetData,
+        ...(data.approvalDecision == null ? {} : { decision: data.approvalDecision }) }
     : null;
   const ledgerData = planRevisionLedgerData(data.planRevisions, task.id, data.csrf);
   const prData: BrowserTaskPullRequest | null = pullRequestHidden || data.pullRequest == null ? null : {
