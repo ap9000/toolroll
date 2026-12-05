@@ -12,7 +12,7 @@ import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGra
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { readlinkSync, realpathSync } from "node:fs";
+import { closeSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
@@ -1661,6 +1661,23 @@ function linuxProgramOf(pid: number): string | null {
  * Whether a listed process is the agent's launch (`names`): by its listed name, or on Linux by the program it runs,
  * since a listing there shows the main thread's name, which Node 24 sets to "MainThread".
  */
+/**
+ * The program a small wrapper script hands its process to: a `#!` script of at most 4 KiB whose `exec` names an
+ * absolute path (Homebrew cask wrappers: `exec "/opt/homebrew/Caskroom/…/antigravity" "$@"`). Null for anything else.
+ */
+export function execTargetOf(path: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(4096);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    const text = buffer.subarray(0, read).toString("utf8");
+    if (!text.startsWith("#!") || read === buffer.length) return null;
+    const match = /(?:^|[\s;&|])exec\s+(?:"(\/[^"\n]+)"|'(\/[^'\n]+)'|(\/[^\s"';&|]+))/m.exec(text);
+    return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null);
+  } catch { return null; } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
+}
+
 export function agentNamed(row: { pid: number; name: string }, names: readonly string[], programOf: (pid: number) => string | null = linuxProgramOf): boolean {
   if (names.some(name => row.name === name || row.name.endsWith(`/${name}`))) return true;
   const program = programOf(row.pid);
@@ -1715,7 +1732,11 @@ export function runAcpSession(
 
     const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
-    const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
+    const launched = [file, ...args.slice(0, 2)].filter(one => one.startsWith("/"));
+    // A wrapper script that execs the real program (Homebrew's cask wrappers: agy execs `antigravity`) shows in a
+    // listing under that program's name, so the program it hands off to counts as the agent too.
+    const agentNames = [...new Set([...launched, ...launched.flatMap(one => { const target = execTargetOf(one); return target === null ? [] : [target]; })]
+      .map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";
     let timedOut = false;
     let notFound = false;

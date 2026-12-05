@@ -6,7 +6,7 @@ import {
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
   JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
-  agentNamed,
+  agentNamed, execTargetOf,
 } from "./exec.js";
 import * as processTree from "./process-tree.js";
 import { adapterFor, PROVIDER_IDS } from "./provider.js";
@@ -760,6 +760,26 @@ describe("finding the agent's own process in a listing", () => {
     // A wrapper on the way (bubblewrap) is never taken for it, by name or program.
     expect(agentNamed({ pid: fakePid(3), name: "bwrap" }, ["node", "agent.mjs"], programOf)).toBe(false);
     expect(agentNamed({ pid: fakePid(4), name: "MainThread" }, ["opencode"], programOf)).toBe(false);
+  });
+
+  test("a wrapper script that execs the real program names that program (agy execs antigravity)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-exec-target-"));
+    try {
+      const write = (name: string, text: string) => { const path = join(dir, name); writeFileSync(path, text); return path; };
+      // Homebrew's cask wrapper, exactly as it ships for Antigravity.
+      expect(execTargetOf(write("agy", '#!/bin/bash\nAGY_CLI_DISABLE_AUTO_UPDATE="true" exec "/opt/homebrew/Caskroom/antigravity-cli/1.5.23,1/antigravity"  "$@"\n')))
+        .toBe("/opt/homebrew/Caskroom/antigravity-cli/1.5.23,1/antigravity");
+      expect(execTargetOf(write("plain", "#!/bin/sh\nexec /usr/local/bin/tool --flag \"$@\"\n"))).toBe("/usr/local/bin/tool");
+      expect(execTargetOf(write("quoted", "#!/bin/sh\nexec '/opt/x/y z' \"$@\"\n"))).toBe("/opt/x/y z");
+      // Not a script, no exec, a relative exec, a big file or a missing file: nothing.
+      expect(execTargetOf(write("binary", "\u007fELF..."))).toBeNull();
+      expect(execTargetOf(write("noexec", "#!/bin/sh\necho hi\n"))).toBeNull();
+      expect(execTargetOf(write("relative", "#!/bin/sh\nexec tool \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("big", `#!/bin/sh\n${"#".repeat(5000)}\nexec /usr/bin/true\n`))).toBeNull();
+      expect(execTargetOf(join(dir, "missing"))).toBeNull();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test.skipIf(process.platform !== "linux")("on Linux a running Node process is found by its program", async () => {
