@@ -255,8 +255,11 @@ describe("review round 1 (PR #270)", () => {
     expect(store.phaseConfig(INSTALLATION_SCOPE, "repair")).toBeNull();
     expect(await cli(["set", "build", "--provider", "claude", "--model", SONNET, "--repo", "/not/a/project", "--as", "alex", "--token", token, "--json"])).not.toBe(0);
     expect(store.listPhaseConfig("/not/a/project")).toEqual([]);
-    // Clearing the planner leaves setup incomplete: saved, and said.
+    // Clearing the everyday planner while the strong planner may plan: the strong planner stands in (one candidate rule).
     expect(await cli(["clear", "plan", "--as", "alex", "--token", token, "--json"])).toBe(0);
+    expect(checkScope(store, null).kind).toBe("ok");
+    // Clearing every planner leaves setup incomplete: saved, and said.
+    expect(await cli(["clear", "plan", "--tier", "strong", "--as", "alex", "--token", token, "--json"])).toBe(0);
     expect(checkScope(store, null).kind).toBe("incomplete");
   });
 });
@@ -298,7 +301,8 @@ describe("review round 2 (PR #270)", () => {
 
   test("7b: a missing planner doesn't hide a repair that can't resume its builder; incomplete is said on the command line", async () => {
     applyModelChoices(store, input(presetChange("sized")), operator(), T0);
-    const cleared = await cli(["clear", "plan", ...as()]);
+    expect((await cli(["clear", "plan", ...as()])).code).toBe(0);
+    const cleared = await cli(["clear", "plan", "--tier", "strong", ...as()]);
     expect(cleared.code).toBe(0);
     expect(JSON.parse(cleared.out)).toMatchObject({ incomplete: expect.stringContaining("no exact model") });
     expect(checkScope(store, null).kind).toBe("incomplete");

@@ -198,6 +198,46 @@ describe("route candidates and the task route (v47)", () => {
     expect(resolveRouteCandidates(store, "/repo")).toMatchObject({ ok: false, phase: "plan", problem: expect.stringContaining("builds and repairs only") });
   });
 
+  test("Gemini planner and reviewer with a Claude alternate: the alternate that may review is never discarded, and the review leg is one dispatch admits", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "gemini", "gemini-3-pro", "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "sonnet", "test", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "gemini", "gemini-3-pro", "alex", T0);
+    // The schema holds `--also` rows for plan and build only (the review-alternate row is covered on a stubbed store in
+    // agentconfig.property.test.ts): the reviewer has nothing it may run, so it borrows the planner's Claude alternate.
+    store.setPhaseTierAlternate(INSTALLATION_SCOPE, "plan", "routine", "claude", "opus", "alex", T0);
+    const resolved = resolveRouteCandidates(store, "/repo");
+    if (!resolved.ok) throw new Error(`expected candidates, got: ${resolved.problem}`);
+    expect(resolved.candidates.review).toEqual({ routine: { provider: "claude", model: "opus", source: "installation (routine, also)" }, strong: null });
+    for (const evidence of [["check"], ["manual-review"]] as const) {
+      const authority = resolveAgentAuthority(store, "/repo", [{ id: "c1", statement: "s", how: null, evidence: [...evidence] }], T0);
+      if (!authority.ok) throw new Error(`expected a route, got: ${authority.problem}`);
+      const review = authority.route.legs.find(one => one.phase === "review")!;
+      expect(review).toMatchObject({ provider: "claude", model: "opus", problem: null });
+      expect(resolvePhaseAgent(store, "review", "/repo", {}, { agentProvider: review.provider, agentModel: review.model }).ok).toBe(true);
+    }
+  });
+
+  test("a misconfigured alternate or strong row never sinks a phase that has a runnable candidate; with none it refuses in its words", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", "sonnet", "test", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "sonnet", "test", T0);
+    store.setPhaseTierAlternate(INSTALLATION_SCOPE, "build", "routine", "gemini", "-bad", "alex", T0);
+    store.setPhaseTierAlternate(INSTALLATION_SCOPE, "build", "routine", "codex", "gpt-5.6", "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "plan", "strong", "codex", "-bad", "alex", T0);
+    const resolved = resolveRouteCandidates(store, "/repo");
+    if (!resolved.ok) throw new Error(`expected candidates, got: ${resolved.problem}`);
+    expect(resolved.candidates.build.alternates).toEqual({ routine: [{ provider: "codex", model: "gpt-5.6", source: "installation (routine, also)" }] });
+    expect(resolved.candidates.plan.strong).toBeNull();
+    // An invalid routine planner gives way to the valid alternate, which keeps its own source.
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", "-bad", "alex", T0);
+    store.setPhaseTierAlternate(INSTALLATION_SCOPE, "plan", "routine", "codex", "gpt-5.6", "alex", T0);
+    const promoted = resolveRouteCandidates(store, "/repo");
+    if (!promoted.ok) throw new Error(`expected candidates, got: ${promoted.problem}`);
+    expect(promoted.candidates.plan.routine).toEqual({ provider: "codex", model: "gpt-5.6", source: "installation (routine, also)" });
+    // Nothing the planner has may run: the first problem's words, as before.
+    store.clearPhaseTierAlternates(INSTALLATION_SCOPE, "plan", "routine", "codex");
+    expect(resolveRouteCandidates(store, "/repo")).toMatchObject({ ok: false, phase: "plan", problem: expect.stringContaining("model: a model id is") });
+  });
+
   test("agent choices (v48): role-specific — only the pairs the active configuration names FOR that role are selectable; gemini never reviews, repair stays on the build provider; a stale current agent is display-only; a bare configuration offers nothing", () => {
     expect(agentChoicesFor(store, "/repo", null)).toEqual({ plan: [], build: [], repair: [], review: [] });
     exactInstall();

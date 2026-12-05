@@ -288,9 +288,12 @@ export function resolveScopeProfile(
  *             plan's strong row when it has none of its own; null when
  *             nothing is configured, and the route then SAYS so.
  *
- * A misconfigured row — unknown provider, missing model, argv-unsafe
- * model — REFUSES with the words to fix it; the caller files the scope
- * unresolved with them. Nothing is skipped or guessed.
+ * A misconfigured plan, build or review row — unknown provider, missing
+ * model, argv-unsafe model — never takes a valid candidate of the same
+ * phase down with it; the phase REFUSES with the words to fix it only when
+ * no candidate it has may run it (the one rule in the loop below), and the
+ * caller files the scope unresolved with them. Repair rows still refuse
+ * outright. Nothing is guessed.
  */
 export type CandidatesResolution =
   | { ok: true; candidates: RouteCandidates }
@@ -314,19 +317,27 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
     if (!valid.ok) return { ok: false, problem: `the ${source} ${PHASE_NOUN[phase]}: ${valid.problem}` };
     return { ok: true, light: { provider: row.provider, model: row.model, source } };
   };
-  // Alternates (v2): one more candidate per provider on a tier, project over installation.
-  const alternatesOf = (phase: "plan" | "build", tier: CandidateTier): { ok: true; alternates: RouteCandidate[] } | { ok: false; problem: string } => {
+  // Alternates (v2): one more candidate per provider on a tier, project over installation. Each row is read on its own:
+  // a misconfigured row is set aside with the words to fix it, and never takes a valid row on the same tier with it.
+  const alternatesOf = (phase: "plan" | "build" | "review", tier: CandidateTier): { alternates: RouteCandidate[]; problems: string[] } => {
     const project = repo === null ? [] : store.phaseTierAlternates(repo, phase, tier);
     const rows = project.length > 0 ? project : store.phaseTierAlternates(INSTALLATION_SCOPE, phase, tier);
     const source = `${project.length > 0 ? "project" : "installation"} (${tier}, also)`;
     const alternates: RouteCandidate[] = [];
+    const problems: string[] = [];
     for (const row of rows) {
-      if (!isProviderId(row.provider)) return { ok: false, problem: `the ${source} ${PHASE_NOUN[phase]} names unknown provider ${row.provider} — \`config clear ${phase} --also --provider ${row.provider}\`` };
+      if (!isProviderId(row.provider)) {
+        problems.push(`the ${source} ${PHASE_NOUN[phase]} names unknown provider ${row.provider} — \`config clear ${phase} --also --provider ${row.provider}\``);
+        continue;
+      }
       const valid = validateSpec({ provider: row.provider, model: row.model });
-      if (!valid.ok) return { ok: false, problem: `the ${source} ${PHASE_NOUN[phase]}: ${valid.problem}` };
+      if (!valid.ok) {
+        problems.push(`the ${source} ${PHASE_NOUN[phase]}: ${valid.problem}`);
+        continue;
+      }
       alternates.push({ provider: row.provider, model: row.model, source });
     }
-    return { ok: true, alternates };
+    return { alternates, problems };
   };
   const strongOf = (phase: Phase): { ok: true; strong: RouteCandidate | null } | { ok: false; problem: string } => {
     const strongProject = repo === null ? null : store.phaseTierConfig(repo, phase, "strong");
@@ -367,68 +378,92 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
   };
 
   const out: Partial<RouteCandidates> = {};
-  // The configured planner row when its ONLY fault is that the agent may not plan (phaseBar): known provider, a model,
-  // otherwise valid. Read with resolvePhaseAgent's precedence (project, then installation) and its source words.
-  const barredPlanner = (): RouteCandidate | null => {
-    const project = repo === null ? null : store.phaseConfig(repo, "plan");
-    const row = project ?? store.phaseConfig(INSTALLATION_SCOPE, "plan");
+  // The configured routine row when its ONLY fault is that the agent may not run the phase (phaseBar): known provider,
+  // a model, otherwise valid. Read with resolvePhaseAgent's precedence (project, then installation; an unset reviewer
+  // inherits the planner's row) and its source words.
+  const barredRoutine = (phase: "plan" | "build" | "review"): RouteCandidate | null => {
+    const directProject = repo === null ? null : store.phaseConfig(repo, phase);
+    const directInstallation = store.phaseConfig(INSTALLATION_SCOPE, phase);
+    const inherits = phase === "review" && directProject === null && directInstallation === null;
+    const project = inherits ? (repo === null ? null : store.phaseConfig(repo, "plan")) : directProject;
+    const row = project ?? (inherits ? store.phaseConfig(INSTALLATION_SCOPE, "plan") : directInstallation);
     if (row === null || !isProviderId(row.provider) || row.model === null || row.model === "") return null;
-    if (phaseBar("plan", row.provider) === null) return null;
+    if (phaseBar(phase, row.provider) === null) return null;
     if (!validateSpec({ provider: row.provider, model: row.model }).ok) return null;
     return { provider: row.provider, model: row.model, source: project !== null ? "project" : "installation" };
   };
 
+  // ONE RULE for every phase's candidates (plan, build, review). Every configured slot is read on its own — routine,
+  // strong, light (build), and each tier's `--also` alternates — as valid and eligible (phaseBar admits it), valid but
+  // barred, or invalid. Then:
+  //   (a) a valid alternate is never discarded because another slot is misconfigured;
+  //   (b) review borrows the planner's candidates, only those that may review, and only when it has no eligible
+  //       candidate of its own;
+  //   (c) the resolution refuses, with the first problem's words, only when the phase has no eligible candidate;
+  //   (d) an invalid routine slot gives way to the first eligible candidate (same tier first), which keeps its own
+  //       source. A valid-but-barred routine stays: the route (phase-routing.ts eligibleFor) moves the leg and says why.
+  // The historical review leg never blocks planning or building: with nothing it may run, it keeps its encoding and
+  // the leg states its problem.
   for (const phase of ["plan", "build", "review"] as const) {
-    let routine = exact(phase);
-    const strong = strongOf(phase);
-    // Retain the historical four-leg encoding, but retired reviewer settings
-    // cannot prevent a new task from planning or building. This leg never runs.
-    if (phase === "review" && (!routine.ok || !strong.ok)) {
-      // Only the unreadable half is replaced. A resolved routine reviewer (resolvePhaseAgent already checked that it
-      // may review) stays; the planner's routine stands in only when the review routine itself failed. The reviewer's
-      // own readable strong row still wins, and an inherited strong planner that may not review is dropped. The
-      // planner's alternates are carried, and the route picks among them only a candidate that may review
-      // (phase-routing.ts eligibleFor) rather than a leg the dispatcher would refuse.
+    const may = (one: RouteCandidate | null): one is RouteCandidate => one !== null && phaseBar(phase, one.provider) === null;
+    const routineRead = exact(phase);
+    const strongRead = strongOf(phase);
+    const lightRead = phase === "build" ? lightOf(phase) : { ok: true as const, light: null };
+    const tiers: CandidateTier[] = phase === "build" ? ["light", "routine", "strong"] : ["routine", "strong"];
+    const alternateReads = Object.fromEntries(tiers.map(tier => [tier, alternatesOf(phase, tier)])) as Partial<Record<CandidateTier, { alternates: RouteCandidate[]; problems: string[] }>>;
+    const alternatesFor = (tier: CandidateTier): RouteCandidate[] => alternateReads[tier]?.alternates ?? [];
+    const problems = [
+      ...(routineRead.ok ? [] : [routineRead.problem]),
+      ...(strongRead.ok ? [] : [strongRead.problem]),
+      ...(lightRead.ok ? [] : [lightRead.problem]),
+      ...tiers.flatMap(tier => alternateReads[tier]?.problems ?? []),
+    ];
+    const barred = routineRead.ok ? null : barredRoutine(phase);
+    const strong = strongRead.ok ? strongRead.strong : null;
+    const light = lightRead.ok ? lightRead.light : null;
+    // Same tier first, then stronger, then lighter: the order a missing routine is replaced in.
+    const others: (RouteCandidate | null)[] = [...alternatesFor("routine"), strong, ...alternatesFor("strong"), light, ...alternatesFor("light")];
+    const ownRoutine = routineRead.ok ? routineRead.routine : barred;
+    const eligible = may(ownRoutine) || others.some(may);
+
+    if (phase === "review" && !eligible) {
+      // (b): the planner's candidates, kept only where they may review, by tier.
       const plan = out.plan!;
-      const ownStrong = strong.ok ? strong.strong : null;
-      const inheritedStrong = plan.strong !== null && phaseBar("review", plan.strong.provider) === null ? plan.strong : null;
-      out.review = { ...plan, routine: routine.ok ? routine.routine : plan.routine, strong: ownStrong ?? inheritedStrong };
+      const reviewable = (tier: "routine" | "strong"): RouteCandidate[] =>
+        [tier === "routine" ? plan.routine : plan.strong, ...(plan.alternates?.[tier] ?? [])].filter(may);
+      const borrowedRoutine = reviewable("routine")[0] ?? reviewable("strong")[0] ?? null;
+      if (borrowedRoutine !== null) {
+        const borrowedStrong = reviewable("strong")[0] ?? null;
+        const alternates: Partial<Record<CandidateTier, RouteCandidate[]>> = {};
+        for (const [tier, own] of [["routine", borrowedRoutine], ["strong", borrowedStrong]] as const) {
+          const list = reviewable(tier).filter(one => own === null || one.provider !== own.provider);
+          if (list.length > 0) alternates[tier] = list;
+        }
+        out.review = { routine: borrowedRoutine, strong: borrowedStrong, ...(Object.keys(alternates).length === 0 ? {} : { alternates }) };
+      } else {
+        // Nothing configured may review: the historical encoding, and the review leg states its problem.
+        out.review = { routine: ownRoutine ?? plan.routine, strong };
+      }
       continue;
     }
-    if (!routine.ok && phase === "plan" && strong.ok) {
-      // A configured planner that may not plan (an Antigravity pair) does not sink the candidate set when another
-      // configured planner may: it stays as the routine candidate and the route (phase-routing.ts eligibleFor) moves
-      // the plan leg to the strong planner or a plan alternate, and says so. With no eligible planner it still refuses.
-      const barred = barredPlanner();
-      const mayPlan = (spec: RouteCandidate | null): boolean => spec !== null && phaseBar("plan", spec.provider) === null;
-      const eligibleAlternate = (tier: CandidateTier): boolean => {
-        const read = alternatesOf("plan", tier);
-        return read.ok && read.alternates.some(mayPlan);
-      };
-      if (barred !== null && (mayPlan(strong.strong) || eligibleAlternate("routine") || eligibleAlternate("strong"))) routine = { ok: true, routine: barred };
-    }
-    if (!routine.ok) return { ok: false, phase, problem: routine.problem };
-    if (!strong.ok) return { ok: false, phase, problem: strong.problem };
-    const light = phase === "build" ? lightOf(phase) : { ok: true as const, light: null };
-    if (!light.ok) return { ok: false, phase, problem: light.problem };
-    if (phase === "review") {
-      out.review = { routine: routine.routine, strong: strong.strong };
-      continue;
-    }
+    // (c)
+    if (!eligible) return { ok: false, phase, problem: problems[0] ?? `no ${PHASE_NOUN[phase]} is configured` };
+    // (d)
+    const routine = ownRoutine ?? others.find(may)!;
+
     // A tier's candidates on other providers (`--also`), one per provider.
     const alternates: Partial<Record<CandidateTier, RouteCandidate[]>> = {};
-    let primary: { light: RouteCandidate | null; strong: RouteCandidate | null } = { light: light.light, strong: strong.strong };
-    for (const tier of (phase === "build" ? ["light", "routine", "strong"] : ["routine", "strong"]) as CandidateTier[]) {
-      const read = alternatesOf(phase, tier);
-      if (!read.ok) return { ok: false, phase, problem: read.problem };
-      const own = tier === "routine" ? routine.routine : primary[tier];
+    let primary: { light: RouteCandidate | null; strong: RouteCandidate | null } = { light, strong };
+    for (const tier of tiers) {
+      const read = alternatesFor(tier);
+      const own = tier === "routine" ? routine : primary[tier];
       // With no candidate of its own, a tier's first alternate stands as it.
-      const list = own === null ? read.alternates.slice(1) : read.alternates.filter(one => one.provider !== own.provider);
-      if (own === null && read.alternates[0] !== undefined) primary = { ...primary, [tier]: read.alternates[0] };
+      const list = own === null ? read.slice(1) : read.filter(one => one.provider !== own.provider);
+      if (own === null && read[0] !== undefined) primary = { ...primary, [tier]: read[0] };
       if (list.length > 0) alternates[tier] = list;
     }
     out[phase] = {
-      routine: routine.routine,
+      routine,
       strong: primary.strong,
       ...(primary.light === null ? {} : { light: primary.light }),
       ...(Object.keys(alternates).length === 0 ? {} : { alternates }),
@@ -618,7 +653,7 @@ export function agentChoicesFor(store: Store, repo: string | null, route: PhaseR
     ];
     const own: (RouteCandidate | null)[] = phase === "repair"
       ? [tiers.routine, tiers.strong, ...everyOf(candidates.candidates.build)]
-      : phase === "review" ? [tiers.routine, tiers.strong] : everyOf(candidates.candidates[phase]);
+      : everyOf(candidates.candidates[phase]);
     const out: RouteCandidate[] = [];
     for (const one of own) {
       if (one === null || out.some(seen => sameSpec(seen, one))) continue;
