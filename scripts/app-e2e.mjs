@@ -783,8 +783,10 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   await page.goto(`${base}/chat`);
   await page.click('a[href="/tasks/new"][aria-label="New task"]');
   await page.waitForSelector('form[action="/tasks/add"]');
-  // Just the words, as a person types them; "plan first" (on by default) has the planner write the scope.
+  // Just the words, as a person types them, with "Read code before planning" on so the planner writes the scope (it is
+  // on by default only where a planner was chosen for the project).
   await page.fill('form[action="/tasks/add"] textarea[name="title"]', "Add a subtract function to src/math.js, with a test");
+  if (await page.locator('#nt-plan').count() > 0 && !(await page.locator('#nt-plan').isChecked())) await page.locator('#nt-plan').check();
   await Promise.all([page.waitForNavigation(), page.click('form[action="/tasks/add"] button.k-send')]);
   firstTask = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
   if (!firstTask) throw new Error(`filing didn't open the task: ${page.url()}`);
