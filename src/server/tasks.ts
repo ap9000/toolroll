@@ -2610,6 +2610,16 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           }
           return taskScreen(response, who, taskId, message, status);
         };
+        // The decision card's "Anything to add?": a password approval submits the card's form natively, so the note rides
+        // this post. Checked before any proof is spent: a note that won't store approves nothing. The release sheet has no
+        // note; the one-click path never sends one (it files the note through the steer door after its yes).
+        const typedNote = sheet ? "" : (body.get("note") ?? "").trim();
+        const checkedNote = typedNote === "" ? null : validateNote(typedNote);
+        if (checkedNote !== null && !checkedNote.ok) {
+          return approvalProblem("refused", `your note won't store, so nothing was approved: ${checkedNote.problem}`, 400);
+        }
+        const approvalNote = checkedNote?.note ?? null;
+        const noteOutcome: { unsaved: string | null } = { unsaved: null };
         const approvingRef = store.lookupRef(taskId);
         if (approvingRef?.plan === "requested") {
           return approvalProblem(
@@ -2662,16 +2672,26 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         }
         // A re-check is spent only if this yes is kept (sealed, or a protected-work vote recorded).
         // Read again inside the seal's transaction: what the form showed is still what it would approve, then the yes.
-        const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => store.transact(() =>
-          formDigestNow() !== digest ? { ok: false as const, reason: "changed" as const } : approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey))),
+        // The note is filed in the same transaction as a kept yes (transact nests), before any rebuild requeue, so the build
+        // that starts reads it. A note that doesn't file never undoes the yes: the answer says so in words.
+        const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => store.transact(() => {
+          if (formDigestNow() !== digest) return { ok: false as const, reason: "changed" as const };
+          const kept = approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey);
+          if (kept.ok && approvalNote !== null) noteOutcome.unsaved = fileApprovalNote(store, who, taskId, approvalNote, now);
+          return kept;
+        })),
           result => !result.ok && !(result.reason === "second-approver" && !result.already));
         if (!approved.ok) {
           // v102: a first yes on protected work is recorded, not refused — the page says who else is needed.
-          if (approved.reason === "second-approver") return approvalProblem("vote", gateWords({ verdict: "vote", have: approved.have, need: 2, already: approved.already }), 200);
+          if (approved.reason === "second-approver") {
+            const voted = gateWords({ verdict: "vote", have: approved.have, need: 2, already: approved.already });
+            return approvalProblem("vote", approvalNote === null ? voted : `${voted} Your note wasn't saved: a note is filed once the task is approved.`, 200);
+          }
           if (approved.reason === "policy") return approvalProblem("refused", approved.message, 403);
           const status = approved.reason === "changed" || approved.reason === "unrouted" ? 409 : 403;
           return approvalProblem("refused", approveRefusalWords(approved.reason), status);
         }
+        const noteUnsaved = noteOutcome.unsaved === null ? "" : ` Your note wasn't saved: ${noteOutcome.unsaved}`;
         // Approve & build again (the plan was rewritten after a build): the same yes requeues, only for the build the
         // sheet named, and only while it is still the task's latest result, made to an earlier plan than this one.
         const rebuildRaw = body.get("rebuild") ?? "";
@@ -2681,8 +2701,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           // requeueTask re-proves, in its own transaction, that it is still the latest result and that scope approved.
           const offered = named != null && named.taskRef === ref.id && named.role === "builder" && !!named.scopeDigest && named.scopeDigest !== scopeRow.digest;
           const requeued = offered ? store.requeueTask(taskId, who.name, now, { run: named.id, scopeDigest: scopeRow.digest }) : null;
-          if (requeued === null || (!requeued.ok && requeued.reason === "moved")) return approvalProblem("approved-not-rebuilt", "Approved. The task changed while this page was open, so it wasn't built again — check its status.", 200);
-          if (!requeued.ok) return approvalProblem("approved-not-rebuilt", `Approved, but building again didn't start (${requeued.reason}). Use Build again.`, 200);
+          if (requeued === null || (!requeued.ok && requeued.reason === "moved")) return approvalProblem("approved-not-rebuilt", `Approved. The task changed while this page was open, so it wasn't built again — check its status.${noteUnsaved}`, 200);
+          if (!requeued.ok) return approvalProblem("approved-not-rebuilt", `Approved, but building again didn't start (${requeued.reason}). Use Build again.${noteUnsaved}`, 200);
+        }
+        if (noteOutcome.unsaved !== null) {
+          const words = `Approved, but your note wasn't saved: ${noteOutcome.unsaved}`;
+          if (answersInPlace(request)) return answerApprovalInPlace(response, "approved", words, 200);
+          if (requestedReturn !== null && requestedReturn !== "next") return redirect(response, chatReturnWithSaid(approvalBack, words));
+          return taskScreen(response, who, taskId, words, 200);
         }
         if (!sheet && answersInPlace(request)) return answerApprovalInPlace(response, "approved", "Approved.", 200);
         return redirect(response, approvalBack);
@@ -4596,4 +4622,14 @@ function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: str
     const message = error instanceof Error && "replanStatus" in error ? error.message : "Couldn't restart planning. Nothing changed.";
     return { ok: false, status: 409, message };
   }
+}
+
+/** The decision card's note, filed with the approval it rode in on (web decision card): the same steer door as the task
+ * page's note, recorded as typed by its person. Called inside the approval's transaction after a kept yes; answers the
+ * words for a note that didn't file (null when it did), never undoing the yes. Appended last to preserve function
+ * ordinals in password-freshness.test.ts. */
+function fileApprovalNote(store: Store, who: Who, taskId: string, note: string, now: Date): string | null {
+  const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), note, now), now, note);
+  if (filed.ok) return null;
+  return filed.reason === "invalid-note" ? (filed.problem ?? "that note will not store") : filed.reason === "task-finished" ? "this task is already finished" : "no such task";
 }

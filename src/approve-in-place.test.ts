@@ -305,6 +305,14 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   const freshJson = await freshRes.json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
   const exactDigest = freshJson.view.decide!.approve.fields["digest"]!;
   const exactNonce = freshJson.view.decide!.approve.fields["nonce"]!;
+  // The card's approve form carries its note field by the name the route reads, so a password (native) submit sends it.
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { FormToken } = await import("./browser/ui/post-form.js");
+  const { TaskView } = await import("./browser/views/task-view.js");
+  const cardMarkup = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view: freshJson.view as never, csrf: "csrf" })));
+  const cardForm = /<form[^>]*data-decision-card=""[^>]*>[\s\S]*?<\/form>/.exec(cardMarkup)?.[0] ?? "";
+  expect(cardForm).toMatch(/<textarea[^>]*name="note"/);
   const approved = await alex.post(`/t/${id}/approve`, { nonce: exactNonce, digest: exactDigest, return: "next" }, IN_PLACE);
   expect(approved.status).toBe(200);
   expect(await approved.json()).toEqual({ outcome: "approved", words: "Approved." });
@@ -318,4 +326,35 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   expect(afterDecide.view.decide ?? null).toBeNull();
   const refusedReplan = await alex.post(`/t/${id}/plan`, { note: "Too late." });
   expect(refusedReplan.status).toBe(409);
+});
+
+test("decision card's note: a password (native) approval files it once with the yes; a note that won't store approves nothing and spends no nonce; one click without a note files nothing", async () => {
+  const { TEXT_LIMITS } = await import("./text-limits.js");
+  const alex = await signIn("alex", password);
+  const notesOf = (id: string) => store.listSteerNotes(store.refFor("built-in", id).id).map(one => one.note);
+
+  // (b) A note over the limit, or with a control character, refuses before any proof: unapproved, nothing filed, and
+  // the form's nonce still approves afterwards.
+  const plan = await filed(alex, "t-note");
+  for (const note of ["x".repeat(TEXT_LIMITS.note + 1), "Ring \u0007 the bell"]) {
+    const refused = await alex.post("/t/t-note/approve", { nonce: plan.nonce, digest: plan.digest, token: password, note });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toMatch(/your note won(&#39;|&#x27;|')t store, so nothing was approved/);
+    expect(store.getScope("t-note")?.approvedBy ?? null).toBeNull();
+    expect(notesOf("t-note")).toEqual([]);
+  }
+
+  // (a) The native post the card makes when a password is needed: password, exact digest and nonce, and the note.
+  const approved = await alex.post("/t/t-note/approve", { nonce: plan.nonce, digest: plan.digest, token: password, note: "  Keep the old route working too.  " });
+  expect(approved.status).toBe(303);
+  expect(approved.headers.get("location")).toBe("/t/t-note");
+  expect(store.getScope("t-note")?.approvedBy).toBe("alex");
+  expect(notesOf("t-note")).toEqual(["Keep the old route working too."]);
+
+  // (c) One click in place sends no note (postInPlace): approved, and nothing extra filed.
+  const click = await filed(alex, "t-click");
+  const placed = await alex.post("/t/t-click/approve", { nonce: click.nonce, digest: click.digest, return: "next" }, IN_PLACE);
+  expect(await placed.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope("t-click")?.approvedBy).toBe("alex");
+  expect(notesOf("t-click")).toEqual([]);
 });

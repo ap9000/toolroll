@@ -339,7 +339,7 @@ export const CONSOLE_FORMS = {
   taskCancel: formContract("POST /t/<task>/cancel", ["reason", "state", "run"]),
   taskRoute: formContract("POST /t/<task>/route", ["size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
   taskScope: formContract("POST /t/<task>/scope", ["sawDigest", "permission-mode", "quality-mode", "budget-usd", "budget-microusd", "requirement", "requirement-new", "requirement-how", "requirement-new-how", "goal-brief", "goal", "not", "touches", "acceptance"]),
-  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey"]),
+  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey", "note"]),
   releasePasskeyChallenge: formContract("POST /t/<task>/release/passkey/challenge", ["digest"]),
   releasePushPhone: formContract("POST /t/<task>/release/push-phone", ["digest"]),
   releaseStart: formContract("POST /release/start", ["repo", "version", "branch", "full"]),

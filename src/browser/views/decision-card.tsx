@@ -231,8 +231,11 @@ export function DecisionCard({
       {live && (
         <div className="k-field so-decide-note">
           <label htmlFor={noteId} className="k-label">Anything to add?</label>
+          {/* Named so a native (password) submit of this card's approve form carries the note: the server files it
+              with the approval. The one-click path posts only digest and nonce, then sends the note itself. */}
           <KTextarea
             id={noteId}
+            name="note"
             rows={2}
             maxLength={TEXT_LIMITS.note}
             placeholder="Optional note"
