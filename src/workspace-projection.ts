@@ -137,10 +137,11 @@ export const REVIEW_TOKENS: ReadonlySet<string> = new Set(["reviewing", "review-
  * the v50 dispatch contract; nothing here changes the lifecycle.
  */
 function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
-  // The one automatic review (build-review.ts) holds the result only while it
-  // is queued or running. A failed review never blocks: the result reads as
-  // it would unreviewed, marked "not reviewed" by the result itself.
-  if (review === null || review.automaticPending !== true || (review.state !== "queued" && review.state !== "running")) return null;
+  // The one automatic review (build-review.ts) holds the result while its
+  // build_review row is still pending, whatever the retry projection reads
+  // (build-review.ts settles a failed or stale pending row as not-reviewed on
+  // its next pass). Once settled, the result reads as it would unreviewed.
+  if (review === null || review.automaticPending !== true) return null;
   const reviewer = review.reviewer?.trim() || "the automatic review";
   return { token: "reviewing", label: "Waiting for review", detail: `${reviewer} reviews it next.`, tone: "neutral", action: { label: OPEN_RESULT, kind: "open-result" } };
 }
@@ -674,7 +675,7 @@ function workStatusWordsOf(facts: WorkFacts, resultDisplay?: DisplayStatus): Wor
   const result = facts.state === "done" ? resultDisplay ?? resultStatusOf(facts.result, facts.publication) : null;
   const running = facts.liveRunId !== null || (dispatch?.condition === "running" && !REVIEW_TOKENS.has(dispatch.code));
   const question = (facts.state === "queued" || facts.state === "running" || facts.state === "done") ? facts.openDecision ?? null : null;
-  const held = (facts.heldFindings ?? 0) > 0 && facts.state !== "cancelled";
+  const held = (facts.heldFindings ?? 0) > 0 && facts.state !== "cancelled" && result?.token !== "reviewing";
   const needs = (dispatch !== null && !REVIEW_TOKENS.has(dispatch.code) && needsPerson(dispatch)) || question !== null || held;
   const views: WorkView[] = ["all"];
   if (needs) views.push("needs-you");

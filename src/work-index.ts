@@ -344,7 +344,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     AND digest=scope_digest AND ((result_role='scout' AND result_outcome='built') OR
       (result_role='builder' AND result_outcome IN ('built','no-change') AND length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*')) ready,
     state='done' AND review_pending AND broken=0 AND earlier_active=0 AND live_lease IS NULL
-    AND question_id IS NULL AND hold_id IS NULL AND stop_run IS NULL AND custody_unresolved=0 AND scope_valid AND approved
+    AND question_id IS NULL AND stop_run IS NULL AND custody_unresolved=0 AND scope_valid AND approved
     AND digest=scope_digest AND (unfinished IS NULL OR NOT EXISTS(SELECT 1 FROM run u WHERE u.task_ref=f.ref_id AND u.outcome IS NULL AND u.role<>'reviewer'))
     AND result_role='builder' AND result_outcome IN ('built','no-change') AND length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*' reviewing
   FROM facts f
@@ -377,8 +377,8 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN state='cancelled' THEN 'cancelled'
     WHEN earlier_active>0 AND state='done' THEN 'earlier-active'
     WHEN stop_run IS NOT NULL THEN CASE WHEN stop_settled IS NULL THEN 'stopping' ELSE 'stopped' END
-    WHEN held_findings>0 AND state<>'failed' THEN 'finding-held'
     WHEN reviewing THEN 'reviewing'
+    WHEN held_findings>0 AND state<>'failed' THEN 'finding-held'
     WHEN ready THEN CASE WHEN checked_id IS NULL THEN 'ready-to-check' ELSE 'complete' END
     WHEN state='done' AND question_id IS NOT NULL AND hold_id IS NULL THEN 'waiting-decision'
     WHEN state='done' THEN 'result-needs-attention'

@@ -16,7 +16,7 @@ import { storeEvidence } from "./evidence.js";
 import { recordRunCheckLevel } from "./check-levels.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { buildReviewOf, buildReviewPass } from "./build-review.js";
-import { workCountsByProject, workIndexPage, workIndexTask } from "./work-index.js";
+import { workCountsByProject, workIndexPage, workIndexTask, workStateRows } from "./work-index.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { needsPerson, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
@@ -25,7 +25,8 @@ import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { stageOfDispatch, taskStatusOf } from "./task-status.js";
 import { projectStates } from "./agent-state.js";
 import { workNeeds } from "./server/home.js";
-import { WAITS } from "./needs-you.js";
+import { NEEDS, WAITS } from "./needs-you.js";
+import { sendFinding } from "./findings.js";
 import { withWorkReads } from "./work-reads.js";
 import { mintCoordinator } from "./coordinator.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -96,7 +97,7 @@ function setupWorld(reviewProvider: "codex" | "claude" = "codex") {
     store.finishRun(run, { outcome: "built", committed: true, now: T0 });
     store.setTaskState(id, "done", T0);
     recordRunCheckLevel(store, { id: run, taskId: id, repo: REPO }, "off", "project", T0);
-    const manualDetail = `criterion "c1" requires manual-review evidence, which only a person can confirm`;
+    const manualDetail = `criterion "c1" requires manual-review evidence — an operator must accept it before this can verify`;
     store.saveProofVerdict(run, "short", [manualDetail], T0, [
       { id: "c1", statement: MANUAL_STATEMENT, requiredEvidence: ["manual-review"], state: "manual-review", detail: [manualDetail], answered: [{ kind: "manual-review", ref: "Ready to inspect" }], review: null },
       { id: "c2", statement: "Automated check passes", requiredEvidence: ["changed-path"], state: "pass", detail: [], answered: [{ kind: "changed-path", ref: "src/app.ts" }], review: null },
@@ -387,5 +388,164 @@ describe("pending automatic review stays out of Needs you", () => {
       word: { word: "Ready" },
       detail: `Check this requirement yourself, then accept it: ${MANUAL_STATEMENT}`,
     });
+  });
+
+  test("a held finding on the family stays out of Needs you while the latest build is pending automatic review, then returns once reviewed", () => {
+    const { store, root, access, createFinishedBuild } = setupWorld("codex");
+    const run = createFinishedBuild("held-finding-pending");
+    const sent = sendFinding(store, { taskId: "held-finding-pending", source: "person", by: "alex", summary: "Check edge case before shipping." }, T0);
+    if (!sent.ok) throw new Error(sent.message);
+    store.handle.prepare("UPDATE finding SET state = 'with-person' WHERE id = ?").run(sent.id);
+
+    maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    // While automatic review is pending: absent from Needs you and its count; status and dispatch say Waiting for review.
+    const pendingNeeds = workIndexPage(store, T0, access, { view: "needs-you", root });
+    expect(pendingNeeds.items).toEqual([]);
+    expect(pendingNeeds.totals["needs-you"]).toBe(0);
+    expect(workStateRows(store, T0, access)).toMatchObject([{ rootId: "held-finding-pending", code: "reviewing", needs: false }]);
+
+    const pendingItem = workIndexTask(store, "held-finding-pending", T0, access, root)!;
+    expect(pendingItem.status.label).toBe("Waiting");
+    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.status.views).not.toContain("needs-you");
+    expect(pendingItem.ask).toBeNull();
+
+    const pendingDispatch = diagnoseTaskDispatch(store, "held-finding-pending", T0)!;
+    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Waiting for review", detail: "Codex reviews it next.", action: null });
+    expect(needsPerson(pendingDispatch)).toBe(false);
+
+    const pendingSummary = taskWorkSummaryOf(store, "held-finding-pending", T0, access)!;
+    expect(pendingSummary.status).toMatchObject({ token: "reviewing", label: "Waiting", detail: "Waiting for review — Codex reviews it next.", rank: 2 });
+    expect(pendingSummary.status.views).not.toContain("needs-you");
+
+    const pendingAssignment = assignmentOf(store, "held-finding-pending", T0, access, root)!;
+    expect(pendingAssignment.state).toBe("checking");
+    // Pages read the assignment together with its work status, as here.
+    const pendingPresentation = assignmentPresentationOf(pendingAssignment, { workStatus: pendingSummary.status });
+    expect(pendingPresentation.taskStatus.headline).toBe("Waiting");
+    expect(pendingPresentation.taskStatus.sentence).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingPresentation.status.views).not.toContain("needs-you");
+
+    // Once build_review settles as reviewed, finding-held returns to Needs you.
+    const T1 = new Date(T0.getTime() + 60_000);
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: [] }), T1.toISOString(), run);
+    store.bumpWake();
+
+    const afterNeeds = workIndexPage(store, T1, access, { view: "needs-you", root });
+    expect(afterNeeds.items).toHaveLength(1);
+    expect(afterNeeds.totals["needs-you"]).toBe(1);
+    expect(afterNeeds.items[0]!.status).toMatchObject({ label: "Needs you", detail: NEEDS.finding.sentence({}) });
+    expect(afterNeeds.items[0]!.primaryAction).toMatchObject({ code: "inspect-findings", label: "Open finding" });
+    expect(workStateRows(store, T1, access)).toMatchObject([{ rootId: "held-finding-pending", code: "finding-held", needs: true }]);
+
+    const afterSummary = taskWorkSummaryOf(store, "held-finding-pending", T1, access)!;
+    expect(afterSummary.status).toMatchObject({ token: "finding-held", label: "Needs you", detail: NEEDS.finding.sentence({}) });
+    expect(afterSummary.status.views).toContain("needs-you");
+
+    const afterAssignment = assignmentOf(store, "held-finding-pending", T1, access, root)!;
+    const afterPresentation = assignmentPresentationOf(afterAssignment, { workStatus: afterSummary.status });
+    expect(afterPresentation.taskStatus.headline).toBe("Needs you");
+    expect(afterPresentation.taskStatus.sentence).toBe(NEEDS.finding.sentence({}));
+  });
+
+  test("an operator hold on a finished task with a pending automatic review reads reviewing and stays out of Needs you until review settles", () => {
+    const { store, root, access, createFinishedBuild } = setupWorld("codex");
+    const run = createFinishedBuild("held-task-pending");
+    const ref = store.lookupRef("held-task-pending")!.id;
+    store.hold(ref, "waiting on release window", null, T0);
+
+    maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    expect(workStateRows(store, T0, access)).toMatchObject([{ rootId: "held-task-pending", code: "reviewing", needs: false }]);
+    const pendingNeeds = workIndexPage(store, T0, access, { view: "needs-you", root });
+    expect(pendingNeeds.items).toEqual([]);
+    expect(pendingNeeds.totals["needs-you"]).toBe(0);
+
+    const pendingItem = workIndexTask(store, "held-task-pending", T0, access, root)!;
+    expect(pendingItem.status.label).toBe("Waiting");
+    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.status.views).not.toContain("needs-you");
+    expect(pendingItem.ask).toBeNull();
+
+    const pendingDispatch = diagnoseTaskDispatch(store, "held-task-pending", T0)!;
+    expect(pendingDispatch).toMatchObject({ code: "reviewing", condition: "waiting", summary: "Waiting for review", detail: "Codex reviews it next.", action: null });
+    expect(needsPerson(pendingDispatch)).toBe(false);
+
+    // Once the automatic review settles, the operator hold surfaces as result-needs-attention in Needs you.
+    const T1 = new Date(T0.getTime() + 60_000);
+    store.handle.prepare("UPDATE build_review SET state = 'reviewed', findings_json = ?, finished_at = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: [] }), T1.toISOString(), run);
+    store.bumpWake();
+
+    expect(workStateRows(store, T1, access)).toMatchObject([{ rootId: "held-task-pending", code: "result-needs-attention", needs: true }]);
+    const afterNeeds = workIndexPage(store, T1, access, { view: "needs-you", root });
+    expect(afterNeeds.items).toHaveLength(1);
+    expect(afterNeeds.totals["needs-you"]).toBe(1);
+  });
+
+  test("a failed reviewer attempt whose retry projection is retryable stays Waiting for review with no manual-check ask while build_review is still pending", () => {
+    const { store, root, access, createFinishedBuild } = setupWorld("codex");
+    const run = createFinishedBuild("failed-attempt-pending");
+    maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
+
+    // Admit the automatic review request, record reviewer_run, then fail the reviewer attempt while build_review stays pending.
+    const req = store.openReviewRequests()[0]!;
+    const admitted = store.admitReview(req.id, { runner: "builder-1", token: "runner-token", provider: "codex", model: "gpt-5.4" }, T0);
+    expect(admitted.ok).toBe(true);
+    if (!admitted.ok) throw new Error("admitReview failed");
+    store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, run);
+    store.finishRun(admitted.reviewerRunId, { outcome: "failed", reason: "reviewer-timeout", now: T0 });
+
+    expect(store.reviewRetryStateOf(run)?.state).toBe("retryable");
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    const pendingDispatch = diagnoseTaskDispatch(store, "failed-attempt-pending", T0)!;
+    expect(pendingDispatch).toMatchObject({
+      code: "reviewing",
+      condition: "waiting",
+      summary: "Waiting for review",
+      detail: "Codex reviews it next.",
+      action: null,
+      review: { state: "retryable" },
+    });
+    expect(needsPerson(pendingDispatch)).toBe(false);
+
+    const pendingSummary = taskWorkSummaryOf(store, "failed-attempt-pending", T0, access)!;
+    expect(pendingSummary.status).toMatchObject({
+      token: "reviewing",
+      label: "Waiting",
+      detail: "Waiting for review — Codex reviews it next.",
+      rank: 2,
+    });
+    expect(pendingSummary.status.views).not.toContain("needs-you");
+
+    const pendingNeeds = workIndexPage(store, T0, access, { view: "needs-you", root });
+    expect(pendingNeeds.items).toEqual([]);
+    expect(pendingNeeds.totals["needs-you"]).toBe(0);
+    const pendingItem = workIndexTask(store, "failed-attempt-pending", T0, access, root)!;
+    expect(pendingItem.status.label).toBe("Waiting");
+    expect(pendingItem.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(pendingItem.ask).toBeNull();
+
+    // Once build_review settles as not-reviewed, the manual-check ask surfaces in Needs you.
+    const T1 = new Date(T0.getTime() + 60_000);
+    store.handle.prepare("UPDATE build_review SET state = 'not-reviewed', reason = 'reviewer timed out', finished_at = ? WHERE run = ?")
+      .run(T1.toISOString(), run);
+    store.bumpWake();
+
+    const afterNeeds = workIndexPage(store, T1, access, { view: "needs-you", root });
+    expect(afterNeeds.items).toHaveLength(1);
+    expect(afterNeeds.totals["needs-you"]).toBe(1);
+    expect(afterNeeds.items[0]!.status).toMatchObject({
+      label: "Needs you",
+      detail: `Check this requirement yourself, then accept it: ${MANUAL_STATEMENT}`,
+    });
+    const afterDispatch = diagnoseTaskDispatch(store, "failed-attempt-pending", T1)!;
+    expect(afterDispatch.code).toBe("needs-verification");
+    expect(afterDispatch.action).toBe("open-result");
   });
 });

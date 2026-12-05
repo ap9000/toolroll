@@ -390,7 +390,7 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     );
     if (REVIEW_TOKENS.has(status.token)) {
       const code = status.token as "reviewing" | "review-pending" | "review-failed" | "review-exhausted";
-      return answer(code, "waiting", status.label, status.detail, { action: retry?.state === "retryable" ? "retry-review" : null, review });
+      return answer(code, "waiting", status.label, status.detail, { action: !automaticPending && retry?.state === "retryable" ? "retry-review" : null, review });
     }
     if (!accepted && proof?.verdict === "refuted") return answer("proof-refuted", "waiting", status.label, `${status.detail} Open the result to send it back, or accept it with a reason.`, { action: "open-result", review });
     if (!accepted && proof?.verdict === "short") return answer("needs-verification", "waiting", status.label, `${status.detail} Open the result to see which requirements still need checking.`, { action: "open-result", review });
