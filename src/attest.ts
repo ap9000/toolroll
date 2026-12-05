@@ -22,6 +22,7 @@ import { execFile } from "node:child_process";
 import { realpathSync, statSync, accessSync, constants } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
+import { RUNTIME_TOOLS } from "./model-catalog.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 export type AttestationRange = {
@@ -36,6 +37,10 @@ export type AttestationRange = {
 /** Tier-1 providers deliberately have NO entry: no probe, no new refusal —
  * their spawn road stays byte-identical (spec A2). */
 const ATTESTATIONS: Partial<Record<ProviderId, AttestationRange>> = {
+  // 0.60.0 was run through the 0.57.0 steps on 2026-12-05 and is NOT attested.
+  // No sign-in was reachable, so S1, S3 and S4 could not run, and an untrusted
+  // folder now lowers the approval mode instead of refusing. See
+  // docs/CERTIFICATION.md, "Gemini CLI 0.60.0 attestation (2026-12-05)".
   gemini: { floor: "0.57.0", ceiling: "0.58.0", fixturesAt: "0.57.0" },
 };
 
@@ -77,6 +82,34 @@ export function versionInRange(version: string, range: AttestationRange): boolea
   const ceiling = parsePlain(range.ceiling);
   if (v === null || floor === null || ceiling === null) return false;
   return atLeast(v, floor) && !atLeast(v, ceiling);
+}
+
+function supportedSpan(range: AttestationRange): string {
+  const floor = parsePlain(range.floor);
+  const ceiling = parsePlain(range.ceiling);
+  const bounds = `${range.floor} up to, not including, ${range.ceiling}`;
+  if (floor !== null && ceiling !== null && floor[0] === ceiling[0] && ceiling[2] === 0 && ceiling[1] > floor[1]) {
+    const lastMinor = ceiling[1] - 1;
+    const family = lastMinor === floor[1]
+      ? `${floor[0]}.${floor[1]}.x`
+      : `${floor[0]}.${floor[1]}.x–${ceiling[0]}.${lastMinor}.x`;
+    return `${family} (${bounds})`;
+  }
+  return bounds;
+}
+
+/** One shared refusal line for both the pre-spawn gateway and runner readiness:
+ * keeps the `installed <binary> <v> is outside this build's attested range`
+ * prefix and tells the person how to install a supported version. */
+export function unattestedWords(binary: string, installed: string, range: AttestationRange): string {
+  const shown = installed.trim() || "(unversioned)";
+  const head = `installed ${binary} ${shown} is outside this build's attested range ${supportedSpan(range)}`;
+  const toolEntry = Object.entries(RUNTIME_TOOLS).find(([, tool]) => tool.command === binary);
+  if (toolEntry === undefined) return head;
+  const [toolId, tool] = toolEntry;
+  const floor = parsePlain(range.floor);
+  const target = floor === null ? range.floor : `${floor[0]}.${floor[1]}`;
+  return `${head} — \`toolroll models update ${toolId}\` only moves to the newest release and cannot downgrade; install a supported version with \`npm install -g ${tool.pkg}@${target}\``;
 }
 
 /** PATH resolution to ONE absolute realpath — the path the probe runs and
@@ -194,7 +227,7 @@ export async function attestProvider(
   if (!versionInRange(version, range)) {
     return {
       ok: false,
-      problem: `${binary} ${version} is installed; ${range.floor} up to (not including) ${range.ceiling} is the attested range — re-attestation is a release act, not a retry`,
+      problem: unattestedWords(binary, version, range),
       version,
     };
   }

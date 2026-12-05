@@ -1,4 +1,4 @@
-import { executeSharedAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
+import { executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
  * The confirm doors (mate arc §2, ruling 7; v3 §9): a pending proposal —
@@ -282,6 +282,8 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       if (options.typedStart !== undefined && proposal.kind !== "action") return { ok: false, kind: proposal.kind, reason: "refused", said: TYPED_START_REFUSED } as const;
       if (proposal.kind === "action") {
         if (proposal.state !== "pending") return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." } as const;
+        // A card of a kind that no longer exists (an act was removed since it was drafted) is stale, never run.
+        if (typeof proposal.payload["operation"] === "string" && !isChatAction(proposal.payload["operation"])) return { ok: false, kind: proposal.kind, reason: "stale", said: "This action is no longer available. Ask for a fresh proposal." } as const;
         const action = sharedActionPayload(proposal.payload);
         if (action === null) return { ok: false, kind: proposal.kind, reason: "refused", said: "This action is incomplete." } as const;
         if (options.via === "cli" && action.operation === "task_start") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: startFromTerminalWords(store, action) } as const;

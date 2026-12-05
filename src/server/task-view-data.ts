@@ -431,7 +431,6 @@ function agentsCardData(
   taskId: string,
   view: RouteView | null | undefined,
   canEdit: boolean,
-  signIn?: { href: string; action: string },
 ): BrowserTaskAgentsCard | null {
   if (view === null || view === undefined) return null;
   const p = view.projection;
@@ -450,7 +449,6 @@ function agentsCardData(
     view,
     summary: agentsSummaryWords(view),
     canEdit,
-    signIn: signIn ?? null,
     phases,
     sizeOptions: TASK_SIZES.map(one => ({ value: one, label: sizeConsequence(one, false), selected: one === (p?.size?.size ?? "medium") })),
     risky: p?.size?.risky === true,
@@ -665,7 +663,6 @@ export type TaskViewInput = {
   route?: RouteView | null;
   resultRecord?: string | null;
   canEditRoute?: boolean;
-  routeSignIn?: { href: string; action: string };
   runs: Run[];
   completion?: {
     runId: number;
@@ -1072,7 +1069,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           stopAction: rel.carrying && data.canStopRelease === true && data.csrf !== "" ? `${taskHref(task.id)}/stop-carrying` : null },
     reuseRecipeHref: data.repo !== null && data.scope !== null ? `/recipes/from-task?task=${encodeURIComponent(task.id)}` : null,
     auditHref: `${taskHref(data.rootId ?? task.id)}/evidence`,
-    agents: agentsCardData(task.id, agentlessRoute(data.dispatch ?? null, data.route) ? null : data.route, data.canEditRoute === true && data.csrf !== "", data.routeSignIn),
+    agents: agentsCardData(task.id, agentlessRoute(data.dispatch ?? null, data.route) ? null : data.route, data.canEditRoute === true && data.csrf !== ""),
     revision: revisionInApproval || data.revision == null ? null : "problem" in data.revision
       ? { problem: data.revision.problem, kindLabel: "Revision brief", sourceRun: 0, comments: [], lineage: [] }
       : {

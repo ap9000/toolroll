@@ -727,6 +727,8 @@ const SETTINGS_PAGE_ROLES: Record<string, RoleOptions> = {
   slack: approver("An installation approver can connect Slack.", "/settings"),
   "slack/manifest": approver("An installation approver can connect Slack.", "/settings"),
 };
+// Settings → Models' role menus in full, fetched by the page when they are opened: the page's own reader, a browser session.
+get("settings", "settings.models-menus", "/settings/models/menus", { callers: ["cookie"], ...free });
 for (const one of ["models", "tools", "project", "approval", "policy", "sessions", "integrations", "monitoring", "updates", "retention", "storage", "pull-requests", "checks", "backups", "data", "sign-in", "lead", "teams", "discord", "slack", "slack/manifest"]) {
   get(one === "sessions" ? "people" : "settings", `settings.${one}`, `/settings/${one}`, { ...free, ...SETTINGS_PAGE_ROLES[one] });
 }
@@ -938,7 +940,6 @@ for (const one of ["accept", "keep", "suggest-on", "try"]) post("settings", `set
 for (const one of ["turn-off", "not-now", "suggest-off", "stop"]) post("settings", `settings.models-${one}`, `/settings/models/${one}`, operator("An instance operator changes which models run.", "/settings/models"));
 // Any other models action answers the models area's own refusal.
 post("settings", "settings.code-map", "/settings/project/code-map", { project: "form", ...approver("An approver turns the code map on or off.", "/settings/project") });
-post("settings", "settings.code-map-holdout", "/settings/project/code-map/holdout", { project: "form", ...approver("A person ends the holdout.", "/settings/project") });
 post("settings", "settings.models-act", "^\\/settings\\/models\\/.*$", { sample: "/settings/models/unknown", ...MODELS });
 post("settings", "settings.knowledge-refresh", "/settings/knowledge/refresh", { project: "form", limited: "unscoped", ...approver("Sign in as an approver to refresh project context.", "/settings/knowledge") });
 post("settings", "settings.knowledge-proposal", "/settings/knowledge/proposal", { project: "form", ...approver("Sign in as an approver to decide memory proposals.", "/settings/knowledge") });

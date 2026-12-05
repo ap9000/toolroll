@@ -257,16 +257,18 @@ describe("shared chat action lifecycle", () => {
     await expect(preparePluginInstallAction(store, who, { repo, url: root }, root, now, fetched)).rejects.toThrow(/github/i);
     expect(() => prepareSharedAction(store, who, "plugin_install", { ...input, bundle: prepared.state["bundle"] }, root, now)).toThrow();
   });
-  test("the code map's switch and holdout are cards a person confirms, re-proved in the write", () => {
+  test("the code map's switch is a card a person confirms, re-proved in the write; a saved holdout card is stale", () => {
     store.upsertProject(repo, "repo", now, { remoteUrl: "https://git.example/repo.git" });
-    store.handle.prepare("UPDATE project SET code_map_enroll_until = '2099-01-01T00:00:00.000Z'").run();
-    const read = () => ({ ...store.handle.prepare("SELECT code_map, code_map_enroll_until AS until FROM project WHERE path = ?").get(repo) });
+    const read = () => ({ ...store.handle.prepare("SELECT code_map FROM project WHERE path = ?").get(repo) });
     const off = proposal("code_map_switch", { repo, on: false });
     expect(read().code_map).toBe(1);
     expect(confirm(off)).toMatchObject({ ok: true });
     expect(read().code_map).toBe(0);
-    expect(confirm(proposal("code_map_holdout_end", { repo }))).toMatchObject({ ok: true });
-    expect(read().until).toBe(now.toISOString());
+    // A card drafted before the holdout act was removed (code_map_holdout_end) is refused, never run.
+    const shape = prepareSharedAction(store, who, "code_map_switch", { repo, on: true }, root, now);
+    const old = proposal("code_map_switch", {}, { ...shape, operation: "code_map_holdout_end" as ChatAction, request: { repo } });
+    expect(confirm(old)).toMatchObject({ ok: false, reason: "stale" });
+    expect(read().code_map).toBe(0);
   });
 
   test("the lead proposes a project tool as a card that needs the password screen; removal is an ordinary card", () => {

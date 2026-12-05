@@ -1,6 +1,6 @@
 /** Who may change the code map, on the write itself (docs/plans/code-map.md §5). */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { endHoldout, setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
+import { setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
 import { codeMapOn } from "./code-map-store.js";
 import { asLocalOwner, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { addApprover } from "./scope.js";
@@ -20,22 +20,15 @@ beforeEach(() => {
 afterEach(() => { store.close(); vi.unstubAllEnvs(); });
 
 const person = (method: string, actor = "alex"): MapDoor => ({ kind: "person", person: { actor, generation: generation(actor), method } });
-const enroll = () => store.handle.prepare("UPDATE project SET code_map_enroll_until = '2026-12-01T00:00:00.000Z'").run();
-const enrolled = () => store.handle.prepare("SELECT code_map_enroll_until AS u FROM project").get()!["u"];
 
 describe("a person", () => {
-  test.each([["password-now"], ["session"], ["cli-login"], ["sso-now"]])("a %s proof switches it and ends the holdout", method => {
-    enroll();
+  test.each([["password-now"], ["session"], ["cli-login"], ["sso-now"]])("a %s proof switches it", method => {
     expect(setCodeMapSwitch(store, person(method), REPO, false, NOW)).toEqual({ ok: true });
     expect(codeMapOn(store, REPO)).toBe(false);
-    expect(endHoldout(store, person(method), REPO, NOW)).toEqual({ ok: true });
-    expect(enrolled()).toBe(NOW.toISOString());
-    expect(store.actionLedger({ repos: null }).map(one => one.action)).toEqual(expect.arrayContaining(["code map switched", "code map holdout ended"]));
+    expect(store.actionLedger({ repos: null }).map(one => one.action)).toContain("code map switched");
   });
-  test.each([["lead-token"], ["remote-token"], ["made-up"]])("attack: a %s is refused both acts", method => {
-    enroll();
+  test.each([["lead-token"], ["remote-token"], ["made-up"]])("attack: a %s is refused", method => {
     expect(setCodeMapSwitch(store, person(method), REPO, false, NOW).ok).toBe(false);
-    expect(endHoldout(store, person(method), REPO, NOW).ok).toBe(false);
     expect(codeMapOn(store, REPO)).toBe(true);
   });
   test("attack: a viewer is refused", () => {
@@ -71,15 +64,5 @@ describe("the local owner", () => {
     expect(asLocalOwner(owner("read"), () => setCodeMapSwitch(store, door, REPO, false, NOW)).ok).toBe(false);
     expect(asLocalOwner(owner("code-map-switch"), () => setCodeMapSwitch(store, door, REPO, false, NOW))).toEqual({ ok: true });
     expect(codeMapOn(store, REPO)).toBe(false);
-  });
-  test("attack: never the holdout, by door or by basis", () => {
-    store.close();
-    store = openStore(":memory:", { createdBy: "laptop" });
-    const init = initLocalMode(store, { owner: "alex", fenceAvailable: true, now: NOW });
-    if (!init.ok) throw new Error(init.reason);
-    store.upsertProject(REPO, "shop", NOW, { remoteUrl: "https://git.example/shop.git" });
-    expect(asLocalOwner(owner("code-map-switch"), () => endHoldout(store, door, REPO, NOW))).toEqual({ ok: false, problem: "Ending the holdout takes a person's own sign-in." });
-    expect(endHoldout(store, person("local-owner"), REPO, NOW).ok).toBe(false);
-    expect(asLocalOwner(owner("code-map-switch"), () => endHoldout(store, person("session"), REPO, NOW)).ok).toBe(false);
   });
 });

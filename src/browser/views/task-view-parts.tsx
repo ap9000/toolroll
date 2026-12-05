@@ -264,7 +264,7 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
 
 function AgentsCard({ agents }: { agents: BrowserTaskAgentsCard }) {
   const action = `/t/${encodeURIComponent(agents.taskId)}/route`;
-  const controlsAllowed = agents.canEdit && agents.view.editable && agents.signIn === null;
+  const controlsAllowed = agents.canEdit && agents.view.editable;
   const p = agents.view.projection;
   const standingBadge = agents.view.kind === "unreadable" ? "Cannot be read"
     : agents.view.source === "approved" ? "Approved"
@@ -331,9 +331,6 @@ function AgentsCard({ agents }: { agents: BrowserTaskAgentsCard }) {
       </li>)}
     </ul>}
     {agents.canEdit && !agents.view.editable && <p className="meta">{agents.view.editableWhy ?? "the agents cannot change right now"}</p>}
-    {agents.canEdit && agents.view.editable && agents.signIn !== null && <p className="meta">
-      <a className="button secondary" data-builder-password="" href={agents.signIn.href}>{agents.signIn.action}</a> to change agents for this task.
-    </p>}
     {controlsAllowed && <details className="agents-change">
       <summary>Change agents</summary>
       <div className="agents-controls">

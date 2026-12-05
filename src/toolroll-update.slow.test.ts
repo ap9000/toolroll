@@ -486,6 +486,20 @@ test("the stopped service's processes include its `up` child, the one that owns 
   } finally { f.close(); }
 });
 
+test("the stopped service's processes include every process under it: controller -> up -> console and worker", async () => {
+  const f = fixture(), controller = fakePid(1), up = fakePid(2), console_ = fakePid(3), worker = fakePid(4);
+  try {
+    const tree: Record<string, number[]> = { [controller]: [up], [up]: [console_, worker] };
+    const run = async (file: string, args: readonly string[]) => file === "pgrep"
+      ? { code: (tree[args[1]!] ?? []).length > 0 ? 0 : 1, stdout: (tree[args[1]!] ?? []).map(String).join("\n"), stderr: "", timedOut: false }
+      : { code: 0, stdout: `com.toolroll.browser = {\n\tstate = running\n\tpid = ${controller}\n}`, stderr: "", timedOut: false };
+    const machine = machineSystem(join(f.root, "home"), {}, { platform: "darwin", run: run as never });
+    // The console (a grandchild) owns the coding catalog: without it, a console that didn't release its record read as
+    // "not one this update stopped" and the update refused.
+    expect(await machine.servicePids(f.unit)).toEqual([controller, up, console_, worker]);
+  } finally { f.close(); }
+});
+
 test("c3: a service process that never exits is never written under: the database is not replaced", async () => {
   const f = fixture();
   try {

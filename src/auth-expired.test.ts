@@ -412,5 +412,17 @@ describe("sign-in pauses", () => {
     expect(await codexOf({ code: 2, stderr: "error: something broke" })).toMatchObject({ state: "unavailable", probe: "identity-failed" });
     // On an API key the login check says nothing about it: never asked, never unavailable for it.
     expect(await claudeOf({ code: 1, stdout: JSON.stringify({ loggedIn: false }) }, "api-key")).toMatchObject({ state: "unknown" });
+    // Gemini 0.60.0 outside its attested range. The real 0.60.0 binary was run through the attestation steps
+    // and did not pass (docs/CERTIFICATION.md, "Gemini CLI 0.60.0 attestation"). Readiness keeps the
+    // prefix that dispatch.ts and lead-capabilities.ts read.
+    const [gemini] = await observeProviderReadiness(
+      async (file, args) => file !== "gemini" ? { code: -1, stdout: "", stderr: "", notFound: true, timedOut: false }
+        : args[0] === "--version" ? { code: 0, stdout: "0.60.0\n", stderr: "", notFound: false, timedOut: false }
+        : { code: 1, stdout: "", stderr: "", notFound: false, timedOut: false },
+      {},
+      ["gemini"],
+    );
+    expect(gemini).toMatchObject({ state: "unavailable", probe: "version" });
+    expect(gemini?.reason).toMatch(/^installed gemini 0\.60\.0 is outside this build's attested range /);
   });
 });

@@ -1,10 +1,12 @@
 /** One bounded process tree, against real processes, and the map's fetch against oversized objects (docs/plans/code-map.md §1). */
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { GIT_ENV, mapWorld, URL_A, type MapWorld } from "../test/code-map-world.js";
+import { appendDelta, blob, repeatedBlob, writePack, type PackEntry } from "../test/pack-fixture.js";
 import { boundedRun, cleanupLeftover, folderBytes, processStartedAt } from "./bounded-spawn.js";
 import { checkCodeMap } from "./code-map-build.js";
 import { currentVersion, readRefresh, readVersionMap, recordFolder, recordSpawn, takeLease } from "./code-map-store.js";
@@ -32,13 +34,13 @@ describe.skipIf(!posix)("the tree is bounded", () => {
     await expect.poll(() => alive(helper)).toBe(false);
   });
   test("attack: memory past the limit is caught by the tripwire, and the result says it was checked, not enforced", async () => {
-    const ran = await boundedRun(process.execPath, ["-e", "const held=[];for(;;){held.push(Buffer.alloc(32*1024*1024,1));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}"], { ...base(dir), memoryBytes: 150 * 1024 * 1024 });
+    const ran = await boundedRun(process.execPath, ["-e", "const held=[];for(;;){held.push(Buffer.alloc(32*1024*1024,1));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,20);}"], { ...base(dir), memoryBytes: 150 * 1024 * 1024, sampleMs: 25 });
     expect(ran.killed).toBe("memory");
     if (process.platform === "darwin") expect(ran.enforced).toBe("checked");
     expect(ran.peakBytes).toBeGreaterThan(150 * 1024 * 1024);
   });
   test("attack: a folder past its disk limit is killed", async () => {
-    const ran = await boundedRun("/bin/sh", ["-c", `i=0; while :; do head -c 2000000 /dev/zero > ${dir}/f$i; i=$((i+1)); done`], { ...base(dir), diskBytes: 8_000_000, folder: dir });
+    const ran = await boundedRun("/bin/sh", ["-c", `i=0; while :; do head -c 2000000 /dev/zero > ${dir}/f$i; i=$((i+1)); done`], { ...base(dir), diskBytes: 8_000_000, folder: dir, sampleMs: 25 });
     expect(ran.killed).toBe("disk");
   });
   test("attack: one file past RLIMIT_FSIZE can't be written", async () => {
@@ -123,18 +125,31 @@ describe("a depth-1 folder is clean only as the fetch left it", () => {
 describe.skipIf(!posix)("oversized objects", () => {
   let world: MapWorld;
   afterEach(() => { world.close(); });
+  /** Write the big objects as one pack into both the work repository and the remote, so neither ever re-deflates them. */
+  const packInBoth = (...entries: PackEntry[]) => writePack([join(world.work, ".git", "objects"), join(world.origin, "objects")], entries);
+  /** The push's result, without re-sending what the remote already holds: the new commit's loose objects (its commit and
+   * trees; the big blobs are already in the remote's pack) are copied across and the remote's main moves to it. */
+  const publish = () => {
+    const head = world.git("rev-parse", "HEAD");
+    for (const line of world.git("rev-list", "--objects", "origin/main..HEAD").split("\n")) {
+      const oid = line.split(" ")[0]!;
+      const loose = join(world.work, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+      if (existsSync(loose)) cpSync(loose, join(world.origin, "objects", oid.slice(0, 2), oid.slice(2)));
+    }
+    execFileSync("git", ["-C", world.origin, "update-ref", "refs/heads/main", head], { env: GIT_ENV });
+    world.git("update-ref", "refs/remotes/origin/main", head);
+  };
   const pushBlob = (name: string, oid: string) => {
     world.git("update-index", "--add", "--cacheinfo", `100644,${oid},${name}`);
     world.git("commit", "-qm", name);
-    world.git("push", "-q", "origin", "main");
+    publish();
   };
   test("attack: a compressed 2 GB zero blob is fetched inside the caps or killed, and is never read", async () => {
     world = mapWorld();
-    const zeros = join(world.dir, "zeros");
-    execFileSync("/bin/sh", ["-c", `head -c 2147483648 /dev/zero > ${zeros}`]);
-    const oid = execFileSync("git", ["-c", "core.compression=1", "-C", world.work, "hash-object", "-w", zeros], { env: GIT_ENV, encoding: "utf8" }).trim();
-    rmSync(zeros);
-    pushBlob("big.ts", oid);
+    // 2 GiB of zeros, deflated at level 1 (core.compression=1) as it streams: about 9 MB in the pack, never a file.
+    const zeros = await repeatedBlob(Buffer.alloc(64 * 1024 * 1024), 2147483648, 1);
+    packInBoth(zeros);
+    pushBlob("big.ts", zeros.oid.toString("hex"));
     const outcome = await checkCodeMap(world.store, world.repo, world.deps());
     if (outcome === "published") {
       const map = readVersionMap(world.store, currentVersion(world.store, world.repo)!.id)!;
@@ -143,17 +158,15 @@ describe.skipIf(!posix)("oversized objects", () => {
   }, 240_000);
   test("attack: a large base with a small delta stays within the caps or is killed; the peak is recorded", async () => {
     world = mapWorld();
-    const big = join(world.dir, "big");
-    execFileSync("/bin/sh", ["-c", `head -c 268435456 /dev/urandom > ${big}`]);
-    const first = execFileSync("git", ["-C", world.work, "hash-object", "-w", big], { env: GIT_ENV, encoding: "utf8" }).trim();
-    const fd = openSync(big, "a"); writeFileSync(fd, "tail"); closeSync(fd);
-    const second = execFileSync("git", ["-C", world.work, "hash-object", "-w", big], { env: GIT_ENV, encoding: "utf8" }).trim();
-    rmSync(big);
-    world.git("update-index", "--add", "--cacheinfo", `100644,${first},a.bin`);
-    world.git("update-index", "--add", "--cacheinfo", `100644,${second},b.bin`);
+    // 256 MiB of random bytes (a.bin), and the same with "tail" appended (b.bin) stored as a small delta against it.
+    const content = randomBytes(268435456);
+    const first = blob(content, 0);
+    const second = appendDelta({ entry: first, content }, Buffer.from("tail"));
+    packInBoth(first, second);
+    world.git("update-index", "--add", "--cacheinfo", `100644,${first.oid.toString("hex")},a.bin`);
+    world.git("update-index", "--add", "--cacheinfo", `100644,${second.oid.toString("hex")},b.bin`);
     world.git("commit", "-qm", "delta");
-    world.git("-c", "core.bigFileThreshold=2g", "-c", "pack.window=2", "repack", "-adfq");
-    world.git("push", "-q", "origin", "main");
+    publish();
     let peak = 0;
     const seam = world.seam;
     const measuring: typeof world.seam = async (file, args, options) => { const ran = await seam(file, args, options); peak = Math.max(peak, ran.peakBytes); return ran; };

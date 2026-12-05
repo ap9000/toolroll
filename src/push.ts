@@ -21,9 +21,9 @@ import { closeSync, constants as fsConstants, fsyncSync, openSync, readFileSync,
 import { join } from "node:path";
 import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes, createHash, sign as cryptoSign } from "node:crypto";
 import type { Notification, Store } from "./store.js";
-import { isCheckProgressLine } from "./check-progress.js";
-import { RELEASE_PUSH_WORDS, releasePushOf, releaseReadyObsolete } from "./release-approval.js";
-import { privateValue } from "./outbound-privacy.js";
+import { releasePushOf, releaseReadyObsolete } from "./release-approval.js";
+import { alertLineOf } from "./push-line.js";
+export { LINK_SHAPES, privacySafeLine, PUSH_WORDS, pushLineOf, safePushLink } from "./push-line.js";
 import {
   getOrCreateStoreApnsCoordinator,
   type ApnsPassReport,
@@ -225,78 +225,10 @@ export function validatePushEndpoint(raw: string): { ok: true; url: URL } | { ok
 
 // ---- the payload ------------------------------------------------------------
 
-/** A push's class: a stored class, or `release`, which is never stored: it is derived at send time from the plane's own
- * state (release-approval.ts releasePushOf), never from a title, a task id or a link. */
-export type PushClass = NonNullable<Notification["pushClass"]> | "release";
-
-/** Fixed words, except for one validated machine-only suite/count line. */
-export const PUSH_WORDS: Record<PushClass, { title: string; body: string }> = {
-  decision: { title: "Toolroll", body: "a decision needs you" },
-  pick: { title: "Toolroll", body: "agents finished — pick a winner" },
-  merge: { title: "Toolroll", body: "a pull request needs a person" },
-  attention: { title: "Toolroll", body: "Toolroll needs your attention" },
-  progress: { title: "Toolroll", body: "checks in progress" },
-  release: { title: "Toolroll", body: RELEASE_PUSH_WORDS },
-};
-
-// `/approve/<n>`: a release's opaque locator (a task ref number: no version, commit or branch), resolved by the console.
-const RELEASE_LINK = /^\/approve\/[0-9]{1,15}$/;
-/** The relative links a push may carry (docs/plans/plain-toolroll.md P1.4): every shape an older worker took, kept for
- * good (/next and /review now redirect to Work; the rest keep their pages), then Work, its Ready and Board views, and a
- * task by its stored number (/n/<n>, resolved under the viewer's own access). Pushes keep saying `/tasks?view=…` (it
- * redirects to Work with the same view): a phone's installed worker only knows those shapes. */
-export const LINK_SHAPES: readonly RegExp[] = [/^\/next$/, /^\/review$/, /^\/system$/, /^\/routines$/, /^\/routines\/[0-9]{1,15}$/, /^\/d\/[0-9]{1,15}$/, /^\/r\/[0-9]{1,15}$/, RELEASE_LINK,
-  /^\/$/, /^\/tasks\?view=ready$/, /^\/tasks\?view=board$/, /^\/n\/[1-9][0-9]{0,14}$/];
-const CLASS_FALLBACK: Record<PushClass, string> = {
-  decision: "/",
-  pick: "/",
-  merge: "/tasks?view=ready",
-  attention: "/",
-  progress: "/",
-  release: "/",
-};
-
-/** Static words and machine-minted numbers only — re-proved at send time. */
-export function safePushLink(pushClass: PushClass, link: string | null): string {
-  // The release locator rides only the derived `release` class: a stored link of that shape on any other row is not one.
-  if (link !== null && RELEASE_LINK.test(link)) return pushClass === "release" ? link : CLASS_FALLBACK[pushClass];
-  if (link !== null && LINK_SHAPES.some(shape => shape.test(link))) return link;
-  return CLASS_FALLBACK[pushClass];
-}
-
-/** One line per ping (docs/plans/plain-toolroll.md P1.5), built only from the task's stored number and fixed words: no
- * title, no free text. A fact about a task opens that task (/n/<n>); anything else keeps its class's fixed words and
- * its own allow-listed link. Rows are tried in order; the first that matches says the line. */
-const PUSH_LINES: readonly { when: (notification: Pick<Notification, "kind" | "pushClass">) => boolean; say: (number: number) => string }[] = [
-  { when: one => one.kind === "plan-ready", say: number => `#${number}: plan ready` },
-  { when: one => one.pushClass === "decision" || one.kind === "task-ask" || one.kind === "decision", say: number => `#${number} has a question` },
-  { when: one => one.pushClass === "merge" || one.pushClass === "pick" || one.kind === "pull-request-ready" || one.kind === "acceptance-ready", say: number => `#${number} is ready to review` },
-  { when: () => true, say: number => `#${number} needs you` },
-];
-
-/** The one line a ping says, and where its tap lands. */
-export function pushLineOf(notification: Pick<Notification, "kind" | "pushClass" | "body" | "link" | "taskRef">): { body: string; url: string } {
-  const pushClass = notification.pushClass as NonNullable<Notification["pushClass"]>;
-  if (pushClass === "progress" && isCheckProgressLine(notification.body)) return { body: notification.body, url: safePushLink(pushClass, notification.link) };
-  const number = notification.taskRef;
-  if (typeof number === "number" && Number.isSafeInteger(number) && number > 0) {
-    const row = PUSH_LINES.find(one => one.when(notification))!;
-    return { body: row.say(number), url: `/n/${number}` };
-  }
-  return { body: PUSH_WORDS[pushClass].body, url: safePushLink(pushClass, notification.link) };
-}
-
-/** The last check on a ping, the one rule every outbound message shares (outbound-privacy.ts): a line or link that
- * names a key or a folder on this computer is never sent; its class's fixed words and link go instead. */
-export function privacySafeLine(line: { body: string; url: string }, pushClass: PushClass): { body: string; url: string } {
-  return privateValue(line) ? { body: PUSH_WORDS[pushClass].body, url: CLASS_FALLBACK[pushClass] } : line;
-}
-
 /** `release`: the class and link the plane derived for this row at send time (releasePushOf): fixed words and a release's
  * own link, never the task line. Absent or null, the row's own line. */
 export function buildPushPayload(notification: Notification, waiting: number | null = null, release: { link: string } | null = null): string {
-  const line = privacySafeLine(release !== null ? { body: PUSH_WORDS.release.body, url: safePushLink("release", release.link) } : pushLineOf(notification),
-    release !== null ? "release" : notification.pushClass ?? "attention");
+  const line = alertLineOf(notification, release);
   return JSON.stringify({
     title: "Toolroll",
     body: line.body,
@@ -470,13 +402,6 @@ export async function pushPass(
         getOrCreateStoreApnsCoordinator(store, {
           configDir: options.configDir,
           clock: () => clock().getTime(),
-          formatLine: (notification, release) =>
-            privacySafeLine(
-              release !== null
-                ? { body: PUSH_WORDS.release.body, url: safePushLink("release", release.link) }
-                : pushLineOf(notification),
-              release !== null ? "release" : notification.pushClass ?? "attention",
-            ),
         });
       if (coordinator !== null) {
         const apnsReport = await coordinator.pass(clock());

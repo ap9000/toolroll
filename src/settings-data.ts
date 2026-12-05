@@ -356,6 +356,14 @@ export type RoleView = {
   tier: boolean;
 };
 
+/** GET /settings/models/menus: each agent's options once, and per role key the agents its menu offers, in order. */
+export type ModelsMenus = {
+  scope: string;
+  agents: { all: boolean; hidden: number };
+  providers: Record<string, { label: string; options: ModelOption[] }>;
+  roles: Record<string, string[]>;
+};
+
 type DiffView = { role: string; before: string; after: string; notes: string[] };
 
 type AcpCheckAgentOption = {
@@ -391,6 +399,10 @@ export type ModelsView = {
   runtimes: RuntimeState[];
   watch: WatchState;
   roles: RoleView[];
+  /** Whether the menus list every agent, and how many the shorter menus leave out (0: nothing to show or hide). */
+  agents?: { all: boolean; hidden: number };
+  /** The roles' menus carry their current choice only: the page fetches the rest (ModelsMenus) when they are opened. */
+  menusLater?: true;
   chat: { words: string } | null;
   fresh: SeenModel[];
   csrf: string;
@@ -442,7 +454,7 @@ export type ToolsView = {
 
 export type ProjectSettingsView = {
   remoteUrl?: string | null;
-  codeMap?: { on: boolean; enrollUntil: string | null; canEndHoldout: boolean; href: string };
+  codeMap?: { on: boolean; href: string };
   repo: string;
   name: string;
   holdings: ProjectHoldings;

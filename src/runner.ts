@@ -31,7 +31,7 @@ import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
 import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Store, type Mutation } from "./store.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS, inspectionOf, type ProviderId } from "./provider.js";
-import { attestationOf, versionInRange } from "./attest.js";
+import { attestationOf, unattestedWords, versionInRange } from "./attest.js";
 import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservation } from "./phase-routing.js";
 import { homedir } from "node:os";
 import { readAuthMode, type AuthMode } from "./keys.js";
@@ -595,7 +595,7 @@ export async function observeProviderReadiness(
       const installed = version.stdout.trim().split("\n")[0] ?? "";
       const range = attestationOf(provider);
       if (range !== null && !versionInRange(installed, range)) {
-        return { provider, state: "unavailable" as const, reason: `installed ${facts.binary} ${installed || "(unversioned)"} is outside this build's attested range ${range.floor}–${range.ceiling}`, probe: "version" };
+        return { provider, state: "unavailable" as const, reason: unattestedWords(facts.binary, installed, range), probe: "version" };
       }
       if (facts.requiresEnv !== null && (env[facts.requiresEnv] ?? "") === "") {
         return { provider, state: "unavailable" as const, reason: `${facts.requiresEnv} is absent from this runner's environment`, probe: "key" };

@@ -43,6 +43,12 @@ describe("the payload rule table", () => {
     }
   });
 
+  test("a budget alert opens its month on Spend; any other Spend link falls back", () => {
+    const line = (link: string) => pushLineOf(notice({ kind: "budget-alert", pushClass: "attention", taskRef: null, link }));
+    expect(line("/spend?month=2026-12")).toEqual({ body: PUSH_WORDS.attention.body, url: "/spend?month=2026-12" });
+    for (const link of ["/spend?month=2026-13", "/spend?month=2026-00", "/spend?month=2026-1", "/spend?evil", "/spend?month=2026-12&x=1", "/spend"]) expect(line(link).url, link).toBe("/");
+  });
+
   test("every line is one line, from the number and fixed words only, and every link is an allowed shape", () => {
     for (const kind of ["plan-ready", "decision", "task-ask", "merge", "pull-request-ready", "build-failed", "anything"]) {
       for (const pushClass of ["decision", "pick", "merge", "attention", "progress"] as const) {
