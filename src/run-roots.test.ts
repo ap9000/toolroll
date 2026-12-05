@@ -89,6 +89,63 @@ test("an unsandboxed check's temp folder stays outside RUN_FOLDER_PREFIXES while
   }
 });
 
+test("when tmpdir lives inside an outer so-cmd-A folder, so-cmd-A is read back, wt1 stays readable, and sibling so-cmd-B, wt2 and secrets stay denied", () => {
+  const outerOwn = join(shared, "so-cmd-A");
+  const outerTmp = join(outerOwn, "tmp");
+  const worktrees = join(outerTmp, "worktrees");
+  const wt1 = join(worktrees, "wt1");
+  const wt2 = join(worktrees, "wt2");
+  const secret = join(outerTmp, "acp-check-secret-1");
+  const siblingCmd = join(shared, "so-cmd-B");
+  mkdirSync(wt1, { recursive: true });
+  mkdirSync(wt2, { recursive: true });
+  writeFileSync(secret, "canary");
+  mkdirSync(siblingCmd);
+
+  const inner: RunFolders = { root: outerTmp, own: null, also: [shared] };
+  const terms = srtTermsOf([secret], {
+    ...NO_GRANTS,
+    runFolders: inner,
+    pool: { deny: [worktrees], own: wt1, lookup: [worktrees] },
+  });
+  expect(terms.readConfig.denyOnly).not.toContain(outerOwn);
+  expect(terms.readConfig.allowWithinDeny).toContain(outerOwn);
+  expect(terms.readConfig.denyOnly).toContain(siblingCmd);
+  expect(terms.readConfig.denyOnly).toContain(join(shared, "so-cmd-*"));
+  expect(terms.readConfig.denyOnly).toContain(wt2);
+  expect(terms.readConfig.denyOnly).toContain(secret);
+  expect(terms.readConfig.allowWithinDeny).toContain(wt1);
+  expect(terms.writeConfig.denyWithinAllow).not.toContain(outerOwn);
+  expect(terms.writeConfig.denyWithinAllow).toContain(siblingCmd);
+  expect(terms.writeConfig.denyWithinAllow).toContain(wt2);
+
+  // Under a workspace write allowlist, reading back the outer container never widens writes to it.
+  const wsTerms = srtTermsOf([secret], {
+    ...NO_GRANTS,
+    runFolders: inner,
+    pool: { deny: [worktrees], own: wt1, lookup: [worktrees] },
+    writes: { subpaths: [wt1], prefixes: [] },
+  });
+  expect(wsTerms.writeConfig.allowOnly).not.toContain(outerOwn);
+  expect(wsTerms.writeConfig.allowOnly).toContain(wt1);
+
+  if (process.platform === "darwin") {
+    const cmd = srtMacosCommand("/usr/bin/env", [], terms, wt1);
+    const words = srtWords(cmd)!;
+    const exec = words.indexOf("/usr/bin/sandbox-exec");
+    expect(words[exec + 3]).toBe("/bin/bash");
+    const profile = words[exec + 2]!;
+    const readSection = profile.slice(profile.indexOf("; File read"), profile.indexOf("; File write"));
+    const allowAt = readSection.indexOf(`(subpath "${wt1}")`);
+    expect(allowAt).toBeGreaterThan(-1);
+    const afterAllow = readSection.slice(allowAt, readSection.indexOf("(allow file-read-metadata"));
+    expect(afterAllow).not.toContain(`(subpath "${worktrees}")`);
+    expect(afterAllow).toContain(`(subpath "${wt2}")`);
+    expect(afterAllow).toContain(`(subpath "${secret}")`);
+    expect(afterAllow).toContain(`(require-not (subpath "${outerOwn}"))`);
+  }
+});
+
 test.skipIf(INSIDE_FENCE || !macosFenceAvailable())("the real sandbox: another launch's folder under the shared root is refused, read and write", () => {
   const theirs = realpathSync(mkdtempSync(join("/private/tmp", "so-cmd-")));
   writeFileSync(join(theirs, "secret"), "x");

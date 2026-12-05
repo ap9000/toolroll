@@ -479,6 +479,28 @@ function otherRunFolders(folders: RunFolders): string[] {
 export const runRoots = (folders: RunFolders): string[] => [folders.root, ...(folders.also ?? [])];
 
 /**
+ * When this Toolroll process's own temp folder (`folders.root`) lives inside an outer launch folder under a shared
+ * root (`folders.also`, e.g. `/private/tmp/so-cmd-A/tmp` from an older Toolroll's unsandboxed inline check), that one
+ * real directory owned by this user is this process's own container — never another launch's private folder.
+ */
+function containingRunFolder(folders: RunFolders): string | null {
+  const target = real(folders.root);
+  const uid = process.getuid?.();
+  for (const base of folders.also ?? []) {
+    const parent = real(base);
+    if (!inside(target, parent)) continue;
+    const first = relative(parent, target).split(sep)[0];
+    if (first === undefined || first === "" || !RUN_FOLDER_PREFIXES.some(prefix => first.startsWith(prefix))) continue;
+    const candidate = join(parent, first);
+    try {
+      const held = lstatSync(candidate);
+      if (held.isDirectory() && !held.isSymbolicLink() && (uid === undefined || held.uid === uid)) return candidate;
+    } catch { /* unreadable or gone */ }
+  }
+  return null;
+}
+
+/**
  * What a fence gives back beside its denied paths. `readOnly` is read, never written (other tasks' git metadata, the
  * primary checkout under v2); `readable` is read inside a denied folder (the shared dependencies this checkout links);
  * `lookup` is kept for Codex (looked up, never listed); `runFolders` names this launch's own private folder and where
@@ -1121,24 +1143,41 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
   // again. Writes are denied to those there at launch, under every root: the runtime can't write back inside a write
   // deny, so a pattern would take this launch's own folder too (one made after launch is writable under `anywhere`).
   const folders = grants.runFolders;
+  const container = folders === undefined ? null : containingRunFolder(folders);
   if (folders !== undefined) {
+    const ownAndContainer = [...(folders.alsoOwn ?? []), ...(container === null ? [] : [container])];
     for (const root of runRoots(folders)) {
       for (const prefix of RUN_FOLDER_PREFIXES) denyRead.add(join(root, `${prefix}*`));
       // And by name, each there right before the launch (this runs at the spawn): on Linux the runtime gives a pattern
       // no mask where a path it allows lies beside its matches. Written: only where the launch writes anywhere (under a
       // write allowlist they are out of its writes already).
-      for (const path of otherRunFolders({ root, own: folders.own, ...(folders.alsoOwn === undefined ? {} : { alsoOwn: folders.alsoOwn }) })) {
+      for (const path of otherRunFolders({ root, own: folders.own, ...(ownAndContainer.length === 0 ? {} : { alsoOwn: ownAndContainer }) })) {
         denyRead.add(path);
         if (grants.writes === undefined) denyWrite.add(path);
       }
     }
     if (folders.own !== null) allowRead.add(folders.own);
     for (const path of folders.alsoOwn ?? []) allowRead.add(path);
+    // Read back only the single outer launch folder holding this process's own temp root (never widened to writes
+    // under a workspace allowlist); every fenced path inside it is re-emitted after allowWithinDeny by Seatbelt.
+    if (container !== null) allowRead.add(container);
   }
   const pool = grants.pool;
   if (pool !== undefined) {
     // Under v1 the pools are unread too, the build's own checkout read again; under v2 they are read (owner Q-C).
-    if (pool.readable !== true) for (const root of pool.deny) denyRead.add(root);
+    if (pool.readable !== true) {
+      for (const root of pool.deny) {
+        // When this process's own outer temp container is in allowRead and holds this pool root, Seatbelt's
+        // lateReadDenyFilters would re-emit a whole-pool deny after allowRead(pool.own), clobbering pool.own.
+        // Deny the pool's other entries individually (codexPool's split) instead, keeping pool.own readable and
+        // every sibling checkout denied.
+        if (container !== null && pool.own !== null && inside(real(root), container) && inside(real(pool.own), real(root))) {
+          for (const path of codexPool({ ...pool, deny: [root] }).deny) denyRead.add(path);
+        } else {
+          denyRead.add(root);
+        }
+      }
+    }
     // The build's own checkout is read again inside whatever is denied around it (the pools, a flow's sealed scratch), or
     // only the named parts of it (ownReadBack).
     if (pool.own !== null) for (const path of grants.ownReadBack ?? [pool.own]) allowRead.add(real(path));
@@ -1146,7 +1185,11 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     // entry on the way is denied instead (codexPool's split, as Codex takes it).
     for (const path of codexPool(pool).deny) denyWrite.add(path);
     for (const sealed of pool.sealed ?? []) {
-      denyRead.add(sealed);
+      if (container !== null && pool.own !== null && inside(real(sealed), container) && inside(real(pool.own), real(sealed))) {
+        for (const path of codexPool({ ...pool, deny: [sealed] }).deny) denyRead.add(path);
+      } else {
+        denyRead.add(sealed);
+      }
       if (!(pool.own !== null && (pool.own === sealed || inside(pool.own, sealed)))) denyWrite.add(sealed);
     }
   }
