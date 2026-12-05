@@ -548,4 +548,43 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(afterDispatch.code).toBe("needs-verification");
     expect(afterDispatch.action).toBe("open-result");
   });
+
+  test("a pending automatic review with no open decision reads reviewing; an open decision stays in Needs you with the decision words, never the manual-check ask", () => {
+    const { store, root, access, createFinishedBuild } = setupWorld("codex");
+    const run = createFinishedBuild("decision-pending");
+    maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    // Review pending, no decision: Waiting for review, out of Needs you and its count.
+    expect(workStateRows(store, T0, access)).toMatchObject([{ rootId: "decision-pending", code: "reviewing", needs: false }]);
+    const quiet = workIndexPage(store, T0, access, { view: "needs-you", root });
+    expect(quiet.items).toEqual([]);
+    expect(quiet.totals["needs-you"]).toBe(0);
+    const waiting = workIndexTask(store, "decision-pending", T0, access, root)!;
+    expect(waiting.status.label).toBe("Waiting");
+    expect(waiting.status.detail).toBe("Waiting for review — Codex reviews it next.");
+    expect(waiting.status.views).not.toContain("needs-you");
+    expect(diagnoseTaskDispatch(store, "decision-pending", T0)).toMatchObject({ code: "reviewing", summary: "Waiting for review", detail: "Codex reviews it next." });
+
+    // Review still pending, an open question on the build: Needs you, with words that name the question.
+    const T1 = new Date(T0.getTime() + 60_000);
+    const decisionId = store.saveDecision({ run, urgency: "blocking", recap: "two ways", question: "Which way?",
+      options: [{ id: "a", label: "way a", consequence: "fine", reversible: true }], recommendation: "a" }, T1);
+    store.bumpWake();
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    const words = "A question waits for you; the automatic review is still running.";
+    expect(workStateRows(store, T1, access)).toMatchObject([{ rootId: "decision-pending", code: "waiting-decision", needs: true }]);
+    const asked = workIndexPage(store, T1, access, { view: "needs-you", root });
+    expect(asked.items).toHaveLength(1);
+    expect(asked.totals["needs-you"]).toBe(1);
+    const item = asked.items[0]!;
+    expect(item.status).toMatchObject({ label: "Needs you", detail: words });
+    expect(item.status.views).toContain("needs-you");
+    expect(item.primaryAction).toMatchObject({ code: "answer-decision", label: "Answer the question", target: { decisionId } });
+    expect(JSON.stringify(item)).not.toContain("Check this requirement yourself");
+    const single = workIndexTask(store, "decision-pending", T1, access, root)!;
+    expect(single.status.detail).toBe(words);
+    expect(JSON.stringify(single)).not.toContain("Check this requirement yourself");
+  });
 });
