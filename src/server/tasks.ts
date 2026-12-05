@@ -519,7 +519,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (task === null || ref === null || ref.repo === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
       return refuse(response, who, 404, "There's no page at this address.", "/");
     }
-    return redirectGet(response, taskHref(task));
+    const scope = store.getScope(task);
+    const row = store.getTask(task);
+    const waitingPlan = ref.plan === "drafted" && scope !== null && !approvalOf(scope).approved && row !== null && row.state !== "cancelled";
+    return redirectGet(response, waitingPlan ? taskLinkOf({ task, decide: true }) : taskHref(task));
   }
 
 
@@ -606,7 +609,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const ref = store.lookupRef(one.id);
       return ref === null ? [] : store.runsFor(ref.id).filter(run => resultRunAdmissible(one.id, run, readProject)).map(run => run.id);
     }));
-    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack });
+    const decide = url.searchParams.has("decide") && url.searchParams.get("decide") !== "0" && url.searchParams.get("decide") !== "false";
+    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack, decide });
   }
 
   // v103: a task's evidence pack, as a printable page or JSON (the whole family, sealed ledger entries included).
@@ -2238,6 +2242,17 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             ? localOwnerPlanAgain(store, taskId, planForm.get("incident"), planForm.get("source"), now)
             : personPlanAgain(store, taskId, who.name, planForm.get("incident"), planForm.get("source"), now);
           return again.ok ? redirect(response, taskHref(taskId)) : taskScreen(response, who, taskId, again.message, again.status);
+        }
+        // Plan it differently (web decision card): a note on an unapproved, drafted, unclaimed task files a steer note
+        // and restarts planning, mirroring companion/work.ts task.replan. Nothing authorizes the new plan.
+        const replanNote = planForm.get("note");
+        if (replanNote !== null) {
+          if (who.via !== "cookie") return refuse(response, who, 403, "asking for a new plan with a note is a browser session's act");
+          if (who.role !== "approver") return taskScreen(response, who, taskId, "your login can watch — asking for a new plan is an approver's act", 403);
+          if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
+          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now);
+          if (!replanned.ok) return taskScreen(response, who, taskId, replanned.message, replanned.status);
+          return redirect(response, taskHref(taskId));
         }
         // Local-owner slice 2: the laptop's local owner asks on its own road, bound to the planning source it read.
         if (who.via === "cookie" && who.authority === "local-owner") {
@@ -4534,4 +4549,51 @@ function consoleWebAuthnTarget(request: IncomingMessage): { rpId: string; expect
   if (hostname === "") return null;
   const rpId = hostname === PASSKEY_RP_ID || hostname.endsWith(`.${PASSKEY_RP_ID}`) ? PASSKEY_RP_ID : hostname;
   return { rpId, expectedOrigin: parsed.origin };
+}
+
+/** Plan it differently from the web decision card (appended last to preserve function ordinals in password-freshness.test.ts). */
+function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date): { ok: true } | { ok: false; status: number; message: string } {
+  const checked = validateNote(rawNote);
+  if (!checked.ok) return { ok: false, status: 400, message: checked.problem };
+  if (scanForSecrets(checked.note).length > 0) return { ok: false, status: 400, message: "That note looks like it contains a secret or token. Remove it and try again." };
+  try {
+    return withActor({ account: who.name, lead: false }, () => store.transact((): { ok: true } | { ok: false; status: number; message: string } => {
+      const account = store.accountOf(who.name);
+      if (account === null || account.revokedAt !== null || account.role !== "approver") {
+        return { ok: false, status: 403, message: "your login is no longer an approver" };
+      }
+      const liveRef = store.lookupRef(taskId);
+      const taskRow = store.getTask(taskId);
+      if (liveRef === null || taskRow === null) return { ok: false, status: 404, message: "no such task" };
+      if (taskRow.state === "running" || store.hasLiveClaim(liveRef.id, now)) {
+        return { ok: false, status: 409, message: "This task is running. Only an unstarted task can be replanned." };
+      }
+      if (taskRow.state === "done" || taskRow.state === "cancelled") {
+        return { ok: false, status: 409, message: "This task has already ended." };
+      }
+      if (taskRow.state !== "queued" || store.runsFor(liveRef.id).some(run => run.role === "builder")) {
+        return { ok: false, status: 409, message: "This task has already started. Only an unstarted task can be replanned." };
+      }
+      const scope = store.getScope(taskId);
+      if (scope !== null && approvalOf(scope).approved) {
+        return { ok: false, status: 409, message: "This task is already approved. Only an unapproved task can be replanned." };
+      }
+      if (liveRef.plan !== "drafted" && liveRef.plan !== null) {
+        return { ok: false, status: 409, message: "This plan changed. Refresh and try again." };
+      }
+      const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), checked.note, now), now, checked.note);
+      if (!filed.ok) return { ok: false, status: 409, message: "Couldn't save the note for the planner." };
+      if (liveRef.plan === null) {
+        const asked = store.requestPlan(liveRef.id, now);
+        if (!asked.ok) throw Object.assign(new Error(`Couldn't request a new plan: ${asked.reason}.`), { replanStatus: 409 });
+      } else if (!store.restartPlanning(liveRef.id, now)) {
+        throw Object.assign(new Error("This plan changed. Refresh and try again."), { replanStatus: 409 });
+      }
+      store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef.repo, taskId, runId: null, action: "plan sent back", outcome: "requested", source: "work", detail: "web decision card" });
+      return { ok: true };
+    }));
+  } catch (error) {
+    const message = error instanceof Error && "replanStatus" in error ? error.message : "Couldn't restart planning. Nothing changed.";
+    return { ok: false, status: 409, message };
+  }
 }

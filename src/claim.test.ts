@@ -897,9 +897,12 @@ describe("sealing a park", () => {
       if (scenario === "unchanged") {
         expect(store.getScope("t-1")).toMatchObject({ digest: initial.digest, approvalBasis: "mode", approvedBy: "alex", budgetMicrousd: 1_500_000, qualityMode: "strict" });
         expect(store.modeApprovalLive(task, later(1000))).toBe(true);
+        expect(store.listNotifications("pending").find(one => one.dedupeKey === `plan:${task}:${root}`)?.link).toBeNull();
         expect(store.actionLedger({ repos: [REPO] })).toEqual(expect.arrayContaining([expect.objectContaining({ action: "plan auto-approval", outcome: "approved", actor: "alex", runId: root })]));
         store.revokeMode(REPO, "alex", "operator", later(2000));
         expect(store.scopeSealed("t-1")).toBe(false);
+      } else if (scenario === "amended") {
+        expect(store.listNotifications("pending").find(one => one.dedupeKey === `plan:${task}:${root}`)?.link).toBe("/t/t-1?decide=1");
       }
     } finally { rmSync(evidenceRoot, { recursive: true, force: true }); }
   });
@@ -1015,7 +1018,7 @@ describe("sealing a park", () => {
     });
     expect(store.refForId(task)?.plan).toBe("drafted");
     expect(store.latestPlanArtifact(task)).toMatchObject({ run: root, sha256: "a".repeat(64) });
-    expect(store.listNotifications("pending").map(one => one.dedupeKey)).toContain(`plan:${task}:${root}`);
+    expect(store.listNotifications("pending").find(one => one.dedupeKey === `plan:${task}:${root}`)?.link).toBe("/t/t-1?decide=1");
     expect(currentClaim(store, task, later(2_000))).toBeNull();
   });
 

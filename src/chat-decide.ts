@@ -19,6 +19,7 @@ import type { ContractResult } from "./contracts/contract.js";
 import { createHash, randomBytes } from "node:crypto";
 import { acceptAndCompleteAsOperator, assignmentOf, owedAcceptance } from "./assignment.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
+import { taskLinkOf } from "./task-link.js";
 import { applyChatTaskAction, chatTaskStamp } from "./chat-task-actions.js";
 import { chatTitle } from "./chat-voice.js";
 import { readVerifiedArtifact } from "./evidence.js";
@@ -1091,10 +1092,10 @@ export function applyDecideFeedback(store: Store, seat: DecideSeat, prompt: Deci
   };
 }
 
-/** The link a card keeps when it can't act in chat: a plan's is Review & start, where the password step lives. */
+/** The link a card keeps when it can't act in chat: a plan's is Review & start, opening the decision card. */
 export function decideFallbackLink(target: DecideTarget | null): DecideLink | null {
   if (target?.kind === "requests") return { label: OPEN_IN_TOOLROLL, path: YOUIYOUX_HOME_PATH };
-  return target?.kind === "plan" ? { label: "Review & start", path: chatControlHref("approval", target.taskId) } : null;
+  return target?.kind === "plan" ? { label: "Review & start", path: taskLinkOf({ task: target.taskId, decide: true }) } : null;
 }
 
 /** Which card a pushed notification is, from its recorded kind and task — never from its words. */

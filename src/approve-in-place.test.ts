@@ -231,3 +231,91 @@ test("Home's road against the real console (Passwordless on): a selection read m
   expect(await posted.json()).toEqual({ outcome: "approved", words: "Approved." });
   expect(store.getScope("t-home")?.approvedBy).toBe("alex");
 });
+
+test("decision card (?decide=1): approves with exact approvalFormDigest, refuses stale form, restarts drafted plan with note, and /n/<n> redirects to ?decide=1 while waiting", async () => {
+  const alex = await signIn("alex", password);
+  const { approvalFormDigest } = await import("./task-projection.js");
+  const { approvalSummaryOf, summaryContextOf } = await import("./approval-summary.js");
+  const { storeEvidence } = await import("./evidence.js");
+  const { setPasswordless } = await import("./passwordless.js");
+  setPasswordless(store, true, "alex", new Date());
+
+  // 1. Drafted plan waiting for approval: /n/<n> redirects to ?decide=1, ?decide=1 carries decide with exact digest.
+  const id = "t-decide";
+  store.createTask({ id, title: "Ship decision card" }, new Date());
+  const ref = store.refFor("built-in", id).id;
+  store.placeTask(ref, "/repo/main", {}, new Date());
+  expect((await alex.post(`/t/${id}/scope`, { acceptance: "c1: works | check", sawDigest: "", goal: "Ship the decision card", not: "", touches: "src/browser/views/decision-card.tsx" })).status).toBe(303);
+  const planDoc = "## Approach\nBuild the web decision card.\n## Milestones\n- Add decide address\n- Render risk chart\n## Dependencies\n- None\n## Risks\n- Keep one primary\n## Proof\n- c1: works";
+  const planRoute = store.routeAuthorityFor(ref, "planner");
+  if (!planRoute?.ok) throw new Error("plan route");
+  const planRun = store.startRun({ taskRef: ref, leaseId: "l-plan-1", runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: planRoute.stamp, now: new Date() });
+  const artifactId = storeEvidence(store, join(dir, "evidence"), planRun, "plan", "plan.md", Buffer.from(planDoc), "planner", new Date());
+  const planSha = store.getArtifact(artifactId)!.sha256;
+  store.finishRun(planRun, { outcome: "built", reason: "plan-drafted", now: new Date() });
+  store.setPlanState(ref, "drafted");
+
+  // /n/<n> redirects to /t/<id>?decide=1 when scope is drafted and unapproved.
+  const pushRedirect = await fetch(`${base}/n/${ref}`, { headers: { cookie: alex.cookie }, redirect: "manual" });
+  expect(pushRedirect.status).toBe(302);
+  expect(pushRedirect.headers.get("location")).toBe(`/t/${id}?decide=1`);
+
+  // ?decide=1 workspace view carries decide block with exact approvalFormDigest and planned milestones.
+  const decideRes = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
+  expect(decideRes.status).toBe(200);
+  const decideJson = await decideRes.json() as {
+    view: {
+      decide: {
+        decision: { question: string; risk: Record<string, string>; recommended: string };
+        approve: { action: string; fields: Record<string, string> };
+        cancel: { action: string; fields: Record<string, string> } | null;
+        planAction: string;
+        steerAction: string;
+      } | null;
+      thread?: { key: string; title: string; progress?: { planned?: boolean }[] | null }[];
+    };
+  };
+  expect(decideJson.view.decide).not.toBeNull();
+  const scope = store.getScope(id)!;
+  const expectedDigest = approvalFormDigest(scope.digest, planSha, approvalSummaryOf(scope, summaryContextOf(store, id, scope, new Date(), null)).key);
+  expect(decideJson.view.decide!.approve.fields["digest"]).toBe(expectedDigest);
+  expect(decideJson.view.decide!.planAction).toBe(`/t/${id}/plan`);
+  expect(decideJson.view.decide!.steerAction).toBe(`/t/${id}/steer`);
+  expect(decideJson.view.decide!.cancel?.fields).toMatchObject({ state: "queued" });
+  const planThreadItem = decideJson.view.thread?.find(one => one.key === "progress");
+  expect(planThreadItem?.title).toBe("Plan");
+  expect(planThreadItem?.progress?.every(one => one.planned === true)).toBe(true);
+
+  // Stale digest is refused with 409 and approves nothing.
+  const stale = await alex.post(`/t/${id}/approve`, { nonce: decideJson.view.decide!.approve.fields["nonce"]!, digest: "0".repeat(32), return: "next" }, IN_PLACE);
+  expect(stale.status).toBe(409);
+  expect(store.getScope(id)?.approvedBy ?? null).toBeNull();
+
+  // Plan it differently (POST /t/<id>/plan with a note) restarts a drafted plan and files a steer note.
+  const beforeGen = store.refForId(ref)!.planningGeneration;
+  const replan = await alex.post(`/t/${id}/plan`, { note: "Split into two smaller steps." });
+  expect(replan.status).toBe(303);
+  expect(store.refForId(ref)!.plan).toBe("requested");
+  expect(store.refForId(ref)!.planningGeneration).toBe(beforeGen + 1);
+  expect(store.listSteerNotes(ref).some(one => one.note === "Split into two smaller steps.")).toBe(true);
+
+  // Re-draft and approve using the exact digest from ?decide=1.
+  store.setPlanState(ref, "drafted");
+  const freshRes = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
+  const freshJson = await freshRes.json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
+  const exactDigest = freshJson.view.decide!.approve.fields["digest"]!;
+  const exactNonce = freshJson.view.decide!.approve.fields["nonce"]!;
+  const approved = await alex.post(`/t/${id}/approve`, { nonce: exactNonce, digest: exactDigest, return: "next" }, IN_PLACE);
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope(id)?.approvedDigest).toBe(scope.digest);
+
+  // Once approved: /n/<n> redirects to /t/<id> (not ?decide=1), ?decide=1 has no decide block, and /plan with note is refused 409.
+  const afterPush = await fetch(`${base}/n/${ref}`, { headers: { cookie: alex.cookie }, redirect: "manual" });
+  expect(afterPush.status).toBe(302);
+  expect(afterPush.headers.get("location")).toBe(`/t/${id}`);
+  const afterDecide = await (await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } })).json() as { view: { decide?: unknown } };
+  expect(afterDecide.view.decide ?? null).toBeNull();
+  const refusedReplan = await alex.post(`/t/${id}/plan`, { note: "Too late." });
+  expect(refusedReplan.status).toBe(409);
+});

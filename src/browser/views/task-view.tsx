@@ -7,15 +7,16 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type SyntheticEvent } from "react";
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
-import { FormToken, PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
+import { PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
 import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
-import { approvalAsk, termsOf, type StepItem } from "../../design/kit.js";
-import { mintedNonce, mintRead, postInPlace, sentence, snapshotOf } from "../act.js";
+import { termsOf, type StepItem } from "../../design/kit.js";
 import type { JourneyStep } from "../../first-run.js";
 import type { StepRow } from "../../workspace-projection.js";
 import { replaceAddress } from "../navigate.js";
+import { useApprovalPost } from "./approval-form.js";
+import { DecisionCard, type TaskDecideData } from "./decision-card.js";
 import { TaskApprovalCard, TaskCancelForm, TaskLeadCard, TaskPlanCard, TaskSectionBody } from "./task-view-parts.js";
 import {
   KApprove, KButton, KChip, KCount, KDisclose, KDocHeader, KDock, KEmpty, KFacts, KHeadlineChip, KInfoLine, KLinkButton, KNote, KOverlay, KRow, KSelect,
@@ -27,7 +28,7 @@ import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { threadWhen, whenTitle } from "./when.js";
 import { TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
-import { ActivityLine, AlsoViewing, useLiveTask, WORKSPACE_NUDGE } from "../live-task.js";
+import { ActivityLine, AlsoViewing, useLiveTask } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
 import { cn } from "../ui/kit/utils.js";
@@ -277,20 +278,17 @@ function usePlanEditing(): boolean {
   return editing;
 }
 
-function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, sheet }: { approve: NonNullable<BrowserTaskView["approve"]>; latest: BrowserTaskView["approve"]; onEdit: (() => void) | null; reject?: boolean;
+function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, sheet, decide = null }: { approve: NonNullable<BrowserTaskView["approve"]>; latest: BrowserTaskView["approve"]; onEdit: (() => void) | null; reject?: boolean;
   /** In the Approval row, which carries the Needs-you chip and the one outline itself. */
   inRow?: boolean;
   /** The plan sheet the yes signs (structured data, no form control): read between the heading and the acts, so the acts
    * come after the evidence, in reading order and in the document. */
-  sheet?: BrowserPlanSheet | null | undefined }) {
-  const ref = useRef<HTMLFormElement>(null);
-  const csrf = useContext(FormToken);
+  sheet?: BrowserPlanSheet | null | undefined;
+  /** When set (`/t/<id>?decide=1`), render the web decision card using these exact approval mechanics. */
+  decide?: TaskDecideData | null }) {
   const stepUp = useContext(StepUpContext);
   const editing = usePlanEditing();
-  // What a one-click approval sent in place came to (live-pages-and-home.md B2.4). Its nonce is spent either way, so
-  // the box then offers Reload, never the same form again.
-  const [answered, setAnswered] = useState<{ words: string; done: boolean } | null>(null);
-  const changed = latest == null || latest.fields["digest"] !== approve.fields["digest"];
+  const onApprovedRef = useRef<(() => Promise<void>) | null>(null);
   const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
   const fresh = approve.facts.remembered === true || (stepUp?.fresh === true && approve.kind === "standard");
   const facts = { ...approve.facts, remembered: fresh, rememberedUntil: until };
@@ -303,54 +301,20 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
   ) : null;
   const termsBase = approve.termsWords ?? termsOf(approve.kind, facts);
   const terms = ssoBadge !== null ? <>{termsBase}{" "}{ssoBadge}</> : termsBase;
-  const taskPage = approve.action.replace(/\/approve$/, "");
-  // Whether this box is still the page: an in-place change to another page unmounts it (app.tsx keys the page by its
-  // epoch), and an answer that arrives after that is never drawn, read or followed there.
-  const here = useRef(true);
-  useEffect(() => { here.current = true; return () => { here.current = false; }; }, []);
-  /** One click, in place (one-workspace plan S1, approval criteria 1-4, as Home's own approval does): the terms on
-   * screen are pinned; the press reads the task again, minting a nonce for exactly what it shows now, and posts that
-   * fresh nonce only when the task, the act, the plan's digest and the rebuild it names are still the ones shown, and
-   * the rules still ask no password. Anything else posts nothing and says so. Never a password: that case keeps the
-   * native form, on its own page. */
-  const approveInPlace = async (): Promise<string | null> => {
-    const digest = approve.fields["digest"] ?? "";
-    const rebuild = approve.fields["rebuild"] ?? null;
-    if (digest === "") return "This form can’t approve: reload the page to read the plan again. Nothing changed.";
-    // 1. Read again, as this page (its own address: a revision's page names its version), and mint for what it shows.
-    const at = window.location.pathname.startsWith("/t/") ? `${window.location.pathname}${window.location.search}` : taskPage;
-    const minted = await mintRead(at);
-    if (!here.current) return new Promise(() => {});
-    const latest = snapshotOf(minted);
-    const nonce = mintedNonce(minted);
-    if (latest === null || nonce === null) return "Couldn’t read the plan just now. Nothing changed.";
-    if (latest.action !== approve.action || latest.digest !== digest || latest.rebuild !== rebuild || approvalAsk(latest.kind, latest.facts) !== "click") {
-      setAnswered({ words: "The plan changed since this page loaded. Nothing was approved: reload to read the version you would approve.", done: false });
-      return null;
-    }
-    // 2. Post the nonce just minted, for exactly the terms shown.
-    const answer = await postInPlace({ action: approve.action, digest, rebuild }, csrf, nonce);
-    // The person moved to another page while the answer was on its way: the answer belongs to this task, not that page.
-    if (!here.current) return new Promise(() => {});
-    if (answer.kind === "elsewhere") { window.location.assign(taskPage); return new Promise(() => {}); }
-    if (answer.kind === "lost") {
-      // No answer proves nothing (the approval is written before the answer is sent): the page reads itself again.
-      setAnswered({ words: "Checking…", done: true });
-      window.location.reload();
-      return null;
-    }
-    if (answer.outcome === "approved") setAnswered({ words: "Approved.", done: true });
-    else setAnswered({ words: answer.outcome === "refused" ? `${sentence(answer.words)} Nothing changed.` : sentence(answer.words), done: false });
-    window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-    return null;
-  };
-  // Belt and braces: a press that lands while the editor opened is refused in place, never sent.
-  const approveNow = (password: string | null) => planEditUnsaved()
-    ? Promise.resolve("Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed.")
-    : password === null && approvalAsk(approve.kind, facts) === "click" ? approveInPlace()
-    : submitNative(ref.current, password);
+  const { formRef, csrf, answered, changed, taskPage, approveNow } = useApprovalPost({
+    approve,
+    latest,
+    facts,
+    submitForm: submitNative,
+    // Belt and braces: a press that lands while the editor opened is refused in place, never sent.
+    beforeApprove: () => decide === null && planEditUnsaved() ? "Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed." : null,
+    onApprovedRef,
+  });
+  if (decide !== null) {
+    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} onApprovedRef={onApprovedRef} />;
+  }
   const live = !changed && !editing && answered === null;
-  return <PostForm ref={ref} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>
+  return <PostForm ref={formRef} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>
     {Object.entries(approve.fields).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
     <input type="hidden" name="token" value="" />
     <KSlots wait status={<>{!inRow && <KChip word="Needs you" tone="needs" />}<h2>{approve.heading}</h2></>} text={approve.text}
@@ -838,6 +802,11 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   const shownApproval = useRef(view.approve ?? null);
   if (shownApproval.current === null && view.approve != null) shownApproval.current = view.approve;
   const approve = view.approve != null ? shownApproval.current : null;
+  // The decision card (`/t/<id>?decide=1`) pins its initial snapshot the same way; while it shows, the duplicate
+  // ApprovalBox and KDock are hidden so the screen keeps one ink primary and one approval form.
+  const shownDecide = useRef(view.decide ?? null);
+  if (shownDecide.current === null && view.decide != null) shownDecide.current = view.decide;
+  const decide = shownDecide.current !== null && (view.decide != null || view.approve != null) ? shownDecide.current : null;
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
     const keys = new Set<string>((rows ?? []).filter(row => row.open).map(row => row.key));
     const asked = rowOfTab(view.tab);
@@ -963,7 +932,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     {terminalPresence !== null && <> · <span data-terminal-presence="" role="status">{terminalPresence}</span></>}</>;
   const record = view.audit ?? null;
   const needs = view.status?.status.headline === "Needs you" || view.status?.status.headline === "Ready";
-  const primary = approve === null && needs && view.status?.action != null && view.recheckStopped == null && view.rebuild == null && view.retry == null
+  const primary = decide === null && approve === null && needs && view.status?.action != null && view.recheckStopped == null && view.rebuild == null && view.retry == null
     && !(rows !== null && hasResult && (view.status.action.openResult || /[?&]tab=result\b/.test(view.status.action.href)))
     ? <KLinkButton variant="primary" label={view.status.action.label} href={view.status.action.href} /> : null;
   // Lead cards attach to their row: a problem to the step that stopped, a pull request to Ready, a missing plan to
@@ -1013,7 +982,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         if (approve !== null) return <div className="so-approval-step" key={`approve:${approve.fields["digest"] ?? ""}`} data-approval-step="">
           {/* Why the last yes wasn't taken reads first, above the form it answers. */}
           {leadCards(leadOf("approve").filter(block => block.key === "problem"))}
-          <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} inRow sheet={approve.sheet} />
+          {decide === null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} inRow sheet={approve.sheet} />}
           {approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
           {/* No Plan row while this card holds the plan: what that row held (the plan's own editor, its notes) is here. */}
           {rows !== null && !rows.some(one => one.key === "plan") && <>{leadCards(leadOf("plan"))}
@@ -1041,9 +1010,10 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   };
   const items: KStepRowItem[] = (rows ?? []).map(row => {
     const here = row.state === "current" || row.state === "stuck";
-    return { key: row.key, label: row.label, mark: row.mark, sentence: row.sentence, needsYou: row.needsYou, current: here,
+    const rowNeedsYou = decide !== null && row.key === "approve" ? false : row.needsYou;
+    return { key: row.key, label: row.label, mark: row.mark, sentence: row.sentence, needsYou: rowNeedsYou, current: here,
       at: row.at, when: row.at === null ? "" : threadWhen(row.at), body: row.opens || here ? bodyOf(row) : undefined,
-      toggle: row.opens && !here && !(row.key === "approve" && approve !== null), open: here || opened.has(row.key) || (row.key === "approve" && approve !== null) };
+      toggle: row.opens && !here && !(row.key === "approve" && approve !== null && decide === null), open: here || opened.has(row.key) || (row.key === "approve" && approve !== null && decide === null) };
   });
   if (view.historical != null) return <HistoricalResult view={view} loaded={loadedResult.current} csrf={csrf} result={result} />;
   const earlierRunMatch = view.earlier?.attempts.map(a => /^\/r\/(\d+)\b/.exec(a.href)?.[1]).find(Boolean);
@@ -1087,17 +1057,18 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         </PostForm> : null}
         terms={view.archived.restore !== null ? "Restoring puts it back in Work. Its history and results were kept." : "An approver can restore it."} />}
       {landed.length > 0 && <div className="k-sec so-task-landed" data-task-landed="">{leadCards(landed)}</div>}
+      {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
         {statusBox("ready", true)}
         {readyExtras(resultBody !== null)}
         {resultBody}
         {leadCards(leadOf("ready"))}
       </div>}
-      {rows !== null ? outcomeFirst
+      {rows !== null ? (outcomeFirst || decide !== null)
         ? <div className="so-task-steps" data-task-steps="folded"><KDisclose summary="Plan and steps" open={stepsOpen} onToggle={setStepsOpen}><KStepRows label="Steps" rows={items} onToggle={toggle} /></KDisclose></div>
         : <KStepRows label="Steps" rows={items} onToggle={toggle} /> : <>
         {/* No road (cancelled, or no status): the status block as it was, then what the task holds. */}
-        {approve !== null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} sheet={approve.sheet} />}
+        {decide === null && approve !== null && <ApprovalBox approve={approve} latest={view.approve ?? null} onEdit={editPlan} reject={view.cancel !== null} sheet={approve.sheet} />}
         {approve !== null && approve.editor != null && <PlanEditor editor={approve.editor} className="so-task-plan so-approval-editor" />}
         {approve !== null ? null : view.status !== null ? <StatusBox view={view} card={view.status} csrf={csrf} approved={view.approved ?? null} unsent={!activity} /> : view.statusCard != null ? <TaskStatusFallbackCard data={view.statusCard} /> : null}
         {approvalHere && view.approval !== null && <TaskApprovalCard key={approvalIdentity(view.approval)} approval={view.approval} className="so-task-approval" />}
