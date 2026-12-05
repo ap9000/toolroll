@@ -56,6 +56,9 @@ describe("the one reading in proveAccountNow", () => {
     expect(ownerMode(withToken, T0)).toBe("fast");
     const tok = mintApiToken();
     withToken.createApiToken({ id: tok.id, account: "alex", name: "ci", secretHash: tok.hash, access: "act", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
+    // The owner's own token adds no one; one made by someone else does.
+    expect(ownerMode(withToken, T0)).toBe("fast");
+    withToken.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE id = ?").run(tok.id);
     expect(ownerMode(withToken, T0)).toBe("secure");
     expect(sessionStandsIn(withToken)).toBe(false);
     expect(freshFacts.run(facts(), () => proveAccountNow(withToken, "alex", "")).ok).toBe(false);

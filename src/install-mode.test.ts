@@ -128,15 +128,19 @@ describe("what is solo", () => {
     } finally { store = prior; old.close(); }
   });
 
-  test("the owner's own tokens keep installModeNow solo, while live ownerMode & sessionStandsIn both become secure when an external token exists (Finding 7)", () => {
-    tokenFor("alex", "alex");
+  test("the owner's own tokens keep installModeNow solo and Fast mode on; a token made by someone else makes ownerMode & sessionStandsIn both secure (Finding 7)", () => {
+    const own = tokenFor("alex", "alex");
     tokenFor("alex", "alex", "read");
     store.mintLeadCredential("alex", "alex", NOW);
     expect(mintCoordinator(store, { name: "ci", repos: [REPO], by: "alex", now: NOW }).ok).toBe(true);
     pair("alex-phone");
     // A phone is the same account: a second session and a push subscription add no one.
     expect(installModeNow(store)).toMatchObject({ mode: "solo", facts: [] });
-    // One mode derivation: external tokens make BOTH ownerMode and sessionStandsIn secure/false.
+    // The owner's own tokens (their account, made by them) add no one: Fast stays on.
+    expect(ownerMode(store, NOW)).toBe("fast");
+    expect(sessionStandsIn(store)).toBe(true);
+    // One mode derivation: a token made by anyone else makes BOTH ownerMode and sessionStandsIn secure/false.
+    store.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE id = ?").run(own);
     expect(ownerMode(store, NOW)).toBe("secure");
     expect(sessionStandsIn(store)).toBe(false);
     expect(shortcut()).toBe(false);
