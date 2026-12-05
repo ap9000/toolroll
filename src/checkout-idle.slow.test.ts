@@ -50,8 +50,17 @@ afterAll(() => { rmSync(seedDir, { recursive: true, force: true }); });
 describe("what goes and what stays", () => {
   let dir: string, repo: string, store: Store, pool: WorktreePool;
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
-  /** A branch's commit, read from its ref as the commit just wrote it (a new branch's ref is always a loose file). */
-  const branchHead = (branch: string) => readFileSync(join(repo, ".git", "refs", "heads", ...branch.split("/")), "utf8").trim();
+  /** A branch's commit, read from its ref without spawning git: the loose ref file when there is one, else the line in
+   * packed-refs (git's own housekeeping packs refs once there are enough of them, as on CI runners after ~14 branches). */
+  const branchHead = (branch: string) => {
+    try { return readFileSync(join(repo, ".git", "refs", "heads", ...branch.split("/")), "utf8").trim(); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      const line = readFileSync(join(repo, ".git", "packed-refs"), "utf8").split("\n").find(one => one.endsWith(` refs/heads/${branch}`));
+      if (line === undefined) throw Error(`no ref for ${branch}, loose or packed`);
+      return line.slice(0, line.indexOf(" "));
+    }
+  };
 
   beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "so-idle-")));
