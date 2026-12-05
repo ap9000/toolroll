@@ -313,31 +313,31 @@ describe("one review per finished build (c1)", () => {
   });
 });
 
-/** A machine-only rerun of `taskId` on HEAD, settled no-change as a regate's check of the same commit is. */
-function rerunAtHead(taskId: string, exit = 0): number {
+/** A machine-only rerun of `taskId` on `head`, settled no-change as a regate's check of the same commit is; its receipt names `receiptHead`. */
+function rerunAtHead(taskId: string, exit = 0, head = HEAD, receiptHead = head): number {
   const ref = store.lookupRef(taskId)!;
   const authority = store.routeAuthorityFor(ref.id, "builder");
   if (!authority?.ok) throw new Error("fixture route");
   const at = now();
   const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}-rerun`, runner: "builder-1", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: authority.stamp, now: at });
-  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: HEAD });
+  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: head });
   storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(PATCH), "git diff (exit 0)", at, { captureStatus: "ok" });
   storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
-  store.recordOutcomeFacts(run, { headRevision: HEAD, handoff: "Prepared candidate checked out; no agent ran." });
+  store.recordOutcomeFacts(run, { headRevision: head, handoff: "Prepared candidate checked out; no agent ran." });
   store.finishRun(run, { outcome: "no-change", reason: "handoff", committed: false, now: at });
   store.setTaskState(taskId, "done", at);
-  sealVerificationReceipt(store, root, run, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
+  sealVerificationReceipt(store, root, run, receiptHead, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
   return run;
 }
 
 /** A built first attempt at HEAD, then `task regate`'s rerun scope naming HEAD as its prepared candidate, then its rerun. */
-function regated(taskId: string, exit = 0): number {
+function regated(taskId: string, exit = 0, receiptHead = HEAD): number {
   fileTask(taskId);
   finishedBuild(taskId);
   const at = now();
   const proposed = propose(store, { taskId, goal: "Reject payouts above the limit", acceptance: [{ id: "c1", statement: "Oversized payouts are rejected", how: null, evidence: ["check"] }], candidate: HEAD, now: at });
   expect(approve(store, taskId, "alex", at, proposed.digest, token).ok).toBe(true);
-  return rerunAtHead(taskId, exit);
+  return rerunAtHead(taskId, exit, HEAD, receiptHead);
 }
 
 describe("a regate's passing check gets the review a fresh build would", () => {
@@ -382,6 +382,12 @@ describe("a regate's passing check gets the review a fresh build would", () => {
     ["review off", (id: string) => { store.setReviewSwitch(REPO, false, "alex", now()); return regated(id); }],
     ["the rerun's check failed", (id: string) => regated(id, 1)],
     ["a first prepared candidate, not a rerun", (id: string) => { fileCandidateTask(id); return rerunAtHead(id); }],
+    ["a rerun under the current scope that ends on another commit than the candidate", (id: string) => {
+      fileCandidateTask(id);
+      rerunAtHead(id, 0, BASE);
+      return rerunAtHead(id, 0, BASE);
+    }],
+    ["a regate whose passing receipt names another commit", (id: string) => regated(id, 0, BASE)],
     ["a nightly check's rerun", (id: string) => {
       fileCandidateTask(id);
       finishedBuild(id);
