@@ -316,7 +316,7 @@ test("a retention sweep reclaims a file over 25% free without changing kept hist
   const kept = work("ready");
   store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at, exited_at) VALUES(?, 1234, 'fixture', 1, ?, ?)").run(kept.run, OLD.toISOString(), OLD.toISOString());
   store.compactRunProcesses(NOW);
-  store.handle.exec("CREATE TABLE reclaim_fixture(id INTEGER PRIMARY KEY, payload BLOB); INSERT INTO reclaim_fixture VALUES(1, zeroblob(4000000)); PRAGMA wal_checkpoint(TRUNCATE)");
+  store.handle.exec("CREATE TABLE reclaim_fixture(id INTEGER PRIMARY KEY, payload BLOB); INSERT INTO reclaim_fixture VALUES(1, zeroblob(8000000)); PRAGMA wal_checkpoint(TRUNCATE)");
   const bytes = statSync(file).size;
   store.handle.exec("DELETE FROM reclaim_fixture");
   const summaries = store.handle.prepare("SELECT * FROM run_process_summary").all();

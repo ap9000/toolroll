@@ -16,6 +16,7 @@ import { htmlString } from "./html.js";
 import { addApprover, hashPassword } from "./scope.js";
 import { createDecisionServer, redactedPath, SIGN_IN_LINK_MS, wrongHostPage, type DecisionServer } from "./serve.js";
 import { enrollOwnerPassword, initLocalMode, openStore, setLocalModeOff, type Store } from "./store.js";
+import { setOwnerMode } from "./owner-mode.js";
 import { LEAD_BY_DEFAULT_FACT } from "./server/chat-projection.js";
 import { updateProjectRegistry } from "./repos.js";
 import { nativePage } from "../test/native-page.js";
@@ -377,9 +378,11 @@ test("a laptop install: choosing the agent starts its models on that agent's def
   expect((await use("claude")).headers.get("location")).toBe("/welcome");
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
   expect(store.phaseTierConfig("installation", "build", "light")).toMatchObject({ provider: "claude", model: "claude-haiku-5-5" });
-  // Settings → Models stays an operator's step-up: the local owner can't apply a preset there.
-  const models = await fetch(`${base}/settings/models/apply`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf, preset: "opus" }) });
-  expect(models.status).toBe(403);
+  // In Secure mode, Settings → Models stays an operator's step-up: the local owner can't apply a preset there.
+  setOwnerMode(store, "secure", "alex", new Date());
+  const models = await fetch(`${base}/settings/models/apply`, { method: "POST", redirect: "manual", headers: { cookie, origin: base, accept: "application/json" }, body: new URLSearchParams({ csrf, preset: "opus" }) });
+  expect(models.status).toBe(303);
+  expect(decodeURIComponent(models.headers.get("location") ?? "")).toContain("Only an instance operator");
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude", model: "claude-sonnet-5-5" });
 }, 20_000);
 
