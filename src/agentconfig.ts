@@ -28,7 +28,7 @@ import { isProviderId, validateSpec, type AgentSpec, type Phase, type ProviderId
 import type { Store, TaskRef } from "./store.js";
 import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
 import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
-import { exactModelId, legOf, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
+import { exactModelId, legOf, phaseBar, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
 import type { AcceptanceCriterion } from "./scope.js";
 
 export const INSTALLATION_SCOPE = "installation";
@@ -48,11 +48,12 @@ export type Resolution =
  * resolved: pinned, flagged, or configured.
  */
 function reviewEligible(phase: Phase, spec: AgentSpec): string | null {
-  // An ACP agent works with full access inside the fence: it builds and repairs, and never reviews or plans.
-  if ((phase === "review" || phase === "plan") && buildsOnly(spec.provider)) {
+  // One rule with the router (phase-routing.ts phaseBar), so a recommended leg is never one refused here.
+  const bar = phaseBar(phase, spec.provider);
+  if (bar === "builds-only" && buildsOnly(spec.provider)) {
     return `${ownSignInOf(spec.provider).name} builds and repairs only — pin ${phase === "review" ? "review" : "planning"} to claude or codex`;
   }
-  return phase === "review" && spec.provider === "gemini"
+  return bar === "no-review-isolation"
     ? "gemini has no isolation posture for the review phase yet (its own config can load hooks and MCP servers) — pin review to claude or codex"
     : null;
 }
@@ -330,8 +331,11 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
   const strongOf = (phase: Phase): { ok: true; strong: RouteCandidate | null } | { ok: false; problem: string } => {
     const strongProject = repo === null ? null : store.phaseTierConfig(repo, phase, "strong");
     const strongInstallation = store.phaseTierConfig(INSTALLATION_SCOPE, phase, "strong");
-    const inheritedProject = phase === "review" && strongProject === null && strongInstallation === null && repo !== null ? store.phaseTierConfig(repo, "plan", "strong") : null;
-    const inheritedInstallation = phase === "review" && strongProject === null && strongInstallation === null ? store.phaseTierConfig(INSTALLATION_SCOPE, "plan", "strong") : null;
+    // The reviewer inherits the strong planner only when that agent may review (phaseBar): an inherited gemini or ACP
+    // planner is no strong reviewer, so the configured reviewer runs instead of a leg the dispatcher would refuse.
+    const reviewable = <T extends { provider: string }>(row: T | null): T | null => (row !== null && phaseBar("review", row.provider) === null ? row : null);
+    const inheritedProject = phase === "review" && strongProject === null && strongInstallation === null && repo !== null ? reviewable(store.phaseTierConfig(repo, "plan", "strong")) : null;
+    const inheritedInstallation = phase === "review" && strongProject === null && strongInstallation === null ? reviewable(store.phaseTierConfig(INSTALLATION_SCOPE, "plan", "strong")) : null;
     const row = strongProject ?? inheritedProject ?? strongInstallation ?? inheritedInstallation;
     const source =
       strongProject !== null ? "project (strong)" : inheritedProject !== null ? "project (strong, inherited from plan)" : strongInstallation !== null ? "installation (strong)" : inheritedInstallation !== null ? "installation (strong, inherited from plan)" : null;
@@ -369,7 +373,13 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
     // Retain the historical four-leg encoding, but retired reviewer settings
     // cannot prevent a new task from planning or building. This leg never runs.
     if (phase === "review" && (!routine.ok || !strong.ok)) {
-      out.review = out.plan!;
+      // The planner's candidates stand in, but the reviewer's own readable strong row still wins, and an inherited
+      // strong planner that may not review is dropped: the route then picks a candidate that may review
+      // (phase-routing.ts eligibleFor) rather than a leg the dispatcher would refuse.
+      const plan = out.plan!;
+      const ownStrong = strong.ok ? strong.strong : null;
+      const inheritedStrong = plan.strong !== null && phaseBar("review", plan.strong.provider) === null ? plan.strong : null;
+      out.review = { ...plan, strong: ownStrong ?? inheritedStrong };
       continue;
     }
     if (!routine.ok) return { ok: false, phase, problem: routine.problem };

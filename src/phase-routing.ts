@@ -215,7 +215,35 @@ export type PublicationAuthority = "none" | "notify" | "automerge";
 
 /** How much of one provider's plan is used, as it last said: the 5-hour
  * window and the weekly window, in percent; null when unknown. */
-export type ProviderRoom = { provider: ProviderId; fiveHour: number | null; weekly: number | null };
+export type ProviderRoom = {
+  provider: ProviderId;
+  fiveHour: number | null;
+  weekly: number | null;
+  /** Antigravity's partner buckets (`five_hour_partner` / `seven_day_partner`): the quota its non-Gemini models
+   * (claude-*, gpt-*) draw on, read with the same reset and staleness rules. Present only when such a window was
+   * reported, so a Claude or Codex reading is unchanged. A Gemini model never counts it (roomFor). */
+  partner?: { fiveHour: number | null; weekly: number | null };
+};
+
+/** The reading that binds the exact agent that will run: an Antigravity model that is not a Gemini model draws on
+ * the partner buckets, every other agent on its provider's own windows — the same way a Claude
+ * leg counts its plan's windows and a Codex leg counts Codex's. Null when nothing is known for it. */
+export type RoomReading = { provider: ProviderId; fiveHour: number | null; weekly: number | null; partnerModels?: boolean };
+export function roomFor(rooms: readonly ProviderRoom[], spec: { provider: string; model: string }): RoomReading | null {
+  const room = rooms.find(one => one.provider === spec.provider) ?? null;
+  if (room === null) return null;
+  const reading: RoomReading = drawsPartnerQuota(spec)
+    ? { provider: room.provider, fiveHour: room.partner?.fiveHour ?? null, weekly: room.partner?.weekly ?? null, partnerModels: true }
+    : { provider: room.provider, fiveHour: room.fiveHour, weekly: room.weekly };
+  return reading.fiveHour !== null || reading.weekly !== null ? reading : null;
+}
+
+/** Whether an exact agent draws on Antigravity's partner quota: a non-Gemini model (claude-*, gpt-*) through
+ * Antigravity. The model family is read from the exact id's `gemini` prefix; the gemini CLI runs only Gemini models,
+ * so it never borrows partner quota. */
+function drawsPartnerQuota(spec: { provider: string; model: string }): boolean {
+  return spec.provider === "antigravity" && !spec.model.trim().toLowerCase().startsWith("gemini");
+}
 /** Above these a provider has no headroom: even a candidate one tier
  * stronger on another provider takes the phase. Below them, a tier's
  * candidates on different providers still go to the one with more room. */
@@ -239,9 +267,19 @@ export function headroomFrom(
   };
   for (const one of limits) {
     if (!isProviderId(one.provider)) continue;
-    if ((one.provider === "gemini" || one.provider === "antigravity") && one.window !== "five_hour" && one.window !== "seven_day") continue;
-    const room = out.get(one.provider) ?? { provider: one.provider, fiveHour: null, weekly: null };
+    const googlePlan = one.provider === "gemini" || one.provider === "antigravity";
+    if (googlePlan && one.window !== "five_hour" && one.window !== "seven_day" && one.window !== "five_hour_partner" && one.window !== "seven_day_partner") continue;
+    const room: ProviderRoom = out.get(one.provider) ?? { provider: one.provider, fiveHour: null, weekly: null };
     const used = value(one);
+    if (googlePlan && one.window.endsWith("_partner")) {
+      // The partner buckets bind Antigravity's non-Gemini models only (roomFor); never the Gemini windows.
+      const partner = room.partner ?? { fiveHour: null, weekly: null };
+      if (one.window === "five_hour_partner") partner.fiveHour = used;
+      else partner.weekly = used;
+      room.partner = partner;
+      out.set(one.provider, room);
+      continue;
+    }
     if (one.window === "five_hour") room.fiveHour = used;
     else if (one.window === "seven_day") room.weekly = used;
     else if (one.window.startsWith("seven_day_") && used !== null && room.weekly === null) room.weekly = used;
@@ -252,12 +290,13 @@ export function headroomFrom(
   return [...out.values()].sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider) - PROVIDER_ID_LIST.indexOf(b.provider));
 }
 
-function tightWords(room: ProviderRoom): string | null {
-  if (room.fiveHour !== null && room.fiveHour > HEADROOM_FIVE_HOUR_LIMIT) return `${room.provider} has used ${room.fiveHour}% of its 5-hour window`;
-  if (room.weekly !== null && room.weekly > HEADROOM_WEEKLY_LIMIT) return `${room.provider} has used ${room.weekly}% of its weekly window`;
+function tightWords(room: RoomReading): string | null {
+  const who = room.partnerModels === true ? `${room.provider}'s partner-model quota has` : `${room.provider} has`;
+  if (room.fiveHour !== null && room.fiveHour > HEADROOM_FIVE_HOUR_LIMIT) return `${who} used ${room.fiveHour}% of its 5-hour window`;
+  if (room.weekly !== null && room.weekly > HEADROOM_WEEKLY_LIMIT) return `${who} used ${room.weekly}% of its weekly window`;
   return null;
 }
-function usedOf(room: ProviderRoom): number {
+function usedOf(room: RoomReading): number {
   return Math.max(room.fiveHour ?? 0, room.weekly ?? 0);
 }
 
@@ -363,16 +402,35 @@ function economyReason(input: RouteInput, phase: Phase): string {
   return `${facts.join(", ")} — the configured ${PHASE_NOUN[phase]} is economical enough`;
 }
 
-function reviewProblem(spec: { provider: string }): string | null {
-  if (buildsOnly(spec.provider)) return `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the reviewer to claude or codex`;
-  return spec.provider === "gemini"
-    ? "gemini has no isolation posture for the review phase yet — configure or override the reviewer to claude or codex"
-    : null;
+/** Why an agent may not run a phase at all, as one rule the router and the dispatcher (agentconfig.ts
+ * `resolvePhaseAgent`) both read, so a route can never recommend an agent the dispatcher refuses:
+ *   builds-only          — an ACP agent works with full access inside the fence, so it never plans (read-only
+ *                          work it can't be held to) or reviews;
+ *   no-review-isolation  — gemini's own config can load hooks and MCP servers, so it never reviews.
+ * Null: the agent may run the phase. */
+export type PhaseBar = "builds-only" | "no-review-isolation";
+export function phaseBar(phase: Phase, provider: string): PhaseBar | null {
+  if ((phase === "plan" || phase === "review") && buildsOnly(provider)) return "builds-only";
+  if (phase === "review" && provider === "gemini") return "no-review-isolation";
+  return null;
 }
 
-/** ACP agents run with full access inside the fence; a plan is read-only work, which they can't be held to. */
+/** The route's words for a bar on the plan or review phase (null when the agent may run it). */
+export function phaseProblem(phase: Phase, spec: { provider: string }): string | null {
+  const bar = phaseBar(phase, spec.provider);
+  if (bar === null) return null;
+  if (bar === "no-review-isolation" || !buildsOnly(spec.provider)) return "gemini has no isolation posture for the review phase yet — configure or override the reviewer to claude or codex";
+  return phase === "review"
+    ? `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the reviewer to claude or codex`
+    : `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the planner to claude, codex or gemini`;
+}
+
+function reviewProblem(spec: { provider: string }): string | null {
+  return phaseProblem("review", spec);
+}
+
 function planProblem(spec: { provider: string }): string | null {
-  return buildsOnly(spec.provider) ? `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the planner to claude, codex or gemini` : null;
+  return phaseProblem("plan", spec);
 }
 
 /**
@@ -391,7 +449,8 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
   const legs: RouteLeg[] = [];
   const small = input.size?.size === "small";
   const pick = (phase: "plan" | "build" | "review"): { spec: RouteCandidate; tier: CandidateTier; reasons: string[]; moved: boolean } => {
-    const chosen = pickTier(phase);
+    const tiered = pickTier(phase);
+    const chosen = phase === "build" ? tiered : eligibleFor(input, phase, tiered);
     return phase === "review" ? { ...chosen, moved: false } : withHeadroom(input, phase, chosen);
   };
   const pickTier = (phase: "plan" | "build" | "review"): { spec: RouteCandidate; tier: CandidateTier; reasons: string[] } => {
@@ -551,6 +610,36 @@ export function recommendRoute(input: RouteInput): PhaseRoute {
 }
 
 /**
+ * A recommended plan or review leg only ever lands on an agent that may run the phase (phaseBar — the same rule the
+ * dispatcher refuses by). When the tier's own candidate may not, the first that may runs instead: the same tier's
+ * other configured agents first, then the other tier (strong <-> routine), and its reason says so. Only when no
+ * configured candidate may run the phase does the leg keep the tier's choice, and with it the stated problem. Pins
+ * and person overrides never pass through here: a person's explicit choice shows its own problem.
+ */
+function eligibleFor(
+  input: RouteInput,
+  phase: "plan" | "review",
+  chosen: { spec: RouteCandidate; tier: CandidateTier; reasons: string[] },
+): { spec: RouteCandidate; tier: CandidateTier; reasons: string[] } {
+  if (phaseBar(phase, chosen.spec.provider) === null) return chosen;
+  const candidates = input.candidates[phase];
+  const tierWord = (tier: CandidateTier): string => (tier === "strong" ? "strong" : tier === "light" ? "light" : "configured");
+  const order: readonly ("routine" | "strong")[] = chosen.tier === "strong" ? ["strong", "routine"] : ["routine", "strong"];
+  for (const tier of order) {
+    const own = tier === "strong" ? candidates.strong : candidates.routine;
+    for (const spec of [own, ...(candidates.alternates?.[tier] ?? [])]) {
+      if (spec === null || phaseBar(phase, spec.provider) !== null) continue;
+      return {
+        spec,
+        tier,
+        reasons: [...chosen.reasons.slice(0, -1), `the ${tierWord(chosen.tier)} ${PHASE_NOUN[phase]} ${specWords(chosen.spec)} cannot ${phase} — the ${tierWord(tier)} ${PHASE_NOUN[phase]} from ${spec.source} runs it`],
+      };
+    }
+  }
+  return chosen;
+}
+
+/**
  * THE BUILD LEG'S ONE PRECEDENCE ORDER (results routing, docs/plans/results-routing.md slice 2), pure:
  *
  *   pin > person override > trial > earned rule > configured row (light / routine / strong by size)
@@ -682,11 +771,10 @@ function withHeadroom(
   chosen: { spec: RouteCandidate; tier: CandidateTier; reasons: string[] },
 ): { spec: RouteCandidate; tier: CandidateTier; reasons: string[]; moved: boolean } {
   const rooms = input.headroom ?? [];
-  const roomOf = (provider: ProviderId): ProviderRoom | null => {
-    const room = rooms.find(one => one.provider === provider) ?? null;
-    return room !== null && (room.fiveHour !== null || room.weekly !== null) ? room : null;
-  };
-  const current = roomOf(chosen.spec.provider);
+  // The windows that bind the exact model that runs (roomFor): an Antigravity Claude or GPT model counts the
+  // partner buckets, as a Claude leg counts Claude's windows and a Codex leg Codex's.
+  const roomOf = (spec: ExactSpec): RoomReading | null => roomFor(rooms, spec);
+  const current = roomOf(chosen.spec);
   if (current === null) return { ...chosen, moved: false };
   const tight = tightWords(current);
   const candidates = input.candidates[phase];
@@ -695,6 +783,8 @@ function withHeadroom(
     const own = tier === "light" ? candidates.light ?? null : tier === "routine" ? candidates.routine : candidates.strong;
     for (const spec of [own, ...(candidates.alternates?.[tier] ?? [])]) {
       if (spec === null || spec.provider === chosen.spec.provider || pool.some(one => one.spec.provider === spec.provider && one.tier === tier)) continue;
+      // A headroom move never lands on an agent that may not run the phase (an ACP agent never plans).
+      if (phaseBar(phase, spec.provider) !== null) continue;
       // Not tight: only the same tier competes on room. Tight: one tier stronger may take it too.
       if (tight === null ? tier !== chosen.tier : TIER_RANK[tier] < TIER_RANK[chosen.tier] || TIER_RANK[tier] > TIER_RANK[chosen.tier] + 1) continue;
       pool.push({ spec, tier });
@@ -702,8 +792,8 @@ function withHeadroom(
   }
   if (pool.length === 0) return { ...chosen, moved: false };
   const open = pool
-    .map(one => ({ ...one, room: roomOf(one.spec.provider) }))
-    .filter((one): one is { spec: RouteCandidate; tier: CandidateTier; room: ProviderRoom } => one.room !== null && tightWords(one.room) === null)
+    .map(one => ({ ...one, room: roomOf(one.spec) }))
+    .filter((one): one is { spec: RouteCandidate; tier: CandidateTier; room: RoomReading } => one.room !== null && tightWords(one.room) === null)
     .filter(one => tight !== null || usedOf(one.room) < usedOf(current))
     .sort((a, b) => usedOf(a.room) - usedOf(b.room) || TIER_RANK[a.tier] - TIER_RANK[b.tier]);
   const best = open[0];

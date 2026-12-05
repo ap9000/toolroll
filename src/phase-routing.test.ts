@@ -21,6 +21,9 @@ import {
   routeWords,
   makesNoPlan,
   PLAIN_ROUTE_VERSION,
+  phaseBar,
+  PROVIDER_ID_LIST,
+  roomFor,
   type RouteCandidates,
   type RouteInput,
   type TaskSizing,
@@ -29,7 +32,8 @@ import { openStore, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { proveApprovedProfile } from "./builder.js";
 import { register } from "./runner.js";
-import { agentChoicesFor, resolveRouteCandidates } from "./agentconfig.js";
+import { agentChoicesFor, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
+import type { ProviderId } from "./provider.js";
 
 const T0 = new Date("2026-10-04T12:00:00.000Z");
 const c = (provider: "claude" | "codex", model: string, source = "installation") => ({ provider, model, source });
@@ -427,5 +431,148 @@ describe("sealed routes and runner readiness in the store", () => {
     store.recordProviderReadiness("mac-mini", [{ provider: "codex", state: "ready", reason: "logged in as ops", probe: "identity" }], new Date(ROUTED_T0.getTime() + 60_000));
     expect(store.runnerReadinessOf("mac-mini", "codex")?.state).toBe("ready");
     expect(store.providerReadiness("mac-mini")).toHaveLength(2);
+  });
+});
+
+// Roadmap Now #3: a recommended plan or review leg never lands on an agent the dispatcher refuses (phaseBar), and an
+// Antigravity leg counts the windows that bind the model that runs.
+describe("routing never recommends an agent that cannot run the phase", () => {
+  const any = (provider: ProviderId, model: string, source = "installation") => ({ provider, model, source });
+  const base = (): RouteCandidates => ({
+    plan: { routine: any("claude", "sonnet"), strong: null },
+    build: { routine: any("claude", "sonnet"), strong: null },
+    repair: { routine: null, strong: null },
+    review: { routine: any("claude", "sonnet"), strong: null },
+  });
+
+  test("a strong reviewer that cannot review gives way to the configured reviewer, with the reason", () => {
+    const route = recommendRoute(input({ evidence: ["manual-review"], candidates: { ...base(), review: { routine: any("claude", "sonnet"), strong: any("gemini", "gemini-3-pro", "installation (strong, inherited from plan)") } } }));
+    const review = legOf(route, "review");
+    expect(review).toMatchObject({ provider: "claude", model: "sonnet", tier: "routine", chosen: "recommended", problem: null });
+    expect(review.reasons.at(-1)).toBe("the strong reviewer gemini · gemini-3-pro cannot review — the configured reviewer from installation runs it");
+    // A strong alternate that may review is preferred over falling to routine.
+    const alt = recommendRoute(input({ evidence: ["manual-review"], candidates: { ...base(), review: { routine: any("claude", "sonnet"), strong: any("gemini", "gemini-3-pro"), alternates: { strong: [any("codex", "gpt-5.6-pro")] } } } }));
+    expect(legOf(alt, "review")).toMatchObject({ provider: "codex", model: "gpt-5.6-pro", tier: "strong", problem: null });
+  });
+
+  test("an ACP planner gives way to an eligible planner, and a headroom move never lands a plan on an ACP agent", () => {
+    const acpPlanner = recommendRoute(input({ candidates: { ...base(), plan: { routine: any("antigravity", "claude-opus-5-5"), strong: any("codex", "gpt-5.6", "installation (strong)") } } }));
+    expect(legOf(acpPlanner, "plan")).toMatchObject({ provider: "codex", model: "gpt-5.6", tier: "strong", problem: null });
+    // Claude is tight; the only roomier planner is an Antigravity alternate, which may not plan: kept, never moved.
+    const pressured = recommendRoute(input({
+      candidates: { ...base(), plan: { routine: any("claude", "sonnet"), strong: null, alternates: { routine: [any("antigravity", "claude-opus-5-5")] } } },
+      headroom: [{ provider: "claude", fiveHour: 95, weekly: 10 }, { provider: "antigravity", fiveHour: 1, weekly: 1, partner: { fiveHour: 1, weekly: 1 } }],
+    }));
+    expect(legOf(pressured, "plan")).toMatchObject({ provider: "claude", model: "sonnet", problem: null });
+    expect(legOf(pressured, "plan").reasons.at(-1)).toBe("configured planner from installation");
+  });
+
+  test("with nothing eligible configured the leg keeps its stated problem; pins and overrides keep theirs", () => {
+    const none = recommendRoute(input({ candidates: { ...base(), plan: { routine: any("antigravity", "claude-opus-5-5"), strong: null }, review: { routine: any("gemini", "gemini-3-pro"), strong: null } } }));
+    expect(legOf(none, "plan")).toMatchObject({ provider: "antigravity", problem: expect.stringContaining("builds and repairs only") });
+    expect(legOf(none, "review")).toMatchObject({ provider: "gemini", problem: expect.stringContaining("no isolation posture") });
+    // A person's explicit choice is never rewritten: it shows its own problem.
+    const overridden = recommendRoute(input({ overrides: [{ phase: "review", provider: "gemini", model: "gemini-3-pro", by: "alex", at: T0.toISOString() }] }));
+    expect(legOf(overridden, "review")).toMatchObject({ provider: "gemini", chosen: "override", problem: expect.stringContaining("no isolation posture") });
+    const pinned = recommendRoute(input({ pins: { plan: { provider: "antigravity", model: "claude-opus-5-5" } } }));
+    expect(legOf(pinned, "plan")).toMatchObject({ provider: "antigravity", chosen: "pinned", problem: expect.stringContaining("builds and repairs only") });
+    // An ordinary route is untouched: every reason is the one it always said.
+    expect(legOf(recommendRoute(input()), "review").reasons).toEqual(["risk is routine, quality is default — the configured reviewer is economical enough", "configured reviewer from installation"]);
+  });
+
+  test("configured through the store: no inherited gemini strong reviewer, and the reviewer's own strong row survives a gemini planner", () => {
+    const store = openStore(":memory:");
+    try {
+      // (a) a gemini strong planner is not inherited as the strong reviewer: the configured reviewer runs it.
+      store.setPhaseConfig("installation", "plan", "claude", "sonnet", "ops", T0);
+      store.setPhaseConfig("installation", "build", "claude", "sonnet", "ops", T0);
+      store.setPhaseTierConfig("installation", "plan", "strong", "gemini", "gemini-3-pro", "ops", T0);
+      const a = resolveRouteCandidates(store, "/repo/shop");
+      expect(a.ok && a.candidates.review.strong).toBeNull();
+      const routeA = recommendRoute(input({ evidence: ["manual-review"], candidates: (a as { ok: true; candidates: RouteCandidates }).candidates }));
+      expect(legOf(routeA, "review")).toMatchObject({ provider: "claude", model: "sonnet", problem: null });
+      // (b) a gemini planner with a codex strong reviewer configured: codex reviews, whatever the demand.
+      store.setPhaseConfig("installation", "plan", "gemini", "gemini-3-pro", "ops", T0);
+      store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.6", "ops", T0);
+      const b = resolveRouteCandidates(store, "/repo/shop");
+      expect(b.ok).toBe(true);
+      const candidatesB = (b as { ok: true; candidates: RouteCandidates }).candidates;
+      for (const evidence of [["check"], ["manual-review"]] as const) {
+        const review = legOf(recommendRoute(input({ evidence: [...evidence], candidates: candidatesB })), "review");
+        expect(review).toMatchObject({ provider: "codex", model: "gpt-5.6", problem: null });
+      }
+    } finally {
+      store.close();
+    }
+  });
+
+  test("every recommended plan and review leg passes the dispatcher's check, for every size and demand", () => {
+    const store = openStore(":memory:");
+    try {
+      const pool = [any("claude", "sonnet"), any("codex", "gpt-5.6"), any("gemini", "gemini-3-pro"), any("antigravity", "claude-opus-5-5"), any("antigravity", "gemini-3-pro")];
+      const sizes = [null, sized("small"), sized("medium"), sized("large"), sized("medium", true)];
+      const demands: Partial<RouteInput>[] = [{}, { qualityMode: "strict" }, { evidence: ["screenshot"] }, { evidence: ["manual-review"] }, { publication: "automerge" }];
+      let checked = 0;
+      for (const routine of pool) for (const strong of [null, ...pool]) for (const alternate of [null, ...pool]) {
+        const phase = { routine, strong, ...(alternate === null || alternate.provider === routine.provider ? {} : { alternates: { routine: [alternate] } }) };
+        const options = [routine, strong, alternate].filter(one => one !== null);
+        for (const size of sizes) for (const demand of demands) {
+          const route = recommendRoute(input({ ...demand, size, candidates: { ...base(), plan: phase, review: phase } }));
+          for (const name of ["plan", "review"] as const) {
+            const leg = legOf(route, name);
+            const eligible = options.some(one => phaseBar(name, one.provider) === null);
+            // A leg keeps a problem only when nothing configured may run the phase.
+            expect(leg.problem === null).toBe(eligible);
+            const dispatched = resolvePhaseAgent(store, name, "/repo/shop", { provider: leg.provider, model: leg.model });
+            expect(dispatched.ok).toBe(leg.problem === null);
+            checked += 1;
+          }
+        }
+      }
+      expect(checked).toBeGreaterThan(1000);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("Antigravity headroom counts the windows that bind its model", () => {
+  const observed = T0.toISOString();
+  const limits = [
+    { provider: "antigravity", window: "five_hour", usedPercent: 10, windowMinutes: 300, resetsAt: null, observedAt: observed },
+    { provider: "antigravity", window: "seven_day", usedPercent: 10, windowMinutes: 10_080, resetsAt: null, observedAt: observed },
+    { provider: "antigravity", window: "five_hour_partner", usedPercent: 95, windowMinutes: 300, resetsAt: null, observedAt: observed },
+    { provider: "antigravity", window: "seven_day_partner", usedPercent: 40, windowMinutes: 10_080, resetsAt: "2026-10-04T11:00:00.000Z", observedAt: observed },
+    { provider: "codex", window: "five_hour", usedPercent: 30, windowMinutes: 300, resetsAt: null, observedAt: observed },
+  ];
+  const buildOn = (model: string): RouteCandidates => ({
+    plan: { routine: c("claude", "sonnet"), strong: null },
+    build: { routine: { provider: "antigravity", model, source: "installation" }, strong: null, alternates: { routine: [c("codex", "gpt-5.6", "installation (routine, also)")] } },
+    repair: { routine: null, strong: null },
+    review: { routine: c("claude", "sonnet"), strong: null },
+  });
+
+  test("partner windows read apart with the same reset rules; Claude and Codex readings are unchanged", () => {
+    const rooms = headroomFrom(limits, T0);
+    expect(rooms).toEqual([
+      { provider: "codex", fiveHour: 30, weekly: null },
+      { provider: "antigravity", fiveHour: 10, weekly: 10, partner: { fiveHour: 95, weekly: 0 } },
+    ].sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider as ProviderId) - PROVIDER_ID_LIST.indexOf(b.provider as ProviderId)));
+    expect(roomFor(rooms, { provider: "antigravity", model: "claude-opus-5-5" })).toEqual({ provider: "antigravity", fiveHour: 95, weekly: 0, partnerModels: true });
+    expect(roomFor(rooms, { provider: "antigravity", model: "gemini-3-pro" })).toEqual({ provider: "antigravity", fiveHour: 10, weekly: 10 });
+    expect(roomFor(rooms, { provider: "codex", model: "gpt-5.6" })).toEqual({ provider: "codex", fiveHour: 30, weekly: null });
+  });
+
+  test("an Antigravity Claude leg past its partner window moves; an Antigravity Gemini leg on the same readings stays", () => {
+    const rooms = headroomFrom(limits, T0);
+    const claudeLeg = legOf(recommendRoute(input({ candidates: buildOn("claude-opus-5-5"), headroom: rooms })), "build");
+    expect(claudeLeg).toMatchObject({ provider: "codex", model: "gpt-5.6" });
+    expect(claudeLeg.reasons.at(-1)).toBe("plan headroom: antigravity's partner-model quota has used 95% of its 5-hour window — codex has more room (30% used), so its routine builder from installation (routine, also) runs it");
+    const geminiLeg = legOf(recommendRoute(input({ candidates: buildOn("gemini-3-pro"), headroom: rooms })), "build");
+    expect(geminiLeg).toMatchObject({ provider: "antigravity", model: "gemini-3-pro" });
+    // Gemini windows full but partner empty: a Gemini model never borrows partner room.
+    const geminiFull = headroomFrom(limits.map(one => (one.provider !== "antigravity" ? one : { ...one, usedPercent: one.window.endsWith("_partner") ? 1 : 95, resetsAt: null })), T0);
+    expect(legOf(recommendRoute(input({ candidates: buildOn("gemini-3-pro"), headroom: geminiFull })), "build").provider).toBe("codex");
+    expect(legOf(recommendRoute(input({ candidates: buildOn("claude-opus-5-5"), headroom: geminiFull })), "build").provider).toBe("antigravity");
   });
 });
