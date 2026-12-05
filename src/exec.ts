@@ -765,6 +765,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         let hardKill: ReturnType<typeof setTimeout> | undefined;
         let heldOutput = false;
         let settledRun = false;
+        let seenOut = "", seenErr = "";
         const child = execFile(
           wrapped.file,
           wrapped.args,
@@ -797,6 +798,14 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         // lock its caller took: drainPipesAfterExit closes held pipes PIPES_AFTER_EXIT_MS after exit, and the result
         // says so (heldOutput) instead of losing late output silently.
         drainPipesAfterExit(child, () => { heldOutput = true; });
+        // A copy of what arrives, for the last-resort result only (execFile's own buffers reach just its callback).
+        const keep = (into: "out" | "err") => (chunk: string | Buffer) => {
+          const text = String(chunk);
+          if (into === "out") { if (seenOut.length < maxBuffer) seenOut += text.slice(0, maxBuffer - seenOut.length); }
+          else if (seenErr.length < maxBuffer) seenErr += text.slice(0, maxBuffer - seenErr.length);
+        };
+        child.stdout?.on("data", keep("out"));
+        child.stderr?.on("data", keep("err"));
         if (timeoutMs > 0) {
           hardKill = setTimeout(() => {
             try { child.kill("SIGKILL"); } catch { /* gone */ }
@@ -805,7 +814,9 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             const lastResort = setTimeout(() => {
               if (settledRun) return;
               settledRun = true;
-              resolve({ result: { code: TIMEOUT_CODE, stdout: "", stderr: `the command didn't exit after it was killed (${TERM_GRACE_MS} ms grace)`, timedOut: true, notFound: false }, transient: false });
+              // What it wrote is kept (bounded like maxBuffer); the reason is added, never substituted.
+              const note = `the command didn't exit after it was killed (${TERM_GRACE_MS} ms grace)`;
+              resolve({ result: { code: TIMEOUT_CODE, stdout: seenOut, stderr: seenErr === "" ? note : `${seenErr}\n${note}`, timedOut: true, notFound: false }, transient: false });
             }, TERM_GRACE_MS);
             lastResort.unref?.();
           }, timeoutMs + TERM_GRACE_MS);
