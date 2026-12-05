@@ -93,13 +93,21 @@ export type ReviewFacts = {
   reviewerAlive: boolean;
   /** The build's one automatic review is still pending (build-review.ts). */
   automaticPending?: boolean;
+  /** Display name of the configured reviewer (e.g. "Codex"), when known. */
+  reviewer?: string | null;
 };
 
 /** The review facts from the store's bounded retry projection — the same
  * reading `diagnoseTaskDispatch` makes, so every surface starts from one
  * record. `reviewerAlive` answers for the live attempt's runner. */
-export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (runner: string) => boolean, automaticPending = false): ReviewFacts | null {
-  if (retry === null || retry.state === "unrequested") return null;
+export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (runner: string) => boolean, automaticPending = false, reviewer: string | null = null): ReviewFacts | null {
+  if (retry === null || retry.state === "unrequested") {
+    if (!automaticPending) return null;
+    return {
+      state: "queued", attempt: 1, cap: 1, attempts: 0, retriesRemaining: 0, latestReason: null, interrupted: false,
+      queuedBy: null, queuedOrigin: "automatic", reviewerAlive: false, automaticPending: true, reviewer,
+    };
+  }
   const current = retry.live ?? (retry.state === "queued" ? null : retry.latest);
   return {
     state: retry.state,
@@ -113,6 +121,7 @@ export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (ru
     queuedOrigin: retry.openRequest?.origin ?? null,
     reviewerAlive: retry.live !== null && reviewerAlive(retry.live.runner),
     automaticPending,
+    reviewer,
   };
 }
 
@@ -132,7 +141,8 @@ function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
   // is queued or running. A failed review never blocks: the result reads as
   // it would unreviewed, marked "not reviewed" by the result itself.
   if (review === null || review.automaticPending !== true || (review.state !== "queued" && review.state !== "running")) return null;
-  return { token: "reviewing", label: "Reviewing", detail: "An automatic review is reading this result before it reaches you.", tone: "live", action: { label: OPEN_RESULT, kind: "open-result" } };
+  const reviewer = review.reviewer?.trim() || "the automatic review";
+  return { token: "reviewing", label: "Waiting for review", detail: `${reviewer} reviews it next.`, tone: "neutral", action: { label: OPEN_RESULT, kind: "open-result" } };
 }
 
 export type PublicationFacts = {
@@ -622,7 +632,8 @@ export function acceptWordsOf(facts: AcceptFacts): AcceptWords {
 
 export function resultHeadlineOf<T extends DisplayStatus>(status: T): T {
   const read = RESULT_NEEDS_YOU.has(status.token) ? { stage: "needs-you" as const, need: "other" as const }
-    : status.token === "checks-failed" ? { stage: "failed" as const } : { stage: "finished" as const };
+    : status.token === "checks-failed" ? { stage: "failed" as const }
+    : status.token === "reviewing" ? { stage: "waiting" as const, wait: "review" as const } : { stage: "finished" as const };
   const shared = taskStatusOf({ ...read, reason: status.detail, checks: read.stage === "failed" ? { status: "failed", exitCode: null, head: null }
     : VERIFIED_RESULT.has(status.token) ? { status: "passed", exitCode: null, head: null } : null });
   return { ...status, label: shared.headline, tone: workToneOf(shared.headline) };
@@ -648,9 +659,10 @@ export function workStatusOf(facts: WorkFacts, resultDisplay?: DisplayStatus): W
     // Read from the facts themselves, whatever status was picked (review round 2): an open question or held findings wait
     // on a person, completed or not.
     && (facts.openDecision ?? null) === null && (facts.heldFindings ?? 0) === 0;
-  const stage = complete ? "complete" as const : done && read.stage !== "needs-you" && read.stage !== "failed" ? "finished" as const : read.stage;
+  const stage = complete ? "complete" as const : done && read.stage !== "needs-you" && read.stage !== "failed" && read.stage !== "waiting" ? "finished" as const : read.stage;
   const level = facts.result?.checkLevel ?? null;
-  const shared = taskStatusOf({ stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), reason: plainReasonOf(stage, status.token, status.detail),
+  const reviewer = read.wait === "review" ? facts.result?.review?.reviewer ?? null : null;
+  const shared = taskStatusOf({ stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), ...(reviewer === null ? {} : { needContext: { reviewer } }), reason: plainReasonOf(stage, status.token, status.detail),
     report: facts.result?.role === "scout", ...(facts.machine === true ? { machine: true } : {}), checks: stage !== "finished" && stage !== "complete" ? null : VERIFIED_RESULT.has(status.token) ? { status: "passed", exitCode: null, head: null, level }
       : level === "off" ? { status: "not-run", exitCode: null, head: null, level } : null });
   if (complete) return { ...status, label: shared.headline, tone: workToneOf(shared.headline), detail: shared.sentence, action: null, views: status.views.filter(view => view !== "needs-you"), rank: 3 };
@@ -704,7 +716,7 @@ function workStatusWordsOf(facts: WorkFacts, resultDisplay?: DisplayStatus): Wor
         diagnostics: [{ token: result.token, label: result.label, detail: result.detail, tone: result.tone }] };
     }
     if (held && (result.tone !== "problem" || facts.completed === true)) return findingWords({ token: result.token, label: result.label, detail: result.detail, tone: result.tone });
-    return { ...result, views, rank: needs ? 0 : 3 };
+    return { ...result, views, rank: needs ? 0 : result.token === "reviewing" ? 2 : 3 };
   }
   if (facts.state === "cancelled") {
     return { token: "cancelled", label: dispatch?.summary.startsWith("Replaced by ") ? dispatch.summary : "Cancelled", detail: dispatch?.detail ?? "Nothing else will run for this task.", tone: "muted", action: null, views, rank: 4 };

@@ -30,6 +30,8 @@ export type BuildReviewView = {
   followUps: BuildFinding[];
   sentBackAs: string | null;
   finishedAt: string | null;
+  /** Display name of the configured reviewer when pending (e.g. "Codex"). */
+  reviewer?: string | null;
 };
 
 export function buildReviewOf(store: Pick<Store, "handle">, runId: number): BuildReviewView | null {
@@ -62,7 +64,7 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 /** The review's standing in one line, or null while nothing was asked. */
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
-  if (view.state === "pending") return "Reviewing — an automatic review is reading this result.";
+  if (view.state === "pending") return `Waiting for review — ${view.reviewer?.trim() || "the automatic review"} reviews it next.`;
   if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
   if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide.`;

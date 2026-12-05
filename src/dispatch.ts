@@ -27,7 +27,7 @@ import { BUILT_IN, PLANNER_INCIDENT_KINDS, refArchived, parseCapabilityKey, type
 import { shortWhen, viewerZone } from "./when.js";
 import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./release-quiet.js";
 import { notInstalledWords } from "./agent-detect.js";
-import { INSTALLATION_SCOPE } from "./agentconfig.js";
+import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
 
 export type TaskReadinessBlocker =
   | { code: "unknown-task"; message: string }
@@ -368,10 +368,13 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
     // fixes): the same label and detail the Work rows, task page, focused
     // chat, receipt, and review cockpit render for this exact result —
     // a review in flight included. The codes stay the contract.
+    const autoReview = result === undefined ? null : buildReviewOf(store, result.id);
+    const automaticPending = autoReview?.state === "pending";
+    const reviewer = automaticPending ? reviewAgentName(store, taskId, ref.repo, autoReview?.reviewerRun) : null;
     const reviewFacts = reviewFactsOf(retry, runner => {
-      const reviewer = store.getRunner(runner)?.runner;
-      return reviewer !== undefined && isAlive(reviewer, now);
-    }, result !== undefined && buildReviewOf(store, result.id)?.state === "pending");
+      const one = store.getRunner(runner)?.runner;
+      return one !== undefined && isAlive(one, now);
+    }, automaticPending, reviewer);
     // A no-change conclusion owes no proof beyond its handoff and sealed
     // diff (the task page's own "attested floor"); with both on record it
     // is complete, not verification-needed.
@@ -385,9 +388,9 @@ export function diagnoseTaskDispatch(store: Store, taskId: string, now: Date, re
         : { runId: result.id, role: result.role, outcome: result.outcome, verdict: proof?.verdict ?? null, reasons: proof?.reasons ?? [], accepted, review: reviewFacts, ...(noChangeRecord === undefined ? {} : { recordComplete: noChangeRecord }) },
       result === undefined ? null : store.publicationForRun(result.id),
     );
-    if (REVIEW_TOKENS.has(status.token) && retry !== null && review !== null) {
+    if (REVIEW_TOKENS.has(status.token)) {
       const code = status.token as "reviewing" | "review-pending" | "review-failed" | "review-exhausted";
-      return answer(code, code === "reviewing" ? "running" : "waiting", status.label, status.detail, { action: retry.state === "retryable" ? "retry-review" : "open-result", review });
+      return answer(code, "waiting", status.label, status.detail, { action: retry?.state === "retryable" ? "retry-review" : null, review });
     }
     if (!accepted && proof?.verdict === "refuted") return answer("proof-refuted", "waiting", status.label, `${status.detail} Open the result to send it back, or accept it with a reason.`, { action: "open-result", review });
     if (!accepted && proof?.verdict === "short") return answer("needs-verification", "waiting", status.label, `${status.detail} Open the result to see which requirements still need checking.`, { action: "open-result", review });

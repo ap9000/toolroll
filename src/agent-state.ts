@@ -73,7 +73,7 @@ export function factsOfAttempt(facts: AgentFacts, activityAt: string | null, pau
  * on a person (a result to accept included), work waiting its turn; a complete result is news only until this person
  * has seen it. Running work is counted by its attempts instead. The Tasks list's rules are the rules here — where it
  * says a task waits on a person, so does this — so the two never disagree. */
-const WAITING_CODES = new Set(["queued", "planning-ready", "scouting-ready", "updating", "retry-scheduled", "waiting-dependency", "worker-at-capacity", "watch-stalled", "release-check-quiet"]);
+const WAITING_CODES = new Set(["queued", "planning-ready", "scouting-ready", "updating", "retry-scheduled", "waiting-dependency", "worker-at-capacity", "watch-stalled", "release-check-quiet", "reviewing", "review-pending"]);
 /** Codes whose family is at work: its attempts say how. */
 const AT_WORK = new Set(["running", "stopping"]);
 

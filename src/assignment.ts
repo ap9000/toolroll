@@ -23,6 +23,7 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
+import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
@@ -313,9 +314,11 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
   // every deliverable. Human acceptance remains its own recorded authority;
   // it never changes a machine verdict or supplies a missing report.
   // Kept out of the sealed receipt (sealedChecks): the review never changes the result's digest.
-  const review = result === null ? null : olderStoreSafe(() => buildReviewOf(store, result.id), null);
+  const rawReview = result === null ? null : olderStoreSafe(() => buildReviewOf(store, result.id), null);
   // A result under its one automatic review has not reached the person yet.
-  const reviewing = review?.state === "pending" && current.state === "done";
+  const reviewing = rawReview?.state === "pending" && current.state === "done";
+  const reviewer = reviewing ? reviewAgentName(store, current.id, current.repo, rawReview?.reviewerRun) : null;
+  const review = rawReview !== null && reviewer !== null ? { ...rawReview, reviewer } : rawReview;
   const ready = !reviewing && current.state === "done" && result !== null && completionKind !== null &&
     scope !== null && scope.termsProblem == null && approvalOf(scope).approved && scope.digest === result.scopeDigest &&
     store.activeHolds(current.refId, now).length === 0 && store.applicableStopFor(result.id) === null &&
@@ -357,7 +360,7 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
   }
   else if (reviewing && result !== null) {
     state = "checking";
-    detail = "An automatic review is reading this result before it reaches you.";
+    detail = WAITS.review({ reviewer });
     primaryAction = { code: "inspect-run", label: "Open result", target: { taskId: current.id, runId: result.id, decisionId: null }, access: "read", retry: "read-again" };
   }
   else if (ready && receipt !== null) {
