@@ -31,7 +31,7 @@ import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, p
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
-import { buildReviewPass } from "./build-review.js";
+import { buildReviewPass, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
 import { utcMinute } from "./when.js";
@@ -475,6 +475,8 @@ export type OperateOptions = {
   flowStepIo?: Partial<StepIo>;
   /** Injected by tests: how often a worker's flow passes run beside its builds (default FLOW_EVERY_MS). */
   flowEveryMs?: number;
+  /** Injected by tests: how often a worker's review, publish, handoff and decision-expiry beat runs (default REVIEW_BEAT_MS). */
+  reviewEveryMs?: number;
   /** Injected by tests: how often a watch renews its project lease (default WATCH_HEARTBEAT_MS). */
   watchHeartbeatMs?: number;
   /** Injected by tests: the first wait before a stopped project loop is started again (default 1 s, doubling to 30 s). */
@@ -1522,7 +1524,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["plugin", "task", "assignmen
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
   "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
-  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
+  "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "leadSeams", "waitSleep", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent",
 ] as const;
@@ -2622,8 +2624,11 @@ async function tickCommand(
   if (!Number.isInteger(maxAsked) || maxAsked <= 0) return fail(write, json, "tick", "usage", "--max takes a whole number of tasks", EXIT.usage);
   // The service's build lanes (project-concurrency.ts): a lane over its
   // project's fair share still runs its housekeeping but starts no
-  // unattended build this pass; an extra lane only builds.
-  const max = flags.has("yield-builds") ? 0 : maxAsked;
+  // unattended build this pass; an extra lane only builds; the watch's own
+  // housekeeping pass skips builds, reviews and handoff sync (reviews,
+  // publishing, handoffs and decision expiry run on their own beat).
+  const housekeepingOnly = flags.has("housekeeping-only");
+  const max = flags.has("yield-builds") || housekeepingOnly ? 0 : maxAsked;
   const buildsOnly = flags.has("builds-only");
   const syncAgeGiven = text(flags, "sync-max-age");
   const syncMaxAgeMs = syncAgeGiven === undefined ? SYNC_MAX_AGE_MS : Number(syncAgeGiven) * 1000;
@@ -3796,7 +3801,7 @@ async function tickCommand(
   // The one automatic review each finished build gets when its project's
   // switch is on, before the result is handed on below. Other queued review
   // asks close unrun. Reauthenticated first; only admitted projects.
-  if (!buildsOnly && authenticate(store, runner, token).ok) {
+  if (!buildsOnly && !housekeepingOnly && authenticate(store, runner, token).ok) {
     const reviewed = await buildReviewPass(store, {
       runner, token, repos: auth.runner.repos, clock,
       root: context.evidenceRoot,
@@ -3807,7 +3812,7 @@ async function tickCommand(
     for (const one of reviewed) dispatched.push({ id: `review of run ${one.run}`, outcome: one.outcome === "not-reviewed" ? "not-reviewed" : "reviewed", reason: one.detail });
   }
   // Existing worker pass owns durable lead handoffs; reads never create events.
-  if (!buildsOnly) syncAssignmentHandoffs(store, clock(), auth.runner.repos, context.evidenceRoot);
+  if (!buildsOnly && !housekeepingOnly) syncAssignmentHandoffs(store, clock(), auth.runner.repos, context.evidenceRoot);
 
   settleFinished();
   const replied = replyPass.taken > 0 || replyPass.problem !== null;
@@ -7312,6 +7317,61 @@ async function runWatchLoop(args: {
     },
   });
 
+  // Reviews, publishing, assignment handoffs and overdue decisions run on their
+  // own beat regardless of what the build lanes are doing, so a long build in
+  // one lane never holds another lane's review or publication. Reviews have
+  // their own small slot budget and start without blocking the beat.
+  const reviewEveryMs = context.reviewEveryMs ?? REVIEW_BEAT_MS;
+  const canonicalRepo = canonicalProject(repo) ?? resolve(repo);
+  const reviewSlots = startReviewSlots(store, {
+    slots: REVIEW_SLOTS,
+    onReport: report => progress(`watch: review of run ${report.run} — ${report.outcome} (${report.detail})`),
+    onSlotFree: () => { if (!stopping()) void reviewBeat.runNow(); },
+  });
+  const reviewBeat = startMaintenance({
+    intervalMs: reviewEveryMs,
+    shouldStop: stopping,
+    onError: error => progress(`watch: the review pass failed — ${describe(error)}; retrying on its next beat`),
+    retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
+    run: async () => {
+      if (paused()) return;
+      store.expireOverdueDecisions(context.clock());
+      const auth = authenticate(store, runner, token);
+      if (auth.ok) {
+        const reviewRepos = auth.runner.repos.includes(canonicalRepo) ? [canonicalRepo] : [];
+        reviewSlots.start({
+          runner,
+          token,
+          repos: reviewRepos,
+          root: context.evidenceRoot,
+          clock: context.clock,
+          watchIncarnation: incarnation,
+          ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
+          shouldStop: admissionStopped,
+        });
+        syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
+      }
+      // Built work goes out in the same window it was built: the pass is one
+      // SELECT when nothing is owed, and each phase is durable if we crash.
+      // Except under a stop (audit IV-1): once the signal lands, nothing
+      // more is published this incarnation — the durable intent keeps the
+      // work safe for the successor.
+      if (!admissionStopped() && store.pendingPublications().length > 0) {
+        const published = await publishPass(store, {
+          repo,
+          evidenceRoot: context.evidenceRoot,
+          ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
+        });
+        if (published.pushed + published.opened + published.adopted + published.failed > 0) {
+          progress(
+            `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
+              (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
+          );
+        }
+      }
+    },
+  });
+
   // The code map (docs/plans/code-map.md §2): its own beat, so a slow remote holds nothing else. A test's injected agent
   // runner means a test: no real fetch.
   const codeMapChecks = startMaintenance({
@@ -7377,13 +7437,14 @@ async function runWatchLoop(args: {
   // The fast CI pass runs only while this loop would admit work: not stopping, reconciled, and no update drain.
   const leaveServiceBeats = joinServiceBeats({ context, progress, ciReady: () => !admissionStopped(), stopping });
 
-  // Parallel builds (project-concurrency.ts): this loop is the project's
-  // first build lane and keeps every housekeeping duty; extra lanes, up to
-  // the project's own number (never past the worker's capacity), only
-  // build — each attempt in its own checkout, each under its own claim,
-  // lease and run, so reconcile, retries, the update drain and status count
-  // every one. A lane over the project's fair share leaves the free slot to
-  // a project building fewer, until that project has had a pass to take it.
+  // Parallel builds (project-concurrency.ts): every build lane (from index 0,
+  // up to the project's own number and never past the worker's capacity) only
+  // builds — each attempt in its own checkout, each under its own claim, lease
+  // and run, so reconcile, retries, the update drain and status count every
+  // one. The main loop runs housekeeping only; reviews, publishing, handoffs
+  // and decision expiry run on reviewBeat regardless of lanes. A lane over the
+  // project's fair share leaves the free slot to a project building fewer,
+  // until that project has had a pass to take it.
   const passes = args.passes ?? new ProjectPasses();
   const slotFacts = (yieldingSince: number | null): SlotFacts => {
     const now = new Date();
@@ -7425,6 +7486,7 @@ async function runWatchLoop(args: {
           passes.passed(repo);
           if (code === EXIT.ok) {
             built++;
+            void reviewBeat.runNow();
             progress(`watch: build ${index + 1} did work (${new Date().toISOString()})`);
             continue;
           }
@@ -7456,10 +7518,8 @@ async function runWatchLoop(args: {
     const facts = slotFacts(null);
     const wanted = effectiveConcurrency(facts.limitOf(repo), facts.capacity);
     // A lane never rejects: its failure is kept, every doze is woken, and the loop's own cleanup runs before it is thrown.
-    while (lanes.length + 1 < wanted && !stopping()) lanes.push(buildLane(lanes.length + 1).catch(fail));
+    while (lanes.length < wanted && !stopping()) lanes.push(buildLane(lanes.length).catch(fail));
   };
-  let firstLaneYieldingSince: number | null = null;
-  let firstLaneYieldingTo: string | null = null;
 
   try {
     // Startup recovery still precedes the first dispatch.
@@ -7472,41 +7532,21 @@ async function runWatchLoop(args: {
         continue;
       }
       ensureLanes();
-      // This lane builds only within the project's number and its fair
-      // share; over either, its pass still does every housekeeping duty.
-      const share = maySlotTake(slotFacts(firstLaneYieldingSince));
-      const yieldBuilds = !share.take && share.why !== "capacity";
-      if (!share.take && share.why === "fair-share") {
-        if (firstLaneYieldingSince === null) {
-          firstLaneYieldingSince = passes.stamp();
-          store.bumpWake();
-        }
-        firstLaneYieldingTo = share.to ?? null;
-      } else {
-        firstLaneYieldingSince = null;
-        firstLaneYieldingTo = null;
-      }
       const seqBefore = store.wakeSeq();
       const now = Date.now();
+      // Wake the review/publish/handoff beat immediately when this loop spins on a wake.
+      void reviewBeat.runNow();
 
-      // The tick pass runs whenever the loop spins — and the loop only
-      // spins when the sequence moved, a timer came due, or work just
-      // finished, so this IS the schedule.
-      let tickDidWork = false;
+      // The housekeeping pass runs whenever the loop spins — and the loop only
+      // spins when the sequence moved or a timer came due, so this IS the schedule.
       let tickBroke = false;
       {
         lastTick = now;
         quiet.length = 0;
-        store.expireOverdueDecisions(new Date());
-        const code = await tickCommand(passFlags(yieldBuilds ? { "yield-builds": "1" } : {}), quietContext);
-        passes.passed(repo);
+        const code = await tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext);
         ticks++;
         lastPassAt = new Date().toISOString();
-        if (code === EXIT.ok) {
-          tickDidWork = true;
-          built++;
-          progress(`watch: pass ${ticks} did work (${new Date().toISOString()})`);
-        } else if (code === EXIT.failed) {
+        if (code === EXIT.failed) {
           // A broken pass is NOT work (setup review): it must not re-spin
           // the loop — the next look waits for the tick cadence or a wake,
           // and the line says WHAT broke, from the pass's own envelope.
@@ -7518,25 +7558,6 @@ async function runWatchLoop(args: {
 
       // v103: seal whatever the ledger gained since the last pass into its chain (a no-op when nothing did).
       try { store.sealLedger(); } catch (error) { progress(`watch: the ledger chain could not be sealed this pass (${error instanceof Error ? error.message : String(error)})`); }
-
-      // Built work goes out in the same window it was built: the pass is one
-      // SELECT when nothing is owed, and each phase is durable if we crash.
-      // Except under a stop (audit IV-1): once the signal lands, nothing
-      // more is published this incarnation — the durable intent keeps the
-      // work safe for the successor.
-      if (!admissionStopped() && store.pendingPublications().length > 0) {
-        const published = await publishPass(store, {
-          repo,
-          evidenceRoot: context.evidenceRoot,
-          ...(context.publishExec === undefined ? {} : { exec: context.publishExec }),
-        });
-        if (published.pushed + published.opened + published.adopted + published.failed > 0) {
-          progress(
-            `watch: published — pushed ${published.pushed}, opened ${published.opened}, adopted ${published.adopted}` +
-              (published.failed > 0 ? `, gave up on ${published.failed}` : ""),
-          );
-        }
-      }
 
       // Web push and outgoing webhooks ride the service's own delivery beat (joinServiceBeats, live-wakeups.md):
       // every 5 s, and at once when the wake moves with new rows, never behind a build on this path.
@@ -7563,13 +7584,12 @@ async function runWatchLoop(args: {
         }
       }
 
-      // Work-conserving: if the world moved while we worked — or we just
-      // finished something that may have freed a dependent — go again now.
-      // A BROKEN pass moves the sequence itself (it claimed and handed back)
-      // and must not count as the world moving, or the loop spins on its own
-      // failure without a pause (2026-09-04: 331,000 passes on one dirty
-      // checkout). The next look waits for the cadence or a real wake.
-      if (tickDidWork || (!tickBroke && store.wakeSeq() !== seqBefore)) continue;
+      // Work-conserving: if the world moved while we worked, go again now.
+      // A BROKEN pass moves the sequence itself and must not count as the
+      // world moving, or the loop spins on its own failure without a pause
+      // (2026-09-04: 331,000 passes on one dirty checkout). The next look
+      // waits for the cadence or a real wake.
+      if (!tickBroke && store.wakeSeq() !== seqBefore) continue;
 
       // Idle: doze in short steps until the sequence moves, a timer comes
       // due, a signal lands, or the trial window (--for) ends. Reading one
@@ -7587,9 +7607,7 @@ async function runWatchLoop(args: {
       // nothing to do). The 50ms poll is what keeps a stop prompt.
       const seqIdle = store.wakeSeq();
       const dozeUntil = Date.now() + Math.max(idleUntil, 0);
-      const theirTurnEnded = (): boolean =>
-        firstLaneYieldingTo !== null && firstLaneYieldingSince !== null && passes.lastPass(firstLaneYieldingTo) > firstLaneYieldingSince;
-      await hub.changed({ baseline: seqIdle, deadline: dozeUntil, until: () => stopping() || theirTurnEnded(), poker: wakes });
+      await hub.changed({ baseline: seqIdle, deadline: dozeUntil, until: stopping, poker: wakes });
     }
   } catch (error) {
     // Kept, not thrown yet: the lanes must see the stop, and the cleanup below must run first.
@@ -7607,6 +7625,7 @@ async function runWatchLoop(args: {
     // Every build lane finishes or hands its attempt back before the
     // loop's lease and episode end.
     await step("its builds", () => Promise.all(lanes));
+    await step("its reviews", async () => { await reviewBeat.stop(); await reviewSlots.drain(); });
     await step("reconciliation", () => maintenance.stop());
     await step("follow-up checks", () => followUpChecks.stop());
     await step("the code map check", () => codeMapChecks.stop());
@@ -13147,7 +13166,7 @@ function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
     options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
-    options.flowEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
+    options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||
     options.releaseIo !== undefined || options.installBin !== undefined || options.tempRoots !== undefined || options.filingSizer !== undefined ||
     options.now !== undefined || options.folderLook !== undefined;
