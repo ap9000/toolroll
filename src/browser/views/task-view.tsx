@@ -288,7 +288,8 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
   decide?: TaskDecideData | null }) {
   const stepUp = useContext(StepUpContext);
   const editing = usePlanEditing();
-  const onApprovedRef = useRef<(() => Promise<void>) | null>(null);
+  // The decision card writes its "Anything to add?" here; the one-click approve post reads it at press time.
+  const decideNote = useRef("");
   const until = approve.rememberedUntil === null ? null : clockWords(new Date(approve.rememberedUntil));
   const fresh = approve.facts.remembered === true || (stepUp?.fresh === true && approve.kind === "standard");
   const facts = { ...approve.facts, remembered: fresh, rememberedUntil: until };
@@ -308,10 +309,10 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
     submitForm: submitNative,
     // Belt and braces: a press that lands while the editor opened is refused in place, never sent.
     beforeApprove: () => decide === null && planEditUnsaved() ? "Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed." : null,
-    onApprovedRef,
+    ...(decide === null ? {} : { noteFor: () => decideNote.current }),
   });
   if (decide !== null) {
-    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} onApprovedRef={onApprovedRef} />;
+    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} noteRef={decideNote} />;
   }
   const live = !changed && !editing && answered === null;
   return <PostForm ref={formRef} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>

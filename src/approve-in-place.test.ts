@@ -270,7 +270,6 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
         approve: { action: string; fields: Record<string, string> };
         cancel: { action: string; fields: Record<string, string> } | null;
         planAction: string;
-        steerAction: string;
       } | null;
       thread?: { key: string; title: string; progress?: { planned?: boolean }[] | null }[];
     };
@@ -280,7 +279,6 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   const expectedDigest = approvalFormDigest(scope.digest, planSha, approvalSummaryOf(scope, summaryContextOf(store, id, scope, new Date(), null)).key);
   expect(decideJson.view.decide!.approve.fields["digest"]).toBe(expectedDigest);
   expect(decideJson.view.decide!.planAction).toBe(`/t/${id}/plan`);
-  expect(decideJson.view.decide!.steerAction).toBe(`/t/${id}/steer`);
   expect(decideJson.view.decide!.cancel?.fields).toMatchObject({ state: "queued" });
   const planThreadItem = decideJson.view.thread?.find(one => one.key === "progress");
   expect(planThreadItem?.title).toBe("Plan");
@@ -351,10 +349,64 @@ test("decision card's note: a password (native) approval files it once with the 
   expect(store.getScope("t-note")?.approvedBy).toBe("alex");
   expect(notesOf("t-note")).toEqual(["Keep the old route working too."]);
 
-  // (c) One click in place sends no note (postInPlace): approved, and nothing extra filed.
+  // (c) One click in place without a note (postInPlace leaves the field out): approved, and nothing extra filed.
   const click = await filed(alex, "t-click");
   const placed = await alex.post("/t/t-click/approve", { nonce: click.nonce, digest: click.digest, return: "next" }, IN_PLACE);
   expect(await placed.json()).toEqual({ outcome: "approved", words: "Approved." });
   expect(store.getScope("t-click")?.approvedBy).toBe("alex");
   expect(notesOf("t-click")).toEqual([]);
+});
+
+test("decision card's note, one click: the in-place approve carries it, and the note files inside the approval's own transaction before any claim", async () => {
+  const alex = await signIn("alex", password);
+  const plan = await filed(alex, "t-onepost");
+  const ref = store.refFor("built-in", "t-onepost").id;
+  // Seen at the moment the note files: still inside the open transaction, with the yes already written in it.
+  const atFiling: { inTransaction: boolean; approvedBy: string | null }[] = [];
+  const real = store.fileSteerNote.bind(store);
+  vi.spyOn(store, "fileSteerNote").mockImplementation((...args) => {
+    atFiling.push({ inTransaction: (store.handle as unknown as { isTransaction: boolean }).isTransaction, approvedBy: store.getScope("t-onepost")?.approvedBy ?? null });
+    return real(...args);
+  });
+
+  // One request: the exact digest and nonce postInPlace sends, with the note. No steer request follows.
+  const placed = await alex.post("/t/t-onepost/approve", { nonce: plan.nonce, digest: plan.digest, return: "next", note: "  Keep the old route working too.  " }, IN_PLACE);
+  expect(placed.status).toBe(200);
+  expect(await placed.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(atFiling).toEqual([{ inTransaction: true, approvedBy: "alex" }]);
+  expect(store.getScope("t-onepost")?.approvedBy).toBe("alex");
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Keep the old route working too."]);
+  // Waiting for the build that will claim it: nothing has run, and the note is pending for it.
+  expect(store.runsFor(ref)).toEqual([]);
+  expect(store.pendingSteerCount(ref)).toBe(1);
+});
+
+test("decision card's note that can't be saved refuses the approval in plain words: nothing approved, nothing filed, and a retry approves", async () => {
+  const alex = await signIn("alex", password);
+  const plan = await filed(alex, "t-unsaved");
+  const ref = store.refFor("built-in", "t-unsaved").id;
+  // A note the route's own pre-check accepts, but the steer door refuses when it files.
+  vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "invalid-note", problem: "that note will not store" });
+
+  const refused = await alex.post("/t/t-unsaved/approve", { nonce: plan.nonce, digest: plan.digest, return: "next", note: "Keep the old route." }, IN_PLACE);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({ outcome: "refused", words: "Not approved: your note couldn't be saved (that note will not store). Change or remove the note and approve again." });
+  expect(store.getScope("t-unsaved")?.approvedBy ?? null).toBeNull();
+  expect(store.listSteerNotes(ref)).toEqual([]);
+  expect(store.runsFor(ref)).toEqual([]);
+
+  // The same refusal on the native (password) post: words on the task page, nothing approved.
+  const nativePlan = await filed(alex, "t-unsaved-native");
+  vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "task-finished" });
+  const native = await alex.post("/t/t-unsaved-native/approve", { nonce: nativePlan.nonce, digest: nativePlan.digest, token: password, note: "Keep the old route." });
+  expect(native.status).toBe(400);
+  expect(await native.text()).toMatch(/Not approved: your note couldn(&#39;|&#x27;|')t be saved/);
+  expect(store.getScope("t-unsaved-native")?.approvedBy ?? null).toBeNull();
+
+  // Pressed again (the card mints a fresh nonce each press) with the note changed: approved, and the note filed.
+  vi.mocked(store.fileSteerNote).mockRestore();
+  const again = await alex.post("/t/t-unsaved/approve", { nonce: nonceOf(await alex.page("t-unsaved")), digest: plan.digest, return: "next", note: "Keep the old route, please." }, IN_PLACE);
+  expect(await again.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope("t-unsaved")?.approvedBy).toBe("alex");
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Keep the old route, please."]);
 });

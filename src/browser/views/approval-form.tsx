@@ -12,7 +12,9 @@ import { WORKSPACE_NUDGE } from "../live-task.js";
 import { FormToken } from "../ui/index.js";
 
 export type TaskApproveData = NonNullable<BrowserTaskView["approve"]>;
-export type ApprovalAnswer = { words: string; done: boolean };
+/** `refused`: the server refused this press and approved nothing; a surface that keeps its own input (the decision card's
+ * note) may offer the press again instead of only a reload. */
+export type ApprovalAnswer = { words: string; done: boolean; refused?: boolean };
 
 export type ApprovalController = {
   formRef: RefObject<HTMLFormElement | null>;
@@ -32,14 +34,16 @@ export function useApprovalPost({
   facts,
   submitForm,
   beforeApprove,
-  onApprovedRef,
+  noteFor,
 }: {
   approve: TaskApproveData;
   latest: BrowserTaskView["approve"];
   facts: ApprovalFacts;
   submitForm: (form: HTMLFormElement | null, password: string | null) => Promise<string | null>;
   beforeApprove?: () => string | null;
-  onApprovedRef?: RefObject<(() => Promise<void>) | null>;
+  /** The decision card's "Anything to add?", read at press time: the one-click post carries it, so the server files it
+   * in the approval's own transaction (a native password submit carries the form's named field instead). */
+  noteFor?: () => string;
 }) {
   const formRef = useRef<HTMLFormElement>(null);
   const csrf = useContext(FormToken);
@@ -63,7 +67,7 @@ export function useApprovalPost({
       setAnswered({ words: "The plan changed since this page loaded. Nothing was approved: reload to read the version you would approve.", done: false });
       return null;
     }
-    const answer = await postInPlace({ action: approve.action, digest, rebuild }, csrf, nonce);
+    const answer = await postInPlace({ action: approve.action, digest, rebuild, note: noteFor?.() ?? "" }, csrf, nonce);
     if (!here.current) return new Promise(() => {});
     if (answer.kind === "elsewhere") { window.location.assign(taskPage); return new Promise(() => {}); }
     if (answer.kind === "lost") {
@@ -73,10 +77,10 @@ export function useApprovalPost({
     }
     if (answer.outcome === "approved") {
       setAnswered({ words: "Approved.", done: true });
-      const callback = onApprovedRef?.current ?? null;
-      if (callback !== null) await callback();
+    } else if (answer.outcome === "refused") {
+      setAnswered({ words: `${sentence(answer.words)} Nothing changed.`, done: false, refused: true });
     } else {
-      setAnswered({ words: answer.outcome === "refused" ? `${sentence(answer.words)} Nothing changed.` : sentence(answer.words), done: false });
+      setAnswered({ words: sentence(answer.words), done: false });
     }
     window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
     return null;

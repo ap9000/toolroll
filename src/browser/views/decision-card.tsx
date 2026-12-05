@@ -1,9 +1,9 @@
 /**
  * Web decision card (`/t/<id>?decide=1`, option B Infinitary-style): reads the same `ApprovalDecision` data as the
- * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan, cancel and steer doors. Built only
+ * iPhone card (`src/approval-decision.ts`) and reuses the existing approve, plan and cancel doors. Built only
  * from kit components (`src/browser/ui/kit`) and Signal tokens.
  */
-import { useId, useRef, useState, type MutableRefObject } from "react";
+import { useEffect, useId, useState, type MutableRefObject } from "react";
 import type { ApprovalDecision } from "../../approval-summary.js";
 import type { BrowserTaskView } from "../../browser-workspace.js";
 import { TEXT_LIMITS } from "../../text-limits.js";
@@ -111,45 +111,36 @@ async function postCardForm(action: string, fields: Record<string, string>, csrf
 export function DecisionCard({
   decide,
   controller,
-  onApprovedRef,
+  noteRef,
 }: {
   decide: TaskDecideData;
   controller: ApprovalController;
-  onApprovedRef: MutableRefObject<(() => Promise<void>) | null>;
+  /** Where the one-click approve reads this card's note at press time: it rides the approve post itself, so the server
+   * files it in the approval's own transaction, before any builder can claim. */
+  noteRef: MutableRefObject<string>;
 }) {
-  const { decision, approve, cancel, planAction, steerAction } = decide;
+  const { decision, approve, cancel, planAction } = decide;
   const noteId = useId();
   const [note, setNote] = useState("");
-  const noteRef = useRef("");
-  noteRef.current = note;
-  const [noteNotice, setNoteNotice] = useState<string | null>(null);
+  noteRef.current = note.trim();
   const [cardError, setCardError] = useState<string | null>(null);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
 
   const { formRef, csrf, answered, changed, rememberedNow, facts, terms, taskPage, approveNow } = controller;
-  onApprovedRef.current = async () => {
-    const trimmed = noteRef.current.trim();
-    if (trimmed === "") return;
-    const sent = await postCardForm(
-      steerAction,
-      { note: trimmed },
-      csrf,
-      "Approved, but your note couldn’t be saved. You can add it from Activity.",
-    );
-    if (!sent.ok) {
-      setNoteNotice(`Your note wasn’t saved: ${sent.message}`);
-    } else {
-      setNote("");
-    }
-  };
+  // Filed with the yes: clear the note only once the approval is kept. A refusal (a note that won't save, a stale form)
+  // keeps it on the card to change and approve again.
+  const approvedNow = answered?.done === true && answered.words === "Approved.";
+  useEffect(() => { if (approvedNow) setNote(""); }, [approvedNow]);
 
   const summaryBullets = decision.summary.map(one => one.trim()).filter(Boolean).slice(0, 3);
   const waitingLine = decision.waiting.index > 0 && decision.waiting.total > 0
     ? `${decision.waiting.index} of ${decision.waiting.total} waiting`
     : null;
   const detailsMeta = planDetailsMeta(decision);
-  const live = !changed && answered === null;
+  // A refused press approved nothing: the note and the acts stay, so the person can change the note and press again.
+  const retry = answered?.refused === true;
+  const live = !changed && (answered === null || retry);
   const disabled = busyAct !== null;
 
   const doReplan = async () => {
@@ -231,8 +222,8 @@ export function DecisionCard({
       {live && (
         <div className="k-field so-decide-note">
           <label htmlFor={noteId} className="k-label">Anything to add?</label>
-          {/* Named so a native (password) submit of this card's approve form carries the note: the server files it
-              with the approval. The one-click path posts only digest and nonce, then sends the note itself. */}
+          {/* Named so a native (password) submit of this card's approve form carries the note; the one-click post sends
+              it too. Either way the server files it in the approval's own transaction, or refuses the approval. */}
           <KTextarea
             id={noteId}
             name="note"
@@ -260,7 +251,7 @@ export function DecisionCard({
     </div>
   );
 
-  const actsNode = answered !== null ? (
+  const actsNode = answered !== null && !retry ? (
     answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
   ) : changed ? (
     <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
@@ -319,13 +310,13 @@ export function DecisionCard({
     </div>
   );
 
-  const termsNode = answered !== null
+  const termsNode = answered !== null && !retry
     ? answered.words
     : changed
       ? "The plan changed since this page loaded. Reload to see the version you would approve."
       : terms;
 
-  const errNode = cardError !== null ? cardError : noteNotice;
+  const errNode = cardError !== null ? cardError : retry ? answered.words : null;
 
   return (
     <PostForm
@@ -348,7 +339,6 @@ export function DecisionCard({
         terms={termsNode}
         err={errNode}
       />
-      {answered?.done && noteNotice !== null && <span className="k-sr" role="status">{answered.words}</span>}
     </PostForm>
   );
 }

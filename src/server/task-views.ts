@@ -968,7 +968,6 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
           approve: builtView.approve,
           cancel: builtView.cancel === null ? null : { action: builtView.cancel.action, fields: builtView.cancel.fields },
           planAction: `${taskHref(data.task.id)}/plan`,
-          steerAction: `${taskHref(data.task.id)}/steer`,
         }
       : null;
     let taskView: BrowserTaskView = {
