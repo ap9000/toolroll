@@ -70,6 +70,7 @@ import { wasInterrupted } from "../run-ending.js";
 import { acceptanceToLines, approvalOf, freshUntil, type Scope, type UnattendedPermissionMode } from "../scope.js";
 import { steerDestinationWords, steerStandingParts } from "../steer-status.js";
 import type { CheckProgress, CoordinatorProposal, Decision, ExternalMirror, Hold, Incident, Publication, PublicationGrant, RepairChainRow, ReviewRetryState, Run, SteerNote, Store, Task } from "../store.js";
+import { shownRunCostUsd } from "../reported-usage.js";
 import { runCostWords } from "../summary.js";
 import { baseStandingWords, type TaskBaseView } from "../task-base.js";
 import type { TaskControlView } from "../task-control.js";
@@ -706,6 +707,40 @@ export type TaskViewInput = {
   now: Date;
 };
 
+const compactCount = (count: number): string => count >= 1000 ? `${Math.round(count / 1000)}k` : String(count);
+
+/** What a task's attempts cost, in one line: an API-key run's priced spend (reported-usage.ts shownRunCostUsd), a
+ * subscription run's API-price equivalent kept apart, and what went unmeasured. */
+export function runSpendWords(rows: readonly Run[], liveRunId: number | null): string {
+  if (rows.length === 0) return "no attempt yet";
+  const measured = rows.filter(one => shownRunCostUsd(one) !== null);
+  const dollars = measured.reduce((sum, one) => sum + (shownRunCostUsd(one) ?? 0), 0);
+  const subscription = measured.filter(one => one.authMode === "subscription");
+  const subscriptionEquivalent = subscription.reduce((sum, one) => sum + (shownRunCostUsd(one) ?? 0), 0);
+  const metered = measured.filter(one => one.authMode !== "subscription");
+  const meteredDollars = metered.reduce((sum, one) => sum + (shownRunCostUsd(one) ?? 0), 0);
+  const reported = rows.filter(one => one.tokensIn !== null || one.tokensOut !== null);
+  const tokens = reported.reduce((sum, one) => sum + (one.tokensIn ?? 0) + (one.tokensOut ?? 0), 0);
+  const tokenWords = reported.length === 0 ? "tokens unreported"
+    : reported.length < rows.length ? `${compactCount(tokens)} tokens from ${reported.length}/${rows.length} attempts`
+    : `${compactCount(tokens)} tokens`;
+  if (subscription.length > 0) {
+    return [
+      ...(metered.length > 0 ? [`$${meteredDollars.toFixed(2)} API-key usage`] : []),
+      `$${subscriptionEquivalent.toFixed(2)} API-price equivalent from subscription usage (not an API charge)`,
+      tokenWords,
+      ...(measured.length < rows.length ? [`${rows.length - measured.length} attempt(s) unmeasured`] : []),
+    ].join(" · ");
+  }
+  if (measured.length === rows.length) return `$${dollars.toFixed(2)} · ${tokenWords} · measured`;
+  if (measured.length === 0) {
+    return reported.length > 0 ? `unmeasured — ${tokenWords}, no dollar figure reported`
+      : rows.some(one => one.id === liveRunId) ? "unmeasured so far — the figure lands when the attempt finishes"
+      : "not reported";
+  }
+  return `$${dollars.toFixed(2)} measured across ${measured.length}/${rows.length} attempts — ${rows.length - measured.length} unmeasured · ${tokenWords}`;
+}
+
 export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const { task, scope } = data;
   const stopControlsActive = data.control !== undefined && ["stopping", "paused", "review-stopped"].includes(data.control.kind);
@@ -792,7 +827,6 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         stepsHref: data.planSha != null && data.planDocument !== null ? "#plan-edit" : null,
       },
     };
-  const compactCount = (count: number): string => count >= 1000 ? `${Math.round(count / 1000)}k` : String(count);
   const minutesOf = (run: Run): string | null => {
     if (run.finishedAt === null) return null;
     const ms = new Date(run.finishedAt).getTime() - new Date(run.startedAt).getTime();
@@ -801,35 +835,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const tokensOf = (run: Run): string | null =>
     run.tokensIn === null && run.tokensOut === null ? null
       : `${run.tokensIn === null ? "?" : compactCount(run.tokensIn)}/${run.tokensOut === null ? "?" : compactCount(run.tokensOut)} tok`;
-  const spendWords = (rows: Run[]): string => {
-    if (rows.length === 0) return "no attempt yet";
-    const measured = rows.filter(one => one.costUsd !== null);
-    const dollars = measured.reduce((sum, one) => sum + (one.costUsd ?? 0), 0);
-    const subscription = measured.filter(one => one.authMode === "subscription");
-    const subscriptionEquivalent = subscription.reduce((sum, one) => sum + (one.costUsd ?? 0), 0);
-    const metered = measured.filter(one => one.authMode !== "subscription");
-    const meteredDollars = metered.reduce((sum, one) => sum + (one.costUsd ?? 0), 0);
-    const reported = rows.filter(one => one.tokensIn !== null || one.tokensOut !== null);
-    const tokens = reported.reduce((sum, one) => sum + (one.tokensIn ?? 0) + (one.tokensOut ?? 0), 0);
-    const tokenWords = reported.length === 0 ? "tokens unreported"
-      : reported.length < rows.length ? `${compactCount(tokens)} tokens from ${reported.length}/${rows.length} attempts`
-      : `${compactCount(tokens)} tokens`;
-    if (subscription.length > 0) {
-      return [
-        ...(metered.length > 0 ? [`$${meteredDollars.toFixed(2)} API-key usage`] : []),
-        `$${subscriptionEquivalent.toFixed(2)} API-price equivalent from subscription usage (not an API charge)`,
-        tokenWords,
-        ...(measured.length < rows.length ? [`${rows.length - measured.length} attempt(s) unmeasured`] : []),
-      ].join(" · ");
-    }
-    if (measured.length === rows.length) return `$${dollars.toFixed(2)} · ${tokenWords} · measured`;
-    if (measured.length === 0) {
-      return reported.length > 0 ? `unmeasured — ${tokenWords}, no dollar figure reported`
-        : rows.some(one => one.id === liveRunId) ? "unmeasured so far — the figure lands when the attempt finishes"
-        : "not reported";
-    }
-    return `$${dollars.toFixed(2)} measured across ${measured.length}/${rows.length} attempts — ${rows.length - measured.length} unmeasured · ${tokenWords}`;
-  };
+  const spendWords = (rows: Run[]): string => runSpendWords(rows, liveRunId);
   const thisAttempt = liveRun ?? data.runs[0];
   const publishesAs = (() => {
     const grant = data.grant ?? null;
@@ -992,7 +998,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           : !live && wasInterrupted(run) ? "Interrupted"
           : live ? "Running" : sentenceCase(run.outcome ?? "never finished");
         const badgeClass = live ? "badge badge-running" : !live && (wasInterrupted(run) || (run.role === "planner" && run.reason === "plan-drafted")) ? "badge" : `badge badge-${run.outcome ?? "cut"}`;
-        const bits = [run.provider, run.model, minutesOf(run), tokensOf(run), runCostWords(run, run.id === liveRunId), run.parentRun !== null ? `↳ of #${run.parentRun}` : null].filter((b): b is string => b !== null);
+        const bits = [run.provider, run.model, minutesOf(run), tokensOf(run), runCostWords({ ...run, costUsd: shownRunCostUsd(run) }, run.id === liveRunId), run.parentRun !== null ? `↳ of #${run.parentRun}` : null].filter((b): b is string => b !== null);
         return { id: run.id, noun: `${runNoun(run)[0]!.toUpperCase()}${runNoun(run).slice(1)}`, badgeWord, badgeClass, reason: run.reason === null ? null : reasonWords(run.reason), bits, startedAt: run.startedAt };
       }),
     }, data.assignment == null, data.runs.length, "attempts");
@@ -1002,17 +1008,17 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     for (const run of data.runs) {
       const entry = byProvider.get(run.provider) ?? { runs: 0, tokensIn: 0, tokensOut: 0, costUsd: 0, measured: 0 };
       entry.runs += 1; entry.tokensIn += run.tokensIn ?? 0; entry.tokensOut += run.tokensOut ?? 0;
-      if (run.costUsd !== null) { entry.costUsd += run.costUsd; entry.measured += 1; }
+      if (shownRunCostUsd(run) !== null) { entry.costUsd += shownRunCostUsd(run) ?? 0; entry.measured += 1; }
       byProvider.set(run.provider, entry);
     }
     sectionData("usage", {
       kind: "spend",
       rows: [...byProvider.entries()].map(([provider, spend]) => {
         const providerRuns = data.runs.filter(run => run.provider === provider);
-        const subRuns = providerRuns.filter(run => run.authMode === "subscription" && run.costUsd !== null);
-        const subEq = subRuns.reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
-        const metRuns = providerRuns.filter(run => run.authMode !== "subscription" && run.costUsd !== null);
-        const metCost = metRuns.reduce((sum, run) => sum + (run.costUsd ?? 0), 0);
+        const subRuns = providerRuns.filter(run => run.authMode === "subscription" && shownRunCostUsd(run) !== null);
+        const subEq = subRuns.reduce((sum, run) => sum + (shownRunCostUsd(run) ?? 0), 0);
+        const metRuns = providerRuns.filter(run => run.authMode !== "subscription" && shownRunCostUsd(run) !== null);
+        const metCost = metRuns.reduce((sum, run) => sum + (shownRunCostUsd(run) ?? 0), 0);
         const dollars = subRuns.length > 0
           ? [...(metRuns.length > 0 ? [`$${metCost.toFixed(2)} API-key usage`] : []), `$${subEq.toFixed(2)} subscription API-price equivalent — not an API charge`, ...(spend.measured < spend.runs ? [`${spend.runs - spend.measured} unmeasured`] : [])].join(" · ")
           : spend.measured === spend.runs ? `$${spend.costUsd.toFixed(2)}` : spend.measured === 0 ? "dollar cost unmeasured" : `$${spend.costUsd.toFixed(2)} across ${spend.measured}/${spend.runs} measured`;

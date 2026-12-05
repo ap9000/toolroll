@@ -12,6 +12,8 @@ import { claudeLimitsOf, geminiLimitsOf, type LimitReading } from "./provider-li
 import { billingOf } from "./spend.js";
 import type { Store } from "./store.js";
 import { directChatRunning } from "./plan-limits-demand.js";
+import { readProviderKey } from "./keys.js";
+import { readOpenRouterUsage } from "./openrouter-usage.js";
 
 export type GeminiSubscriptionStatus = {
   connected: boolean;
@@ -29,6 +31,8 @@ export type SubscriptionRefreshResult = {
   claude: LimitReading | null;
   codex: LimitReading | null;
   gemini: GeminiSubscriptionStatus;
+  /** OpenRouter's credits and key-limit windows (openrouter-usage.ts), read with the saved key; null when not read. */
+  openrouter: LimitReading | null;
   refreshedAt: string;
 };
 
@@ -37,10 +41,19 @@ export type SubscriptionReaders = {
   claude?: () => Promise<LimitReading | null>;
   codex?: () => Promise<LimitReading | null>;
   gemini?: (now: Date) => Promise<GeminiSubscriptionReading>;
+  /** OpenRouter's usage with the saved key (openrouter-usage.ts); null when there is no key or nothing could be read. */
+  openrouter?: () => Promise<LimitReading | null>;
 };
 
 const CLAUDE_STALE_MS = 30 * 60_000;
 const GEMINI_STALE_MS = 15 * 60_000;
+const OPENROUTER_STALE_MS = 15 * 60_000;
+
+/** The saved OpenRouter key's usage, or null with no key: the key is read here and goes only to openrouter.ai. */
+const readSavedOpenRouterUsage = async (): Promise<LimitReading | null> => {
+  const key = readProviderKey("openrouter");
+  return key === null ? null : readOpenRouterUsage(key);
+};
 
 function subscriptionStatusPath(databaseFile: string): string {
   return join(dirname(databaseFile), ".toolroll-run", "subscription-status.json");
@@ -193,6 +206,13 @@ function claudeNeedsRefresh(store: Store, now: Date): boolean {
   });
 }
 
+/** OpenRouter is read when it has no reading yet or its last one is over 15 minutes old (a read costs nothing, but the
+ * limits loop runs every few minutes). */
+function openRouterNeedsRefresh(store: Store, now: Date): boolean {
+  const rows = store.providerLimits().filter(one => one.provider === "openrouter");
+  return rows.length === 0 || rows.some(one => now.getTime() - Date.parse(one.observedAt) > OPENROUTER_STALE_MS);
+}
+
 function geminiNeedsRefresh(databaseFile: string | null, now: Date): boolean {
   if (databaseFile === null) return false;
   const stored = readStoredGeminiStatus(databaseFile);
@@ -214,8 +234,9 @@ export async function refreshSubscriptions(
   const shouldClaude = options.forceClaude === true || claudeNeedsRefresh(store, now);
   const shouldGemini = options.forceGemini === true || geminiNeedsRefresh(databaseFile, now);
   const readGemini = shouldGemini && options.stillWanted?.() !== false;
+  const shouldOpenRouter = openRouterNeedsRefresh(store, now);
 
-  const [codex, claude, gemini] = await Promise.all([
+  const [codex, claude, gemini, openrouter] = await Promise.all([
     shouldCodex ? gate(() => (readers.codex ?? (() => readCodexLimits()))(), () => Promise.resolve(null)) : Promise.resolve(null),
     shouldClaude ? gate(() => (readers.claude ?? (() => readClaudeLimits()))(), () => Promise.resolve(null)) : Promise.resolve(null),
     readGemini
@@ -230,10 +251,13 @@ export async function refreshSubscriptions(
             note: null,
           },
         ),
+    shouldOpenRouter ? gate(() => (readers.openrouter ?? readSavedOpenRouterUsage)(), () => Promise.resolve(null)) : Promise.resolve(null),
   ]);
 
   if (codex !== null) store.recordProviderLimits(codex, now);
   if (claude !== null) store.recordProviderLimits(claude, now);
+  // A failed read keeps the last reading (the reading is partial: a window it couldn't read stays as it was).
+  if (openrouter !== null) store.recordProviderLimits(openrouter, now);
   if (readGemini) {
     // A failed or timed-out read keeps the last reading: forgetting a spent window would route work into it.
     if (gemini.limits) store.recordProviderLimits(gemini.limits, now);
@@ -244,5 +268,5 @@ export async function refreshSubscriptions(
     }
   }
 
-  return { claude, codex, gemini, refreshedAt: now.toISOString() };
+  return { claude, codex, gemini, openrouter, refreshedAt: now.toISOString() };
 }

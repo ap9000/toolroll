@@ -1,0 +1,60 @@
+/** A result's cost is the run's real spend: an API-key build with no provider-reported cost shows its priced
+ * run_spend.microusd (the web facts and the StepCard.costUsd the Mac, TUI and iPhone read), never "unmeasured"; a
+ * subscription build keeps its API-price-equivalent wording. */
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openStore, type Store } from "./store.js";
+import { runFacts } from "./engine-reads.js";
+import { runSpendWords } from "./server/task-view-data.js";
+
+let dir: string, store: Store;
+const AT = new Date("2026-12-05T12:00:00.000Z");
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "so-engine-reads-")); store = openStore(join(dir, "orders.db")); });
+afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+let serial = 0;
+/** One finished build with its own usage and its own run_spend row, as settleRunSpend leaves it. */
+function build(fixture: { authMode: "api-key" | "subscription"; costUsd: number | null; spend: { microusd: number | null; billing: "api-key" | "subscription" } | null; tokens?: [number, number] }): number {
+  const id = `t-${++serial}`;
+  store.createTask({ id, title: id, filedBy: { name: "alex", kind: "person" } }, AT);
+  const ref = store.refFor("built-in", id).id;
+  const run = store.startRun({ taskRef: ref, leaseId: `l-${serial}`, runner: "b1", branch: `standing-orders/${id}`, worktree: `/w/${id}`,
+    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: "sonnet", chosen: "legacy" }, now: AT });
+  store.finishRun(run, { outcome: "built", now: AT });
+  store.handle.prepare("UPDATE run SET auth_mode = ?, cost_usd = ?, tokens_in = ?, tokens_out = ? WHERE id = ?")
+    .run(fixture.authMode, fixture.costUsd, fixture.tokens?.[0] ?? null, fixture.tokens?.[1] ?? null, run);
+  store.handle.prepare("DELETE FROM run_spend WHERE run = ?").run(run);
+  if (fixture.spend !== null) {
+    store.handle.prepare("INSERT INTO run_spend (run, microusd, source, billing, billing_fixed, priced_at) VALUES (?, ?, 'estimated', ?, 1, ?)")
+      .run(run, fixture.spend.microusd, fixture.spend.billing, AT.toISOString());
+  }
+  return ref;
+}
+
+test("an API-key build priced from its tokens shows that spend, on the web and on the step card", () => {
+  const ref = build({ authMode: "api-key", costUsd: null, spend: { microusd: 1_234_567, billing: "api-key" }, tokens: [12_000, 3_000] });
+  const runs = store.runsFor(ref);
+  expect(runs[0]).toMatchObject({ costUsd: null, spendBilling: "api-key", spendMicrousd: 1_234_567 });
+  const words = runSpendWords(runs, null);
+  expect(words).toBe("$1.23 · 15k tokens · measured");
+  expect(words).not.toContain("unmeasured");
+  expect(runFacts(runs).costUsd).toBe(1.234567);
+});
+
+test("a subscription build keeps its API-price equivalent, never its priced row", () => {
+  const ref = build({ authMode: "subscription", costUsd: 0.5, spend: { microusd: 0, billing: "subscription" }, tokens: [1_000, 1_000] });
+  const runs = store.runsFor(ref);
+  expect(runSpendWords(runs, null)).toBe("$0.50 API-price equivalent from subscription usage (not an API charge) · 2k tokens");
+  expect(runFacts(runs).costUsd).toBe(0.5);
+});
+
+test("an API-key build with nothing priced still says so, and a build with no spend row reads its reported cost", () => {
+  const unpriced = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" } }));
+  expect(runSpendWords(unpriced, null)).toBe("not reported");
+  expect(runFacts(unpriced).costUsd).toBeNull();
+  const unsettled = store.runsFor(build({ authMode: "api-key", costUsd: 0.25, spend: null }));
+  expect(unsettled[0]).toMatchObject({ spendBilling: null, spendMicrousd: null });
+  expect(runFacts(unsettled).costUsd).toBe(0.25);
+});

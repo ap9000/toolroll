@@ -6,6 +6,7 @@ import { capabilitiesOf } from "./lead-capabilities.js";
 import { headroomFrom, recommendRoute } from "./phase-routing.js";
 import { openStore } from "./store.js";
 import { readGeminiSubscription, refreshSubscriptions } from "./subscription-usage.js";
+import { limitsView, spendLineOf, usageChipOf } from "./settings-data.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -113,6 +114,43 @@ describe("subscription-usage headroom attribution", () => {
       const caps = capabilitiesOf(store, { repos: [repo], admitted: [repo], actor: "alex", integrations: [], authMode: () => "subscription", now });
       const agyAgent = caps.projects[0]?.agents.find(one => one.provider === "antigravity");
       expect(agyAgent).toMatchObject({ state: "Out of plan budget", ok: false });
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("subscription-usage OpenRouter credits", () => {
+  test("OpenRouter's reading lands in providerLimits and the limits tiles, never in plan headroom, and re-reads only when stale", async () => {
+    const now = new Date("2026-12-05T12:00:00.000Z");
+    const store = openStore(":memory:");
+    try {
+      let reads = 0;
+      const openrouter = async () => {
+        reads += 1;
+        return { provider: "openrouter" as const, plan: null, partial: true, windows: [
+          { window: "credits", usedPercent: 25, windowMinutes: null, resetsAt: null, reached: false },
+          { window: "key_limit", usedPercent: 60, windowMinutes: 1440, resetsAt: null, reached: false },
+        ] };
+      };
+      const result = await refreshSubscriptions(store, null, { skipCodex: true, now, readers: { openrouter } });
+      expect(result.openrouter?.windows.map(one => one.window)).toEqual(["credits", "key_limit"]);
+      expect(store.providerLimits().filter(one => one.provider === "openrouter").map(one => [one.window, one.usedPercent, one.reached])).toEqual([["key_limit", 60, false], ["credits", 25, false]]);
+      const tiles = limitsView(store.providerLimits(), [], { project: repo => repo, subagent: id => String(id) }, now)?.tiles ?? [];
+      expect(tiles.filter(one => one.key.startsWith("openrouter:")).map(one => [one.name, one.window, one.value, one.detail])).toEqual([
+        ["OpenRouter", "Key limit", "60", "Resets later"], ["OpenRouter", "Credits", "25", "Prepaid"]]);
+      // API money, not a plan: no headroom room, no plan percent, no usage chip.
+      // (an all-null room is no room: withHeadroom's roomOf skips it, exactly as an absent one)
+      expect(headroomFrom(store.providerLimits(), now)).toEqual([{ provider: "openrouter", fiveHour: null, weekly: null }]);
+      expect(spendLineOf([], store.providerLimits(), now).planPercent).toBeNull();
+      expect(usageChipOf(store.providerLimits(), now)).toBeNull();
+      // A fresh reading isn't read again; a stale one is; a demand that went away starts nothing.
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 60_000), readers: { openrouter } });
+      expect(reads).toBe(1);
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 16 * 60_000), readers: { openrouter }, stillWanted: () => false });
+      expect(reads).toBe(1);
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 16 * 60_000), readers: { openrouter } });
+      expect(reads).toBe(2);
     } finally {
       store.close();
     }

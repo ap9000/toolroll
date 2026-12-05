@@ -12,7 +12,7 @@ import { topLevelEvent } from "./stream-scope.js";
 
 export type LimitWindow = { window: string; usedPercent: number; windowMinutes: number | null; resetsAt: string | null; reached: boolean };
 /** A provider's reading: its windows (all of them, or `partial` when it named only one), and how it was seen billing. */
-export type LimitReading = { provider: "claude" | "codex" | "gemini" | "antigravity"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
+export type LimitReading = { provider: "claude" | "codex" | "gemini" | "antigravity" | "openrouter"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
 
 const WINDOW_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const CLAUDE_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080, seven_day_opus: 10_080, seven_day_sonnet: 10_080 };
@@ -127,6 +127,8 @@ export function windowLabel(window: string, minutes: number | null): string {
   if (window === "seven_day") return "Weekly";
   if (window === "five_hour_partner") return "5-hour (Claude & GPT via Antigravity)";
   if (window === "seven_day_partner") return "Weekly (Claude & GPT via Antigravity)";
+  if (window === "credits") return "Credits";
+  if (window === "key_limit") return "Key limit";
   const model = /^seven_day_([a-z]+)$/.exec(window);
   if (model !== null) return `Weekly (${model[1]!.charAt(0).toUpperCase()}${model[1]!.slice(1)})`;
   if (minutes !== null) return minutes % 1440 === 0 ? `${minutes / 1440}-day` : minutes % 60 === 0 ? `${minutes / 60}-hour` : `${minutes}-minute`;
