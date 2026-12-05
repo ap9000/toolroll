@@ -4,6 +4,17 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.139 — 2026-12-06
+
+Toolroll's worker never stalls behind a command that already finished.
+
+**Fixed**
+- Tasks could stop for hours with nothing running: a finished git command whose helper still held its output kept
+  the repository's checkout lock forever. Every command runner now closes held output 10 s after the command exits
+  (and says so in its result), and the check of other apps' data always settles.
+- Faster CI for maintainers: Rust builds reuse caches, types are checked once per run, Playwright's browser is
+  cached.
+
 ## 0.9.138 — 2026-12-05
 
 Reviews start the moment a build is saved.
