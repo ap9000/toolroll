@@ -367,8 +367,19 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
   };
 
   const out: Partial<RouteCandidates> = {};
+  // The configured planner row when its ONLY fault is that the agent may not plan (phaseBar): known provider, a model,
+  // otherwise valid. Read with resolvePhaseAgent's precedence (project, then installation) and its source words.
+  const barredPlanner = (): RouteCandidate | null => {
+    const project = repo === null ? null : store.phaseConfig(repo, "plan");
+    const row = project ?? store.phaseConfig(INSTALLATION_SCOPE, "plan");
+    if (row === null || !isProviderId(row.provider) || row.model === null || row.model === "") return null;
+    if (phaseBar("plan", row.provider) === null) return null;
+    if (!validateSpec({ provider: row.provider, model: row.model }).ok) return null;
+    return { provider: row.provider, model: row.model, source: project !== null ? "project" : "installation" };
+  };
+
   for (const phase of ["plan", "build", "review"] as const) {
-    const routine = exact(phase);
+    let routine = exact(phase);
     const strong = strongOf(phase);
     // Retain the historical four-leg encoding, but retired reviewer settings
     // cannot prevent a new task from planning or building. This leg never runs.
@@ -383,6 +394,18 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
       const inheritedStrong = plan.strong !== null && phaseBar("review", plan.strong.provider) === null ? plan.strong : null;
       out.review = { ...plan, routine: routine.ok ? routine.routine : plan.routine, strong: ownStrong ?? inheritedStrong };
       continue;
+    }
+    if (!routine.ok && phase === "plan" && strong.ok) {
+      // A configured planner that may not plan (an Antigravity pair) does not sink the candidate set when another
+      // configured planner may: it stays as the routine candidate and the route (phase-routing.ts eligibleFor) moves
+      // the plan leg to the strong planner or a plan alternate, and says so. With no eligible planner it still refuses.
+      const barred = barredPlanner();
+      const mayPlan = (spec: RouteCandidate | null): boolean => spec !== null && phaseBar("plan", spec.provider) === null;
+      const eligibleAlternate = (tier: CandidateTier): boolean => {
+        const read = alternatesOf("plan", tier);
+        return read.ok && read.alternates.some(mayPlan);
+      };
+      if (barred !== null && (mayPlan(strong.strong) || eligibleAlternate("routine") || eligibleAlternate("strong"))) routine = { ok: true, routine: barred };
     }
     if (!routine.ok) return { ok: false, phase, problem: routine.problem };
     if (!strong.ok) return { ok: false, phase, problem: strong.problem };
@@ -599,7 +622,8 @@ export function agentChoicesFor(store: Store, repo: string | null, route: PhaseR
     const out: RouteCandidate[] = [];
     for (const one of own) {
       if (one === null || out.some(seen => sameSpec(seen, one))) continue;
-      if (phase === "review" && one.provider === "gemini") continue;
+      // One rule with the dispatcher (phaseBar): a gemini reviewer or a builds-only planner is never offered.
+      if (phaseBar(phase, one.provider) !== null) continue;
       if (phase === "repair" && one.provider !== buildProvider) continue;
       if (!validateSpec({ provider: one.provider, model: one.model }).ok) continue;
       out.push(one);

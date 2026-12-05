@@ -166,6 +166,38 @@ describe("route candidates and the task route (v47)", () => {
     expect(store.phaseConfig(INSTALLATION_SCOPE, "review")?.provider).toBe("gemini");
   });
 
+  test("a configured planner that cannot plan (Antigravity) falls through to a valid strong planner instead of refusing the candidates", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "antigravity", "claude-opus-5-5", "alex", T0);
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "plan", "strong", "codex", "gpt-5", "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "sonnet", "test", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "claude", "sonnet", "test", T0);
+    const resolved = resolveRouteCandidates(store, "/repo");
+    if (!resolved.ok) throw new Error(`expected candidates, got: ${resolved.problem}`);
+    expect(resolved.candidates.plan.strong).toEqual({ provider: "codex", model: "gpt-5", source: "installation (strong)" });
+    expect(resolved.candidates.plan.routine).toEqual({ provider: "antigravity", model: "claude-opus-5-5", source: "installation" });
+    const authority = resolveAgentAuthority(store, "/repo", [{ id: "c1", statement: "s", how: null, evidence: ["check"] }], T0);
+    if (!authority.ok) throw new Error(`expected a route, got: ${authority.problem}`);
+    const plan = authority.route.legs.find(one => one.phase === "plan")!;
+    expect(plan).toMatchObject({ provider: "codex", model: "gpt-5", problem: null });
+    expect(plan.reasons.join(" ")).toContain("antigravity · claude-opus-5-5 cannot plan");
+    expect(authority.route.legs.find(one => one.phase === "review")).toMatchObject({ provider: "claude", model: "sonnet", problem: null });
+    // The planner that cannot plan is never offered as a choice either.
+    expect(agentChoicesFor(store, "/repo", null).plan.map(one => one.provider)).toEqual(["codex"]);
+  });
+
+  test("a configured planner that cannot plan still refuses when no strong planner or alternate may plan", () => {
+    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "antigravity", "claude-opus-5-5", "alex", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", "sonnet", "test", T0);
+    store.setPhaseConfig(INSTALLATION_SCOPE, "review", "claude", "sonnet", "test", T0);
+    const alone = resolveRouteCandidates(store, "/repo");
+    expect(alone).toMatchObject({ ok: false, phase: "plan" });
+    if (alone.ok) return;
+    expect(alone.problem).toContain("builds and repairs only");
+    // A strong planner that also may not plan is no way out either.
+    store.setPhaseTierConfig(INSTALLATION_SCOPE, "plan", "strong", "antigravity", "gemini-3-pro", "alex", T0);
+    expect(resolveRouteCandidates(store, "/repo")).toMatchObject({ ok: false, phase: "plan", problem: expect.stringContaining("builds and repairs only") });
+  });
+
   test("agent choices (v48): role-specific — only the pairs the active configuration names FOR that role are selectable; gemini never reviews, repair stays on the build provider; a stale current agent is display-only; a bare configuration offers nothing", () => {
     expect(agentChoicesFor(store, "/repo", null)).toEqual({ plan: [], build: [], repair: [], review: [] });
     exactInstall();
