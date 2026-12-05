@@ -3,6 +3,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { authorityStandsSql } from "./approval-authority.js";
+import { build, proveApprovedProfile } from "./builder.js";
 import { acquire, acquireIfReady, finalize } from "./claim.js";
 import { scopeApprovedForDispatch } from "./dispatch.js";
 import { evidencePack, standaloneEvidenceHtml } from "./evidence-pack.js";
@@ -32,6 +33,8 @@ const T0 = new Date("2026-12-05T10:00:00.000Z");
 const later = (ms: number) => new Date(T0.getTime() + ms);
 const REPO = "/repo/lead-plan-test";
 const RUNNER_TOKEN = "tok-runner-a";
+/** What the builder hands its dispatch proof when nothing overrides the sealed profile. */
+const builderGiven = { provider: "claude", model: undefined, maxTurns: undefined, timeoutMs: undefined, skipPermissions: false };
 
 const VALID_PLAN_DOC = [
   "## Approach",
@@ -249,6 +252,42 @@ describe("lead-for-owner plan auto-approval", () => {
         newLeaseId: () => "lease-build-1",
       });
       expect(buildClaim.ok).toBe(true);
+
+      // The builder's own startup check: the mode belt and the dispatch proof both pass the lead seal.
+      expect(store.modeApprovalLive(taskRef, later(3_000))).toBe(true);
+      expect(proveApprovedProfile(store.getScope(taskId), builderGiven).ok).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("narrowing settings after the builder claimed makes the builder's startup check refuse, and the seal is kept", async () => {
+    const { store } = setupStore("fast");
+    try {
+      store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" });
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-startup" });
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(2_000), newLeaseId: () => "lease-startup" }).ok).toBe(true);
+      expect(store.modeApprovalLive(taskRef, later(2_500))).toBe(true);
+
+      expect(store.setProjectCheckAccess(REPO, "sandboxed", "alex", later(3_000), { may: "narrow" })).not.toBeNull();
+      // Claimed: the seal stays (history kept); only the start refuses.
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      const result = await build(store, {
+        taskId,
+        taskRef,
+        runner: "runner-a",
+        leaseId: "lease-startup",
+        worktree: `/pool/${taskId}`,
+        branch: `standing-orders/${taskId}`,
+        now: later(4_000),
+        runId: 1,
+        git: () => {
+          throw new Error("the build must refuse before touching git");
+        },
+      });
+      expect(result).toMatchObject({ ok: false, reason: "mode-ended" });
+      expect(result.ok === false && result.message).toMatch(/a person approves it again/);
     } finally {
       store.close();
     }
@@ -493,6 +532,108 @@ describe("lead-for-owner plan auto-approval", () => {
       store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/billing.ts"] }, "alex", later(3_000));
       expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification WHERE dedupe_key LIKE 'lead-plan-withdrawn:%'").get()).toEqual({ n: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  const withdrawnNotes = (store: Store, taskId: string) =>
+    store.handle.prepare("SELECT kind, subject, body FROM notification WHERE dedupe_key LIKE ?").all(`lead-plan-withdrawn:${taskId}:%`);
+
+  test.each([
+    [
+      "narrowed check access",
+      (store: Store) => store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" }),
+      (store: Store, at: Date) => expect(store.setProjectCheckAccess(REPO, "sandboxed", "alex", at, { may: "narrow" })).not.toBeNull(),
+      "This project's check access changed. Approve this plan before it builds.",
+    ],
+    [
+      "removed macOS service",
+      (store: Store) => store.setProjectSandbox(REPO, { readDeny: [], machLookup: ["com.example.tool"] }, "alex", T0),
+      (store: Store, at: Date) => expect(store.setProjectSandbox(REPO, { readDeny: [], machLookup: [] }, "alex", at)).not.toBeNull(),
+      "This project's sandbox settings changed. Approve this plan before it builds.",
+    ],
+  ])("%s after the lead approved: the queued plan no longer dispatches and asks the person", (_name, widen, narrow, reason) => {
+    const { store } = setupStore("fast");
+    try {
+      // A plain plan filed before the widening (default sandbox) is untouched by the narrowing.
+      const plain = finalizePlannedTask(store, evidenceRoot, { taskId: "t-plain" });
+      widen(store);
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-narrowed" });
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
+      const planBefore = store.refForId(taskRef)?.plan;
+
+      narrow(store, later(3_000));
+
+      expect(store.scopeSealed(taskId)).toBe(false);
+      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
+      expect(approvalOf(store.getScope(taskId)).approved).toBe(false);
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(true); // unsealed: no mode authority to remove
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-narrowed" }).ok).toBe(false);
+      expect(withdrawnNotes(store, taskId)).toEqual([{ kind: "plan-ready", subject: "Plan needs your approval", body: reason }]);
+      // Never reruns work: the planner is not asked again.
+      expect(store.refForId(taskRef)?.plan).toBe(planBefore);
+      expect(planBefore).not.toBe("requested");
+
+      expect(store.getScope(plain.taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(scopeApprovedForDispatch(store, plain.taskRef, later(4_000))).toBe(true);
+      expect(withdrawnNotes(store, plain.taskId)).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    [
+      "check access",
+      (store: Store) => store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" }),
+      (store: Store) => store.handle.prepare("UPDATE project_check_access SET level = 'sandboxed' WHERE repo = ?").run(REPO),
+    ],
+    [
+      "macOS services",
+      (store: Store) => store.setProjectSandbox(REPO, { readDeny: [], machLookup: ["com.example.tool"] }, "alex", T0),
+      (store: Store) => store.handle.prepare("UPDATE project_sandbox SET mach_lookup_json = '[]' WHERE repo = ?").run(REPO),
+    ],
+  ])("%s narrowed straight in the table is refused at both belts and returns the plan to the person", (_name, widen, narrowRaw) => {
+    const { store } = setupStore("fast");
+    try {
+      widen(store);
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-raw" });
+      expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
+      const planBefore = store.refForId(taskRef)?.plan;
+
+      narrowRaw(store);
+      // No writer ran: the seal is still on the row, and every belt refuses it.
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(false);
+      expect(withdrawnNotes(store, taskId)).toEqual([]);
+
+      // The claim refuses, and in the same committed transaction the plan goes back to the person.
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-raw" }).ok).toBe(false);
+      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
+      expect(store.scopeSealed(taskId)).toBe(false);
+      expect(withdrawnNotes(store, taskId)).toEqual([
+        { kind: "plan-ready", subject: "Plan needs your approval", body: "This project's settings changed since your lead approved this plan. Approve it before it builds." },
+      ]);
+      expect(store.refForId(taskRef)?.plan).toBe(planBefore);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("the raw claim's mode belt also returns a lead plan the current settings no longer cover", () => {
+    const { store } = setupStore("fast");
+    try {
+      store.setProjectCheckAccess(REPO, "sign-ins", "alex", T0, { may: "widen" });
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-raw-acquire" });
+      store.handle.prepare("UPDATE project_check_access SET level = 'sandboxed' WHERE repo = ?").run(REPO);
+      const refused = acquire(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-raw-acquire" });
+      expect(refused).toMatchObject({ ok: false, reason: "mode-ended" });
+      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
+      expect(withdrawnNotes(store, taskId)).toHaveLength(1);
     } finally {
       store.close();
     }

@@ -59,7 +59,7 @@ import { digestOf } from "./scope.js";
 import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
 import { sealUnchangedPlanUnderMode } from "./plan-auto.js";
-import { approvePlanForOwner } from "./lead-plan-approval.js";
+import { approvePlanForOwner, returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { readinessRefuses, routeFromJson } from "./phase-routing.js";
 import {
   contractChangesOf,
@@ -278,6 +278,8 @@ function acquireLocked(
       // does not dispatch, CLI claim included. Live claims already taken
       // are untouched; this fences only NEW takes.
       if (!store.modeApprovalLive(taskRef, now)) {
+        // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+        returnLeadPlanToOwner(store, taskRef, now);
         return {
           ok: false as const,
           reason: "mode-ended" as const,
@@ -471,6 +473,8 @@ export function acquireIfReady(
       }
     }
     if (role !== "planner" && !approvedScope) {
+      // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+      returnLeadPlanToOwner(store, taskRef, options.now);
       return { ok: false as const, reason: "not-ready" as const, message: "the scope is not approved" };
     }
     // Capabilities are re-read inside the same transaction as the CAS, like

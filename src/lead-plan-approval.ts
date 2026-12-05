@@ -14,6 +14,7 @@
  * project's saved settings, or anything in Secure mode.
  */
 import { chatControlHref } from "./chat-controls.js";
+import { isCheckAccess, widerThan } from "./check-access.js";
 import { ownerModeSetting } from "./owner-mode.js";
 import type { Store } from "./store.js";
 
@@ -291,10 +292,40 @@ export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadI
 }
 
 /**
+ * Operator decision 41 ("match-project — within saved settings"): is a stored scope profile (`{profile: {...}}` JSON)
+ * no wider than the project's CURRENT saved check access and macOS services? Absent keys mean the default sandbox and
+ * pass. Fails closed on a missing or unreadable profile, an invalid or wider `checkAccess`, or any `machLookup` service
+ * the project's sandbox settings don't list. Used when the lead seals and again at every moment of use.
+ */
+export function leadPlanWithinSavedSettings(
+  store: Pick<Store, "projectCheckAccess" | "projectSandbox">,
+  repo: string,
+  profileText: unknown,
+): boolean {
+  if (typeof profileText !== "string") return false;
+  let checkAccess: unknown;
+  let machLookup: unknown;
+  try {
+    const stored = JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null;
+    checkAccess = stored?.profile?.["checkAccess"];
+    machLookup = stored?.profile?.["machLookup"];
+  } catch {
+    return false;
+  }
+  if (checkAccess !== undefined && (!isCheckAccess(checkAccess) || widerThan(checkAccess, store.projectCheckAccess(repo)))) return false;
+  if (machLookup !== undefined) {
+    const allowed = new Set(store.projectSandbox(repo).machLookup);
+    if (!Array.isArray(machLookup) || !machLookup.every(one => typeof one === "string" && allowed.has(one))) return false;
+  }
+  return true;
+}
+
+/**
  * Does a `lead-for-owner` seal still stand under the current rules? Fast mode with the same single owner, the project
- * setting on, the project's approval rules still letting the lead seal (`approvalGate(..., "mode")`: protected paths,
- * a protected project, the requester rule), and the organisation policy not refusing the terms. Path matching runs
- * only in TypeScript (`isProtectedWork`), so the dispatch belts call this beside `leadPlanSealSql`.
+ * setting on, the sealed profile still within the project's current saved settings (check access, macOS services),
+ * the project's approval rules still letting the lead seal (`approvalGate(..., "mode")`: protected paths, a protected
+ * project, the requester rule), and the organisation policy not refusing the terms. Path matching runs only in
+ * TypeScript (`isProtectedWork`), so the dispatch belts call this beside `leadPlanSealSql`.
  */
 export function leadPlanSealStillStands(store: Store, taskId: string, now: Date): boolean {
   try {
@@ -304,8 +335,35 @@ export function leadPlanSealStillStands(store: Store, taskId: string, now: Date)
     if (mode.mode !== "fast" || mode.owner === null || mode.owner !== scope.approvedBy) return false;
     const ref = store.lookupRef(taskId);
     if (ref === null || ref.repo === null || !leadPlanApprovalSetting(store, ref.repo, now).enabled) return false;
+    // Re-checked at the moment of use against what was sealed and will run, not the working profile.
+    if (!leadPlanWithinSavedSettings(store, ref.repo, scope.approvedProfileJson)) return false;
     if (store.approvalGate(taskId, mode.owner, "mode").verdict !== "seal") return false;
     return store.scopePolicyRefusal(taskId) === null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The race road: a dispatch belt found this task's `lead-for-owner` seal no longer stands (a change written around the
+ * settings writers, or by another connection). Inside the caller's transaction, take back that one queued, unclaimed
+ * seal so the plan asks the person again. Only clears the seal and notifies; never re-requests a plan. Never throws.
+ */
+export function returnLeadPlanToOwner(store: Store, taskRef: number, now: Date): boolean {
+  try {
+    const ref = store.refForId(taskRef);
+    if (ref === null || ref.backend !== "built-in" || ref.repo === null) return false;
+    const taskId = ref.externalId;
+    const scope = store.getScope(taskId);
+    if (scope === null || scope.approvedAt === null || scope.approvalBasis !== "lead-for-owner") return false;
+    if (leadPlanSealStillStands(store, taskId, now)) return false;
+    return withdrawLeadPlanApprovals(store, {
+      repo: ref.repo,
+      reason: "This project's settings changed since your lead approved this plan. Approve it before it builds.",
+      by: "toolroll",
+      now,
+      only: id => id === taskId,
+    }).length > 0;
   } catch {
     return false;
   }

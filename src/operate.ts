@@ -26,6 +26,7 @@ import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
+import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
@@ -2814,6 +2815,8 @@ async function tickCommand(
     // §10): the same approval, the planner's read-only road, a report back.
     const wantsScout = ref.deliverable === "report" && scopeApproved;
     if (!wantsPlan && !scopeApproved) {
+      // A lead approval the current settings no longer cover (changed around the settings writers) goes back to the owner.
+      try { store.transact(() => returnLeadPlanToOwner(store, ref.id, clock())); } catch { /* the belts still refuse it */ }
       dispatched.push({ id, outcome: "skipped", reason: "unapproved" });
       continue;
     }

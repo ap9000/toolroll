@@ -4,13 +4,13 @@ import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 import { agentSaidTail } from "./agent-said.js";
 import { mintSecret } from "./secret-mint.js";
 import { WRITES_DEFAULT, type WritesMode } from "./writes-mode.js";
-import { checkAccessOf, isCheckAccess, widerThan, type CheckAccess } from "./check-access.js";
+import { checkAccessOf, widerThan, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./project-sandbox.js";
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
 import { ownerMode, ownerModeSetting } from "./owner-mode.js";
-import { deliverPendingLeadPlanNotes, leadPlanApprovalSetting, leadPlanEvidenceMatches, leadPlanSealStillStands, withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
+import { deliverPendingLeadPlanNotes, leadPlanApprovalSetting, leadPlanEvidenceMatches, leadPlanSealStillStands, leadPlanWithinSavedSettings, withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
@@ -3363,26 +3363,21 @@ export class Store {
           // all) seals only on a person's own yes to those terms: the ceremony, or a chat card that showed every word —
           // never a mode, a grant, a plain chat tap or a carry. Operator decision 41 ("match-project — within saved
           // settings"): `lead-for-owner` passes only when no wider than the project's saved checkAccess and machLookup.
+          // The same comparison runs again at every moment of use (leadPlanSealStillStands).
           const profileText = this.getOne("SELECT profile_json FROM task_scope WHERE task_id = ?", taskId)?.["profile_json"];
-          let sealedAccess: unknown;
-          // SANDBOX WIDENINGS (v133, project-sandbox.ts): extra macOS services seal, likewise,
-          // only on a person's own yes to exactly them (or `lead-for-owner` within saved projectSandbox).
-          let sealedMach: unknown;
-          let sandboxWidened = false;
-          try {
-            const stored = typeof profileText === "string" ? JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null : null;
-            sealedAccess = stored?.profile?.["checkAccess"];
-            sealedMach = stored?.profile?.["machLookup"];
-            sandboxWidened = sealedMach !== undefined;
-          } catch { sealedAccess = "unreadable"; }
-          if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) {
-            if (!leadForOwner || leadRepo === null) return false;
-            const savedAccess = this.projectCheckAccess(leadRepo);
-            if (sealedAccess !== undefined && (!isCheckAccess(sealedAccess) || widerThan(sealedAccess, savedAccess))) return false;
-            if (sandboxWidened) {
-              const allowedMach = new Set(this.projectSandbox(leadRepo).machLookup);
-              if (!Array.isArray(sealedMach) || !sealedMach.every(one => typeof one === "string" && allowedMach.has(one))) return false;
-            }
+          if (leadForOwner) {
+            if (leadRepo === null || !leadPlanWithinSavedSettings(this, leadRepo, profileText)) return false;
+          } else {
+            let sealedAccess: unknown;
+            // SANDBOX WIDENINGS (v133, project-sandbox.ts): extra macOS services seal, likewise,
+            // only on a person's own yes to exactly them (or `lead-for-owner` within saved projectSandbox).
+            let sandboxWidened = false;
+            try {
+              const stored = typeof profileText === "string" ? JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null : null;
+              sealedAccess = stored?.profile?.["checkAccess"];
+              sandboxWidened = stored?.profile?.["machLookup"] !== undefined;
+            } catch { sealedAccess = "unreadable"; }
+            if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) return false;
           }
         }
         // SEPARATION OF DUTIES (v102), enforced in the primitive so no road
@@ -14112,6 +14107,9 @@ export class Store {
       this.runSql(`INSERT INTO project_check_access (repo, level, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (repo) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, repo, level, now.toISOString(), by);
       const after = this.projectCheckAccess(repo);
       this.recordPolicy(by, repo, "check access", before, after, now);
+      // A queued, unclaimed plan the lead approved for the owner that is now wider than the saved check access goes back
+      // to the owner (lead-plan-approval.ts). The dispatch belts check the saved settings again for any race.
+      withdrawLeadPlanApprovals(this, { repo, reason: "This project's check access changed. Approve this plan before it builds.", by, now, only: taskId => !leadPlanSealStillStands(this, taskId, now) });
       return { before, after };
     });
   }
@@ -14154,6 +14152,8 @@ export class Store {
       const after = this.projectSandbox(repo);
       const words = (one: ProjectSandbox) => `read-deny ${one.readDeny.length === 0 ? "none" : one.readDeny.join(",")}; mach ${one.machLookup.length === 0 ? "none" : one.machLookup.join(",")}`;
       this.recordPolicy(by, repo, "sandbox", words(before), words(after), now);
+      // Likewise a queued lead approval that uses a macOS service the project no longer allows (lead-plan-approval.ts).
+      withdrawLeadPlanApprovals(this, { repo, reason: "This project's sandbox settings changed. Approve this plan before it builds.", by, now, only: taskId => !leadPlanSealStillStands(this, taskId, now) });
       return { before, after };
     });
   }
