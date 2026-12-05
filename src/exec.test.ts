@@ -780,6 +780,11 @@ describe("finding the agent's own process in a listing", () => {
       expect(execTargetOf(join(dir, "missing"))).toBeNull();
       // Only a real exec line of a shell script counts: never a comment, quoted text, or another language.
       expect(execTargetOf(write("commented", "#!/bin/bash\n# exec /bin/bash\nexec /opt/bin/antigravity \"$@\"\n"))).toBe("/opt/bin/antigravity");
+      // Shell structure it doesn't parse names nothing: a heredoc, a second command, a glued or expanded word.
+      expect(execTargetOf(write("heredoc", "#!/bin/sh\n: <<DOC\nexec /bin/zsh\nDOC\nexec \"$AGENT\" \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("two", "#!/bin/sh\ncd /tmp\nexec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("glued", "#!/bin/sh\nexec \"/opt/bin/bash\"-agent \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("expanded", "#!/bin/sh\nexec /opt/$X/tool\n"))).toBeNull();
       expect(execTargetOf(write("onlycomment", "#!/bin/bash\n  # exec /opt/bin/tool\n"))).toBeNull();
       expect(execTargetOf(write("echoed", "#!/bin/sh\necho 'exec /opt/bin/tool'\n"))).toBeNull();
       expect(execTargetOf(write("python", "#!/usr/bin/env python3\nexec /opt/bin/tool\n"))).toBeNull();

@@ -1664,11 +1664,11 @@ function linuxProgramOf(pid: number): string | null {
 /** A shell interpreter line: `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env zsh`, … */
 const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/(?:usr\/)?(?:local\/)?bin\/)?(?:sh|bash|zsh|dash|ksh)(?:\s|$)/;
 /** A line whose command is `exec <absolute path>`, after optional `NAME=value` assignments. */
-const EXEC_LINE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"';&|]*)\s+)*exec\s+(?:"(\/[^"\n]+)"|'(\/[^'\n]+)'|(\/[^\s"';&|]+))/;
+const EXEC_LINE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n$`\\]*"|'[^'\n]*'|[^\s"'$`\\;&|]*)\s+)*exec\s+(?:"(\/[^"\n$`\\]+)"|'(\/[^'\n]+)'|(\/[^\s"'$`\\;&|<>()]+))(?=\s|$)/;
 
 /**
  * The program a small shell wrapper hands its process to: a regular file (never followed through a symlink, never a
- * FIFO) of at most 4 KiB, starting with a shell `#!`, whose last non-comment `exec` line names an absolute path —
+ * FIFO) of at most 4 KiB, starting with a shell `#!`, whose one command line is `exec <complete absolute path>` —
  * Homebrew's cask wrappers: `exec "/opt/homebrew/Caskroom/…/antigravity" "$@"`. Null for anything else.
  */
 export function execTargetOf(path: string): string | null {
@@ -1682,13 +1682,12 @@ export function execTargetOf(path: string): string | null {
     if (read > 4096) return null;
     const lines = buffer.subarray(0, read).toString("utf8").split("\n");
     if (!SHELL_SHEBANG.test(lines[0] ?? "")) return null;
-    let target: string | null = null;
-    for (const line of lines.slice(1)) {
-      if (/^\s*#/.test(line)) continue;
-      const match = EXEC_LINE.exec(line);
-      if (match !== null) target = match[1] ?? match[2] ?? match[3] ?? null;
-    }
-    return target;
+    // Exactly one command line, and it is the exec: anything more (a heredoc, a multi-line string, a second
+    // command) is shell structure this reader doesn't parse, so it names nothing.
+    const commands = lines.slice(1).filter(line => line.trim() !== "" && !/^\s*#/.test(line));
+    if (commands.length !== 1) return null;
+    const match = EXEC_LINE.exec(commands[0]!);
+    return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null);
   } catch { return null; } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
 }
 
