@@ -4,6 +4,14 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.136 — 2026-12-04
+
+Updating from 0.9.134 works again.
+
+**Fixed**
+- 0.9.135 refused to open a database that 0.9.134 had upgraded ("the acp_check_request table has an unknown shape").
+  The update stopped before switching and changed nothing; 0.9.136 upgrades it, keeping every row.
+
 ## 0.9.135 — 2026-12-04
 
 Fast mode: on your own Mac, Toolroll never asks for a password or a terminal command. Gemini Neon, Claude and Codex

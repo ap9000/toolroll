@@ -261,6 +261,41 @@ describe("schema v199 baseline & v190..v199 live compatibility", () => {
     expect(snapshot(file).rows).toEqual(before.rows);
   });
 
+  test("a real v197 file, whose acp_check_request an earlier rebuild stored with a quoted name, migrates to the baseline's shape", () => {
+    const dir = scratch();
+    const file = join(dir, "quoted-197.db");
+    makePopulatedDb(file);
+    const raw = new DatabaseSync(file);
+    try {
+      // v199's and v198's own tables back to v197, and acp_check_request exactly as v195's rebuild left it on real installs.
+      raw.exec("DROP TABLE owner_mode");
+      raw.exec("DROP TABLE pending_local_land");
+      const netTriggers = raw.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'project_network'").all() as { sql: string }[];
+      raw.exec("DROP TABLE project_network");
+      raw.exec(V198_PROJECT_NETWORK_DDL);
+      for (const trigger of netTriggers) raw.exec(trigger.sql);
+      raw.exec("DROP TABLE acp_check_request");
+      raw.exec(V197_ACP_CHECK_REQUEST_DDL.replace(/^CREATE TABLE acp_check_request \(/, 'CREATE TABLE "acp_check_request" ('));
+      raw.exec("CREATE UNIQUE INDEX acp_check_running ON acp_check_request (runner) WHERE state = 'running'");
+      raw.prepare("INSERT INTO acp_check_request (provider, runner, model, conformance_version, requested_by, requested_at, expires_at) VALUES ('antigravity', 'r1', 'm1', 1, 'alex', '2026-12-04T00:00:00.000Z', '2026-12-04T00:30:00.000Z')").run();
+      raw.prepare("UPDATE schema_version SET version = 197").run();
+      expect(String((raw.prepare("SELECT sql FROM sqlite_master WHERE name = 'acp_check_request'").get() as { sql: string }).sql)).toMatch(/^CREATE TABLE "acp_check_request"/);
+    } finally {
+      raw.close();
+    }
+    const upgraded = openStore(file);
+    try {
+      expect(schemaShape(upgraded.handle)).toBe(BASELINE_SHAPE_SHA256);
+      expect(upgraded.handle.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
+      expect(upgraded.handle.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+      expect(upgraded.handle.prepare("SELECT provider, runner, model, repo FROM acp_check_request").all()).toEqual([
+        { provider: "antigravity", runner: "r1", model: "m1", repo: null },
+      ]);
+    } finally {
+      upgraded.close();
+    }
+  });
+
   test.each([189, -189, 107, -107, 47, 1])(
     "version %s (< 190) fails closed before any DDL with upgrade-through-v0.9.131 guidance",
     version => {

@@ -59,7 +59,9 @@ export const V198_ACP_CHECK_REQUEST_DDL = `CREATE TABLE acp_check_request (
   repo                TEXT
 )`;
 
-const canonical = (sql: string) => sql.replace(/\s+/g, " ").trim();
+/** Whitespace-insensitive, and blind to whether the table's own name is quoted: an earlier rebuild (v195's) stores
+ * `CREATE TABLE "acp_check_request"`, a fresh baseline `CREATE TABLE acp_check_request`; both are the same table. */
+const canonical = (sql: string) => sql.replace(/\s+/g, " ").trim().replace(/^CREATE TABLE "acp_check_request" \(/i, "CREATE TABLE acp_check_request (");
 
 export function acpCheckRepoShapeProblem(db: Database): string | null {
   const sql = tableSql(db, "acp_check_request");
