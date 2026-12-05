@@ -403,6 +403,27 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(leadFollowStatus(store, who.name).enabled).toBe(false);
   });
 
+  test("an explicit on at conversation start wins over an inherited off, and the new conversation wakes on a stall", async () => {
+    follow(t0);
+    expect(configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, false, at(1))).toBe(true);
+    store.endLeadSessionsFor(who.name, who.name, at(2));
+    store.closeLeadThreadsFor(who.name, at(2));
+    const session2 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(2));
+    const thread2 = store.openLeadThread(who.name, who.ceilingDigest, at(2)).thread;
+    // Without an explicit choice the earlier off is inherited.
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, true, at(2))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    // The person ticks crew updates on while starting: that choice wins.
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, "explicit-on", at(2))).toBe(true);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(true);
+    file("explicit-1", at(3));
+    store.setTaskState("explicit-1", "cancelled", at(4));
+    await pass(at(5));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.session).toBe(session2);
+    expect(asked[0]!.thread).toBe(thread2.id);
+  });
+
   test("a met commitment starts exactly one follow turn with the met line as untrusted context", async () => {
     // A commitment already met before follow was enabled does not wake the lead.
     recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Old reminder", condition: { kind: "time", at: at(-5).toISOString() } }, at(-10));

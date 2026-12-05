@@ -56,7 +56,8 @@ promises recovery of current state, not every fleeting intermediate phase.
 
 For the built-in lead, automatic crew updates are on by default for new
 conversations and carry forward across new conversations of the same owner
-(an explicit off stays off). The built-in lead wakes on ready results, decisions,
+(an explicit off stays off until the owner turns updates on, including when
+starting a new conversation). The built-in lead wakes on ready results, decisions,
 completions, cancellations, dispatch stalls or skips (even on work untouched
 since follow began), and recently met commitments, using the same authorized
 conversation and budget. Any failed wake turn, for a crew update or a met

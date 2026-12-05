@@ -806,7 +806,8 @@ export function createChatHandlers(
     const token = body.get("token") ?? "";
     const verified = token === "" ? verifyApproverStanding(store, who.name, who.session.generation, managedRepos()) : verifyApproverByPassword(store, who.name, token, managedRepos());
     if (!verified.ok) return redirect(response, chatReturnWithSaid(back, token === "" ? "Your access changed. Sign in again to start chat." : "That password did not match."));
-    startLeadConversation(who, verified.who, enabled, ceilingUsd, body.get("follow") === "yes", now);
+    // A ticked box is the person's explicit choice and wins over an earlier off; an unticked box posts nothing.
+    startLeadConversation(who, verified.who, enabled, ceilingUsd, body.get("follow") === "yes" ? "explicit-on" : false, now);
     return redirect(response, back);
   }
   async function leadFollow(ctx: HandlerContext): Promise<void> {

@@ -50,13 +50,14 @@ export function configureLeadFollow(store: Store, who: VerifiedApprover, session
 }
 
 /** Carry the owner's follow preference onto a new conversation: if their latest grant is enabled,
- * or there is none and `defaultOn` is true, record a fresh grant bound to the new session and thread.
- * An explicit off (`enabled: false`) stays off. */
-export function carryLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, defaultOn: boolean, now: Date): boolean {
+ * or there is none and `start` is true, record a fresh grant bound to the new session and thread.
+ * An earlier explicit off (`enabled: false`) stays off unless `start` is 'explicit-on': the person's
+ * choice made while starting this conversation wins over the inherited preference. */
+export function carryLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, start: boolean | 'explicit-on', now: Date): boolean {
   if (!isVerifiedApprover(who)) return false;
   return store.transact(() => {
     const latest = grantFor(store, who.name);
-    if (latest !== null ? !latest.enabled : !defaultOn) return false;
+    if (start !== 'explicit-on' && (latest !== null ? !latest.enabled : !start)) return false;
     return configureLeadFollow(store, who, session, thread, true, now);
   });
 }
