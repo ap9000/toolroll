@@ -496,7 +496,7 @@ export type OperateOptions = {
   /** Injected by tests: `onboard`'s home folder, terminal and probes. */
   onboardSeams?: OnboardSeams;
   /** Injected by tests: whether `up` has a person at a terminal, and how it opens a browser. */
-  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection> };
+  upSeams?: { terminal?: boolean; env?: Record<string, string | undefined>; /** The one-time sign-in link's opener (sign-in-page.ts): tests see exactly what it is started with. */ signInOpener?: import("./sign-in-page.js").SignInOpener; /** The platform that opener is chosen for (tests: one with none). */ signInPlatform?: NodeJS.Platform; home?: string; fenceAvailable?: () => boolean; laptopPorts?: readonly number[]; /** Tests: how long `up` waits without a word from its worker before restarting it (default WORKER_SILENCE_MS). */ watchdogSilenceMs?: number; /** Tests: stand-in for first-run-detect.ts detectFirstRunAgents. */ detectFirstRun?: () => Promise<FirstRunDetection>; /** Tests: the Telegram follower's pause after an idle poll cycle, in `up` and `watch` (default 1 s, telegram.ts FOLLOW_IDLE_FLOOR_MS). */ telegramIdleFloorMs?: number };
   /** Injected by tests: the background service handoff's supervisor, HOME, processes and console proof (laptop-background.ts). */
   laptopSeams?: LaptopSeams;
   /** Injected by tests: `open`, `welcome` and `password set` — the terminal, the easy start's seams, the prompts. */
@@ -6943,6 +6943,7 @@ function startTelegramFollower(args: {
     transport,
     signal: args.signal,
     ...(args.owner === undefined ? {} : { owner: args.owner }),
+    ...(context.upSeams?.telegramIdleFloorMs === undefined ? {} : { idleFloorMs: context.upSeams.telegramIdleFloorMs }),
     onCycle: cycle => {
       // progress(), not write(): under --json this line went to stdout
       // BESIDE the final envelope — the one stdout contamination in the
