@@ -528,6 +528,11 @@ export function startReviewSlots(store: Store, args: {
         started++;
         const work = runAdmittedReview(store, request, admitted, options)
           .then(report => { reportSafe(report); })
+          // A background review never rejects unobserved (review of review-lane): its failure is settled as the
+          // request's error, and if even that fails the slot is still freed below.
+          .catch(error => {
+            try { reportSafe(settleUnexpectedError(store, request, options.clock, error)); } catch { /* settled on its next sweep */ }
+          })
           .finally(() => {
             active.delete(request.id);
             try { args.onSlotFree?.(); } catch { /* Callback cannot reject a drained slot. */ }

@@ -620,6 +620,31 @@ describe("review slot budget (startReviewSlots)", () => {
   });
 });
 
+describe("a review that fails in the background", () => {
+  test("never leaves an unobserved rejection, and its slot is freed", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-fail");
+    const run = finishedBuild("work-fail");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      const agent: Runner = async () => { throw new Error("the reviewer process vanished"); };
+      let freed = 0;
+      const slots = startReviewSlots(store, { slots: 2, onSlotFree: () => { freed++; } });
+      expect(slots.start({ runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent })).toBe(1);
+      await slots.drain();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(slots.inFlight()).toBe(0);
+      expect(freed).toBe(1);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+});
+
 describe("a deploy reads the candidate's code over the installed file", () => {
   test("no build_review table yet reads as no review, not an error", async () => {
     const { DatabaseSync } = await import("node:sqlite");

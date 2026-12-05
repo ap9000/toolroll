@@ -7351,6 +7351,18 @@ async function runWatchLoop(args: {
         });
         syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
       }
+    },
+  });
+
+  // Publishing has its own beat (review of review-lane): a slow push never holds review admission, handoffs or
+  // decision expiry, which the review beat above owns.
+  const publishBeat = startMaintenance({
+    intervalMs: reviewEveryMs,
+    shouldStop: stopping,
+    onError: error => progress(`watch: the publish pass failed — ${describe(error)}; retrying on its next beat`),
+    retryAfter: (error, failuresInARow) => busyRetryAfter(busyFailure(error), failuresInARow),
+    run: async () => {
+      if (paused()) return;
       // Built work goes out in the same window it was built: the pass is one
       // SELECT when nothing is owed, and each phase is durable if we crash.
       // Except under a stop (audit IV-1): once the signal lands, nothing
@@ -7487,6 +7499,7 @@ async function runWatchLoop(args: {
           if (code === EXIT.ok) {
             built++;
             void reviewBeat.runNow();
+            void publishBeat.runNow();
             progress(`watch: build ${index + 1} did work (${new Date().toISOString()})`);
             continue;
           }
@@ -7536,6 +7549,7 @@ async function runWatchLoop(args: {
       const now = Date.now();
       // Wake the review/publish/handoff beat immediately when this loop spins on a wake.
       void reviewBeat.runNow();
+      void publishBeat.runNow();
 
       // The housekeeping pass runs whenever the loop spins — and the loop only
       // spins when the sequence moved or a timer came due, so this IS the schedule.
@@ -7625,7 +7639,17 @@ async function runWatchLoop(args: {
     // Every build lane finishes or hands its attempt back before the
     // loop's lease and episode end.
     await step("its builds", () => Promise.all(lanes));
-    await step("its reviews", async () => { await reviewBeat.stop(); await reviewSlots.drain(); });
+    await step("its reviews", async () => {
+      await reviewBeat.stop();
+      await reviewSlots.drain();
+      // A review that settled while draining still gets its handoff in this incarnation (review of review-lane).
+      // Best effort: shutdown never stops here (the lease and episode still close); the next worker pass syncs it.
+      try {
+        const last = authenticate(store, runner, token);
+        if (last.ok) syncAssignmentHandoffs(store, context.clock(), last.runner.repos, context.evidenceRoot);
+      } catch (error) { progress(`watch: the last handoff sync failed — ${describe(error)}; the next pass sends it`); }
+    });
+    await step("publishing", () => publishBeat.stop());
     await step("reconciliation", () => maintenance.stop());
     await step("follow-up checks", () => followUpChecks.stop());
     await step("the code map check", () => codeMapChecks.stop());
