@@ -412,5 +412,18 @@ describe("sign-in pauses", () => {
     expect(await codexOf({ code: 2, stderr: "error: something broke" })).toMatchObject({ state: "unavailable", probe: "identity-failed" });
     // On an API key the login check says nothing about it: never asked, never unavailable for it.
     expect(await claudeOf({ code: 1, stdout: JSON.stringify({ loggedIn: false }) }, "api-key")).toMatchObject({ state: "unknown" });
+    // Gemini outside its attested range: keeps the readiness prefix and says how to install a supported version.
+    const [gemini] = await observeProviderReadiness(
+      async (file, args) => file !== "gemini" ? { code: -1, stdout: "", stderr: "", notFound: true, timedOut: false }
+        : args[0] === "--version" ? { code: 0, stdout: "0.60.0\n", stderr: "", notFound: false, timedOut: false }
+        : { code: 1, stdout: "", stderr: "", notFound: false, timedOut: false },
+      {},
+      ["gemini"],
+    );
+    expect(gemini).toMatchObject({ state: "unavailable", probe: "version" });
+    expect(gemini?.reason).toMatch(/^installed gemini 0\.60\.0 is outside this build's attested range /);
+    expect(gemini?.reason).toContain("0.57.x (0.57.0 up to, not including, 0.58.0)");
+    expect(gemini?.reason).toContain("toolroll models update gemini");
+    expect(gemini?.reason).toContain("npm install -g @google/gemini-cli@0.57");
   });
 });
