@@ -27,7 +27,7 @@ import { htmlString } from "../html.js";
 import { presented, sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { acceptWorkspace, useWorkspace, WorkspaceApp } from "./app.js";
 import { follow, forgetPlaces, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, replaceAddress, setDocumentLoader } from "./navigate.js";
-import { mayPrefetch, prefetch, prefetchedKeys, PREFETCH_MAX_PAGES, PREFETCH_TTL_MS, setPrefetchClock, takePrefetched } from "./prefetch.js";
+import { installPrefetch, mayPrefetch, prefetch, prefetchedKeys, PREFETCH_MAX_PAGES, PREFETCH_TTL_MS, setPrefetchClock, takePrefetched } from "./prefetch.js";
 import { askDraft, keepAskDraft, PAGE_READ_MS, readPage } from "./workspace-client.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
 
@@ -478,6 +478,16 @@ test("a link the pointer rests on is read ahead, never minting or mounting; its 
   expect(document.activeElement?.id).toBe("workspace-main");
   // A page used once is not kept.
   expect(prefetchedKeys()).not.toContain("/projects");
+});
+
+test("a page read ahead warms its view's chunks through the navigator's hook (Search, Projects and Agents are not in Work's chunk)", async () => {
+  await open("/");
+  const warmed: string[] = [];
+  const stop = installPrefetch(() => null, page => { warmed.push(page.view?.kind ?? ""); });
+  try {
+    prefetch(new URL("/search", window.location.href));
+    await waitFor(() => warmed.includes("search"));
+  } finally { stop(); }
 });
 
 test("a confirming read that fails any check loads the document over the same entry, and the page read ahead never takes input", async () => {

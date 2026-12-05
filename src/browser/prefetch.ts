@@ -20,6 +20,8 @@ const PREFETCH_REST_MS = 65;
 export const PREFETCH_TTL_MS = 10_000;
 export const PREFETCH_MAX_PAGES = 20;
 const PREFETCH_MAX_READS = 2;
+/** What a page read ahead warms besides (installPrefetch): its view's chunks. */
+let warm: ((page: BrowserWorkspace) => void) | null = null;
 
 /** The addresses the server reads ahead (server/in-place.ts PREFETCH_ROUTES); the server still decides. Never an
  * opened agent (`/agents?run=`): opening one is an act (it is seen, or watched), so its page is never shown ahead. */
@@ -72,6 +74,9 @@ export function prefetch(url: URL): void {
   const done = readPage(key, "prefetch", fetch, stop.signal).then(page => {
     if (reads.get(key)?.stop === stop) reads.delete(key);
     if (page === null || mine !== generation) return null;
+    // Its view's chunks too (the navigator's `warm`, lazy-views.tsx), so following the link waits on no fetch a Work
+    // page left out.
+    warm?.(page);
     pages.delete(key);
     pages.set(key, { page, at: now() });
     while (pages.size > PREFETCH_MAX_PAGES) pages.delete(pages.keys().next().value!);
@@ -97,7 +102,9 @@ export function takePrefetched(url: URL): { page: BrowserWorkspace } | { pending
 export function prefetchedKeys(): string[] { return [...pages.keys()]; }
 
 /** The listeners: which link may be read ahead is the navigator's to say (the same rules as a click it takes over). */
-export function installPrefetch(linkOf: (anchor: Element) => URL | null): () => void {
+export function installPrefetch(linkOf: (anchor: Element) => URL | null, warmParts?: (page: BrowserWorkspace) => void): () => void {
+  const warming = warmParts ?? null;
+  warm = warming;
   let resting: { anchor: Element; timer: ReturnType<typeof setTimeout> } | null = null;
   const anchorOf = (target: EventTarget | null): Element | null => target instanceof Element ? target.closest("a[href]") : null;
   const ahead = (anchor: Element | null) => {
@@ -141,6 +148,7 @@ export function installPrefetch(linkOf: (anchor: Element) => URL | null): () => 
   return () => {
     rest();
     dropPrefetched();
+    if (warm === warming) warm = null;
     document.removeEventListener("pointerover", over);
     document.removeEventListener("pointerout", out);
     document.removeEventListener("touchstart", touch);

@@ -42,6 +42,7 @@ import {
   SettingsSectionForm,
 } from "./settings-form.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
+import { choiceLabel, CUSTOM_SENTINEL, useModelMenus } from "./models-menus.js";
 import { ProjectSkillsSection } from "./project-skills-view.js";
 import type {
   CapsViewData,
@@ -446,8 +447,18 @@ export function ModelsPageView({
   const inUse = view.inUse === null ? "a custom set" : view.inUse;
   const mainRoles = view.roles.filter((r) => !r.tier);
   const tierRoles = view.roles.filter((r) => r.tier);
+  const agents = view.agents ?? { all: true, hidden: 0 };
+  // The menus as drawn carry each role's current choice only (view.menusLater): the full ones are read when the menus
+  // are opened, the filter is used, or More / Fewer agents is pressed. Switching agents changes the menus in place, so
+  // every unsaved choice, model id and the filter stay as they are.
+  const roleMenus = useModelMenus(view, manage);
+  const [scripted, setScripted] = useState(false);
+  useEffect(() => setScripted(true), []);
+  const switchAgents = (event: React.MouseEvent) => {
+    event.preventDefault();
+    roleMenus.toggle();
+  };
 
-  const CUSTOM_SENTINEL = "__custom__";
   const renderRoleSelect = (role: ModelsView["roles"][number]) => {
     if (!manage) {
       return (
@@ -461,8 +472,12 @@ export function ModelsPageView({
     const isCustom = chosen.endsWith(`|${CUSTOM_SENTINEL}`);
     const customProvider = isCustom ? chosen.slice(0, -(CUSTOM_SENTINEL.length + 1)) : null;
     const customValue = customModel[role.key] ?? "";
-    const known = role.groups.some((g) => g.options.some((o) => `${g.provider}|${o.value}` === role.current));
-    const filteredGroups = role.groups
+    const groups = roleMenus.groupsFor(role);
+    const offers = (value: string) => groups.some((g) => `${g.provider}|${CUSTOM_SENTINEL}` === value || g.options.some((o) => `${g.provider}|${o.value}` === value));
+    const known = groups.some((g) => g.options.some((o) => `${g.provider}|${o.value}` === role.current));
+    // An unsaved choice whose agent the menu no longer lists stays chosen, under its own name.
+    const keptChoice = chosen !== "clear" && chosen !== role.current && !offers(chosen);
+    const filteredGroups = groups
       .map((g) => {
         const groupMatches = needle !== "" && `${g.label} ${g.provider}`.toLowerCase().includes(needle);
         const options = g.options.filter((opt) =>
@@ -488,6 +503,7 @@ export function ModelsPageView({
             >
               <option value="clear">{role.unset}</option>
               {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
+              {keptChoice ? <option value={chosen}>{choiceLabel(chosen, roleMenus.known())}</option> : null}
               {filteredGroups.map((group) => (
                 <optgroup key={group.provider} label={group.label}>
                   {group.options.map((opt) => (
@@ -651,12 +667,32 @@ export function ModelsPageView({
             </>
           ) : null}
 
-          <KDisclose summary="Model for each role">
+          <div id="models-roles">
+          <KDisclose summary="Model for each role" open={agents.all && agents.hidden > 0} onToggle={(open) => { if (open) roleMenus.load(); }}>
             <KField label="Filter models">
               {(ids) => (
-                <KInput id={ids.id} name="filter" placeholder="Filter by model name or provider…" value={query} onChange={(e) => setQuery(e.target.value)} />
+                <KInput id={ids.id} name="filter" placeholder="Filter by model name or provider…" value={query} onFocus={() => roleMenus.load()} onChange={(e) => setQuery(e.target.value)} />
               )}
             </KField>
+            {agents.hidden > 0 ? (
+              <KLinkButton
+                sm
+                variant="ghost"
+                role={manage ? "button" : undefined}
+                href={roleMenus.showAll ? `${backUrl}#models-roles` : `/settings/models?agents=all${scopeQuery}#models-roles`}
+                label={roleMenus.showAll ? "Fewer agents" : "More agents"}
+                onClick={manage ? switchAgents : undefined}
+              />
+            ) : manage && view.menusLater === true && !scripted ? (
+              <KLinkButton sm variant="ghost" href={`/settings/models?menus=1${scopeQuery}#models-roles`} label="All models" />
+            ) : null}
+            {roleMenus.wait === "loading" ? <KNote>Loading models…</KNote> : null}
+            {roleMenus.wait === "failed" ? (
+              <KNotice>
+                {"Models couldn't load. "}
+                <KButton variant="ghost" sm label="Try again" onClick={() => roleMenus.load()} />
+              </KNotice>
+            ) : null}
             {manage ? (
               <HiddenPostForm action="/settings/models/agent" className="models-editor" hiddenFields={{ scope: view.scope.value, digest: view.scope.digest }}>
                 {mainRoles.map(renderRoleSelect)}
@@ -688,6 +724,7 @@ export function ModelsPageView({
               </div>
             )}
           </KDisclose>
+          </div>
 
           <KDisclose summary="How tasks are sized">
             <div className="models-sizing">
