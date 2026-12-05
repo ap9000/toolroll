@@ -12,7 +12,7 @@ import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGra
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { readlinkSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
@@ -1661,6 +1661,36 @@ function linuxProgramOf(pid: number): string | null {
  * Whether a listed process is the agent's launch (`names`): by its listed name, or on Linux by the program it runs,
  * since a listing there shows the main thread's name, which Node 24 sets to "MainThread".
  */
+/** A shell interpreter line: `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env zsh`, … */
+const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/(?:usr\/)?(?:local\/)?bin\/)?(?:sh|bash|zsh|dash|ksh)(?:\s|$)/;
+/** A line whose command is `exec <absolute path>`, after optional `NAME=value` assignments. */
+const EXEC_LINE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n$`\\]*"|'[^'\n]*'|[^\s"'$`\\;&|]*)\s+)*exec\s+(?:"(\/[^"\n$`\\]+)"|'(\/[^'\n]+)'|(\/[^\s"'$`\\;&|<>()]+))(?=\s|$)/;
+
+/**
+ * The program a small shell wrapper hands its process to: a regular file (never followed through a symlink, never a
+ * FIFO) of at most 4 KiB, starting with a shell `#!`, whose one command line is `exec <complete absolute path>` —
+ * Homebrew's cask wrappers: `exec "/opt/homebrew/Caskroom/…/antigravity" "$@"`. Null for anything else.
+ */
+export function execTargetOf(path: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 4096) return null;
+    const buffer = Buffer.alloc(4097);
+    const read = readSync(fd, buffer, 0, buffer.length, 0);
+    if (read > 4096) return null;
+    const lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    if (!SHELL_SHEBANG.test(lines[0] ?? "")) return null;
+    // Exactly one command line, and it is the exec: anything more (a heredoc, a multi-line string, a second
+    // command) is shell structure this reader doesn't parse, so it names nothing.
+    const commands = lines.slice(1).filter(line => line.trim() !== "" && !/^\s*#/.test(line));
+    if (commands.length !== 1) return null;
+    const match = EXEC_LINE.exec(commands[0]!);
+    return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null);
+  } catch { return null; } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
+}
+
 export function agentNamed(row: { pid: number; name: string }, names: readonly string[], programOf: (pid: number) => string | null = linuxProgramOf): boolean {
   if (names.some(name => row.name === name || row.name.endsWith(`/${name}`))) return true;
   const program = programOf(row.pid);
@@ -1715,7 +1745,11 @@ export function runAcpSession(
 
     const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
-    const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
+    const launched = [file, ...args.slice(0, 2)].filter(one => one.startsWith("/"));
+    // A wrapper script that execs the real program (Homebrew's cask wrappers: agy execs `antigravity`) shows in a
+    // listing under that program's name, so the program it hands off to counts as the agent too.
+    const agentNames = [...new Set([...launched, ...launched.flatMap(one => { const target = execTargetOf(one); return target === null ? [] : [target]; })]
+      .map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";
     let timedOut = false;
     let notFound = false;

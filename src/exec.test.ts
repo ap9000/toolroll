@@ -6,7 +6,7 @@ import {
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
   JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
-  agentNamed,
+  agentNamed, execTargetOf,
 } from "./exec.js";
 import * as processTree from "./process-tree.js";
 import { adapterFor, PROVIDER_IDS } from "./provider.js";
@@ -17,7 +17,8 @@ import { buildSanitizedChildEnv, codingEnvironment } from "./agent-thread/provid
 import { PI_INHERITED_ENV, runPiStreamJsonl } from "./pi-build.js";
 import { ACP_PROVIDER_IDS } from "./acp-agents.js";
 import { agentFence } from "./agent-fence.js";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -760,6 +761,45 @@ describe("finding the agent's own process in a listing", () => {
     // A wrapper on the way (bubblewrap) is never taken for it, by name or program.
     expect(agentNamed({ pid: fakePid(3), name: "bwrap" }, ["node", "agent.mjs"], programOf)).toBe(false);
     expect(agentNamed({ pid: fakePid(4), name: "MainThread" }, ["opencode"], programOf)).toBe(false);
+  });
+
+  test("a wrapper script that execs the real program names that program (agy execs antigravity)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-exec-target-"));
+    try {
+      const write = (name: string, text: string) => { const path = join(dir, name); writeFileSync(path, text); return path; };
+      // Homebrew's cask wrapper, exactly as it ships for Antigravity.
+      expect(execTargetOf(write("agy", '#!/bin/bash\nAGY_CLI_DISABLE_AUTO_UPDATE="true" exec "/opt/homebrew/Caskroom/antigravity-cli/1.5.23,1/antigravity"  "$@"\n')))
+        .toBe("/opt/homebrew/Caskroom/antigravity-cli/1.5.23,1/antigravity");
+      expect(execTargetOf(write("plain", "#!/bin/sh\nexec /usr/local/bin/tool --flag \"$@\"\n"))).toBe("/usr/local/bin/tool");
+      expect(execTargetOf(write("quoted", "#!/bin/sh\nexec '/opt/x/y z' \"$@\"\n"))).toBe("/opt/x/y z");
+      // Not a script, no exec, a relative exec, a big file or a missing file: nothing.
+      expect(execTargetOf(write("binary", "\u007fELF..."))).toBeNull();
+      expect(execTargetOf(write("noexec", "#!/bin/sh\necho hi\n"))).toBeNull();
+      expect(execTargetOf(write("relative", "#!/bin/sh\nexec tool \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("big", `#!/bin/sh\n${"#".repeat(5000)}\nexec /usr/bin/true\n`))).toBeNull();
+      expect(execTargetOf(join(dir, "missing"))).toBeNull();
+      // Only a real exec line of a shell script counts: never a comment, quoted text, or another language.
+      expect(execTargetOf(write("commented", "#!/bin/bash\n# exec /bin/bash\nexec /opt/bin/antigravity \"$@\"\n"))).toBe("/opt/bin/antigravity");
+      // Shell structure it doesn't parse names nothing: a heredoc, a second command, a glued or expanded word.
+      expect(execTargetOf(write("heredoc", "#!/bin/sh\n: <<DOC\nexec /bin/zsh\nDOC\nexec \"$AGENT\" \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("two", "#!/bin/sh\ncd /tmp\nexec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("glued", "#!/bin/sh\nexec \"/opt/bin/bash\"-agent \"$@\"\n"))).toBeNull();
+      expect(execTargetOf(write("expanded", "#!/bin/sh\nexec /opt/$X/tool\n"))).toBeNull();
+      expect(execTargetOf(write("onlycomment", "#!/bin/bash\n  # exec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("echoed", "#!/bin/sh\necho 'exec /opt/bin/tool'\n"))).toBeNull();
+      expect(execTargetOf(write("python", "#!/usr/bin/env python3\nexec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("envsh", "#!/usr/bin/env bash\nFOO=1 BAR='x y' exec /opt/bin/tool \"$@\"\n"))).toBe("/opt/bin/tool");
+      // A symlink is never followed, and a FIFO never blocks.
+      const target = write("real", "#!/bin/sh\nexec /opt/bin/tool\n");
+      symlinkSync(target, join(dir, "link"));
+      expect(execTargetOf(join(dir, "link"))).toBeNull();
+      if (process.platform !== "win32") {
+        execFileSync("mkfifo", [join(dir, "fifo")]);
+        expect(execTargetOf(join(dir, "fifo"))).toBeNull();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test.skipIf(process.platform !== "linux")("on Linux a running Node process is found by its program", async () => {
