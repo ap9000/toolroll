@@ -148,6 +148,25 @@ test("a fresh installation: the page opens on Sized by job, ready to apply, with
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
 });
 
+test("nothing detected and nothing chosen: the menus list the recommended preset's agents, the rest behind More agents; a hidden one still saves", async () => {
+  const cookie = await login("alex", password);
+  const short = await page(cookie);
+  // Sized by job runs on Claude: its menus are listed, every other agent waits behind "More agents".
+  expect(short).toContain(`value="claude|${SONNET}"`);
+  expect(short).not.toContain('value="codex|');
+  expect(short).not.toContain('value="antigravity|__custom__"');
+  expect(short).toContain("agents=all#models-roles");
+  const all = await page(cookie, "/settings/models?agents=all");
+  expect(all).toContain('value="codex|');
+  expect(all).toContain('value="antigravity|__custom__"');
+  expect(all).toContain("Fewer agents");
+  expect(Buffer.byteLength(short)).toBeLessThan(Buffer.byteLength(all));
+  // Saving an agent the short menus leave out still works.
+  const save = new URLSearchParams({ csrf: field(short, "csrf"), digest: field(short, "digest"), scope: INSTALLATION_SCOPE, build: "antigravity|gemini-4-neon", password });
+  expect((await post({ cookie }, "/settings/models/agent", save)).location).toMatch(/said=/);
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+});
+
 test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
   const cookie = await login("alex", password);
   const modelsJson = JSON.parse(await (await fetch(`${base}/engine/models`, { headers: { cookie, accept: "application/json" } })).text()) as {

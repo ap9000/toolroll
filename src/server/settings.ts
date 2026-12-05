@@ -2787,9 +2787,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const has = (id: ProviderId): boolean => detected !== null
       ? detected.some(one => one.id === id && one.state !== "not-installed")
       : (installed as ReadonlySet<string>).has(id);
-    const shortList = makers.filter(one => one.on && (one.provider === "openrouter" || has(one.provider) || used.has(one.provider)));
-    // Nothing known to go by (no detection, no check, nothing chosen): every agent, as before.
-    const hiddenAgents = shortList.length === 0 ? 0 : makers.filter(one => one.on).length - shortList.length;
+    // Nothing known to go by (no detection, no check, nothing chosen): the recommended preset's agents stand in.
+    const known = (id: ProviderId): boolean => id !== "openrouter" && (has(id) || used.has(id));
+    const fallback = PROVIDER_IDS.some(known) ? new Set<string>()
+      : new Set<string>(Object.values(PRESETS[DEFAULT_PRESET].rows).flatMap(row => row === null ? [] : [row.provider]));
+    const shortList = makers.filter(one => one.on && (one.provider === "openrouter" || known(one.provider) || fallback.has(one.provider)));
+    const hiddenAgents = makers.filter(one => one.on).length - shortList.length;
     const allAgents = query.get("agents") === "all" || hiddenAgents === 0;
     const offered = new Set((allAgents ? makers : shortList).map(one => one.provider));
     // One provider's options, read once for every role that offers it (and the agent check below).
