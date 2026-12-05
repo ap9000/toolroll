@@ -1267,14 +1267,6 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
  * Their network stays as it was. A machine without an OS fence runs them as before; a fence that can't be prepared
  * (a checkout whose binding no longer proves) runs nothing.
  */
-/** Temp folder prefix for a check command: fenced checks use `so-cmd-` (in RUN_FOLDER_PREFIXES, so other launches
- * can't read or write them); unsandboxed checks hold no private launch files, only an isolated TMPDIR, and use a
- * distinct prefix outside RUN_FOLDER_PREFIXES so inner fenced launches (such as ACP conformance checks) don't treat
- * their own parent TMPDIR as another launch's private folder and fence themselves out of it. */
-export const UNSANDBOXED_CHECK_TEMP_PREFIX = "so-check-";
-export const checkTempPrefix = (access: CheckAccess, localMode: boolean): string =>
-  access === "unsandboxed" && !localMode ? UNSANDBOXED_CHECK_TEMP_PREFIX : "so-cmd-";
-
 export function fencedCommands(store: Store, runId: number, writes: WritesMode, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
   access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null): Runner {
   // An injected runner (tests) starts no real command, as an injected agent starts no real agent (invokeAgent).
@@ -1288,7 +1280,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
     }
     const localMode = localModeOn(store);
     const unsandboxed = access === "unsandboxed" && !localMode;
-    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), checkTempPrefix(access, localMode))));
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
@@ -1362,7 +1354,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
     if (databaseFile === null) { stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
     const localMode = localModeOn(store);
     const unsandboxed = access === "unsandboxed" && !localMode;
-    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), checkTempPrefix(access, localMode))));
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });

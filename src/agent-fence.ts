@@ -965,10 +965,20 @@ function codexFilesystem(fence: readonly string[], fullAccess: boolean, grants: 
  * Seatbelt and bubblewrap retain the stronger whole-pool rule for later-created projects.
  */
 export function codexPool(pool: CheckoutPool, list: (path: string) => string[] = path => readdirSync(path)): { read: string[]; deny: string[]; write: string[] } {
-  const deny = new Set<string>();
-  const read = new Set(pool.lookup);
   const own = pool.own;
   const needed = [...pool.gitPaths ?? [], ...(own === null ? [] : [own])].map(path => realpathSync(path));
+  const split = splitAround(pool.deny, needed, list);
+  return { read: [...new Set([...pool.lookup, ...split.read])].sort(), deny: split.deny, write: own === null ? [] : [own] };
+}
+
+/**
+ * Each denied root split down to `needed` (real paths): an entry holding none of them is denied whole, one on the way
+ * to one of them is kept (returned as `read`, for traversal) and split in turn, and one that is or lies inside a needed
+ * path is left alone. Residual: an entry made after launch in a kept folder isn't denied until the next launch.
+ */
+export function splitAround(roots: readonly string[], needed: readonly string[], list: (path: string) => string[] = path => readdirSync(path)): { read: string[]; deny: string[] } {
+  const deny = new Set<string>();
+  const read = new Set<string>();
   const visited = new Set<string>();
   const split = (input: string): void => {
     let path: string;
@@ -981,8 +991,8 @@ export function codexPool(pool: CheckoutPool, list: (path: string) => string[] =
     read.add(path);
     for (const entry of list(path)) split(join(path, entry));
   };
-  for (const root of pool.deny) split(root);
-  return { read: [...read].sort(), deny: [...deny].sort(), write: own === null ? [] : [own] };
+  for (const root of roots) split(root);
+  return { read: [...read].sort(), deny: [...deny].sort() };
 }
 
 /** Secret-looking names denied by pattern inside a folder `flattened` makes read-only, so one written there after
@@ -1163,16 +1173,19 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     if (container !== null) allowRead.add(container);
   }
   const pool = grants.pool;
+  const containerNeeded = (own: string): string[] => [...grants.ownReadBack ?? [own], ...pool?.gitPaths ?? []].map(real);
   if (pool !== undefined) {
     // Under v1 the pools are unread too, the build's own checkout read again; under v2 they are read (owner Q-C).
     if (pool.readable !== true) {
       for (const root of pool.deny) {
         // When this process's own outer temp container is in allowRead and holds this pool root, Seatbelt's
         // lateReadDenyFilters would re-emit a whole-pool deny after allowRead(pool.own), clobbering pool.own.
-        // Deny the pool's other entries individually (codexPool's split) instead, keeping pool.own readable and
-        // every sibling checkout denied.
+        // Deny the pool's other entries individually (codexPool's split) instead, down to what this launch reads back
+        // (ownReadBack, else its whole checkout) and its Git data: every sibling checkout, and every entry of its own
+        // checkout outside an ownReadBack grant, stays denied. Residual (as codexPool's): an entry made inside the
+        // checkout after launch, outside ownReadBack, isn't denied until the next launch.
         if (container !== null && pool.own !== null && inside(real(root), container) && inside(real(pool.own), real(root))) {
-          for (const path of codexPool({ ...pool, deny: [root] }).deny) denyRead.add(path);
+          for (const path of splitAround([root], containerNeeded(pool.own)).deny) denyRead.add(path);
         } else {
           denyRead.add(root);
         }
@@ -1186,7 +1199,7 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     for (const path of codexPool(pool).deny) denyWrite.add(path);
     for (const sealed of pool.sealed ?? []) {
       if (container !== null && pool.own !== null && inside(real(sealed), container) && inside(real(pool.own), real(sealed))) {
-        for (const path of codexPool({ ...pool, deny: [sealed] }).deny) denyRead.add(path);
+        for (const path of splitAround([sealed], containerNeeded(pool.own)).deny) denyRead.add(path);
       } else {
         denyRead.add(sealed);
       }

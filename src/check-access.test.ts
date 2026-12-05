@@ -10,8 +10,7 @@ import { runOperate, EXIT } from "./operate.js";
 import { checkAccessHere, checkAccessOf, checkNetworkOf, narrowestAccess, narrowestNetwork, signInHostsMissing, signInsAvailable, signInsUnavailableWords, widerThan } from "./check-access.js";
 import { resolveScopeProfile } from "./agentconfig.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
-import { checkoutLaunchOf, checkoutRunner, checkTempPrefix, keychainSignIns, ranAtLine, readKeychainSecret, signInsLaunch, UNSANDBOXED_CHECK_TEMP_PREFIX, widestRan } from "./invoke.js";
-import { RUN_FOLDER_PREFIXES } from "./agent-fence.js";
+import { checkoutLaunchOf, checkoutRunner, keychainSignIns, ranAtLine, readKeychainSecret, signInsLaunch, widestRan } from "./invoke.js";
 
 const REPO = "/repo/main";
 let dir: string, db: string, store: Store, lines: string[];
@@ -325,13 +324,5 @@ describe("sign-ins: on wherever the OS fence is (0.9.70, sandbox parity C10: the
     // With a fence, nothing extra is said.
     expect(await run(["--repo", REPO, "--json"], "darwin")).toBe(EXIT.ok);
     expect(payload().runsAs).toBeUndefined();
-  });
-
-  test("check temp prefix: unsandboxed checks outside local mode stay out of RUN_FOLDER_PREFIXES; fenced and local-mode checks keep so-cmd-", () => {
-    expect(checkTempPrefix("unsandboxed", false)).toBe(UNSANDBOXED_CHECK_TEMP_PREFIX);
-    expect(RUN_FOLDER_PREFIXES.some(prefix => checkTempPrefix("unsandboxed", false).startsWith(prefix))).toBe(false);
-    expect(checkTempPrefix("unsandboxed", true)).toBe("so-cmd-");
-    expect(checkTempPrefix("sandboxed", false)).toBe("so-cmd-");
-    expect(checkTempPrefix("sign-ins", false)).toBe("so-cmd-");
   });
 });

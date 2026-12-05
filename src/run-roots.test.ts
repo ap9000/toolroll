@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { agentFence, codexFenceArgv, macosFenceAvailable, NO_GRANTS, RUN_FOLDER_PREFIXES, runFolders, sandboxedSpawn, srtTermsOf, type RunFolders } from "./agent-fence.js";
-import { UNSANDBOXED_CHECK_TEMP_PREFIX } from "./invoke.js";
 import { srtMacosCommand, srtWords } from "./sandbox-runtime.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
@@ -59,34 +58,18 @@ test("a link planted among a root's entries is never followed or listed; nothing
   if (process.platform === "darwin") expect(runFolders(null).also).toEqual(["/private/tmp"]);
 });
 
-test("an unsandboxed check's temp folder stays outside RUN_FOLDER_PREFIXES while sibling so-cmd-* folders stay denied", () => {
-  expect(RUN_FOLDER_PREFIXES.some(prefix => UNSANDBOXED_CHECK_TEMP_PREFIX.startsWith(prefix))).toBe(false);
-  const checkOwn = join(shared, `${UNSANDBOXED_CHECK_TEMP_PREFIX}A`);
-  const checkTmp = join(checkOwn, "tmp");
-  const worktrees = join(checkTmp, "worktrees");
-  const wt1 = join(worktrees, "wt1");
-  const siblingCmd = join(shared, "so-cmd-B");
-  mkdirSync(wt1, { recursive: true });
-  mkdirSync(siblingCmd);
-  const inner: RunFolders = { root: checkTmp, own: null, also: [shared] };
-  const terms = srtTermsOf([], { ...NO_GRANTS, runFolders: inner, pool: { deny: [worktrees], own: wt1, lookup: [worktrees] } });
-  expect(terms.readConfig.denyOnly).not.toContain(checkOwn);
-  expect(terms.readConfig.denyOnly).toContain(siblingCmd);
+test("an unsandboxed check's so-cmd- launch folder is denied to a sibling fenced launch, read and (under anywhere-writes) write", () => {
+  // fencedCommands / fencedCheckoutCommands make every check's folder, unsandboxed ones too, as `so-cmd-…` under the
+  // shared launch root (inline-check-env.slow.test.ts reads it back from a real unsandboxed check's TMPDIR).
+  const checkOwn = realpathSync(mkdtempSync(join(shared, "so-cmd-")));
+  mkdirSync(join(checkOwn, "tmp"));
+  writeFileSync(join(checkOwn, "tmp", "fixture"), "x");
+  expect(RUN_FOLDER_PREFIXES.some(prefix => checkOwn.slice(shared.length + 1).startsWith(prefix))).toBe(true);
+  const terms = srtTermsOf([], { ...NO_GRANTS, runFolders: folders });
+  expect(terms.readConfig.denyOnly).toContain(checkOwn);
   expect(terms.readConfig.denyOnly).toContain(join(shared, "so-cmd-*"));
-  expect(terms.writeConfig.denyWithinAllow).not.toContain(checkOwn);
-  expect(terms.writeConfig.denyWithinAllow).toContain(siblingCmd);
-  expect(terms.readConfig.allowWithinDeny).toContain(wt1);
-  if (process.platform === "darwin") {
-    const cmd = srtMacosCommand("/usr/bin/env", [], terms, wt1);
-    const words = srtWords(cmd)!;
-    const profile = words[words.indexOf("-p") + 1]!;
-    // wt1 is allowed after worktrees is denied, and worktrees is never re-emitted in a later file-read* deny block.
-    const readSection = profile.slice(profile.indexOf("; File read"), profile.indexOf("; File write"));
-    const allowAt = readSection.indexOf(`(subpath "${wt1}")`);
-    expect(allowAt).toBeGreaterThan(-1);
-    const afterAllow = readSection.slice(allowAt, readSection.indexOf("(allow file-read-metadata"));
-    expect(afterAllow).not.toContain(`(subpath "${worktrees}")`);
-  }
+  expect(terms.readConfig.allowWithinDeny).not.toContain(checkOwn);
+  expect(terms.writeConfig.denyWithinAllow).toContain(checkOwn);
 });
 
 test("when tmpdir lives inside an outer so-cmd-A folder, so-cmd-A is read back, wt1 stays readable, and sibling so-cmd-B, wt2 and secrets stay denied", () => {
@@ -143,6 +126,55 @@ test("when tmpdir lives inside an outer so-cmd-A folder, so-cmd-A is read back, 
     expect(afterAllow).toContain(`(subpath "${wt2}")`);
     expect(afterAllow).toContain(`(subpath "${secret}")`);
     expect(afterAllow).toContain(`(require-not (subpath "${outerOwn}"))`);
+  }
+});
+
+test("a nested container launch reading back only parts of its checkout keeps the rest of the checkout denied", () => {
+  const outerOwn = join(shared, "so-cmd-A");
+  const outerTmp = join(outerOwn, "tmp");
+  const worktrees = join(outerTmp, "worktrees");
+  const wt1 = join(worktrees, "wt1");
+  const wt2 = join(worktrees, "wt2");
+  const repo = join(wt1, "repo");
+  const cache = join(wt1, "cache");
+  const outside = join(wt1, "notes.txt");
+  const hidden = join(wt1, "private");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(cache, { recursive: true });
+  mkdirSync(hidden, { recursive: true });
+  mkdirSync(wt2, { recursive: true });
+  writeFileSync(outside, "outside the grant");
+  const inner: RunFolders = { root: outerTmp, own: null, also: [shared] };
+  const pool = { deny: [worktrees], own: wt1, lookup: [worktrees] };
+  const terms = srtTermsOf([], { ...NO_GRANTS, runFolders: inner, pool, ownReadBack: [repo, cache] });
+  expect(terms.readConfig.allowWithinDeny).toContain(outerOwn);
+  expect(terms.readConfig.allowWithinDeny).toEqual(expect.arrayContaining([repo, cache]));
+  expect(terms.readConfig.allowWithinDeny).not.toContain(wt1);
+  expect(terms.readConfig.denyOnly).toEqual(expect.arrayContaining([outside, hidden, wt2]));
+  expect(terms.readConfig.denyOnly).not.toContain(repo);
+  expect(terms.readConfig.denyOnly).not.toContain(cache);
+  expect(terms.readConfig.denyOnly).not.toContain(worktrees);
+  // Without ownReadBack the whole checkout is read back, as before.
+  const whole = srtTermsOf([], { ...NO_GRANTS, runFolders: inner, pool });
+  expect(whole.readConfig.denyOnly).not.toContain(outside);
+  expect(whole.readConfig.denyOnly).toContain(wt2);
+  // The same split for a sealed folder holding the checkout.
+  const sealed = srtTermsOf([], { ...NO_GRANTS, runFolders: inner, pool: { deny: [], own: wt1, lookup: [], sealed: [worktrees] }, ownReadBack: [repo, cache] });
+  expect(sealed.readConfig.denyOnly).toEqual(expect.arrayContaining([outside, hidden, wt2]));
+  expect(sealed.readConfig.denyOnly).not.toContain(worktrees);
+
+  if (process.platform === "darwin") {
+    const words = srtWords(srtMacosCommand("/usr/bin/env", [], terms, repo))!;
+    const profile = words[words.indexOf("-p") + 1]!;
+    const readSection = profile.slice(profile.indexOf("; File read"), profile.indexOf("; File write"));
+    const allowAt = readSection.indexOf(`(subpath "${repo}")`);
+    expect(allowAt).toBeGreaterThan(-1);
+    // Each deny inside the read-back container is re-emitted after the allows, so it outranks them.
+    const afterAllow = readSection.slice(allowAt, readSection.indexOf("(allow file-read-metadata"));
+    expect(afterAllow).toContain(`(subpath "${outside}")`);
+    expect(afterAllow).toContain(`(subpath "${hidden}")`);
+    expect(afterAllow).toContain(`(subpath "${wt2}")`);
+    expect(afterAllow).not.toContain(`(subpath "${wt1}")`);
   }
 });
 

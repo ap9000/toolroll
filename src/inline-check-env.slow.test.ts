@@ -6,7 +6,7 @@
  */
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { launchInlineCheck, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
@@ -93,6 +93,16 @@ test("launchInlineCheck stamps unsandboxed access and passes the inline verifica
 });
 
 describe.skipIf(!FENCED)("inline check environment (real fence)", () => {
+  test("an unsandboxed inline check's TMPDIR sits in a so-cmd- launch folder, which every other launch's fence denies", async () => {
+    const result = await launchInlineCheck({
+      store, runId, profile: UNSANDBOXED_PROFILE, runner: run,
+      file: "/bin/sh", args: ["-c", "printf %s \"$TMPDIR\""], cwd: REPO_ROOT, timeoutMs: 30_000, taskBase: "HEAD",
+    });
+    expect(result.code, result.stderr).toBe(0);
+    expect(basename(result.stdout)).toBe("tmp");
+    expect(basename(dirname(result.stdout))).toMatch(/^so-cmd-/);
+  });
+
   test("src/acp-check.slow.test.ts passes with zero skipped tests through the real inline-check launch", async () => {
     expect(localModeOn(store)).toBe(false);
     const jsonFile = join(dir, "vitest-report.json");
