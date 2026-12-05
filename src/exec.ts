@@ -1623,6 +1623,10 @@ export type AcpRun = {
   onControl?: (control: AcpControl) => void;
   /** Each handshake step's deadline (ACP_HANDSHAKE_MS unless a test shortens it). */
   handshakeMs?: number;
+  /** Each shutdown step's wait (ACP_SHUTDOWN_MS unless a test shortens it). */
+  shutdownMs?: { close: number; eof: number; term: number };
+  /** How long the agent's pipes may stay open after it exits (ACP_PIPES_AFTER_EXIT_MS unless a test shortens it). */
+  pipesAfterExitMs?: number;
   /** The launch's project tools, offered at session/new or session/load (project-tools.ts acpToolArgs). */
   mcpOffer?: AcpMcpOffer;
   /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
@@ -1831,6 +1835,7 @@ export function runAcpSession(
       });
     };
     const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+    const shutdownMs = acp.shutdownMs ?? ACP_SHUTDOWN_MS;
     const shutdown = (): void => {
       if (shuttingDown) return;
       shuttingDown = true;
@@ -1839,12 +1844,12 @@ export function runAcpSession(
         if (exited()) return;
         try { child.stdin?.end(); } catch { /* gone */ }
         endedBy = "eof";
-        later(ACP_SHUTDOWN_MS.eof, () => {
+        later(shutdownMs.eof, () => {
           if (exited()) return;
           termAfterTerminal = conversation.phase() === "ended";
           endedBy = "term";
           termGroup(child);
-          later(ACP_SHUTDOWN_MS.term, () => {
+          later(shutdownMs.term, () => {
             if (exited()) return;
             killAfterTerminal = conversation.phase() === "ended";
             forceKill();
@@ -1856,7 +1861,7 @@ export function runAcpSession(
       write(close);
       const started = Date.now();
       const waitClose = () => {
-        if (conversation.closeAnswered() || Date.now() - started >= ACP_SHUTDOWN_MS.close || exited()) endInput();
+        if (conversation.closeAnswered() || Date.now() - started >= shutdownMs.close || exited()) endInput();
         else later(50, waitClose);
       };
       waitClose();
@@ -1930,7 +1935,7 @@ export function runAcpSession(
         try { process.kill(-child.pid, 0); leftover = true; } catch { leftover = false; }
         try { process.kill(-child.pid, "SIGKILL"); } catch { /* none left */ }
       }
-      later(ACP_PIPES_AFTER_EXIT_MS, () => {
+      later(acp.pipesAfterExitMs ?? ACP_PIPES_AFTER_EXIT_MS, () => {
         if (settled) return;
         for (const pipe of [child.stdout, child.stderr, child.stdin]) { try { pipe?.destroy(); } catch { /* gone */ } }
       });
