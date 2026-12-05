@@ -391,7 +391,7 @@ import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapsho
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
-import { forgetOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
+import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -5224,6 +5224,22 @@ async function keysCommand(
 ): Promise<number> {
   const { write, json } = context;
   const [action, provider, ...rest] = positional;
+  // `keys set`'s value, from --key-file or piped stdin — never an argv — or the exit code of a refusal. (A closure, not
+  // a module function: password-freshness.test.ts pins this file's function ordinals.)
+  const readPipedKey = async (): Promise<string | number> => {
+    const file = text(flags, "key-file");
+    if (file !== undefined) {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
+      }
+    }
+    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks).toString("utf8");
+  };
   if (action === undefined || !(KEYS_ACTIONS as readonly string[]).includes(action)) return fail(write, json, "keys", "usage", `unknown \`keys ${action ?? ""}\` — try ${KEYS_ACTIONS.join(", ")}`, EXIT.usage);
   if (action === "status") {
     // ACP agents sign in their own way: Toolroll keeps no key for them, so they aren't listed here.
@@ -5233,24 +5249,40 @@ async function keysCommand(
       ...keyStatus(one),
       ambient: (process.env[PROVIDER_KEY_ENV[one]] ?? "") !== "",
     }));
+    // OpenRouter's optional management key (openrouter-key.ts): read only for the account's prepaid credits.
+    const management = { envName: OPENROUTER_MANAGEMENT_ENV, ...openRouterManagementKeyStatus(), ambient: (process.env[OPENROUTER_MANAGEMENT_ENV] ?? "") !== "" };
     if (json) {
-      write(envelopeJson({ ok: true, command: "keys status", keys: rows }));
+      write(envelopeJson({ ok: true, command: "keys status", keys: rows, openrouterManagement: management }));
       return EXIT.ok;
     }
-    for (const row of rows) {
-      const mode = readAuthMode(row.provider);
-      const state = row.set
-        ? `stored${row.updatedAt === null ? "" : ` (${row.updatedAt.slice(0, 10)})`}`
-        : row.ambient
-          ? "environment only"
-          : "not set";
-      write(`  ${row.provider.padEnd(12)} ${row.envName.padEnd(22)} ${mode.padEnd(13)} ${state}`);
-    }
+    const stateOf = (row: { set: boolean; updatedAt: string | null; ambient: boolean }) => row.set
+      ? `stored${row.updatedAt === null ? "" : ` (${row.updatedAt.slice(0, 10)})`}`
+      : row.ambient
+        ? "environment only"
+        : "not set";
+    for (const row of rows) write(`  ${row.provider.padEnd(12)} ${row.envName.padEnd(22)} ${readAuthMode(row.provider).padEnd(13)} ${stateOf(row)}`);
+    write(`  ${OPENROUTER_MANAGEMENT} ${management.envName}  credits only    ${stateOf(management)}`);
     write("  → subscription-mode providers use their own login; api-key mode hands over the stored (or ambient) key");
     write("  → `keys auth <provider> subscription|api-key` switches; stored keys are kept either way");
     return EXIT.ok;
   }
-  if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${PROVIDER_IDS.filter(isKeyedProvider).join(", ")}`, EXIT.usage);
+  if (provider === OPENROUTER_MANAGEMENT) {
+    // Only for reading the account's prepaid credits (openrouter-key.ts): no run uses it, so it has no mode or check.
+    if (action === "clear") {
+      const cleared = forgetOpenRouterManagementKey();
+      return succeed(write, json, "keys clear", { provider, cleared }, () => [cleared
+        ? "The OpenRouter management key is removed. Prepaid credits are no longer read (an environment variable, if one exists, takes over)."
+        : "No stored key to remove."]);
+    }
+    if (action !== "set") return fail(write, json, `keys ${action}`, "usage", `\`keys ${action}\` doesn't apply to ${OPENROUTER_MANAGEMENT}: only set, clear and status do`, EXIT.usage);
+    const value = await readPipedKey();
+    if (typeof value === "number") return value;
+    if (!saveOpenRouterManagementKey(value).ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
+    return succeed(write, json, "keys set", { provider }, () => [
+      "The OpenRouter management key is stored (a private file). It is sent only to OpenRouter, to read your prepaid credits.",
+    ]);
+  }
+  if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${[...PROVIDER_IDS.filter(isKeyedProvider), OPENROUTER_MANAGEMENT].join(", ")}`, EXIT.usage);
   if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
     // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
@@ -5282,20 +5314,8 @@ async function keysCommand(
         : `${provider} now uses its API key; switch back with \`keys auth ${provider} subscription\`.`,
     ]);
   }
-  const file = text(flags, "key-file");
-  let value: string;
-  if (file !== undefined) {
-    try {
-      value = readFileSync(file, "utf8");
-    } catch {
-      return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
-    }
-  } else {
-    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    value = Buffer.concat(chunks).toString("utf8");
-  }
+  const value = await readPipedKey();
+  if (typeof value === "number") return value;
   const saved = provider === "openrouter" ? saveOpenRouterKey(value, { configDir: dirname(context.databaseFile) }) : saveProviderKey(provider, value);
   if (!saved.ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
   // Save is instant (shape-checked); verification is a live credential

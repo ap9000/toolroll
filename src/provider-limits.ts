@@ -11,8 +11,10 @@ import type { Billing } from "./spend.js";
 import { topLevelEvent } from "./stream-scope.js";
 
 export type LimitWindow = { window: string; usedPercent: number; windowMinutes: number | null; resetsAt: string | null; reached: boolean };
-/** A provider's reading: its windows (all of them, or `partial` when it named only one), and how it was seen billing. */
-export type LimitReading = { provider: "claude" | "codex" | "gemini" | "antigravity" | "openrouter"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing };
+/** A provider's reading: its windows (all of them, or `partial` when it named only one), and how it was seen billing.
+ * `cleared` names windows the provider positively said no longer exist (an OpenRouter key without a limit): their
+ * latest reading goes, even from a partial reading; their sample history stays. */
+export type LimitReading = { provider: "claude" | "codex" | "gemini" | "antigravity" | "openrouter"; plan: string | null; windows: LimitWindow[]; partial?: boolean; billing?: Billing; cleared?: string[] };
 
 const WINDOW_NAME = /^[a-z][a-z0-9_]{0,39}$/;
 const CLAUDE_MINUTES: Record<string, number> = { five_hour: 300, seven_day: 10_080, seven_day_opus: 10_080, seven_day_sonnet: 10_080 };

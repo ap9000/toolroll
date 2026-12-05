@@ -88,3 +88,41 @@ describe("provider_limit_sample (v200): every reading kept as a time series", ()
     }
   });
 });
+
+describe("cleared windows: a window the provider says no longer exists loses its latest reading", () => {
+  const at = (minutes: number) => new Date(Date.parse("2026-12-05T12:00:00.000Z") + minutes * 60_000);
+  const credits = (used: number) => ({ window: "credits", usedPercent: used, windowMinutes: null, resetsAt: null, reached: false });
+  const keyLimit = (used: number) => ({ window: "key_limit", usedPercent: used, windowMinutes: 1440, resetsAt: null, reached: false });
+  const rows = (store: ReturnType<typeof openStore>) => store.providerLimits().filter(one => one.provider === "openrouter").map(one => [one.window, one.usedPercent]);
+
+  test("a capped key's reading then an uncapped key's drops key_limit only; the credits row and every sample stay", () => {
+    const store = openStore(":memory:");
+    try {
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [credits(20), keyLimit(60)] }, at(0));
+      store.recordProviderLimits({ provider: "claude", plan: null, partial: true, windows: [{ ...keyLimit(5), window: "five_hour" }] }, at(0));
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [credits(30)], cleared: ["key_limit"] }, at(20));
+      expect(rows(store)).toEqual([["credits", 30]]);
+      // Another provider's rows are untouched, and the key limit's history is kept for forecasts.
+      expect(store.providerLimits().filter(one => one.provider === "claude")).toHaveLength(1);
+      expect(providerLimitSamples(store, "openrouter", "key_limit", at(-1)).map(one => one.usedPercent)).toEqual([60]);
+      expect(providerLimitSamples(store, "openrouter", "credits", at(-1)).map(one => one.usedPercent)).toEqual([20, 30]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("cleared with zero windows still deletes; a window read in the same reading wins over its clearing; no cleared, no delete", () => {
+    const store = openStore(":memory:");
+    try {
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [credits(20), keyLimit(60)] }, at(0));
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [] }, at(20));
+      expect(rows(store)).toEqual([["key_limit", 60], ["credits", 20]]);
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [], cleared: ["key_limit"] }, at(40));
+      expect(rows(store)).toEqual([["credits", 20]]);
+      store.recordProviderLimits({ provider: "openrouter", plan: null, partial: true, windows: [keyLimit(10)], cleared: ["key_limit"] }, at(60));
+      expect(rows(store)).toEqual([["key_limit", 10], ["credits", 20]]);
+    } finally {
+      store.close();
+    }
+  });
+});

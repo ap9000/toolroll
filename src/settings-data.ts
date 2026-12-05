@@ -204,7 +204,16 @@ export type ProviderFacts = {
   subscriptionCapable: boolean;
   mode: "subscription" | "api-key";
   set: boolean;
+  /** One short line under the record (OpenRouter: prepaid credits need a management key), with its fix kept in the
+   * record's disclosure. */
+  hint?: { line: string; fix: string; command: string } | null;
 };
+/** OpenRouter refused /credits with the inference key and no management key is saved (openrouter-usage.ts). */
+export const OPENROUTER_CREDITS_HINT = {
+  line: "Prepaid credits need an OpenRouter management key",
+  fix: "To show prepaid credits in Plan windows, create a management key at openrouter.ai and run this on this computer:",
+  command: "toolroll keys set openrouter-management < key.txt",
+} as const;
 export type WorkerFacts = {
   name: string;
   tone: "ok" | "warn" | "off";

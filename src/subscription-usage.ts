@@ -12,8 +12,8 @@ import { claudeLimitsOf, geminiLimitsOf, type LimitReading } from "./provider-li
 import { billingOf } from "./spend.js";
 import type { Store } from "./store.js";
 import { directChatRunning } from "./plan-limits-demand.js";
-import { readProviderKey } from "./keys.js";
-import { readOpenRouterUsage } from "./openrouter-usage.js";
+import { readOpenRouterKey, readOpenRouterManagementKey } from "./openrouter-key.js";
+import { readOpenRouterUsage, type OpenRouterUsage } from "./openrouter-usage.js";
 
 export type GeminiSubscriptionStatus = {
   connected: boolean;
@@ -41,41 +41,58 @@ export type SubscriptionReaders = {
   claude?: () => Promise<LimitReading | null>;
   codex?: () => Promise<LimitReading | null>;
   gemini?: (now: Date) => Promise<GeminiSubscriptionReading>;
-  /** OpenRouter's usage with the saved key (openrouter-usage.ts); null when there is no key or nothing could be read. */
-  openrouter?: () => Promise<LimitReading | null>;
+  /** OpenRouter's usage with the saved keys (openrouter-usage.ts); null when there is no key at all. */
+  openrouter?: () => Promise<OpenRouterUsage | null>;
 };
 
 const CLAUDE_STALE_MS = 30 * 60_000;
 const GEMINI_STALE_MS = 15 * 60_000;
 const OPENROUTER_STALE_MS = 15 * 60_000;
 
-/** The saved OpenRouter key's usage, or null with no key: the key is read here and goes only to openrouter.ai. */
-const readSavedOpenRouterUsage = async (): Promise<LimitReading | null> => {
-  const key = readProviderKey("openrouter");
-  return key === null ? null : readOpenRouterUsage(key);
+/** OpenRouter's usage with its keys, or null with none: the inference key by the one rule (stored, then environment)
+ * for /key, and the optional management key for /credits (openrouter-key.ts). Both are read here and go only to
+ * openrouter.ai. */
+export const readSavedOpenRouterUsage = async (input: { home?: string; env?: Record<string, string | undefined>; fetcher?: typeof fetch } = {}): Promise<OpenRouterUsage | null> => {
+  const where = { ...(input.home === undefined ? {} : { home: input.home }), ...(input.env === undefined ? {} : { env: input.env }) };
+  const key = readOpenRouterKey(where)?.key ?? null, managementKey = readOpenRouterManagementKey(where);
+  return key === null && managementKey === null ? null : readOpenRouterUsage({ key, managementKey }, input.fetcher);
 };
 
 function subscriptionStatusPath(databaseFile: string): string {
   return join(dirname(databaseFile), ".toolroll-run", "subscription-status.json");
 }
 
-export function readStoredGeminiStatus(databaseFile: string): GeminiSubscriptionStatus | null {
+/** What OpenRouter's last usage read said about credits: they need a management key (Settings shows one line). */
+export type OpenRouterStatus = { creditsNeedManagementKey: boolean; observedAt: string };
+type StoredStatus = { gemini?: GeminiSubscriptionStatus; openrouter?: OpenRouterStatus };
+
+function readStoredStatus(databaseFile: string): StoredStatus {
   const path = subscriptionStatusPath(databaseFile);
-  if (!existsSync(path)) return null;
+  if (!existsSync(path)) return {};
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as { gemini?: GeminiSubscriptionStatus };
-    if (!parsed || typeof parsed !== "object" || !parsed.gemini) return null;
-    return parsed.gemini;
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as StoredStatus;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch {
-    return null;
+    return {};
   }
 }
 
-function writeStoredGeminiStatus(databaseFile: string, gemini: GeminiSubscriptionStatus): void {
+export function readStoredGeminiStatus(databaseFile: string): GeminiSubscriptionStatus | null {
+  return readStoredStatus(databaseFile).gemini ?? null;
+}
+
+/** Whether OpenRouter's last answer said prepaid credits need a management key (false when unknown). */
+export function openRouterCreditsNeedManagementKey(databaseFile: string): boolean {
+  return readStoredStatus(databaseFile).openrouter?.creditsNeedManagementKey === true;
+}
+
+/** Writes one part of subscription-status.json, keeping the others (0600, written whole then renamed into place). */
+function writeStoredStatus(databaseFile: string, part: StoredStatus): void {
   const path = subscriptionStatusPath(databaseFile);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  writeFileSync(tmp, JSON.stringify({ version: 1, gemini }, null, 2) + "\n", { mode: 0o600 });
+  const { gemini, openrouter } = { ...readStoredStatus(databaseFile), ...part };
+  writeFileSync(tmp, JSON.stringify({ version: 1, ...(gemini ? { gemini } : {}), ...(openrouter ? { openrouter } : {}) }, null, 2) + "\n", { mode: 0o600 });
   chmodSync(tmp, 0o600);
   renameSync(tmp, path);
 }
@@ -256,17 +273,21 @@ export async function refreshSubscriptions(
 
   if (codex !== null) store.recordProviderLimits(codex, now);
   if (claude !== null) store.recordProviderLimits(claude, now);
-  // A failed read keeps the last reading (the reading is partial: a window it couldn't read stays as it was).
-  if (openrouter !== null) store.recordProviderLimits(openrouter, now);
+  // A failed read keeps the last reading (the reading is partial: a window it couldn't read stays as it was); a key
+  // OpenRouter says has no limit clears the key-limit window (`cleared`). The credits hint changes only on an answer.
+  if (openrouter?.reading) store.recordProviderLimits(openrouter.reading, now);
+  if (openrouter !== null && openrouter.creditsNeedManagementKey !== null && databaseFile !== null) {
+    writeStoredStatus(databaseFile, { openrouter: { creditsNeedManagementKey: openrouter.creditsNeedManagementKey, observedAt: now.toISOString() } });
+  }
   if (readGemini) {
     // A failed or timed-out read keeps the last reading: forgetting a spent window would route work into it.
     if (gemini.limits) store.recordProviderLimits(gemini.limits, now);
     if (gemini.models && gemini.models.length > 0) recordAgyCatalog(gemini.models, store);
     if (databaseFile !== null) {
       const { connected, provider, topModel, modelCount, models, observedAt, note } = gemini;
-      writeStoredGeminiStatus(databaseFile, { connected, provider, topModel, modelCount, ...(models ? { models } : {}), observedAt, note });
+      writeStoredStatus(databaseFile, { gemini: { connected, provider, topModel, modelCount, ...(models ? { models } : {}), observedAt, note } });
     }
   }
 
-  return { claude, codex, gemini, openrouter, refreshedAt: now.toISOString() };
+  return { claude, codex, gemini, openrouter: openrouter?.reading ?? null, refreshedAt: now.toISOString() };
 }

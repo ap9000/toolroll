@@ -9479,6 +9479,10 @@ export class Store {
   recordProviderLimits(reading: LimitReading, now: Date): void {
     this.transact(() => {
       if (reading.billing !== undefined) this.recordProviderBilling(reading.provider, reading.billing, now);
+      // Windows the provider said no longer exist lose their latest reading (a window read in this same reading wins);
+      // their sample history stays.
+      const read = new Set(reading.windows.map(one => one.window));
+      for (const gone of new Set(reading.cleared ?? [])) if (!read.has(gone)) this.runSql("DELETE FROM provider_limit WHERE provider = ? AND window = ?", reading.provider, gone);
       if (reading.windows.length === 0) return;
       const names = reading.windows.map(one => one.window);
       if (reading.partial !== true) this.runSql(`DELETE FROM provider_limit WHERE provider = ? AND window NOT IN (${names.map(() => "?").join(", ")})`, reading.provider, ...names);

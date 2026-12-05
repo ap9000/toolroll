@@ -1,11 +1,14 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { capabilitiesOf } from "./lead-capabilities.js";
 import { headroomFrom, recommendRoute } from "./phase-routing.js";
-import { openStore } from "./store.js";
-import { readGeminiSubscription, refreshSubscriptions } from "./subscription-usage.js";
+import { saveProviderKey } from "./keys.js";
+import { saveOpenRouterManagementKey } from "./openrouter-key.js";
+import { OPENROUTER_CREDITS_URL, OPENROUTER_KEY_URL } from "./openrouter-usage.js";
+import { openStore, providerLimitSamples } from "./store.js";
+import { openRouterCreditsNeedManagementKey, readGeminiSubscription, readSavedOpenRouterUsage, readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { limitsView, spendLineOf, usageChipOf } from "./settings-data.js";
 
 const dirs: string[] = [];
@@ -128,10 +131,10 @@ describe("subscription-usage OpenRouter credits", () => {
       let reads = 0;
       const openrouter = async () => {
         reads += 1;
-        return { provider: "openrouter" as const, plan: null, partial: true, windows: [
+        return { creditsNeedManagementKey: false, reading: { provider: "openrouter" as const, plan: null, partial: true, windows: [
           { window: "credits", usedPercent: 25, windowMinutes: null, resetsAt: null, reached: false },
           { window: "key_limit", usedPercent: 60, windowMinutes: 1440, resetsAt: null, reached: false },
-        ] };
+        ] } };
       };
       const result = await refreshSubscriptions(store, null, { skipCodex: true, now, readers: { openrouter } });
       expect(result.openrouter?.windows.map(one => one.window)).toEqual(["credits", "key_limit"]);
@@ -154,5 +157,82 @@ describe("subscription-usage OpenRouter credits", () => {
     } finally {
       store.close();
     }
+  });
+});
+
+describe("subscription-usage OpenRouter keys: an uncapped key clears the old limit, credits read with the management key", () => {
+  const KEY = "sk-or-v1-inference-0000000000000000000000";
+  const MANAGEMENT = "sk-or-v1-management-111111111111111111111";
+  type Call = { url: string; auth: string };
+  /** OpenRouter as it answers: /credits only for the management key; /key with `limit` as given. */
+  function openRouter(limit: () => number | null): { fetcher: typeof fetch; calls: Call[] } {
+    const calls: Call[] = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input), auth = String((init?.headers as Record<string, string>)["authorization"]);
+      calls.push({ url, auth });
+      if (url === OPENROUTER_CREDITS_URL) return auth === `Bearer ${MANAGEMENT}` ? Response.json({ data: { total_credits: 40, total_usage: 10 } }) : new Response("{}", { status: 403 });
+      if (url === OPENROUTER_KEY_URL) return Response.json({ data: { limit: limit(), usage: 6, limit_remaining: null, limit_reset: null } });
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    return { fetcher, calls };
+  }
+
+  test("capped, then uncapped: the Key limit tile goes; the credits hint is kept beside Gemini until a management key reads credits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-refresh-"));
+    dirs.push(dir);
+    const home = join(dir, "home"), databaseFile = join(dir, "orders.db");
+    expect(saveProviderKey("openrouter", KEY, home)).toEqual({ ok: true });
+    let limit: number | null = 10;
+    const { fetcher, calls } = openRouter(() => limit);
+    const readers = {
+      openrouter: () => readSavedOpenRouterUsage({ home, env: {}, fetcher }),
+      gemini: async (at: Date) => ({ connected: true, provider: "antigravity" as const, topModel: "Gemini 4 Neon", modelCount: 1, observedAt: at.toISOString(), note: null }),
+    };
+    const T0 = Date.parse("2026-12-05T12:00:00.000Z"), at = (minutes: number) => new Date(T0 + minutes * 60_000);
+    const tiles = (store: ReturnType<typeof openStore>, now: Date) => (limitsView(store.providerLimits(), [], { project: repo => repo, subagent: id => String(id) }, now)?.tiles ?? [])
+      .filter(one => one.key.startsWith("openrouter:")).map(one => one.window);
+    const store = openStore(":memory:");
+    try {
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(0), readers });
+      expect(tiles(store, at(0))).toEqual(["Key limit"]);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(true);
+      // The hint shares subscription-status.json with Gemini; neither write loses the other.
+      expect(readStoredGeminiStatus(databaseFile)?.topModel).toBe("Gemini 4 Neon");
+
+      // The key is replaced by one without a limit: OpenRouter answers 200 with limit null, and the old limit goes.
+      limit = null;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(16), readers });
+      expect(tiles(store, at(16))).toEqual([]);
+      expect(providerLimitSamples(store, "openrouter", "key_limit", at(-1)).map(one => one.usedPercent)).toEqual([60]);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(true);
+
+      // A management key is saved: credits are read with it, the hint clears, and Gemini status is still there.
+      expect(saveOpenRouterManagementKey(MANAGEMENT, home)).toEqual({ ok: true });
+      calls.length = 0;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(32), readers });
+      expect(tiles(store, at(32))).toEqual(["Credits"]);
+      expect(store.providerLimits().find(one => one.window === "credits")?.usedPercent).toBe(25);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(false);
+      expect(readStoredGeminiStatus(databaseFile)?.topModel).toBe("Gemini 4 Neon");
+      // The management key went only to /credits, the inference key only to /key; neither is in a URL or the status file.
+      expect(calls.map(one => [one.url, one.auth]).sort()).toEqual([[OPENROUTER_CREDITS_URL, `Bearer ${MANAGEMENT}`], [OPENROUTER_KEY_URL, `Bearer ${KEY}`]]);
+      for (const call of calls) expect(call.url).not.toMatch(/sk-or/);
+      const status = readFileSync(join(dir, ".toolroll-run", "subscription-status.json"), "utf8");
+      expect(status).not.toMatch(/sk-or/);
+      expect(statSync(join(dir, ".toolroll-run", "subscription-status.json")).mode & 0o777).toBe(0o600);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("keys by the one rule: stored, then the environment; with no key at all nothing is asked", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-env-"));
+    dirs.push(dir);
+    const { fetcher, calls } = openRouter(() => 5);
+    expect(await readSavedOpenRouterUsage({ home: dir, env: {}, fetcher })).toBeNull();
+    expect(calls).toEqual([]);
+    const usage = await readSavedOpenRouterUsage({ home: dir, env: { OPENROUTER_API_KEY: KEY, OPENROUTER_MANAGEMENT_KEY: MANAGEMENT }, fetcher });
+    expect(usage?.reading?.windows.map(one => one.window)).toEqual(["credits", "key_limit"]);
+    expect(usage?.creditsNeedManagementKey).toBe(false);
   });
 });
