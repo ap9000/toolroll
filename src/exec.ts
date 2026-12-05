@@ -12,7 +12,7 @@ import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGra
 import { withoutProtectedEnv } from "./protected-storage.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { closeSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
@@ -1661,20 +1661,34 @@ function linuxProgramOf(pid: number): string | null {
  * Whether a listed process is the agent's launch (`names`): by its listed name, or on Linux by the program it runs,
  * since a listing there shows the main thread's name, which Node 24 sets to "MainThread".
  */
+/** A shell interpreter line: `#!/bin/sh`, `#!/bin/bash`, `#!/usr/bin/env zsh`, … */
+const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/(?:usr\/)?(?:local\/)?bin\/)?(?:sh|bash|zsh|dash|ksh)(?:\s|$)/;
+/** A line whose command is `exec <absolute path>`, after optional `NAME=value` assignments. */
+const EXEC_LINE = /^\s*(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"\n]*"|'[^'\n]*'|[^\s"';&|]*)\s+)*exec\s+(?:"(\/[^"\n]+)"|'(\/[^'\n]+)'|(\/[^\s"';&|]+))/;
+
 /**
- * The program a small wrapper script hands its process to: a `#!` script of at most 4 KiB whose `exec` names an
- * absolute path (Homebrew cask wrappers: `exec "/opt/homebrew/Caskroom/…/antigravity" "$@"`). Null for anything else.
+ * The program a small shell wrapper hands its process to: a regular file (never followed through a symlink, never a
+ * FIFO) of at most 4 KiB, starting with a shell `#!`, whose last non-comment `exec` line names an absolute path —
+ * Homebrew's cask wrappers: `exec "/opt/homebrew/Caskroom/…/antigravity" "$@"`. Null for anything else.
  */
 export function execTargetOf(path: string): string | null {
   let fd: number | null = null;
   try {
-    fd = openSync(path, "r");
-    const buffer = Buffer.alloc(4096);
+    fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > 4096) return null;
+    const buffer = Buffer.alloc(4097);
     const read = readSync(fd, buffer, 0, buffer.length, 0);
-    const text = buffer.subarray(0, read).toString("utf8");
-    if (!text.startsWith("#!") || read === buffer.length) return null;
-    const match = /(?:^|[\s;&|])exec\s+(?:"(\/[^"\n]+)"|'(\/[^'\n]+)'|(\/[^\s"';&|]+))/m.exec(text);
-    return match === null ? null : (match[1] ?? match[2] ?? match[3] ?? null);
+    if (read > 4096) return null;
+    const lines = buffer.subarray(0, read).toString("utf8").split("\n");
+    if (!SHELL_SHEBANG.test(lines[0] ?? "")) return null;
+    let target: string | null = null;
+    for (const line of lines.slice(1)) {
+      if (/^\s*#/.test(line)) continue;
+      const match = EXEC_LINE.exec(line);
+      if (match !== null) target = match[1] ?? match[2] ?? match[3] ?? null;
+    }
+    return target;
   } catch { return null; } finally { if (fd !== null) try { closeSync(fd); } catch { /* closed */ } }
 }
 

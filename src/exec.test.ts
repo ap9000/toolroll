@@ -17,7 +17,8 @@ import { buildSanitizedChildEnv, codingEnvironment } from "./agent-thread/provid
 import { PI_INHERITED_ENV, runPiStreamJsonl } from "./pi-build.js";
 import { ACP_PROVIDER_IDS } from "./acp-agents.js";
 import { agentFence } from "./agent-fence.js";
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -777,6 +778,20 @@ describe("finding the agent's own process in a listing", () => {
       expect(execTargetOf(write("relative", "#!/bin/sh\nexec tool \"$@\"\n"))).toBeNull();
       expect(execTargetOf(write("big", `#!/bin/sh\n${"#".repeat(5000)}\nexec /usr/bin/true\n`))).toBeNull();
       expect(execTargetOf(join(dir, "missing"))).toBeNull();
+      // Only a real exec line of a shell script counts: never a comment, quoted text, or another language.
+      expect(execTargetOf(write("commented", "#!/bin/bash\n# exec /bin/bash\nexec /opt/bin/antigravity \"$@\"\n"))).toBe("/opt/bin/antigravity");
+      expect(execTargetOf(write("onlycomment", "#!/bin/bash\n  # exec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("echoed", "#!/bin/sh\necho 'exec /opt/bin/tool'\n"))).toBeNull();
+      expect(execTargetOf(write("python", "#!/usr/bin/env python3\nexec /opt/bin/tool\n"))).toBeNull();
+      expect(execTargetOf(write("envsh", "#!/usr/bin/env bash\nFOO=1 BAR='x y' exec /opt/bin/tool \"$@\"\n"))).toBe("/opt/bin/tool");
+      // A symlink is never followed, and a FIFO never blocks.
+      const target = write("real", "#!/bin/sh\nexec /opt/bin/tool\n");
+      symlinkSync(target, join(dir, "link"));
+      expect(execTargetOf(join(dir, "link"))).toBeNull();
+      if (process.platform !== "win32") {
+        execFileSync("mkfifo", [join(dir, "fifo")]);
+        expect(execTargetOf(join(dir, "fifo"))).toBeNull();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
