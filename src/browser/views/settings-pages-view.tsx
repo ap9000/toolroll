@@ -2638,6 +2638,17 @@ export function ApprovalPageView({
   );
 }
 
+const TERMINAL_UPDATE_PHASES = new Set(["complete", "restored", "refused", "cancelled"]);
+const FAILED_UPDATE_PHASES = new Set(["restored", "refused", "needs-attention", "rolling-back"]);
+
+function updateStepChip(state: string): { word: string; tone: "" | "live" | "done" | "failed" } {
+  if (state === "done") return { word: "Finished", tone: "done" };
+  if (state === "now") return { word: "Running", tone: "live" };
+  if (state === "failed") return { word: "Failed", tone: "failed" };
+  if (state === "waiting") return { word: "Queued", tone: "" };
+  return { word: state, tone: "" };
+}
+
 export function UpdatesPageView({
   view,
   said,
@@ -2649,25 +2660,51 @@ export function UpdatesPageView({
 }): React.ReactElement {
   const [journal, setJournal] = useState<UpdateJournalData | null>(view.journal);
   const [running, setRunning] = useState(view.running);
+  const [reconnecting, setReconnecting] = useState(false);
+  const [servedVersion, setServedVersion] = useState(view.current);
+  const [drainEstimate, setDrainEstimate] = useState<string | null>(view.journal?.drainEstimate ?? view.drainEstimate ?? null);
+
+  const isActive = journal !== null && !TERMINAL_UPDATE_PHASES.has(journal.phase);
+  const shouldPoll = view.active || isActive || running || reconnecting;
 
   useEffect(() => {
-    if (!view.active && !running) return;
+    if (!shouldPoll) return;
     let cancelled = false;
-    const id = setInterval(() => {
-      void fetch("/settings/updates?format=status")
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { done?: boolean; journal?: UpdateJournalData | null; running?: boolean } | null) => {
+    const poll = () => {
+      void fetch("/settings/updates?format=status", { cache: "no-store" })
+        .then((r) => {
+          if (!r.ok) {
+            if (!cancelled) setReconnecting(true);
+            return null;
+          }
+          return r.json() as Promise<{ done?: boolean; journal?: UpdateJournalData | null; running?: boolean; version?: string; drainEstimate?: string | null }>;
+        })
+        .then((data) => {
           if (cancelled || !data) return;
+          setReconnecting(false);
           if (data.journal !== undefined) setJournal(data.journal);
           if (data.running !== undefined) setRunning(data.running);
-          if (data.done) clearInterval(id);
+          if (data.drainEstimate !== undefined) setDrainEstimate(data.drainEstimate);
+          if (data.version && data.version !== view.current) {
+            setServedVersion(data.version);
+            clearInterval(id);
+            if (typeof window !== "undefined") window.location.reload();
+            return;
+          }
+          if (data.done) {
+            clearInterval(id);
+            if (data.journal?.phase === "complete" && typeof window !== "undefined") window.location.reload();
+          }
         })
-        .catch(() => {});
-    }, 1500);
+        .catch(() => {
+          if (!cancelled) setReconnecting(true);
+        });
+    };
+    const id = setInterval(poll, 1500);
     return () => { cancelled = true; clearInterval(id); };
-  }, [view.active, running]);
+  }, [shouldPoll, view.current]);
 
-  const newerVersion = "version" in view.latest && view.latest.version !== view.current ? view.latest.version : null;
+  const newerVersion = "version" in view.latest && view.latest.version !== servedVersion ? view.latest.version : null;
   const latestText =
     "version" in view.latest
       ? newerVersion !== null
@@ -2679,13 +2716,24 @@ export function UpdatesPageView({
           ? "Update checks are off."
           : "Not checked for a newer release yet.";
 
+  const journalFailed = journal !== null && FAILED_UPDATE_PHASES.has(journal.phase);
+  const progressTitle = reconnecting
+    ? "Restarting Toolroll"
+    : journal === null
+      ? ""
+      : journal.phase === "complete"
+        ? `Updated to ${journal.targetVersion}`
+        : journal.phase === "cancelled"
+          ? `Update to ${journal.targetVersion} cancelled`
+          : journalFailed
+            ? `Update to ${journal.targetVersion} stopped`
+            : `Updating to ${journal.targetVersion}`;
+
   return (
-    <KSettingsShell group="system" title="Updates" lead={`Installed Toolroll ${view.current} (${view.method}).`} sub back="/settings/system">
+    <KSettingsShell group="system" title="Updates" lead={`Installed Toolroll ${servedVersion} (${view.method}).`} sub back="/settings/system">
       <SettingsAnswer said={said} problem={problem} />
-      {view.waiting ? (
-        <KNotice>
-          {view.waiting.short} {view.waiting.words}
-        </KNotice>
+      {view.waiting && !isActive ? (
+        <KNotice>{view.waiting.words}</KNotice>
       ) : null}
       {view.drift ? (
         <div data-runtime-drift="">
@@ -2700,8 +2748,71 @@ export function UpdatesPageView({
           </KInfoLine>
         </div>
       ) : null}
+
+      {journal ? (
+        <KSettingsSection id="update-live" title={progressTitle} data-update-phase={journal.phase}>
+          {reconnecting ? (
+            <KInfoLine>Console is restarting. This page reconnects automatically once the new version is ready.</KInfoLine>
+          ) : journal.error ? (
+            <KNotice>{journal.error}</KNotice>
+          ) : isActive && drainEstimate ? (
+            <KInfoLine>{drainEstimate}</KInfoLine>
+          ) : null}
+          {!isActive && !journal.error && journal.detail ? <KNote>{journal.detail}</KNote> : null}
+          <div className="k-srecs">
+            {journal.steps.map((s, idx) => {
+              const chip = updateStepChip(s.state);
+              return (
+                <KSettingsRecord
+                  key={idx}
+                  title={
+                    <>
+                      {s.name} <KChip word={chip.word} tone={chip.tone} />
+                    </>
+                  }
+                  sub={s.detail ?? undefined}
+                />
+              );
+            })}
+          </div>
+          {journal.cancellable ? (
+            <KActs>
+              <PostButton action="/settings/updates/cancel" label="Cancel update" variant="outline" />
+            </KActs>
+          ) : null}
+        </KSettingsSection>
+      ) : null}
+
+      {newerVersion !== null && !isActive && !reconnecting ? (
+        <KSettingsSection id="updates-available" title={`Update to ${newerVersion}`}>
+          {drainEstimate ? <KNote>{drainEstimate}</KNote> : null}
+          <SettingsSectionForm
+            form={{
+              id: "updates-install-form",
+              proof: "updates",
+              action: "/settings/updates",
+              hidden: { version: newerVersion },
+              fields: [
+                {
+                  kind: "radios",
+                  name: "when",
+                  legend: "How to update",
+                  current: "quick",
+                  items: [
+                    { value: "quick", label: "Quick", text: "Pause running agents with their work kept, restart, and resume them on the new version." },
+                    { value: "when-idle", label: "When idle", text: "Pause new work and wait for running work to finish." },
+                    { value: "tonight", label: "Tonight (03:00)", text: "Wait until 03:00, then update when idle." },
+                  ],
+                },
+              ],
+              save: { label: `Update to ${newerVersion}`, variant: "primary" },
+            }}
+          />
+        </KSettingsSection>
+      ) : null}
+
       <KSettingsSection id="updates-status" title="Version">
-        <KFacts rows={[["Installed", <KCode>{view.current}</KCode>], ["Latest", latestText], ["Install method", view.method]]} />
+        <KFacts rows={[["Installed", <KCode>{servedVersion}</KCode>], ["Latest", latestText], ["Install method", view.method]]} />
         <KActs>
           <PostButton action="/settings/updates/check" label="Check now" />
           {view.rollbackTo ? (
@@ -2719,48 +2830,6 @@ export function UpdatesPageView({
           ) : null}
         </KActs>
       </KSettingsSection>
-
-      {newerVersion !== null && !view.active ? (
-        <KSettingsSection id="updates-available" title={`Toolroll ${newerVersion} is available`}>
-          <SettingsSectionForm
-            form={{
-              id: "updates-install-form",
-              proof: "updates",
-              action: "/settings/updates",
-              hidden: { version: newerVersion },
-              fields: [
-                {
-                  kind: "radios",
-                  name: "when",
-                  legend: "When to update",
-                  current: "now",
-                  items: [{ value: "now", label: "Now" }, { value: "when-idle", label: "When idle" }, { value: "tonight", label: "Tonight (03:00)" }],
-                },
-              ],
-              save: { label: "Update now", variant: "primary" },
-            }}
-          />
-        </KSettingsSection>
-      ) : null}
-
-      {journal ? (
-        <KSettingsSection id="update-live" title={`Update progress (${journal.phase})`}>
-          {journal.error ? <KNotice>{journal.error}</KNotice> : null}
-          <div className="k-srecs">
-            {journal.steps.map((s, idx) => (
-              <KSettingsRecord
-                key={idx}
-                title={
-                  <>
-                    {s.name} <KChip word={s.state} tone={s.state === "done" ? "done" : s.state === "failed" ? "failed" : ""} />
-                  </>
-                }
-                sub={s.detail ?? undefined}
-              />
-            ))}
-          </div>
-        </KSettingsSection>
-      ) : null}
 
       {view.whatsNew ? (
         <KSettingsSection id="updates-notes" title={`What’s new in ${view.whatsNew.version}`}>

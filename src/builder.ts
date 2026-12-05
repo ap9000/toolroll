@@ -73,7 +73,7 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
-import { bindRepairResume, clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
+import { bindHandBackResume, bindRepairResume, clearUnstartedResume, handBackResumeCandidate, isDatabaseBusy, recordRunAcpCapabilities, RELIABLE_RESTART_RESUME_PROVIDERS, runAcpCapabilities } from "./store.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
 import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
@@ -1227,6 +1227,26 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       // whose run already carries this exact identity. A binding that
       // cannot be proved goes cold, which is honest.
       const bound = store.bindWarmResume(request.runId, candidate.run.id, candidate.run.sessionId);
+      if (bound.ok) resumeSession = candidate.run.sessionId;
+    }
+  }
+  // Quick-update / service-stop hand-back resume: when a prior builder attempt
+  // was cleanly handed back by a Toolroll restart, reliable-resume providers
+  // (Claude, Codex) continue that exact session across attempts under the same
+  // sealed-term checks as bindWarmResume (one try only, cold on any mismatch).
+  // ACP agents and Pi intentionally start fresh from the kept worktree and notes.
+  if (resumeSession === null && RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) {
+    const candidate = handBackResumeCandidate(store, taskRef, provider, branch, request.runId);
+    if (
+      candidate !== null &&
+      !candidate.tried &&
+      candidate.run.sessionId !== null &&
+      candidate.run.baseRevision === baseRevision &&
+      candidate.run.scopeDigest === provenScopeDigest &&
+      candidate.run.profileDigest === provenProfileDigest &&
+      (request.recoveredDraftRun === undefined || candidate.run.id === request.recoveredDraftRun)
+    ) {
+      const bound = bindHandBackResume(store, request.runId, candidate.run.id, candidate.run.sessionId);
       if (bound.ok) resumeSession = candidate.run.sessionId;
     }
   }
@@ -3288,7 +3308,7 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
   const { store, request, git, worktree, branch } = captured;
   if (pinnedBase === baseRevision) return false;
   const kept = store.runsFor(request.taskRef).some(one =>
-    one.id < request.runId && one.role === "builder" && one.branch === branch && one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted"));
+    one.id < request.runId && one.role === "builder" && one.branch === branch && one.outcome === "failed" && (one.reason === "no-handoff" || one.reason === "usage-exhausted" || one.reason === "interrupted"));
   if (!kept) return false;
   const message = await git(GIT, ["--no-optional-locks", "log", "-1", "--format=%B", baseRevision], { cwd: worktree });
   if (message.code !== 0 || !message.stdout.includes(WIP_COMMIT_WORDS)) return false;

@@ -19,7 +19,7 @@
  * for the Python script. Spends a few subscription turns and real builds.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -51,6 +51,7 @@ const GROUPS = {
   "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
+  update: { journeys: 1, about: "Quick update: updates a scratch install while two builds run, resumes both with their work, and reconnects the console" },
 };
 const group = option("--group", null);
 if (flag("--groups")) {
@@ -3964,6 +3965,371 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
   await on.emulateMedia({ colorScheme: "light" });
   await on.setViewportSize({ width: 1440, height: 900 });
 }
+
+// ------------------------------------------------------------------ quick update (c6-update-journey)
+
+await journey("update", SCRIPTED, "Quick update: updates a scratch install while two builds run, resumes both with their work, and reconnects the console", [], async () => {
+  const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
+  const distDir = dirname(w.bin);
+  const { openStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
+  const { createDecisionServer } = await import(pathToFileURL(join(distDir, "serve.js")).href);
+  const { resumeRuntimeUpdate, readRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
+  const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
+  const { REGISTRY } = await import(pathToFileURL(join(distDir, "releases.js")).href);
+  const { saveProjectConcurrency } = await import(pathToFileURL(join(distDir, "project-concurrency.js")).href);
+
+  const VERSION_A = "0.9.140";
+  const VERSION_B = "0.9.999";
+  const PASSWORD = "quick-update-pass-1";
+  const root = realpathSync(makeTempRoot("tr-qu-", { keep: flag("--keep") }));
+  ownRoot(root);
+  const home = join(root, "home"), shop = join(root, "shop"), stateDir = join(root, "state"), pool = join(root, "worktrees"), evidenceDir = join(root, "evidence"), bin = join(root, "bin");
+  for (const dir of [home, shop, stateDir, pool, evidenceDir, bin]) mkdirSync(dir, { recursive: true });
+  const dbFile = join(stateDir, "orders.db");
+
+  // Stage a runnable Toolroll runtime copy whose PACKAGE_VERSION reports `ver` while reusing the built dist/.
+  const repoRoot = dirname(distDir);
+  const stageRuntime = (targetRoot, ver, notes = []) => {
+    const pkgDir = join(targetRoot, "node_modules", "toolroll");
+    const targetDist = join(pkgDir, "dist");
+    mkdirSync(targetDist, { recursive: true });
+    symlinkSync(join(repoRoot, "node_modules"), join(targetRoot, "node_modules", ".linked-deps"));
+    for (const entry of readdirSync(join(repoRoot, "node_modules"))) {
+      if (entry === "toolroll") continue;
+      const dest = join(targetRoot, "node_modules", entry);
+      if (!existsSync(dest)) symlinkSync(join(repoRoot, "node_modules", entry), dest);
+    }
+    writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "toolroll", version: ver, type: "module", bin: { toolroll: "./dist/bin.js" } }, null, 2));
+    writeFileSync(join(pkgDir, "CHANGELOG.md"), `# Changelog\n\n## ${ver} — 2026-12-05\n\n${notes.map(n => `- **${n}.** Details.`).join("\n\n")}\n`);
+    cpSync(distDir, targetDist, { recursive: true });
+    writeFileSync(join(targetDist, "version.js"), `export const PACKAGE_VERSION = ${JSON.stringify(ver)};\n`);
+    chmodSync(join(targetDist, "bin.js"), 0o755);
+    return targetDist;
+  };
+
+  const runtimeARoot = join(root, "runtime-a");
+  const distA = stageRuntime(runtimeARoot, VERSION_A);
+  const toolrollLink = join(bin, "toolroll");
+  symlinkSync(join(distA, "bin.js"), toolrollLink);
+  const unitPath = join(root, "com.toolroll.browser.plist");
+  writeFileSync(unitPath, `<plist><string>${distA}/controller-service.js</string><string>${distA}/bin.js</string></plist>`);
+
+  // Isolated environment: never touches the user's real HOME, PATH or credentials.
+  const computer = isolatedEnvironment({ root });
+  const env = { ...computer.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", TOOLROLL_NO_UPDATE_CHECK: "1", NODE_OPTIONS: "" };
+
+  // Scripted Claude CLI stand-in:
+  // - Attempt 1 (no --resume): emits stream-json init with session_id, writes partial work file into the worktree, then waits for SIGTERM.
+  // - Attempt 2 (--resume <id>): verifies the kept file from Attempt 1 still exists in the worktree AND --resume matches, writes test + valid handoff, exits 0.
+  const claudeLog = join(root, "claude-calls.jsonl");
+  writeFileSync(join(bin, "claude"), `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+const args = process.argv.slice(2);
+if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n"); process.exit(0); }
+const resumeIdx = args.indexOf("--resume");
+const resumeId = resumeIdx >= 0 ? args[resumeIdx + 1] : null;
+const inputStream = args.includes("--input-format");
+const logFile = ${JSON.stringify(claudeLog)};
+const record = (entry) => { try { fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n"); } catch {} };
+
+async function readBrief() {
+  if (inputStream) {
+    const rl = readline.createInterface({ input: process.stdin });
+    for await (const line of rl) {
+      if (!line.trim()) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (msg.type === "user") {
+          const c = msg.message?.content;
+          if (typeof c === "string") return c;
+          if (Array.isArray(c)) return c.map(p => p.text || "").join("\\n");
+        }
+      } catch {}
+    }
+    return "";
+  }
+  const pIdx = args.indexOf("-p");
+  return pIdx >= 0 && args[pIdx + 1] ? args[pIdx + 1] : fs.readFileSync(0, "utf8");
+}
+
+(async () => {
+  const brief = await readBrief();
+  const isAlpha = /build-alpha|src\\/alpha\\.js/i.test(brief);
+  const name = isAlpha ? "alpha" : "beta";
+  const taskId = isAlpha ? "build-alpha" : "build-beta";
+  const expectedSession = "sess-" + taskId;
+  const doneMatch = brief.match(/STANDING-ORDERS-DONE-[a-f0-9]+\\.json/);
+  const doneFile = doneMatch ? doneMatch[0] : null;
+  const srcFile = path.join(process.cwd(), "src", name + ".js");
+  const testFile = path.join(process.cwd(), "test", name + ".test.js");
+  record({ at: new Date().toISOString(), taskId, resumeId, cwd: process.cwd(), hadFile: fs.existsSync(srcFile), doneFile });
+
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: resumeId || expectedSession, model: "claude-sonnet-4-6" }) + "\\n");
+  if (!resumeId) {
+    fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+    fs.writeFileSync(srcFile, "export const " + name + " = () => " + (isAlpha ? 1 : 2) + ";\\n");
+    // Stay running mid-edit until Toolroll's quick update stops the worker.
+    process.on("SIGTERM", () => process.exit(143));
+    setInterval(() => {}, 60_000);
+    return;
+  }
+  if (!fs.existsSync(srcFile)) {
+    process.stderr.write("Kept work file missing on resume: " + srcFile + "\\n");
+    process.exit(1);
+  }
+  if (resumeId !== expectedSession) {
+    process.stderr.write("Wrong resumed session: " + resumeId + " !== " + expectedSession + "\\n");
+    process.exit(1);
+  }
+  fs.mkdirSync(path.dirname(testFile), { recursive: true });
+  fs.writeFileSync(testFile, "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport { " + name + " } from '../src/" + name + ".js';\\ntest('" + name + "', () => assert.equal(" + name + "(), " + (isAlpha ? 1 : 2) + "));\\n");
+  if (doneFile) {
+    const tmp = doneFile + ".tmp";
+    fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " from kept worktree and resumed session " + resumeId }));
+    fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
+  }
+  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: resumeId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
+  process.exit(0);
+})();
+`, { mode: 0o755 });
+
+  // Seed scratch git repo.
+  writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
+  mkdirSync(join(shop, "src")); mkdirSync(join(shop, "test"));
+  writeFileSync(join(shop, "src/math.js"), "export const add = (a, b) => a + b;\n");
+  writeFileSync(join(shop, "test/math.test.js"), "import test from 'node:test';\nimport assert from 'node:assert/strict';\nimport { add } from '../src/math.js';\ntest('adds', () => assert.equal(add(2, 3), 5));\n");
+  const git = (...args) => execFileSync("git", ["-C", shop, ...args], { stdio: "ignore", env: checkedEnv(env) });
+  git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Alex", "-c", "user.email=alex@example.invalid", "commit", "-qm", "Initial commit");
+
+  const runCli = (argv, binPath = join(distA, "bin.js")) => JSON.parse(execFileSync(process.execPath, [binPath, ...argv, "--db", dbFile, "--json"], { encoding: "utf8", env: checkedEnv(env), timeout: 60_000 }));
+  const authArgs = ["--as", "alex", "--token", PASSWORD];
+  runCli(["approver", "add", "alex", "--password", PASSWORD]);
+  if (insideFence()) runCli(["config", "unconfined-agents", "allow", ...authArgs]);
+  const runner = runCli(["runner", "register", "worker", "--repo", shop, "--capacity", "2", ...authArgs]);
+  const runnerTokenFile = join(stateDir, "runner-token");
+  writeFileSync(runnerTokenFile, runner.token, { mode: 0o600 });
+  for (const phase of ["build", "plan", "repair", "review"]) runCli(["config", "set", phase, "--provider", "claude", "--model", "sonnet", ...authArgs]);
+  runCli(["verify", "set", "--repo", shop, "--command", "npm test", "--timeout-seconds", "60", "--yes", ...authArgs]);
+  saveProjectConcurrency(dbFile, shop, 2);
+
+  // Build signed Fulcio-shaped test provenance bundle (real checkProvenance verifies it; zero product checks weakened).
+  const TARBALL = new TextEncoder().encode(`toolroll-${VERSION_B}-scratch-tarball`);
+  const sha512 = bytes => createHash("sha512").update(bytes).digest();
+  const der = (tag, ...parts) => { const body = Buffer.concat(parts), n = body.length; return Buffer.concat([Buffer.from([tag]), Buffer.from(n < 0x80 ? [n] : n < 0x100 ? [0x81, n] : [0x82, n >> 8, n & 0xff]), body]); };
+  const seq = (...parts) => der(0x30, ...parts);
+  const oid = dotted => { const [a, b, ...rest] = dotted.split(".").map(Number); const bytes = [a * 40 + b]; for (const n of rest) { const chunk = [n & 0x7f]; for (let v = n >> 7; v > 0; v >>= 7) chunk.unshift((v & 0x7f) | 0x80); bytes.push(...chunk); } return der(0x06, Buffer.from(bytes)); };
+  const utf8 = text => der(0x0c, Buffer.from(text));
+  const ext = (id, val) => seq(oid(id), der(0x04, val));
+  const key = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const makeProvenance = () => {
+    const workflow = `${PROVENANCE_REPOSITORY}/${PROVENANCE_WORKFLOW}@refs/tags/v${VERSION_B}`;
+    const ecdsa = seq(oid("1.2.840.10045.4.3.2"));
+    const tbs = seq(der(0xa0, der(0x02, Buffer.from([2]))), der(0x02, Buffer.from([1])), ecdsa,
+      seq(der(0x31, seq(oid("2.5.4.3"), utf8("sigstore-intermediate")))), seq(der(0x17, Buffer.from("260101000000Z")), der(0x17, Buffer.from("360101000000Z"))), seq(),
+      key.publicKey.export({ type: "spki", format: "der" }),
+      der(0xa3, seq(ext("2.5.29.17", seq(der(0x86, Buffer.from(workflow)))), ext("1.3.6.1.4.1.57264.1.1", Buffer.from(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.8", utf8(PROVENANCE_ISSUER)), ext("1.3.6.1.4.1.57264.1.9", utf8(workflow)), ext("1.3.6.1.4.1.57264.1.12", utf8(PROVENANCE_REPOSITORY)))));
+    const cert = seq(tbs, ecdsa, der(0x03, Buffer.concat([Buffer.from([0]), signWith("sha256", tbs, key.privateKey)]))).toString("base64");
+    const statement = { _type: "https://in-toto.io/Statement/v1", subject: [{ name: `pkg:npm/toolroll@${VERSION_B}`, digest: { sha512: sha512(TARBALL).toString("hex") } }], predicateType: "https://slsa.dev/provenance/v1", predicate: { buildDefinition: { externalParameters: { workflow: { ref: `refs/tags/v${VERSION_B}`, repository: PROVENANCE_REPOSITORY, path: PROVENANCE_WORKFLOW } } } } };
+    const payload = Buffer.from(JSON.stringify(statement)), payloadType = "application/vnd.in-toto+json";
+    const sig = signWith("sha256", Buffer.concat([Buffer.from(`DSSEv1 ${payloadType.length} ${payloadType} ${payload.length} `), payload]), key.privateKey).toString("base64");
+    return { attestations: [{ predicateType: "https://slsa.dev/provenance/v1", bundle: { mediaType: "application/vnd.dev.sigstore.bundle.v0.3+json", verificationMaterial: { certificate: { rawBytes: cert }, tlogEntries: [] }, dsseEnvelope: { payloadType, payload: payload.toString("base64"), signatures: [{ keyid: "", sig }] } } }] };
+  };
+
+  // Managed scratch Console + Worker service (swapped from VERSION_A to VERSION_B on update).
+  const port = await freePort();
+  const scratchBase = `http://127.0.0.1:${port}`;
+  let activeStore = null, activeServer = null, activeWorker = null, activeDist = distA, activeVersion = VERSION_A;
+  let updatePromise = null, pausedDuringDownload = false;
+  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, healthyAt: 0, resumedReadyAt: 0 };
+
+  const startWorker = (dist) => {
+    const child = spawnOwned(`scratch-worker-${activeVersion}`, process.execPath, [
+      join(dist, "bin.js"), "watch", "--runner", "worker", "--token-file", runnerTokenFile,
+      "--repo", shop, "--pool", pool, "--db", dbFile, "--stop-grace", "1500", "--for", "600000",
+      "--tick-every", "400", "--reconcile-every", "3000", "--bridge-every", "3600000",
+    ], { env, stdio: ["ignore", "pipe", "pipe"] });
+    return child;
+  };
+  const stopWorker = async () => {
+    const child = activeWorker;
+    if (!child) return;
+    activeWorker = null;
+    if (child.exitCode === null) {
+      await new Promise(resolve => {
+        const done = () => resolve();
+        child.once("exit", done);
+        try { process.kill(child.pid, "SIGTERM"); } catch { resolve(); }
+      });
+    }
+  };
+  const startConsole = async (ver, dist, launchFn) => {
+    activeStore = openStore(dbFile);
+    activeServer = createDecisionServer({
+      store: activeStore, evidenceRoot: evidenceDir, configDir: stateDir,
+      updates: { current: ver, dist, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, latest: async () => ({ version: VERSION_B }), launch: launchFn },
+    });
+    await new Promise(resolve => activeServer.listen(port, "127.0.0.1", resolve));
+  };
+  const stopConsole = async () => {
+    const srv = activeServer, st = activeStore;
+    activeServer = null; activeStore = null;
+    if (srv) { srv.closeAllConnections?.(); await new Promise(resolve => srv.close(() => resolve())); }
+    if (st) st.close();
+  };
+
+  let scratchSystem;
+  const launchScratchUpdate = async ({ id }) => {
+    timings.requestedAt = Date.now();
+    // Run asynchronously (just like launchd starts the updater job) so the POST /settings/updates redirects immediately.
+    updatePromise = resumeRuntimeUpdate(stateDir, scratchSystem, id);
+  };
+  scratchSystem = {
+    now: () => new Date(),
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+    quickWaitMs: 1500,
+    release: async version => ({ version, tarball: `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`, integrity: `sha512-${sha512(TARBALL).toString("base64")}`, attestations: `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}` }),
+    download: async () => {
+      // Prove admission pause is already active BEFORE download completes (c2-pause-at-request).
+      const checkDb = new DatabaseSync(dbFile, { readOnly: true });
+      try { pausedDuringDownload = updateAdmissionPaused(checkDb); } finally { checkDb.close(); }
+      await new Promise(resolve => setTimeout(resolve, 400));
+      timings.downloadDoneAt = Date.now();
+      return TARBALL;
+    },
+    attestations: async () => makeProvenance(),
+    sigstore: async () => {},
+    install: async (runtimeDir, release) => stageRuntime(runtimeDir, release.version, ["Quick updates pause and resume running builds", "Console reconnects automatically"]),
+    rehearse: async (dist, copy) => {
+      const mod = await import(pathToFileURL(join(dist, "store.js")).href);
+      mod.openStore(copy).close();
+    },
+    commands: () => [toolrollLink],
+    serviceUnit: () => unitPath,
+    watchUnits: () => [],
+    serviceLoaded: async () => activeWorker !== null || activeServer !== null,
+    servicePids: async () => activeWorker?.pid ? [activeWorker.pid] : [],
+    stopService: async () => {
+      timings.stopStartAt = Date.now();
+      await stopWorker();
+      await stopConsole();
+    },
+    restartService: async () => {
+      const j = readRuntimeUpdate(stateDir);
+      activeDist = j.to.dist;
+      activeVersion = j.to.version;
+      // Keep console briefly down (~1.6s) so browser visibly enters reconnecting before coming back up on VERSION_B.
+      await new Promise(resolve => setTimeout(resolve, 1600));
+      await startConsole(activeVersion, activeDist, launchScratchUpdate);
+      activeWorker = startWorker(activeDist);
+    },
+    processAlive: pid => { try { process.kill(pid, 0); return true; } catch { return false; } },
+    healthy: async j => {
+      const ver = execFileSync(process.execPath, [join(j.to.dist, "bin.js"), "--version"], { encoding: "utf8", env: checkedEnv(env), timeout: 15_000 }).trim();
+      if (ver !== j.to.version) return false;
+      if (realpathSync(toolrollLink) !== realpathSync(join(j.to.dist, "bin.js"))) return false;
+      const ans = await fetch(`${scratchBase}/login`, { redirect: "manual" }).catch(() => null);
+      if (ans === null || ans.status >= 500) return false;
+      timings.healthyAt = Date.now();
+      return true;
+    },
+  };
+
+  const queryScratch = sqlText => {
+    const db = new DatabaseSync(dbFile, { readOnly: true });
+    try { return db.prepare(sqlText).all(); } finally { db.close(); }
+  };
+
+  const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const on = await context.newPage();
+  w.openPages.push(on);
+  on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`update journey on ${on.url()}: ${String(error)}`); });
+
+  try {
+    await startConsole(VERSION_A, distA, launchScratchUpdate);
+    activeWorker = startWorker(distA);
+
+    // File and approve two concurrent tasks that will both be mid-edit when Quick update starts.
+    for (const [id, name] of [["build-alpha", "alpha"], ["build-beta", "beta"]]) {
+      runCli(["task", "add", `Add ${name} helper`, "--id", id, "--repo", shop, ...authArgs]);
+      runCli(["task", "scope", id, "--goal", `Add src/${name}.js and test/${name}.test.js for ${id}.`, "--acceptance", `${name} passes tests|check`, ...authArgs]);
+      const shown = runCli(["task", "show", id]);
+      runCli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...authArgs]);
+    }
+
+    // Wait until BOTH builds are actively running AND have written their partial work files to their worktrees.
+    const runningBefore = await until("both fake builds running with partial files on disk", async () => {
+      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at, r.session_id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL ORDER BY tr.external_id");
+      if (runs.length < 2) return null;
+      const ready = runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`)));
+      return ready ? runs : null;
+    }, { timeoutMs: 90_000, everyMs: 300 });
+
+    // Open Settings -> Updates in the real browser, sign in, check for updates, and click Update ONCE.
+    await on.goto(`${scratchBase}/login`);
+    await on.fill('input[name="name"]', "alex");
+    await on.fill('input[name="token"]', PASSWORD);
+    await Promise.all([on.waitForNavigation(), on.locator('button[type="submit"]').first().click()]);
+    await on.goto(`${scratchBase}/settings/updates`);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/settings/updates/check"] button[type="submit"]').click()]);
+    await waitFor(on.locator("#updates-install-form"), "Update form with Quick selected", { timeoutMs: 15_000 });
+    const checkedWhen = await on.locator('#updates-install-form input[name="when"]:checked').getAttribute("value");
+    if (checkedWhen !== "quick") throw new Error(`Expected Quick selected by default, got ${checkedWhen}`);
+
+    // Click the primary Update button ONCE (no manual clicks or reloads after this!).
+    await on.fill('#updates-install-form input[name="password"]', PASSWORD);
+    await Promise.all([on.waitForNavigation(), on.locator('#updates-install-form button[type="submit"]').click()]);
+
+    // Wait for the updater to finish.
+    await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
+    const outcome = await updatePromise;
+    if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Quick update failed: ${outcome.phase} — ${outcome.message}`);
+    if (!pausedDuringDownload) throw new Error("Admission pause was NOT active during download");
+    if (readlinkSync(toolrollLink) !== join(outcome.journal.to.dist, "bin.js")) throw new Error("toolroll symlink did not switch to new version");
+
+    const stopToHealthyMs = timings.healthyAt - timings.stopStartAt;
+    if (stopToHealthyMs >= 120_000) throw new Error(`Restart window took ${stopToHealthyMs}ms (>= 120s)`);
+
+    // Assert the console page reconnected BY ITSELF (no manual reload!) and shows VERSION_B.
+    await until("console page to reconnect and show new version without manual reload", async () => {
+      const text = await on.locator("body").innerText().catch(() => "");
+      return text.includes(VERSION_B) && text.includes(`What’s new in ${VERSION_B}`);
+    }, { timeoutMs: 30_000, everyMs: 300 });
+
+    // Assert BOTH stopped builds resumed with their work, session, and zero strikes, and reached done.
+    await until("both resumed builds to finish as done", async () => {
+      const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-alpha','build-beta') ORDER BY id");
+      return tasks.length === 2 && tasks.every(t => t.state === "done");
+    }, { timeoutMs: 120_000, everyMs: 400 });
+    timings.resumedReadyAt = Date.now();
+
+    const strikes = queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-alpha','build-beta') ORDER BY external_id");
+    for (const s of strikes) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s)`);
+    const builtRuns = queryScratch("SELECT tr.external_id AS task_id, r.id, r.session_id, r.outcome, r.committed FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' ORDER BY tr.external_id");
+    if (builtRuns.length !== 2) throw new Error(`Expected 2 built resumed runs, got ${JSON.stringify(builtRuns)}`);
+    for (const r of builtRuns) {
+      if (r.session_id !== `sess-${r.task_id}`) throw new Error(`${r.task_id} resumed with session ${r.session_id}, expected sess-${r.task_id}`);
+    }
+
+    const report = {
+      from: VERSION_A,
+      to: VERSION_B,
+      stoppedBuilds: runningBefore.map(r => r.task_id),
+      resumedSessions: builtRuns.map(r => r.session_id),
+      downloadVerifyMs: timings.downloadDoneAt - timings.requestedAt,
+      stopToHealthyMs,
+      resumeToReadyMs: timings.resumedReadyAt - timings.healthyAt,
+      totalMs: timings.resumedReadyAt - timings.requestedAt,
+    };
+    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->resumed-ready=${report.resumeToReadyMs}ms total=${report.totalMs}ms`);
+    return report;
+  } finally {
+    await stopWorker();
+    await stopConsole();
+    await context.close().catch(() => {});
+  }
+});
 
 standIn.close(); standIn.closeAllConnections(); idpServer.close(); idpServer.closeAllConnections();
 // An install a selection of journeys left running (--only without the last one); finish stops anything else still owned.

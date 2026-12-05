@@ -136,7 +136,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   const gates = () => [...coding("SELECT name FROM sqlite_master WHERE type='trigger'"), ...(() => { const d = db(); try { return d.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").all().map(r => String(r["name"])); } finally { d.close(); } })()];
   const paused = () => { const d = db(); try { return updateAdmissionPaused(d as never); } finally { d.close(); } };
   const current = { version: "0.6.0", dist: oldDist };
-  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" = "when-idle", at: string | null = null, actor = "ada") =>
+  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" | "quick" = "when-idle", at: string | null = null, actor = "ada") =>
     startRuntimeUpdate({ stateDir, databaseFile, current, actor, version: "0.7.0", when, at }, { ...system, ...overrides });
   const startRun = () => {
     const d = db();

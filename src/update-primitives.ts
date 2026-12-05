@@ -3,8 +3,9 @@ import { closeSync, chmodSync, existsSync, fsyncSync, lstatSync, openSync, readF
 import { dirname } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
-import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, Store } from "./store.js";
-import { removeUpdateGate } from "./update-gate.js";
+import { MIN_COMPAT_SCHEMA_VERSION, readSchemaVersion, SCHEMA_VERSION, settleProcesslessClaims, Store } from "./store.js";
+import { isSqliteBusy, removeUpdateGate, retrySqliteBusy, retrySqliteBusyAsync } from "./update-gate.js";
+export { isSqliteBusy, retrySqliteBusy, retrySqliteBusyAsync };
 
 /** Loaded on first use (as backup.ts and store.ts do), so modules that only import this one (the console,
  * and tests that load it in a browser-like environment) never need `node:sqlite` itself. */
@@ -93,6 +94,12 @@ export function updateWaitingWords(o: { app: boolean; version: string; stopped: 
  * started settles once the run's process groups are proven gone. A record nothing can prove either way stays. */
 export function settleLeftoverRecords(db: DatabaseSync, now: Date): number {
   return new Store(db).settleUnspawnedWitnesses(now);
+}
+
+/** Under the update hold, release any claim/run that never started a process (no `run_process`, no `provider_started_at`,
+ * no live owned subprocess or worktree occupancy) and settle pending stops on processless runs. */
+export function settleProcesslessUpdateClaims(db: DatabaseSync, now: Date, options?: { underHold?: boolean; graceMs?: number }): { releasedClaims: number; settledRuns: number; settledStops: number } {
+  return settleProcesslessClaims(new Store(db), now, options);
 }
 
 /** Store.stopQuiescenceProblem's reasons, said for a person: no internal terms. Nobody vouches that a run stopped:

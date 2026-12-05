@@ -7,9 +7,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { openStore } from "./store.js";
+import { bindHandBackResume, handBackResumeCandidate, handBackServiceStoppedReview, openStore, settleProcesslessClaims } from "./store.js";
 import { UPDATE_PAUSED } from "./update-gate.js";
-import { abandonRuntimeUpdate, checkProvenance, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
+import { abandonRuntimeUpdate, checkProvenance, estimateUpdateDrain, handedBackTasksOf, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
@@ -486,6 +486,20 @@ test("the stopped service's processes include its `up` child, the one that owns 
   } finally { f.close(); }
 });
 
+test("the stopped service's processes include every process under it: controller -> up -> console and worker", async () => {
+  const f = fixture(), controller = fakePid(1), up = fakePid(2), console_ = fakePid(3), worker = fakePid(4);
+  try {
+    const tree: Record<string, number[]> = { [controller]: [up], [up]: [console_, worker] };
+    const run = async (file: string, args: readonly string[]) => file === "pgrep"
+      ? { code: (tree[args[1]!] ?? []).length > 0 ? 0 : 1, stdout: (tree[args[1]!] ?? []).map(String).join("\n"), stderr: "", timedOut: false }
+      : { code: 0, stdout: `com.toolroll.browser = {\n\tstate = running\n\tpid = ${controller}\n}`, stderr: "", timedOut: false };
+    const machine = machineSystem(join(f.root, "home"), {}, { platform: "darwin", run: run as never });
+    // The console (a grandchild) owns the coding catalog: without it, a console that didn't release its record read as
+    // "not one this update stopped" and every update refused.
+    expect(await machine.servicePids(f.unit)).toEqual([controller, up, console_, worker]);
+  } finally { f.close(); }
+});
+
 test("c3: a service process that never exits is never written under: the database is not replaced", async () => {
   const f = fixture();
   try {
@@ -712,3 +726,280 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
 }, 30_000);
 
 // ---- 0.8.0 re-review follow-ups: provenance identity and the recovery paths ----
+
+// ---- quick update: hold at request, processless claims, quick hand-back/resume, drain estimate ----
+
+test("c2-pause-at-request: no claim, run or lead turn is admitted while a download blocks; hold lifts on refusal, verify failure, cancel, abandon and dead updater", async () => {
+  // 1. Hold is installed before download starts and blocks new claim, run, mate_turn and chat_turn.
+  for (const mode of ["when-idle", "quick", "now"] as const) {
+    const f = fixture();
+    try {
+      let sawHoldDuringDownload = false;
+      const outcome = await f.start({
+        download: async () => {
+          expect(f.paused()).toBe(true);
+          const d = f.db();
+          try {
+            expect(() => d.exec("INSERT INTO claim(lease_id) VALUES('during-download')")).toThrow(UPDATE_PAUSED);
+            expect(() => d.exec("INSERT INTO run(task_ref,lease_id,runner,role,started_at) VALUES(1,'new-lease','r','builder','x')")).toThrow(UPDATE_PAUSED);
+            expect(() => d.exec("INSERT INTO mate_turn(id) VALUES(1)")).toThrow(UPDATE_PAUSED);
+            expect(() => d.exec("INSERT INTO chat_turn(id) VALUES(1)")).toThrow(UPDATE_PAUSED);
+          } finally { d.close(); }
+          sawHoldDuringDownload = true;
+          return TARBALL;
+        },
+      }, mode);
+      expect(sawHoldDuringDownload).toBe(true);
+      expect(outcome.phase).toBe("complete");
+      expect(f.paused()).toBe(false);
+    } finally { f.close(); }
+  }
+
+  // 2. Hold lifts on: (a) --now refusal, (b) verify failure, (c) cancel during download, (d) abandonRuntimeUpdate, (e) dead updater in scheduled/verifying.
+  {
+    const f = fixture();
+    try {
+      f.startRun();
+      const refused = await f.start({}, "now");
+      expect(refused.phase).toBe("refused");
+      expect(f.paused()).toBe(false);
+    } finally { f.close(); }
+  }
+  {
+    const f = fixture();
+    try {
+      const bad = await f.start({ download: async () => new TextEncoder().encode("tampered") }, "quick");
+      expect(bad.phase).toBe("refused");
+      expect(f.paused()).toBe(false);
+    } finally { f.close(); }
+  }
+  {
+    const f = fixture();
+    try {
+      const cancelled = await f.start({
+        download: async () => {
+          expect(f.paused()).toBe(true);
+          expect(requestRuntimeUpdateCancel(f.stateDir)).toMatch(/Cancelling/);
+          return TARBALL;
+        },
+      }, "quick");
+      expect(cancelled.phase).toBe("cancelled");
+      expect(f.paused()).toBe(false);
+    } finally { f.close(); }
+  }
+  {
+    const f = fixture();
+    try {
+      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "quick" }, f.system.now());
+      if ("refused" in prep) throw Error(prep.refused);
+      expect(f.paused()).toBe(true);
+      abandonRuntimeUpdate(f.stateDir, prep.id, "launch failed", f.system.now());
+      expect(f.paused()).toBe(false);
+      expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("refused");
+    } finally { f.close(); }
+  }
+  for (const crashPhase of ["scheduled", "verifying"] as const) {
+    const f = fixture();
+    try {
+      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "quick" }, f.system.now());
+      if ("refused" in prep) throw Error(prep.refused);
+      if (crashPhase === "verifying") {
+        await expect(resumeRuntimeUpdate(f.stateDir, { ...f.system, checkpoint: phase => { if (phase === "verifying") throw Object.assign(Error("crash"), { simulatedCrash: true }); } }, prep.id)).rejects.toThrow("crash");
+      }
+      expect(readRuntimeUpdate(f.stateDir)?.phase).toBe(crashPhase);
+      expect(f.paused()).toBe(true);
+      const released = releaseStalledUpdate(f.stateDir, f.system.now());
+      expect(released).not.toBeNull();
+      expect(f.paused()).toBe(false);
+      expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("refused");
+    } finally { f.close(); }
+  }
+});
+
+test("c3-never-stuck: processless claims made before the pause drain and requeue with no strike, and a stop on a processless run settles on tick", async () => {
+  const f = fixture();
+  try {
+    const past = "2026-09-29T19:55:00.000Z";
+    const d = f.db();
+    try {
+      // Task 1: claimed before pause with an open run that never started a provider process (0 run_process, no provider_started_at).
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-1',?,1,'worker',?,?,?)").run(ref1, past, "2026-09-29T21:00:00.000Z", past);
+      d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at) VALUES(?,'lease-1','worker','builder','toolroll/T-1',?,?)").run(ref1, join(f.root, "wt-t1"), past);
+
+      // Task 2: claimed before pause with NO run row at all.
+      d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-2','Claimed only','running',?,?)").run(past, past);
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-2')");
+      const ref2 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-2',?,1,'worker',?,?,?)").run(ref2, past, "2026-09-29T21:00:00.000Z", past);
+    } finally { d.close(); }
+
+    const outcome = await f.start({}, "when-idle");
+    expect(outcome.phase).toBe("complete");
+    expect(f.paused()).toBe(false);
+    const after = f.db();
+    try {
+      const states = after.prepare("SELECT id, state FROM task WHERE id IN ('T-1','T-2') ORDER BY id").all();
+      expect(states).toEqual([{ id: "T-1", state: "queued" }, { id: "T-2", state: "queued" }]);
+      const strikes = after.prepare("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('T-1','T-2') ORDER BY external_id").all();
+      expect(strikes).toEqual([{ external_id: "T-1", strikes: 0 }, { external_id: "T-2", strikes: 0 }]);
+      expect(after.prepare("SELECT count(*) n FROM claim WHERE released_at IS NULL").get()!["n"]).toBe(0);
+    } finally { after.close(); }
+
+    // Normal reconcile tick settles a pending stop on a processless run immediately without waiting for startup recovery.
+    const store = openStore(f.databaseFile);
+    try {
+      const now = new Date("2026-09-29T20:10:00.000Z");
+      const ref1 = Number(store.raw().prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      store.raw().prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      store.raw().prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-stop',?,2,'worker',?,?,?)").run(ref1, now.toISOString(), "2026-09-29T21:00:00.000Z", now.toISOString());
+      const runId = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at) VALUES(?,'lease-stop','worker','builder','toolroll/T-1',?,?)").run(ref1, join(f.root, "wt-t1"), now.toISOString()).lastInsertRowid);
+      const stop = store.requestRunStop({ runId, taskRef: ref1, by: "ada", via: "cli" }, now);
+      expect(stop.ok).toBe(true);
+      const settled = settleProcesslessClaims(store, now, { underHold: false });
+      expect(settled.settledStops).toBe(1);
+      expect(store.stopOf(runId)?.settledAt).not.toBeNull();
+      expect(store.getRun(runId)?.outcome).toBe("failed");
+      expect(store.getTask("T-1")?.state).toBe("queued");
+    } finally { store.close(); }
+  } finally { f.close(); }
+});
+
+test("c4-quick-resume: quick update hands running builds back with no strike, records session, resumes Claude/Codex warm and ACP/Pi cold, reruns reviewers, and rollback restores cleanly", async () => {
+  const f = fixture();
+  try {
+    const startedAt = "2026-09-29T19:59:50.000Z";
+    const worktree = join(f.root, "wt-1");
+    mkdirSync(worktree, { recursive: true });
+    let runClaude = 0, runAcp = 0;
+    const d = f.db();
+    try {
+      d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-c',?,1,'worker',?,?,?)").run(ref1, startedAt, "2026-09-29T21:00:00.000Z", startedAt);
+      runClaude = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,base_revision,session_id,scope_digest,profile_digest,started_at,provider_started_at) VALUES(?,'lease-c','worker','builder','claude','toolroll/T-1',?,'base-sha','sess-claude-1','scope-d','prof-d',?,?)").run(ref1, worktree, startedAt, startedAt).lastInsertRowid);
+
+      d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-2','ACP build','running',?,?)").run(startedAt, startedAt);
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-2')");
+      const ref2 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-a',?,1,'worker',?,?,?)").run(ref2, startedAt, "2026-09-29T21:00:00.000Z", startedAt);
+      runAcp = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,base_revision,session_id,scope_digest,profile_digest,started_at,provider_started_at) VALUES(?,'lease-a','worker','builder','opencode','toolroll/T-2',?,'base-sha','sess-acp-1','scope-d','prof-d',?,?)").run(ref2, worktree, startedAt, startedAt).lastInsertRowid);
+    } finally { d.close(); }
+
+    const outcome = await f.start({
+      quickWaitMs: 5_000,
+      stopService: async unit => {
+        // Simulate the worker's safe shutdown hand-back when launchd stops it: claim released as 'interrupted',
+        // run finished as failed/interrupted, task requeued with zero strikes.
+        const db = f.db();
+        try {
+          const at = "2026-09-29T20:00:06.000Z";
+          db.prepare("UPDATE claim SET released_at=?, released_by='interrupted' WHERE released_at IS NULL").run(at);
+          db.prepare("UPDATE run SET outcome='failed', reason='interrupted', finished_at=? WHERE outcome IS NULL").run(at);
+          db.prepare("UPDATE task SET state='queued', updated_at=? WHERE state='running'").run(at);
+        } finally { db.close(); }
+        await f.system.stopService(unit);
+      },
+    }, "quick");
+
+    expect(outcome.ok).toBe(true);
+    expect(outcome.phase).toBe("complete");
+    expect(outcome.journal!.quick?.handedBack).toHaveLength(2);
+    expect(handedBackTasksOf(f.stateDir).map(h => h.taskId)).toEqual(["T-1", "T-2"]);
+
+    // Verify resume semantics on the new version: Claude binds its saved session once; ACP goes cold; 0 strikes.
+    const store = openStore(f.databaseFile);
+    try {
+      const ref1 = Number(store.raw().prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      const ref2 = Number(store.raw().prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
+      expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref1)!["strikes"]).toBe(0);
+      expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref2)!["strikes"]).toBe(0);
+
+      // ACP (opencode) does NOT resume session across restart (goes cold from kept worktree & progress notes).
+      expect(handBackResumeCandidate(store, ref2, "opencode", "toolroll/T-2")).toBeNull();
+
+      // Claude binds the saved session once, and a second attempt goes cold.
+      const nextRun1 = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,parent_run,started_at) VALUES(?,'lease-c2','worker','builder','claude','toolroll/T-1',?,?,?)").run(ref1, worktree, runClaude, "2026-09-29T20:01:00.000Z").lastInsertRowid);
+      const cand1 = handBackResumeCandidate(store, ref1, "claude", "toolroll/T-1", nextRun1);
+      expect(cand1).not.toBeNull();
+      expect(cand1!.tried).toBe(false);
+      expect(cand1!.run.id).toBe(runClaude);
+      expect(bindHandBackResume(store, nextRun1, runClaude, "sess-claude-1")).toEqual({ ok: true });
+      expect(store.getRun(nextRun1)?.sessionId).toBe("sess-claude-1");
+
+      // A second retry sees tried === true and refuses to re-bind the session.
+      const nextRun2 = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'lease-c3','worker','builder','claude','toolroll/T-1',?,?)").run(ref1, worktree, "2026-09-29T20:02:00.000Z").lastInsertRowid);
+      expect(handBackResumeCandidate(store, ref1, "claude", "toolroll/T-1", nextRun2)?.tried).toBe(true);
+      expect(bindHandBackResume(store, nextRun2, runClaude, "sess-claude-1").ok).toBe(false);
+
+      // Service-stopped reviewer re-opens its review_request so it reruns automatically.
+      const builtRun = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,outcome,finished_at,started_at) VALUES(?,'lease-done','worker','builder','claude','toolroll/T-1',?,'built',?,?)").run(ref1, worktree, "2026-09-29T20:03:00.000Z", "2026-09-29T20:02:30.000Z").lastInsertRowid);
+      const revReq = Number(store.raw().prepare("INSERT INTO review_request(run,requested_by,basis,origin,requested_at,consumed_at,consumed_reason) VALUES(?,'automatic review','human','automatic',?,?,?)").run(builtRun, "2026-09-29T20:03:00.000Z", "2026-09-29T20:03:01.000Z", "admitted").lastInsertRowid);
+      const revRun = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,parent_run,review_attempt,provider,started_at) VALUES(?,'review:1','worker','reviewer',?,1,'claude',?)").run(ref1, builtRun, "2026-09-29T20:03:01.000Z").lastInsertRowid);
+      store.raw().prepare("UPDATE review_request SET reviewer_run=? WHERE id=?").run(revRun, revReq);
+      store.raw().prepare("INSERT INTO build_review(run,task_id,repo,state,request,reviewer_run,queued_at) VALUES(?,'T-1','/repo','pending',?,?,?)").run(builtRun, revReq, revRun, "2026-09-29T20:03:00.000Z");
+      expect(handBackServiceStoppedReview(store, revRun, revReq, builtRun, new Date("2026-09-29T20:03:05.000Z"))).toBe(true);
+      expect(store.getRun(revRun)).toMatchObject({ outcome: "failed", reason: "service-stop" });
+      expect(store.openReviewRequests().map(r => r.id)).toContain(revReq);
+      expect(store.raw().prepare("SELECT state, reviewer_run FROM build_review WHERE run=?").get(builtRun)).toEqual({ state: "pending", reviewer_run: null });
+
+      // Close test-only open runs so rollback below can drain cleanly.
+      store.raw().prepare("UPDATE run SET outcome='interrupted', finished_at=? WHERE outcome IS NULL").run("2026-09-29T20:04:00.000Z");
+    } finally { store.close(); }
+
+    // Rollback after a quick update restores the handed-back queued state cleanly.
+    const back = await startRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: outcome.journal!.to, actor: "ada", when: "when-idle" }, f.system);
+    expect(back.ok).toBe(true);
+    expect(back.phase).toBe("complete");
+    const restoredDb = f.db();
+    try {
+      expect(restoredDb.prepare("SELECT id, state FROM task WHERE id IN ('T-1','T-2') ORDER BY id").all()).toEqual([{ id: "T-1", state: "queued" }, { id: "T-2", state: "queued" }]);
+    } finally { restoredDb.close(); }
+    expect(runAcp).toBeGreaterThan(0);
+  } finally { f.close(); }
+});
+
+test("c5-status: drain estimate reports median remaining time for when-idle, ~1 min for quick, and CLI --status / --quick preview print it", async () => {
+  const f = fixture();
+  try {
+    const now = new Date("2026-09-29T20:15:00.000Z");
+    const d = f.db();
+    try {
+      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      // Seed 3 finished claude builds taking 14, 15, 16 minutes (median = 15 minutes).
+      for (const mins of [14, 15, 16]) {
+        const s = new Date(now.getTime() - (mins + 30) * 60_000).toISOString();
+        const e = new Date(now.getTime() - 30 * 60_000).toISOString();
+        d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,outcome,started_at,finished_at) VALUES(?,'done','w','builder','claude','toolroll/T-1','/tmp/wt','built',?,?)").run(ref1, s, e);
+      }
+      // Three builds started 3 minutes ago -> ~12 minutes left.
+      const started = new Date(now.getTime() - 3 * 60_000).toISOString();
+      for (let i = 0; i < 3; i++) {
+        d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'live','w','builder','claude','toolroll/T-1','/tmp/wt',?)").run(ref1, started);
+      }
+    } finally { d.close(); }
+
+    const idleEst = estimateUpdateDrain(f.databaseFile, "when-idle", now);
+    expect(idleEst).toMatchObject({ running: 3, words: "About 12 minutes left for 3 running builds" });
+
+    const quickEst = estimateUpdateDrain(f.databaseFile, "quick", now);
+    expect(quickEst).toMatchObject({ running: 3, words: "About 1 minute: running agents pause and resume after the update" });
+
+    // CLI --quick preview and --status output include the mode words and drain estimate.
+    const lines: string[] = [];
+    const deps = { system: { ...f.system, now: () => now }, current: f.current, databaseFile: f.databaseFile, latest: async () => ({ version: "0.7.0" }), method: { kind: "npm" as const, updateCommand: "npm install -g toolroll@latest" } };
+    expect(await runUpdateCommand(["--quick"], line => lines.push(line), deps)).toBe(0);
+    expect(lines.join("\n")).toMatch(/stops running agents at a safe point with their work kept/);
+
+    const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "when-idle" }, now);
+    if ("refused" in prep) throw Error(prep.refused);
+    lines.length = 0;
+    expect(await runUpdateCommand(["--status"], line => lines.push(line), deps)).toBe(0);
+    expect(lines.join("\n")).toContain("About 12 minutes left for 3 running builds");
+    abandonRuntimeUpdate(f.stateDir, prep.id, "done", now);
+  } finally { f.close(); }
+});

@@ -35,6 +35,16 @@ export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "complete",
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });
 const unitSchema = z.object({ unit: z.string(), pids: z.array(z.number()) });
 const savedFileSchema = z.object({ path: z.string(), saved: z.string() });
+const handedBackRunSchema = z.object({
+  runId: z.number(),
+  taskId: z.string(),
+  role: z.string(),
+  provider: z.string(),
+  sessionId: z.string().nullable(),
+  branch: z.string().nullable(),
+  worktree: z.string().nullable(),
+  loadSession: z.boolean().nullable().optional().catch(undefined),
+});
 
 export const runtimeUpdateJournalSchema = z.object({
   version: z.literal(1),
@@ -81,6 +91,11 @@ export const runtimeUpdateJournalSchema = z.object({
   /** The finished run the update is waiting on (or stopped waiting on): what is in the way and the command that
    * clears it. Absent while it waits on ordinary running work. */
   waiting: waitingSchema.exactOptional(),
+  /** Quick-update hand-back record: when the short wait window ends and every run stopped to resume on the new version. */
+  quick: z.object({
+    stopAt: z.string().nullable().optional().catch(undefined),
+    handedBack: z.array(handedBackRunSchema),
+  }).exactOptional(),
 });
 
 export type RuntimeUpdateJournalRecord = z.infer<typeof runtimeUpdateJournalSchema>;

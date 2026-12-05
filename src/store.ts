@@ -5515,7 +5515,7 @@ export class Store {
    * third root is the last. A live request is the caller's own check.
    */
   private rootReviewAdmissionProblem(sourceRunId: number): { reason: "already-reviewed" | "review-running" | "retries-exhausted"; detail: string } | null {
-    const roots = this.getAll("SELECT id, outcome FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL ORDER BY review_attempt", sourceRunId) as { id: number | bigint; outcome: string | null }[];
+    const roots = this.getAll("SELECT id, outcome, reason FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL ORDER BY review_attempt", sourceRunId) as { id: number | bigint; outcome: string | null; reason: string | null }[];
     const succeeded = roots.find(one => one.outcome === "no-change");
     if (succeeded !== undefined) return { reason: "already-reviewed", detail: `run #${sourceRunId} already has its review (reviewer run #${Number(succeeded.id)}) — a successful review is never retried` };
     const live = roots.find(one => one.outcome === null);
@@ -5527,7 +5527,8 @@ export class Store {
         return { reason: "review-running", detail: `reviewer run #${id} is still stopping; its processes must exit before another review can start` };
       }
     }
-    if (roots.length >= REVIEW_ROOT_ATTEMPTS) return { reason: "retries-exhausted", detail: `run #${sourceRunId} has spent all ${REVIEW_ROOT_ATTEMPTS} review attempts — the failed attempts remain on record; nothing retries a fourth time` };
+    const spent = roots.filter(one => !(one.outcome === "failed" && one.reason === "service-stop"));
+    if (spent.length >= REVIEW_ROOT_ATTEMPTS) return { reason: "retries-exhausted", detail: `run #${sourceRunId} has spent all ${REVIEW_ROOT_ATTEMPTS} review attempts — the failed attempts remain on record; nothing retries a fourth time` };
     return null;
   }
 
@@ -5733,7 +5734,7 @@ export class Store {
    * producer has had its shot, and only a fresh operator act retries.
    */
   private automaticReviewReplayProblem(sourceRunId: number, ignoringRequest?: number): string | null {
-    const root = this.getOne("SELECT id, outcome, reason, review_attempt AS attempt FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL ORDER BY review_attempt DESC LIMIT 1", sourceRunId) as { id: number | bigint; outcome: string | null; reason: string | null; attempt: number | bigint } | undefined;
+    const root = this.getOne("SELECT id, outcome, reason, review_attempt AS attempt FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND NOT (outcome = 'failed' AND reason = 'service-stop') ORDER BY review_attempt DESC LIMIT 1", sourceRunId) as { id: number | bigint; outcome: string | null; reason: string | null; attempt: number | bigint } | undefined;
     if (root !== undefined) {
       const ended = root.outcome === null ? "is still open" : `ended ${root.reason ?? root.outcome}`;
       return `run #${sourceRunId}'s review attempt ${Number(root.attempt)} (reviewer run #${Number(root.id)}) ${ended} — an automatic review ask is one-shot, and a retry takes a fresh operator action: \`task review ${sourceRunId}\``;
@@ -8562,7 +8563,8 @@ export class Store {
         const allowance = this.rootReviewAdmissionProblem(parent.id);
         if (allowance !== null) refuse(allowance.detail);
         reviewAttempt = this.nextRootReviewAttempt(parent.id);
-        if (reviewAttempt > REVIEW_ROOT_ATTEMPTS) refuse(`run #${parent.id} has spent all ${REVIEW_ROOT_ATTEMPTS} review attempts — nothing retries a fourth time`);
+        const spentRoots = Number((this.getOne("SELECT COUNT(*) AS n FROM run WHERE parent_run = ? AND role = 'reviewer' AND review_attempt IS NOT NULL AND NOT (outcome = 'failed' AND reason = 'service-stop')", parent.id) as { n: number }).n);
+        if (spentRoots >= REVIEW_ROOT_ATTEMPTS) refuse(`run #${parent.id} has spent all ${REVIEW_ROOT_ATTEMPTS} review attempts — nothing retries a fourth time`);
         // The raw insert also re-proves the narrow signed retry exception;
         // presenting a queued automatic row alone grants no new authority.
         if (reviewRequestOriginOf(open!) === "automatic") {
@@ -17178,4 +17180,294 @@ export function runAcpCapabilities(store: Store, run: number): { loadSession: bo
     const parsed = JSON.parse(String(row["acp"])) as Record<string, unknown>;
     return typeof parsed?.["loadSession"] === "boolean" ? { loadSession: parsed["loadSession"] } : null;
   } catch { return null; }
+}
+
+/** Providers whose CLI sessions resume reliably across a Toolroll service stop/restart. ACP agents and Pi start fresh
+ * from the kept worktree and progress notes instead. */
+export const RELIABLE_RESTART_RESUME_PROVIDERS: ReadonlySet<string> = new Set(["claude", "codex"]);
+
+/** How long a claimed-but-unstarted run (no `provider_started_at`, no `run_process`) is given before an update hold
+ * treats it as stuck and releases it back to the queue with no strike. */
+export const PROCESSLESS_CLAIM_GRACE_MS = 30_000;
+
+/**
+ * Prove that an open run never started a provider process and holds no OS/worktree process, then release or settle it.
+ *
+ * 1. Pending `run_stop` rows on open, processless runs settle immediately (on the worker's normal reconcile tick and in
+ *    update drain), so a stop on a run that never spawned never waits for startup recovery.
+ * 2. When `underHold` is true (an active update admission pause), unreleased claims and open runs that never started a
+ *    provider process (`provider_started_at IS NULL`, 0 `run_process` rows, no owned subprocess, worktree not held) and
+ *    are at least `graceMs` old are released and requeued with NO strike.
+ *
+ * Appended at the end of src/store.ts to keep reviewed function ordinals stable (password-freshness.test.ts).
+ */
+export function settleProcesslessClaims(
+  store: Store,
+  now: Date,
+  options: { underHold?: boolean; graceMs?: number } = {},
+): { releasedClaims: number; settledRuns: number; settledStops: number } {
+  const db = store.handle;
+  const nowIso = now.toISOString();
+  const graceMs = Math.max(0, options.graceMs ?? PROCESSLESS_CLAIM_GRACE_MS);
+  const runIsProcessless = (runId: number): boolean => {
+    const ids = store.ownedRunsOf(runId);
+    if (ids.length === 0) return false;
+    for (const id of ids) {
+      const r = store.getRun(id);
+      if (r === null) return false;
+      if (r.providerStartedAt !== null) return false;
+      if (ownedProcessCount(runOwnerTag(store, id)) > 0) return false;
+      const procCount = Number((db.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ?").get(id) as { n: number }).n);
+      if (procCount > 0) return false;
+      if (r.worktree !== null) {
+        try {
+          if (worktreeProcessOccupancy(r.worktree).held) return false;
+        } catch {
+          // Fail closed: an unreadable worktree occupancy note never proves the process is absent.
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+  const requeueIfRunning = (taskRef: number): string | null => {
+    const ref = db.prepare("SELECT backend, external_id, repo FROM task_ref WHERE id = ?").get(taskRef) as Record<string, unknown> | undefined;
+    if (ref === undefined) return null;
+    const taskId = String(ref["external_id"]);
+    if (String(ref["backend"]) === BUILT_IN) {
+      db.prepare("UPDATE task SET state = 'queued', updated_at = ? WHERE id = ? AND state = 'running'").run(nowIso, taskId);
+    }
+    return taskId;
+  };
+
+  let releasedClaims = 0;
+  let settledRuns = 0;
+  let settledStops = 0;
+
+  // Part 1: Pending operator stops on open, processless runs settle on any reconcile tick.
+  const pendingStops = db.prepare(
+    "SELECT s.run FROM run_stop s JOIN run r ON r.id = s.run WHERE s.settled_at IS NULL AND r.outcome IS NULL ORDER BY s.run",
+  ).all() as { run: number }[];
+  for (const row of pendingStops) {
+    const runId = Number(row.run);
+    if (!runIsProcessless(runId)) continue;
+    store.transact(() => {
+      const run = store.getRun(runId);
+      const stop = store.stopOf(runId);
+      if (run === null || run.outcome !== null || stop === null || stop.settledAt !== null) return;
+      if (!runIsProcessless(runId)) return;
+      const rel = db.prepare("UPDATE claim SET released_at = ?, released_by = 'interrupted' WHERE lease_id = ? AND released_at IS NULL").run(nowIso, run.leaseId);
+      if (Number(rel.changes) > 0) releasedClaims += Number(rel.changes);
+      for (const owned of store.ownedRunsOf(runId)) {
+        if (owned === runId) continue;
+        const child = store.getRun(owned);
+        if (child !== null && child.outcome === null) {
+          store.finishRun(owned, { outcome: "failed", reason: "interrupted", now, stopSettlement: "interrupted" });
+          settledRuns++;
+        }
+      }
+      store.finishRun(runId, { outcome: "failed", reason: "interrupted", now, stopSettlement: "interrupted" });
+      settledRuns++;
+      if (store.stopOf(runId)?.settledAt !== null || store.settleRunStop(runId, "interrupted", now)) settledStops++;
+      const taskId = requeueIfRunning(run.taskRef);
+      const ref = db.prepare("SELECT repo FROM task_ref WHERE id = ?").get(run.taskRef) as Record<string, unknown> | undefined;
+      store.recordAction({
+        at: nowIso, actor: "system", repo: ref?.["repo"] == null ? null : String(ref["repo"]),
+        taskId, runId, action: "processless stop settled", outcome: "interrupted", source: "work",
+        detail: `run #${runId} had no provider start or process witness; stop settled and claim released`,
+      });
+      store.bumpWake();
+    });
+  }
+
+  if (options.underHold !== true) return { releasedClaims, settledRuns, settledStops };
+
+  // Part 2: Under an update hold, release claims that never started a provider process once proved absent.
+  const openClaims = db.prepare("SELECT lease_id, task_ref, acquired_at FROM claim WHERE released_at IS NULL ORDER BY acquired_at").all() as { lease_id: string; task_ref: number; acquired_at: string }[];
+  for (const claim of openClaims) {
+    const acquiredMs = Date.parse(String(claim.acquired_at));
+    if (Number.isFinite(acquiredMs) && now.getTime() - acquiredMs < graceMs) continue;
+    const leaseId = String(claim.lease_id);
+    const taskRef = Number(claim.task_ref);
+    const openRuns = db.prepare("SELECT id, started_at FROM run WHERE lease_id = ? AND outcome IS NULL ORDER BY id").all(leaseId) as { id: number; started_at: string }[];
+    if (openRuns.some(r => {
+      const startedMs = Date.parse(String(r.started_at));
+      return (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) || !runIsProcessless(Number(r.id));
+    })) continue;
+
+    store.transact(() => {
+      const liveClaim = db.prepare("SELECT task_ref, acquired_at FROM claim WHERE lease_id = ? AND released_at IS NULL").get(leaseId) as { task_ref: number; acquired_at: string } | undefined;
+      if (liveClaim === undefined) return;
+      const runsNow = db.prepare("SELECT id, started_at FROM run WHERE lease_id = ? AND outcome IS NULL ORDER BY id").all(leaseId) as { id: number; started_at: string }[];
+      if (runsNow.some(r => {
+        const startedMs = Date.parse(String(r.started_at));
+        return (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) || !runIsProcessless(Number(r.id));
+      })) return;
+      const rel = db.prepare("UPDATE claim SET released_at = ?, released_by = 'interrupted' WHERE lease_id = ? AND released_at IS NULL").run(nowIso, leaseId);
+      if (Number(rel.changes) !== 1) return;
+      releasedClaims++;
+      for (const r of runsNow) {
+        store.finishRun(Number(r.id), { outcome: "failed", reason: "interrupted", now });
+        settledRuns++;
+      }
+      const taskId = requeueIfRunning(taskRef);
+      const ref = db.prepare("SELECT repo FROM task_ref WHERE id = ?").get(taskRef) as Record<string, unknown> | undefined;
+      store.recordAction({
+        at: nowIso, actor: "system", repo: ref?.["repo"] == null ? null : String(ref["repo"]),
+        taskId, runId: runsNow[0] ? Number(runsNow[0].id) : null,
+        action: "processless claim released", outcome: "requeued", source: "work",
+        detail: `claim ${leaseId} had no provider process under update hold; released and requeued with no strike`,
+      });
+      store.bumpWake();
+    });
+  }
+
+  // Also settle any orphaned open run (no open claim, no provider start, no process) under the hold.
+  const orphanRuns = db.prepare(
+    `SELECT r.id, r.task_ref, r.started_at FROM run r
+     WHERE r.outcome IS NULL AND r.provider_started_at IS NULL
+       AND NOT EXISTS (SELECT 1 FROM claim c WHERE c.lease_id = r.lease_id AND c.released_at IS NULL)
+     ORDER BY r.id`,
+  ).all() as { id: number; task_ref: number; started_at: string }[];
+  for (const row of orphanRuns) {
+    const runId = Number(row.id);
+    const startedMs = Date.parse(String(row.started_at));
+    if (Number.isFinite(startedMs) && now.getTime() - startedMs < graceMs) continue;
+    if (!runIsProcessless(runId)) continue;
+    store.transact(() => {
+      const run = store.getRun(runId);
+      if (run === null || run.outcome !== null || !runIsProcessless(runId)) return;
+      const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ? AND released_at IS NULL").get(run.leaseId) !== undefined;
+      if (hasClaim) return;
+      store.finishRun(runId, { outcome: "failed", reason: "interrupted", now });
+      settledRuns++;
+      const stillClaimed = db.prepare("SELECT 1 FROM claim WHERE task_ref = ? AND released_at IS NULL").get(run.taskRef) !== undefined;
+      const taskId = stillClaimed ? null : requeueIfRunning(run.taskRef);
+      const ref = db.prepare("SELECT repo FROM task_ref WHERE id = ?").get(run.taskRef) as Record<string, unknown> | undefined;
+      store.recordAction({
+        at: nowIso, actor: "system", repo: ref?.["repo"] == null ? null : String(ref["repo"]),
+        taskId, runId, action: "processless run settled", outcome: "interrupted", source: "work",
+        detail: `open run #${runId} had no live claim or provider process under update hold; settled with no strike`,
+      });
+      store.bumpWake();
+    });
+  }
+
+  return { releasedClaims, settledRuns, settledStops };
+}
+
+/**
+ * Latest builder run handed back by a service stop / quick update whose session may resume on the next attempt.
+ * Only providers in RELIABLE_RESTART_RESUME_PROVIDERS (Claude, Codex) qualify; ACP agents and Pi go cold from the
+ * kept worktree and progress notes. Appended to keep reviewed function ordinals stable.
+ */
+export function handBackResumeCandidate(
+  store: Store,
+  taskRef: number,
+  provider: string,
+  branch: string,
+  currentRunId?: number,
+): { run: Run; tried: boolean } | null {
+  if (!RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) return null;
+  const db = store.handle;
+  const row = db.prepare(
+    `SELECT r.* FROM run r
+     JOIN claim c ON c.lease_id = r.lease_id
+     WHERE r.task_ref = ? AND r.role = 'builder' AND r.outcome = 'failed' AND r.reason = 'interrupted'
+       AND r.session_id IS NOT NULL AND r.provider = ? AND r.branch = ?
+       AND c.released_by = 'interrupted'
+     ORDER BY r.id DESC LIMIT 1`,
+  ).get(taskRef, provider, branch) as Record<string, unknown> | undefined;
+  if (row === undefined) return null;
+  const interrupted = readRun(row);
+  if (store.applicableStopFor(interrupted.id) !== null) return null;
+  const superseded = db.prepare(
+    `SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND role = 'builder' AND outcome IN ('built','no-change','parked') LIMIT 1`,
+  ).get(taskRef, interrupted.id);
+  if (superseded !== undefined) return null;
+  const child = currentRunId === undefined
+    ? db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' LIMIT 1").get(interrupted.id)
+    : db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(interrupted.id, currentRunId);
+  return { run: interrupted, tried: child !== undefined };
+}
+
+/**
+ * Bind an open builder attempt to a service-stopped/handed-back builder run's session in one transaction, with the
+ * same guards as `bindWarmResume` (same task, provider, branch, no operator stop, reliable resume provider, one try
+ * only). Handles both clean-worktree attempts (`parentRun === null`) and recovered-draft attempts (`parentRun === sourceRunId`).
+ * Appended to keep reviewed function ordinals stable.
+ */
+export function bindHandBackResume(
+  store: Store,
+  runId: number,
+  sourceRunId: number,
+  sessionId: string,
+): { ok: true } | { ok: false; problem: string } {
+  return store.transact(() => {
+    const attempt = store.getRun(runId);
+    const source = store.getRun(sourceRunId);
+    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") {
+      return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    }
+    if (attempt.sessionId !== null) {
+      return { ok: false as const, problem: `run #${runId} already carries session ${attempt.sessionId}` };
+    }
+    if (attempt.parentRun !== null && attempt.parentRun !== sourceRunId) {
+      return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
+    }
+    if (
+      source === null || source.taskRef !== attempt.taskRef || source.role !== "builder" ||
+      source.outcome !== "failed" || source.reason !== "interrupted" ||
+      source.provider !== attempt.provider || source.branch !== attempt.branch ||
+      !RELIABLE_RESTART_RESUME_PROVIDERS.has(source.provider)
+    ) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a resumable handed-back builder attempt` };
+    }
+    if (store.applicableStopFor(sourceRunId) !== null) {
+      return { ok: false as const, problem: `run #${sourceRunId} was stopped by an operator` };
+    }
+    if (source.sessionId === null || source.sessionId !== sessionId) {
+      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    }
+    const tried = store.handle.prepare(
+      "SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1",
+    ).get(sourceRunId, runId);
+    if (tried !== undefined) {
+      return { ok: false as const, problem: `run #${sourceRunId} was already resumed once — the next attempt goes cold` };
+    }
+    const bound = store.handle.prepare(
+      "UPDATE run SET parent_run = COALESCE(parent_run, ?), session_id = ? WHERE id = ? AND outcome IS NULL AND session_id IS NULL AND (parent_run IS NULL OR parent_run = ?)",
+    ).run(sourceRunId, sessionId, runId, sourceRunId);
+    if (Number(bound.changes) !== 1) {
+      return { ok: false as const, problem: `run #${runId} moved under the binding` };
+    }
+    return { ok: true as const };
+  });
+}
+
+/**
+ * Hand back an automatic build review interrupted by a Toolroll service stop / quick update: ends the reviewer run
+ * with reason `service-stop`, re-opens its `review_request`, and clears `build_review.reviewer_run` so the review
+ * reruns automatically on the new version without burning a review attempt. Appended to keep ordinals stable.
+ */
+export function handBackServiceStoppedReview(
+  store: Store,
+  reviewerRunId: number,
+  requestId: number,
+  sourceRunId: number,
+  now: Date,
+): boolean {
+  return store.transact(() => {
+    const run = store.getRun(reviewerRunId);
+    if (run === null || run.role !== "reviewer" || run.outcome !== null) return false;
+    store.finishRun(reviewerRunId, { outcome: "failed", reason: "service-stop", now });
+    store.handle.prepare(
+      "UPDATE review_request SET consumed_at = NULL, consumed_reason = NULL, reviewer_run = NULL WHERE id = ? AND reviewer_run = ?",
+    ).run(requestId, reviewerRunId);
+    store.handle.prepare(
+      "UPDATE build_review SET reviewer_run = NULL WHERE run = ? AND state = 'pending' AND reviewer_run = ?",
+    ).run(sourceRunId, reviewerRunId);
+    store.bumpWake();
+    return true;
+  });
 }

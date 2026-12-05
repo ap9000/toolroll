@@ -146,10 +146,10 @@ import { taskReviewBrief, renderReviewBrief } from "./task-review-brief.js";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
-import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
+import { currentRuntime, driftWords, handedBackTasksOf, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -2755,7 +2755,26 @@ async function tickCommand(
   // The DISPATCH view of the queue (queue columns, v19): this runner's own
   // reserved work first, then the shared queue; work reserved for other
   // workers is absent. The claim primitive re-proves the reservation.
-  const ready = store.listReady(clock(), runner);
+  // Tasks handed back by a quick update run first on the new version (only while
+  // no newer run has started for them since the hand-back).
+  const rawReady = store.listReady(clock(), runner);
+  const handedBack = handedBackTasksOf(dirname(context.databaseFile));
+  const pendingResumeOrder = new Map<string, number>();
+  for (const [idx, one] of handedBack.entries()) {
+    if (pendingResumeOrder.has(one.taskId)) continue;
+    const ref = rawReady.find(r => r.externalId === one.taskId);
+    if (ref === undefined) continue;
+    const newer = store.handle.prepare("SELECT 1 FROM run WHERE task_ref = ? AND id > ? LIMIT 1").get(ref.id, one.runId);
+    if (newer === undefined) pendingResumeOrder.set(one.taskId, idx);
+  }
+  const ready = pendingResumeOrder.size === 0 ? rawReady : [...rawReady].sort((a, b) => {
+    const ai = pendingResumeOrder.get(a.externalId);
+    const bi = pendingResumeOrder.get(b.externalId);
+    if (ai !== undefined && bi !== undefined) return ai - bi;
+    if (ai !== undefined) return -1;
+    if (bi !== undefined) return 1;
+    return 0;
+  });
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
@@ -3334,6 +3353,12 @@ async function tickCommand(
         }
         continue;
       }
+      // Service stop / quick update interrupted the planner: hand it back to rerun on the new version with no strike.
+      if (context.shouldStop?.() === true && store.applicableStopFor(planRunId) === null) {
+        finalize(store, lease, { kind: "hand-back", runId: planRunId, taskId: id, message: "Toolroll stopped while planning this task. Planning will rerun when Toolroll restarts.", now: clock() });
+        dispatched.push({ id, outcome: "stopped", reason: "service-stop" });
+        continue;
+      }
       const sealedFailure = finalize(store, lease, {
         kind: "plan-failure",
         runId: planRunId,
@@ -3483,6 +3508,12 @@ async function tickCommand(
           dispatched.push({ id, outcome: "failed", reason: "fenced", ...leftover });
           broke++;
         }
+        continue;
+      }
+      // Service stop / quick update interrupted the scout: hand it back to rerun on the new version with no strike.
+      if (context.shouldStop?.() === true && store.applicableStopFor(scoutRunId) === null) {
+        finalize(store, lease, { kind: "hand-back", runId: scoutRunId, taskId: id, message: "Toolroll stopped while scouting this task. It will rerun when Toolroll restarts.", now: clock() });
+        dispatched.push({ id, outcome: "stopped", reason: "service-stop", ...leftover });
         continue;
       }
       const sealedFailure = finalize(store, lease, {
@@ -3930,6 +3961,9 @@ async function reconcileCommand(
   // A witness reserved for a spawn that never made a process (a crash or a
   // thrown spawn) settles once its run's process groups are proven gone.
   store.settleUnspawnedWitnesses(clock());
+  // Pending stops on open processless runs settle on the normal reconcile tick (not only at startup), and
+  // under an active update hold, claims that never started a process are released and requeued with no strike.
+  settleProcesslessClaims(store, clock(), { underHold: updateAdmissionPaused(store.raw()) });
   // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
   // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
   await proveFinishedRunsStopped(store, clock);

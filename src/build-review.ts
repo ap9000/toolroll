@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import type { Store } from "./store.js";
+import { handBackServiceStoppedReview, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
@@ -430,6 +430,10 @@ async function runAdmittedReview(
       ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
     });
     if (!reviewed.ok) {
+      if (options.shouldStop?.() === true && store.applicableStopFor(admitted.reviewerRunId) === null) {
+        handBackServiceStoppedReview(store, admitted.reviewerRunId, request.id, request.run, clock());
+        return { run: request.run, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
+      }
       store.transact(() => {
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, request.run, "not-reviewed", { reason: reviewed.words }, clock());

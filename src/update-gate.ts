@@ -3,6 +3,47 @@ import { activeCodingUpdateWork, installCodingUpdateGate, removeCodingUpdateGate
 import { activeTerminalUpdateWork, installTerminalUpdateGate, removeTerminalUpdateGate } from "./terminal-catalog.js";
 
 export const UPDATE_PAUSED = "Toolroll is updating. Current work can finish; new work will resume after the update. Open Update status in the desktop app.";
+
+/** Whether an error is a transient SQLite busy/locked contention error that should be retried with backoff. */
+export function isSqliteBusy(error: unknown): boolean {
+  const code = (error as { errcode?: unknown } | null)?.errcode;
+  if (typeof code === "number" && (code === 5 || code === 6 || (code & 0xff) === 5 || (code & 0xff) === 6)) return true;
+  const text = String(error);
+  return /\bSQLITE_(?:BUSY|LOCKED)\b|database is locked|database table is locked/i.test(text);
+}
+
+const syncPauseBuf = new Int32Array(new SharedArrayBuffer(4));
+function pauseSync(ms: number): void {
+  try { Atomics.wait(syncPauseBuf, 0, 0, ms); } catch { /* fallback: immediate retry */ }
+}
+
+/** Retry a synchronous SQLite write on transient SQLITE_BUSY/SQLITE_LOCKED with bounded exponential backoff. */
+export function retrySqliteBusy<T>(fn: () => T, options: { attempts?: number; baseMs?: number; sleepSync?: (ms: number) => void } = {}): T {
+  const attempts = Math.max(1, options.attempts ?? 6);
+  const baseMs = Math.max(1, options.baseMs ?? 50);
+  const pause = options.sleepSync ?? pauseSync;
+  for (let attempt = 0; ; attempt++) {
+    try { return fn(); }
+    catch (error) {
+      if (!isSqliteBusy(error) || attempt + 1 >= attempts) throw error;
+      pause(Math.min(1000, baseMs * (2 ** attempt)));
+    }
+  }
+}
+
+/** Retry an async SQLite write on transient SQLITE_BUSY/SQLITE_LOCKED with bounded exponential backoff. */
+export async function retrySqliteBusyAsync<T>(fn: () => T | Promise<T>, sleep: (ms: number) => Promise<void>, options: { attempts?: number; baseMs?: number } = {}): Promise<T> {
+  const attempts = Math.max(1, options.attempts ?? 6);
+  const baseMs = Math.max(1, options.baseMs ?? 50);
+  for (let attempt = 0; ; attempt++) {
+    try { return await fn(); }
+    catch (error) {
+      if (!isSqliteBusy(error) || attempt + 1 >= attempts) throw error;
+      await sleep(Math.min(1000, baseMs * (2 ** attempt)));
+    }
+  }
+}
+
 const prefix = "so_desktop_update_";
 const rows = (db: Database) => db.prepare("SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_desktop_update_*' ORDER BY name").all();
 const statements = (id: string, frozen = false): string[] => {
@@ -25,28 +66,32 @@ const owns = (wanted: readonly string[], sql: unknown) => wanted.map(same).inclu
  * Existing leases, replies, heartbeats and task data remain writable. */
 export function installUpdateGate(db: Database, id: string): void {
   const wanted = statements(id);
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const existing = rows(db);
-    if (existing.length > 0 && (existing.length !== wanted.length || existing.some(row => !owns([...wanted, ...statements(id, true)], row.sql)))) throw Error("Another or unrecognized update owns admission. Recover that update first.");
-    if (existing.length === 0) for (const statement of wanted) db.exec(statement);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
-  installCodingUpdateGate(db, id);
-  installTerminalUpdateGate(db, id);
+  retrySqliteBusy(() => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = rows(db);
+      if (existing.length > 0 && (existing.length !== wanted.length || existing.some(row => !owns([...wanted, ...statements(id, true)], row.sql)))) throw Error("Another or unrecognized update owns admission. Recover that update first.");
+      if (existing.length === 0) for (const statement of wanted) db.exec(statement);
+      db.exec("COMMIT");
+    } catch (error) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
+  });
+  retrySqliteBusy(() => installCodingUpdateGate(db, id));
+  retrySqliteBusy(() => installTerminalUpdateGate(db, id));
 }
 
 export function removeUpdateGate(db: Database, id: string): void {
   const wanted = [...statements(id), ...statements(id, true)];
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    const existing = rows(db);
-    if (existing.some(row => !owns(wanted, row.sql))) throw Error("This update does not own the admission pause. Nothing was cleared.");
-    removeCodingUpdateGate(db, id);
-    removeTerminalUpdateGate(db, id);
-    for (const row of existing) db.exec(`DROP TRIGGER "${String(row.name)}"`);
-    db.exec("COMMIT");
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  retrySqliteBusy(() => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = rows(db);
+      if (existing.some(row => !owns(wanted, row.sql))) throw Error("This update does not own the admission pause. Nothing was cleared.");
+      removeCodingUpdateGate(db, id);
+      removeTerminalUpdateGate(db, id);
+      for (const row of existing) db.exec(`DROP TRIGGER "${String(row.name)}"`);
+      db.exec("COMMIT");
+    } catch (error) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
+  });
 }
 
 export function updateAdmissionPaused(db: Database): boolean { return rows(db).length > 0; }
@@ -72,16 +117,18 @@ export function activeUpdateWork(db: Database): Record<string, number> {
 /** Last admission race closes in the same SQLite write transaction as the
  * empty-work check. Existing work is never killed to satisfy an update. */
 export function freezeUpdateGate(db: Database, id: string): boolean {
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    if (!updateGateOwned(db, id)) throw Error("The update no longer owns admission.");
-    installCodingUpdateGate(db, id);
-    installTerminalUpdateGate(db, id);
-    const idle = Object.values(activeUpdateWork(db)).every(n => n === 0);
-    if (idle) {
-      for (const row of rows(db)) db.exec(`DROP TRIGGER "${String(row.name)}"`);
-      for (const sql of statements(id, true)) db.exec(sql);
-    }
-    db.exec("COMMIT"); return idle;
-  } catch (error) { db.exec("ROLLBACK"); throw error; }
+  return retrySqliteBusy(() => {
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (!updateGateOwned(db, id)) throw Error("The update no longer owns admission.");
+      installCodingUpdateGate(db, id);
+      installTerminalUpdateGate(db, id);
+      const idle = Object.values(activeUpdateWork(db)).every(n => n === 0);
+      if (idle) {
+        for (const row of rows(db)) db.exec(`DROP TRIGGER "${String(row.name)}"`);
+        for (const sql of statements(id, true)) db.exec(sql);
+      }
+      db.exec("COMMIT"); return idle;
+    } catch (error) { try { db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
+  });
 }
