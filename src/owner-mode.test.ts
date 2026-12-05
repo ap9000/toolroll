@@ -220,6 +220,23 @@ describe("ownerMode(store) precedence rules", () => {
     }
   });
 
+  test("a revocation inside a transaction that rolls back never leaves Fast cached", () => {
+    const { store } = singleOwnerStore();
+    try {
+      const inv = store.mintInvite("approver", "alex", NOW);
+      expect(ownerMode(store, NOW)).toBe("secure");
+      expect(() => store.transact(() => {
+        store.revokeInvite(inv.id, NOW);
+        expect(ownerMode(store, NOW)).toBe("fast");
+        throw new Error("roll back");
+      })).toThrow("roll back");
+      // The invite is back: Secure, not a Fast reading left over from inside the rolled-back transaction.
+      expect(ownerMode(store, NOW)).toBe("secure");
+    } finally {
+      store.close();
+    }
+  });
+
   test("fail closed: unreadable store returns secure", () => {
     expect(ownerMode({ handle: { prepare: () => { throw new Error("boom"); } } } as unknown as Store)).toBe("secure");
   });
