@@ -14,6 +14,10 @@ export type DecisionReadContext = {
   canSee: (repo: string | null) => boolean;
 };
 
+/** How many recent finished tasks the estimate looks through, and how many similar ones are enough for its median. */
+const HISTORY_SCAN = 200;
+const HISTORY_ENOUGH = 25;
+
 export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext): ApprovalDecision {
   const ref = store.lookupRef(taskId);
   const runs = ref === null ? [] : store.runsFor(ref.id);
@@ -31,7 +35,10 @@ export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, 
   const finishedSimilarMinutes: number[] = [];
   // Similar means the same project, deliverable, sealed size and risk. Unknown size/risk cannot establish similarity.
   if (ref?.repo != null && route?.size != null) {
-    for (const task of store.listTasks("done")) {
+    // Bounded: the most recent finished tasks only, and done once there is enough history for a median.
+    const recentDone = store.listTasks("done").sort((a, b) => (b.updatedAt ?? b.createdAt).localeCompare(a.updatedAt ?? a.createdAt)).slice(0, HISTORY_SCAN);
+    for (const task of recentDone) {
+      if (finishedSimilarMinutes.length >= HISTORY_ENOUGH) break;
       if (task.id === taskId) continue;
       const other = store.lookupRef(task.id);
       if (other?.repo !== ref.repo || other.deliverable !== ref.deliverable) continue;
@@ -47,6 +54,10 @@ export function approvalDecisionFor(store: Store, taskId: string, scope: Scope, 
   }
   // The deck is oldest first, with only the current, visible version of each task that needs this person's attention.
   const waiting = store.listTasks().filter(task => {
+    // The deck is decisions waiting on a person (a plan to approve, a task to define): a task whose plan is already
+    // approved is not in it, and is ruled out before the costlier family, archive and Work reads below.
+    const pending = store.getScope(task.id);
+    if (pending !== null && approvalOf(pending).approved) return false;
     const candidate = store.lookupRef(task.id);
     if (candidate === null || !read.canSee(candidate.repo) || (read.viewer !== null &&
       (candidate.repo === null || !store.accountCanAccess(read.viewer, candidate.repo)))) return false;

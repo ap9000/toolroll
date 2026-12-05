@@ -516,7 +516,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         scope,
         approvalDigest,
         approvalSummary,
-        approvalDecision: scope === null ? null : approvalDecisionFor(runtime.store, taskId, scope, now, {
+        // The decision card is about a waiting approval: an approved task (a build, its result) never pays for it.
+        approvalDecision: scope === null || approvalOf(scope).approved ? null : approvalDecisionFor(runtime.store, taskId, scope, now, {
           evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
         }),
         // The phase route (v47): one projection for the card, the ceremony,
