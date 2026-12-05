@@ -150,7 +150,8 @@ jobs:
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" canary'
-      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+      # Types are the same on every shard and platform: one shard per run checks them (pipeline speed).
+      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run build'
@@ -312,8 +313,6 @@ jobs:
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" canary'
-      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
-        run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: '"$RUNNER_TEMP/candidate" run -- npm run build'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.

@@ -124,7 +124,9 @@ jobs:
       - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - run: '"$RUNNER_TEMP/candidate" canary'
-      - run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
+      # Types are the same on every shard and platform: one shard per run checks them (pipeline speed).
+      - if: ${{ matrix.shard == 1 }}
+        run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
       - run: '"$RUNNER_TEMP/candidate" run -- npm run build'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);
@@ -246,7 +248,6 @@ jobs:
       - run: '"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts'
       # Inside this job, not beside it: what it proves is this job's own isolation.
       - run: '"$RUNNER_TEMP/candidate" canary'
-      - run: '"$RUNNER_TEMP/candidate" run -- npm run typecheck'
       - run: '"$RUNNER_TEMP/candidate" run -- npm run build'
       # Vitest's own JSON report, back on fd 3 and converted on the trusted side: no candidate script summarizes it.
       # TOOLROLL_REQUIRE_NATIVE: a native attack that can't run here fails instead of skipping (a skip is not evidence);

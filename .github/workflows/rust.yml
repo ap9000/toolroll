@@ -52,6 +52,26 @@ jobs:
           test -n "$toolchain"
           rustup toolchain install "$toolchain" --profile minimal --component rustfmt,clippy
           cd tui && cargo --version && rustc --version
+      # Cargo's downloads only: every .crate is checked against tui/Cargo.lock's checksum when used, so a restored
+      # copy can't change what is built.
+      - name: Cargo downloads (checked against tui/Cargo.lock)
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/Cargo.lock') }}
+          restore-keys: cargo-registry-${{ runner.os }}-${{ runner.arch }}-
+      # Build output, for this pull-request-only check (never the published binaries' build): keyed on the toolchain,
+      # the lock file and the target, so a stale build only costs a recompile.
+      - name: Cargo build output (pull-request checks only)
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: tui/target
+          key: cargo-target-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-${{ hashFiles('tui/**/*.rs') }}
+          restore-keys: |
+            cargo-target-checks-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-
       - name: Format
         working-directory: tui
         run: cargo fmt --all --check
