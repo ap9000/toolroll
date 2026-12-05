@@ -4,6 +4,7 @@
  */
 import { afterEach, describe, expect, test } from "vitest";
 import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -233,6 +234,39 @@ describe("ownerMode(store) precedence rules", () => {
       // The invite is back: Secure, not a Fast reading left over from inside the rolled-back transaction.
       expect(ownerMode(store, NOW)).toBe("secure");
     } finally {
+      store.close();
+    }
+  });
+
+  test("a reuse reads nothing; a write here, or another connection's commit from the next turn on, reads again", async () => {
+    const file = join(scratch(), "orders.db");
+    const { store } = singleOwnerStore(file);
+    const other = openStore(file);
+    try {
+      expect(ownerMode(store, NOW)).toBe("fast");
+      // Asked again within the same turn: answered from the cache, with no statement at all (it is asked on many checks
+      // per request; 0.9.135's per-check probe statement put every engine read over its wire budget).
+      const sqlite = createRequire(import.meta.url)("node:sqlite") as { StatementSync: { prototype: Record<string, (...args: unknown[]) => unknown> } };
+      let statements = 0;
+      const originals = (["run", "get", "all", "iterate"] as const).map(name => [name, sqlite.StatementSync.prototype[name]!] as const);
+      for (const [name, original] of originals) sqlite.StatementSync.prototype[name] = function (this: unknown, ...args: unknown[]) { statements++; return original.apply(this, args); };
+      try {
+        for (let i = 0; i < 5; i++) expect(ownerMode(store, NOW)).toBe("fast");
+      } finally {
+        for (const [name, original] of originals) sqlite.StatementSync.prototype[name] = original;
+      }
+      expect(statements).toBe(0);
+      // A write on this connection is read at once.
+      const inv = store.mintInvite("approver", "alex", NOW);
+      expect(ownerMode(store, NOW)).toBe("secure");
+      store.revokeInvite(inv.id, NOW);
+      expect(ownerMode(store, NOW)).toBe("fast");
+      // Another connection's commit (another process, as far as this connection knows) is read from the next turn on.
+      setOwnerMode(other, "secure", "alex", NOW);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(ownerModeSetting(store, NOW)).toMatchObject({ mode: "secure", explicit: true });
+    } finally {
+      other.close();
       store.close();
     }
   });

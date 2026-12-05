@@ -4,6 +4,14 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.141 — 2026-12-06
+
+The Result tab and the engine views read each fact once per request again.
+
+**Fixed**
+- The Result tab runs about half the database reads it did since 0.9.135 (1,011 → 524 per load in the wire world),
+  and the step cards, result files, live session and thread views are back under their read budgets.
+
 ## 0.9.140 — 2026-12-06
 
 No spawned helper can hold a chat thread or flow hostage, and reviews send work back only for what matters.

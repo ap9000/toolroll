@@ -13,6 +13,41 @@ type State = { telemetry: ServerTelemetry; measuringWait: boolean };
  * end of a transaction in which nothing at all was counted since it opened (it has nothing to take back). */
 let writes = 0;
 export const writesSoFar = (): number => writes;
+/** The request's saved reads (work-reads.ts registers them here when it loads): a Store method asked many times per
+ * request reads through them, and a saving store is unwrapped to its own connection, without store.ts or owner-mode.ts
+ * importing work-reads.ts (that would close an import cycle through workspace-revision.ts and runner.ts). */
+type RequestReads = { reader: <T extends object>(store: T) => T; base: <T extends object>(store: T) => T };
+let requestReads: RequestReads | null = null;
+export const setRequestReads = (reads: RequestReads): void => { requestReads = reads; };
+/** `store` read through this request's saved reads (itself outside a request, or before work-reads.ts loaded). */
+export const throughRequestReads = <T extends object>(store: T): T => requestReads === null ? store : requestReads.reader(store);
+/** The Store a request's saving store reads through (itself when it is one already). */
+export const baseStoreOf = <T extends object>(store: T): T => requestReads === null ? store : requestReads.base(store);
+
+/** The event loop's turn: it moves once the synchronous code that asked has run (a microtask), so the code after any
+ * await is a new turn. */
+let turn = 0, turning = false;
+export function currentTurn(): number {
+  if (!turning) { turning = true; queueMicrotask(() => { turning = false; turn++; }); }
+  return turn;
+}
+
+const turnVersions = new WeakMap<Database, { turn: number; value: string }>();
+/** The file's data version as this turn of the event loop sees it: one PRAGMA per connection per turn, shared by every
+ * reader of it (the bounded staleness work-reads.ts accepts for every saved answer: a commit by another connection is
+ * seen from the next turn on). `exact` reads it anew, and that reading stands for the rest of the turn. */
+export function dataVersionThisTurn(db: Database, exact = false): string | null {
+  const now = currentTurn(), held = turnVersions.get(db);
+  if (!exact && held !== undefined && held.turn === now) return held.value;
+  try {
+    const value = String(db.prepare("PRAGMA data_version").get()?.["data_version"]);
+    turnVersions.set(db, { turn: now, value });
+    return value;
+  } catch { turnVersions.delete(db); return null; }
+}
+
+/** Whether `db` is a connection this module counts (every Store connection is): only then does writesSoFar see its writes. */
+export const countsWritesOf = (db: object): boolean => states.has(db as Database);
 const ownTemp = (op: string) => /^(?:CREATE\s+TEMP\s+TABLE\s+"so_work_ranked_\d+"|(?:DROP\s+TABLE\s+IF\s+EXISTS|DELETE\s+FROM)\s+temp\."so_work_ranked_\d+"$|INSERT\s+INTO\s+temp\."so_work_ranked_\d+"\s)/i.test(op);
 const opening = (op: string) => /^(?:BEGIN(?:\s+(?:DEFERRED|IMMEDIATE|EXCLUSIVE))?(?:\s+TRANSACTION)?|SAVEPOINT\s+\w+)\s*;?$/i.test(op);
 const settingOnly = (op: string) => /^PRAGMA\s+busy_timeout\s*=\s*\d+\s*;?$/i.test(op);

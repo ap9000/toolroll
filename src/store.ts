@@ -38,7 +38,7 @@ import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
 import { isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
-import { instrumentDatabase, measureWriteWait } from "./sqlite-telemetry.js";
+import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
 import { tuneConnection } from "./db-tuning.js";
 import { trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
@@ -3571,7 +3571,9 @@ export class Store {
   /** The full account row for identity checks (v29): hash, role,
    * generation, revocation — one read, no inference. */
   accountOf(name: string): { credentialHash: string; passwordSet: boolean; role: "approver" | "viewer"; generation: number; revokedAt: string | null; projects: ProjectAccess } | null {
-    const row = this.db
+    // Asked on many checks per request (every admission, every row's access): read through the request's saved reads
+    // (work-reads.ts), which reuse an answer only while nothing was written since, so a request reads each account once.
+    const row = throughRequestReads(this).handle
       .prepare("SELECT credential_hash, password_set, role, generation, revoked_at, projects_json FROM approver WHERE name = ?")
       .get(name);
     if (row === undefined) return null;
