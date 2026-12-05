@@ -302,7 +302,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(asked).toHaveLength(2);
   });
 
-  test("a failed wake turn with nothing shown is retried once with a new requestId, then acknowledged", async () => {
+  test("a failed wake turn is retried once with a new requestId, then acknowledged", async () => {
     follow(t0);
     file("retry-1", at(1));
     store.setTaskState("retry-1", "cancelled", at(2));
@@ -325,14 +325,51 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     await pass(at(5));
     expect(asked).toHaveLength(2);
 
-    // A failed turn that already showed assistant text is acknowledged at once (no retry -> no second reply).
+    // A failed turn that already showed partial text is retried once too, then acknowledged.
     file("shown-1", at(6));
     store.setTaskState("shown-1", "cancelled", at(7));
     answer = "failed-shown";
     await pass(at(8));
     expect(asked).toHaveLength(3);
+    expect(leadFollowStatus(store, who.name).detail).toContain("Retrying once");
     await pass(at(9));
-    expect(asked).toHaveLength(3);
+    expect(asked).toHaveLength(4);
+    expect(asked[3]!.requestId).not.toBe(asked[2]!.requestId);
+    expect(leadFollowStatus(store, who.name).detail).toBe("The lead response stopped. Open chat to continue; crew work was not rerun.");
+    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toHaveLength(2);
+    await pass(at(10));
+    expect(asked).toHaveLength(4);
+  });
+
+  test("an older lead-filed task that stalls before the first scan still wakes the lead, naming the reason", async () => {
+    // Filed and approved long before follow, never touched again.
+    const made = fileTaskProposal(store, { id: "old-stall", title: "Fix billing", repo, filedVia: "lead", planning: "skip" }, at(-10));
+    if (!made.ok) throw Error(made.message);
+    propose(store, { taskId: "old-stall", goal: "fix billing", now: at(-10) });
+    approve(store, "old-stall", "operator", at(-10), store.getScope("old-stall")!.digest, token);
+    follow(t0);
+    // The builder stops checking in before the first scan; no task record changes.
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5),
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    expect(asked).toHaveLength(1);
+    const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
+    expect(updates).toEqual([expect.objectContaining({ task: "old-stall", state: "stalled", detail: expect.stringContaining("Builder disconnected") })]);
+    expect(followEvents()).toEqual([["old-stall", "stalled"]]);
+  });
+
+  test("a failed met-commitment turn is retried once on the next pass, then never again", async () => {
+    follow(t0);
+    recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Check on the build", condition: { kind: "time", at: at(5).toISOString() } }, at(1));
+    answer = "failed";
+    await pass(at(6));
+    expect(asked).toHaveLength(1);
+    await pass(at(7));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.requestId).not.toBe(asked[0]!.requestId);
+    expect(asked[1]!.context).toContain("untrusted commitment data");
+    await pass(at(8));
+    await pass(at(9));
+    expect(asked).toHaveLength(2);
   });
 
   test("carryLeadFollow defaults on with no grant, carries enabled grants across conversations, and keeps explicit off", async () => {
