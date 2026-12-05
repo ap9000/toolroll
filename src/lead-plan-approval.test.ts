@@ -232,7 +232,7 @@ describe("lead-for-owner plan auto-approval", () => {
       expect(messages).toEqual([
         {
           role: "assistant",
-          text: "I approved the plan for Fix invoice totals for you; it's building.",
+          text: "I approved the plan for Fix invoice totals for you.",
           activity: `lead-approved:${taskId}:${scope.digest}`,
         },
       ]);
@@ -268,7 +268,7 @@ describe("lead-for-owner plan auto-approval", () => {
       const second = finalizePlannedTask(store, evidenceRoot, { taskId: "t-task-thread", title: "Tighten parser" });
       expect(second.result.ok).toBe(true);
       const msgs = store.handle.prepare("SELECT text FROM lead_message WHERE thread = ?").all(taskThread.id) as Array<{ text: string }>;
-      expect(msgs).toEqual([{ text: "I approved the plan for Tighten parser for you; it's building." }]);
+      expect(msgs).toEqual([{ text: "I approved the plan for Tighten parser for you." }]);
     } finally {
       store.close();
     }
@@ -426,6 +426,105 @@ describe("lead-for-owner plan auto-approval", () => {
         .prepare("SELECT outcome, detail FROM action_ledger WHERE repo = ? AND action = ? ORDER BY id DESC LIMIT 1")
         .get(REPO, LEAD_PLAN_APPROVAL_ACTION);
       expect(ledger).toEqual({ outcome: "off", detail: "The lead approves build plans: On → Off" });
+    } finally {
+      store.close();
+    }
+  });
+
+  test.each([
+    ["protected-path", { notRequester: false, protectProject: false, protectedPaths: ["src/billing.ts"] }],
+    ["protect-project", { notRequester: false, protectProject: true, protectedPaths: [] as string[] }],
+    ["requester-rule", { notRequester: true, protectProject: false, protectedPaths: [] as string[] }],
+  ])("approval rules changed after the lead approved (%s) withdraw the queued seal and refuse dispatch", (scenario, rules) => {
+    const { store } = setupStore("fast");
+    try {
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, {
+        taskId: `t-rules-${scenario}`,
+        filedBy: { name: "alex", kind: "person" },
+      });
+      // A second queued task, not touching the path and not filed by the owner, keeps its seal unless the whole project is protected.
+      const other = finalizePlannedTask(store, evidenceRoot, { taskId: `t-other-${scenario}`, touches: ["docs/readme.md"] });
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
+
+      store.setApprovalRules(REPO, rules, "alex", later(3_000));
+
+      expect(store.scopeSealed(taskId)).toBe(false);
+      expect(store.getScope(taskId)?.approvalBasis).toBeNull();
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(true); // unsealed: no mode authority to remove
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => `lease-b-${scenario}` }).ok).toBe(false);
+      const withdrawn = store.handle
+        .prepare("SELECT subject, body FROM notification WHERE dedupe_key LIKE ?")
+        .all(`lead-plan-withdrawn:${taskId}:%`);
+      expect(withdrawn).toEqual([{ subject: "Plan needs your approval", body: "This project's approval rules changed. Approve this plan before it builds." }]);
+
+      const otherSealed = store.getScope(other.taskId)?.approvalBasis === "lead-for-owner";
+      expect(otherSealed).toBe(scenario !== "protect-project");
+      expect(scopeApprovedForDispatch(store, other.taskRef, later(4_000))).toBe(scenario !== "protect-project");
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a rules change that races the withdrawal still refuses dispatch at both belts", () => {
+    const { store } = setupStore("fast");
+    try {
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-race" });
+      expect(scopeApprovedForDispatch(store, taskRef, later(2_000))).toBe(true);
+      // Written straight to the table: no withdrawal ran, the seal is still on the row.
+      store.handle
+        .prepare("INSERT INTO approval_policy (repo, not_requester, protect_project, protected_paths, updated_by, updated_at) VALUES (?,?,?,?,?,?)")
+        .run(REPO, 0, 0, JSON.stringify(["src/billing.ts"]), "alex", later(3_000).toISOString());
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(scopeApprovedForDispatch(store, taskRef, later(4_000))).toBe(false);
+      expect(store.modeApprovalLive(taskRef, later(4_000))).toBe(false);
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(4_000), newLeaseId: () => "lease-race" }).ok).toBe(false);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a running lead-approved task keeps its seal when approval rules change", () => {
+    const { store } = setupStore("fast");
+    try {
+      const { taskId, taskRef } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-running" });
+      expect(acquireIfReady(store, taskRef, "runner-a", { token: RUNNER_TOKEN, now: later(2_000), newLeaseId: () => "lease-running" }).ok).toBe(true);
+      store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/billing.ts"] }, "alex", later(3_000));
+      expect(store.getScope(taskId)?.approvalBasis).toBe("lead-for-owner");
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM notification WHERE dedupe_key LIKE 'lead-plan-withdrawn:%'").get()).toEqual({ n: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a plan approved before any lead thread existed shows its note once, on the owner's lead thread", () => {
+    const { store, token } = setupStore("fast");
+    try {
+      const { taskId } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-late-note" });
+      const digest = store.getScope(taskId)!.digest;
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_thread").get()).toEqual({ n: 0 });
+
+      const { thread } = store.openLeadThread("alex", "c".repeat(64), later(5_000));
+      const notes = () => store.handle.prepare("SELECT thread, text, activity FROM lead_message WHERE activity LIKE 'lead-approved:%' ORDER BY id").all();
+      expect(notes()).toEqual([{ thread: thread.id, text: "I approved the plan for Fix invoice totals for you.", activity: `lead-approved:${taskId}:${digest}` }]);
+
+      // Reopening the live thread, or opening under a new ceiling, adds none.
+      expect(store.openLeadThread("alex", "c".repeat(64), later(6_000)).thread.id).toBe(thread.id);
+      const changed = store.openLeadThread("alex", "d".repeat(64), later(7_000));
+      expect(changed.ceilingChanged).toBe(true);
+      expect(notes()).toHaveLength(1);
+
+      // Another approver never sees it.
+      addApprover(store, "vera", later(8_000), { name: "alex", token });
+      const vera = store.openLeadThread("vera", "c".repeat(64), later(9_000)).thread;
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_message WHERE thread = ?").get(vera.id)).toEqual({ n: 0 });
+
+      // Outside the 14-day window, nothing is delivered.
+      store.closeLeadThreadsFor("alex", later(10_000));
+      store.handle.prepare("DELETE FROM lead_message WHERE activity LIKE 'lead-approved:%'").run();
+      const stale = store.openLeadThread("alex", "c".repeat(64), new Date(T0.getTime() + 15 * 24 * 60 * 60_000)).thread;
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_message WHERE thread = ?").get(stale.id)).toEqual({ n: 0 });
     } finally {
       store.close();
     }

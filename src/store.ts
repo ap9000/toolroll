@@ -10,7 +10,7 @@ import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
 import { ownerMode, ownerModeSetting } from "./owner-mode.js";
-import { leadPlanApprovalSetting, leadPlanEvidenceMatches } from "./lead-plan-approval.js";
+import { deliverPendingLeadPlanNotes, leadPlanApprovalSetting, leadPlanEvidenceMatches, leadPlanSealStillStands, withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
@@ -3573,10 +3573,9 @@ export class Store {
     if (external === undefined) return true;
     const taskId = String(external["external_id"]);
     const scope = this.getScope(taskId);
-    if (scope !== null && scope.approvedAt !== null && scope.approvalBasis === "lead-for-owner") {
-      const mode = ownerModeSetting(this, now);
-      if (mode.mode !== "fast" || mode.owner === null || mode.owner !== scope.approvedBy) return false;
-    }
+    // A lead-for-owner seal stands only while Fast mode, the owner, the project setting, the approval rules and the
+    // organisation policy still allow it (lead-plan-approval.ts).
+    if (scope !== null && scope.approvedAt !== null && scope.approvalBasis === "lead-for-owner" && !leadPlanSealStillStands(this, taskId, now)) return false;
     const live = liveReleaseOf(this, taskId, "dispatch", now);
     return !live.applies || live.ok;
   }
@@ -3927,6 +3926,15 @@ export class Store {
       // Protected work is always a person's: a flow here (or building here) stops running on its own, and its queued
       // approvals are withdrawn (flow-unattended.ts). The dispatch belts check the rules again for any race.
       if (isProtectedWork(next, [])) endUnattendedGrants(this, { repo }, by, "project protected", now);
+      // A queued, unclaimed plan the lead approved for the owner that these rules now refuse (a protected path it
+      // touches, a protected project, the requester rule) goes back to the owner (lead-plan-approval.ts).
+      withdrawLeadPlanApprovals(this, {
+        repo,
+        reason: "This project's approval rules changed. Approve this plan before it builds.",
+        by,
+        now,
+        only: taskId => !leadPlanSealStillStands(this, taskId, now),
+      });
       // A project that now needs two people can't be Flexible: its terms end here (flexible.ts).
       endLapsedFlexible(this, { repo }, by, now);
     });
@@ -11141,7 +11149,10 @@ export class Store {
       } else if (live !== undefined) return { thread: readLeadThread(live), ceilingChanged: false };
       const inserted = this.runSql("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)", approver, ceilingDigest, now.toISOString(), scope.kind, key);
       const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
-      return { thread: readLeadThread(row as Record<string, unknown>), ceilingChanged };
+      const thread = readLeadThread(row as Record<string, unknown>);
+      // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
+      if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
+      return { thread, ceilingChanged };
     });
   }
 

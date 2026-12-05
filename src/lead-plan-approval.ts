@@ -121,7 +121,7 @@ export function leadPlanEvidenceMatches(
  */
 export function withdrawLeadPlanApprovals(
   store: Store,
-  options: { repo?: string | null; reason: string; by: string; now: Date },
+  options: { repo?: string | null; reason: string; by: string; now: Date; only?: (taskId: string) => boolean },
 ): string[] {
   const stamp = options.now.toISOString();
   const repoClause = options.repo == null ? "" : " AND task_ref.repo = ?";
@@ -134,17 +134,17 @@ export function withdrawLeadPlanApprovals(
   const demoted = store.handle
     .prepare(`SELECT task_id FROM task_scope ${demotable}`)
     .all(...args)
-    .map(row => String(row["task_id"]));
+    .map(row => String(row["task_id"]))
+    .filter(taskId => options.only === undefined || options.only(taskId));
   if (demoted.length === 0) return [];
-  store.handle
-    .prepare(
-      `UPDATE task_scope
-          SET approved_at = NULL, approved_by = NULL, approved_digest = NULL,
-              approved_profile_json = NULL, approved_route_json = NULL,
-              approval_basis = NULL, mode_digest = NULL
-        ${demotable}`,
-    )
-    .run(...args);
+  const demote = store.handle.prepare(
+    `UPDATE task_scope
+        SET approved_at = NULL, approved_by = NULL, approved_digest = NULL,
+            approved_profile_json = NULL, approved_route_json = NULL,
+            approval_basis = NULL, mode_digest = NULL
+      ${demotable} AND task_scope.task_id = ?`,
+  );
+  for (const taskId of demoted) demote.run(...args, taskId);
   for (const taskId of demoted) {
     const ref = store.lookupRef(taskId);
     if (ref === null) continue;
@@ -229,10 +229,83 @@ export function noteLeadPlanApproved(
       .prepare("SELECT id FROM lead_message WHERE thread = ? AND activity = ? LIMIT 1")
       .get(thread.id, tag);
     if (existing !== undefined) return false;
-    const title = cleanTitle(store.getTask(taskId)?.title ?? taskId) || taskId;
-    const text = `I approved the plan for ${title} for you; it's building.`;
-    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text, activity: tag }, now);
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: leadPlanNoteText(store, taskId), activity: tag }, now);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The one-line lead-thread note. Stays true when delivered later (no "it's building"). */
+function leadPlanNoteText(store: Store, taskId: string): string {
+  const title = cleanTitle(store.getTask(taskId)?.title ?? taskId) || taskId;
+  return `I approved the plan for ${title} for you.`;
+}
+
+/** How far back and how many recent lead approvals a newly opened lead thread catches up on. */
+export const LEAD_PLAN_NOTE_WINDOW_MS = 14 * 24 * 60 * 60_000;
+export const LEAD_PLAN_NOTE_LIMIT = 20;
+
+/**
+ * Durable delivery of lead-thread notes: the `lead plan approval` / `lead-for-owner` ledger row is the outbox.
+ * Called when `owner`'s general lead thread opens; appends one line to `threadId` for each recent approval
+ * (newest 20, last 14 days) whose `lead-approved:<task>:<digest>` note is in none of that owner's lead threads.
+ * Bounded, deduped, and never throws. Returns how many notes it appended.
+ */
+export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadId: number, now: Date): number {
+  try {
+    const since = new Date(now.getTime() - LEAD_PLAN_NOTE_WINDOW_MS).toISOString();
+    const rows = store.handle
+      .prepare(
+        `SELECT task_id, detail FROM action_ledger
+          WHERE action = ? AND outcome = 'lead-for-owner' AND actor = ? AND task_id IS NOT NULL AND at >= ?
+          ORDER BY id DESC LIMIT ?`,
+      )
+      .all(LEAD_PLAN_APPROVED_ACTION, owner, since, LEAD_PLAN_NOTE_LIMIT);
+    const seen = store.handle.prepare(
+      `SELECT 1 AS hit FROM lead_message JOIN lead_thread ON lead_thread.id = lead_message.thread
+        WHERE lead_thread.approver = ? AND lead_message.activity = ? LIMIT 1`,
+    );
+    let appended = 0;
+    // Oldest first, so the thread reads in the order the approvals happened.
+    for (const row of rows.reverse()) {
+      let digest: unknown;
+      try {
+        const detail = JSON.parse(String(row["detail"])) as Record<string, unknown> | null;
+        if (detail === null || detail["owner"] !== owner || detail["via"] !== "lead") continue;
+        digest = detail["digest"];
+      } catch {
+        continue;
+      }
+      if (typeof digest !== "string" || digest === "") continue;
+      const taskId = String(row["task_id"]);
+      const tag = `lead-approved:${taskId}:${digest}`;
+      if (seen.get(owner, tag) !== undefined) continue;
+      store.appendLeadMessage({ thread: threadId, turn: null, role: "assistant", text: leadPlanNoteText(store, taskId), activity: tag }, now);
+      appended += 1;
+    }
+    return appended;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Does a `lead-for-owner` seal still stand under the current rules? Fast mode with the same single owner, the project
+ * setting on, the project's approval rules still letting the lead seal (`approvalGate(..., "mode")`: protected paths,
+ * a protected project, the requester rule), and the organisation policy not refusing the terms. Path matching runs
+ * only in TypeScript (`isProtectedWork`), so the dispatch belts call this beside `leadPlanSealSql`.
+ */
+export function leadPlanSealStillStands(store: Store, taskId: string, now: Date): boolean {
+  try {
+    const scope = store.getScope(taskId);
+    if (scope === null || scope.approvedAt === null || scope.approvalBasis !== "lead-for-owner") return false;
+    const mode = ownerModeSetting(store, now);
+    if (mode.mode !== "fast" || mode.owner === null || mode.owner !== scope.approvedBy) return false;
+    const ref = store.lookupRef(taskId);
+    if (ref === null || ref.repo === null || !leadPlanApprovalSetting(store, ref.repo, now).enabled) return false;
+    if (store.approvalGate(taskId, mode.owner, "mode").verdict !== "seal") return false;
+    return store.scopePolicyRefusal(taskId) === null;
   } catch {
     return false;
   }
