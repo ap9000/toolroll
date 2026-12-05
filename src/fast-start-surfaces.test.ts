@@ -26,7 +26,8 @@ const fieldOf = (html: string, name: string): string => new RegExp(`name="${name
 describe("New task", () => {
   test("a small task shows the terms; Build files and approves it, as the local owner", async () => {
     const session = await world.localSession();
-    const shown = await world.post("/tasks/add", session.cookie, { csrf: session.csrf, title: "Fix the typo in the footer", repo: world.repo, "planning-policy": "choice", "plan-first": "1" });
+    // "Read code before planning" left off (an unticked box sends nothing): the person chose to build, so the terms show.
+    const shown = await world.post("/tasks/add", session.cookie, { csrf: session.csrf, title: "Fix the typo in the footer", repo: world.repo, "planning-policy": "choice" });
     expect(shown.status).toBe(200);
     const page = shown.body;
     expect(page).toContain("Build approves exactly these terms.");

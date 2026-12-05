@@ -12,12 +12,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { openStore, type Store } from "./store.js";
-import { addApprover, authenticateApprover, freshFacts, type FreshFacts } from "./scope.js";
+import { addApprover, approve, approvalOf, authenticateApprover, freshFacts, propose, type FreshFacts } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
-import { INSTALLATION_SCOPE } from "./agentconfig.js";
-import { applyModelChoices, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
+import { INSTALLATION_SCOPE, resolveRouteCandidates } from "./agentconfig.js";
+import { applyModelChoices, HAIKU, OPUS, presetChange, presetInUse, previewModelChange, SONNET } from "./model-choices.js";
+import { legOf, recommendRoute, routeFromJson, routeProblems } from "./phase-routing.js";
 import { approveSetup, previewSetup } from "./control-setup.js";
+import { setOwnerMode } from "./owner-mode.js";
+import { runOperate } from "./operate.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string, password: string;
 
@@ -143,4 +146,201 @@ test("a fresh installation: the page opens on Sized by job, ready to apply, with
   expect(store.phaseConfig(repo, "build")).toBeNull(); // Sonnet 5.5 is what it inherits: no project row of its own
   // A second project's setup leaves the chosen installation alone.
   expect(previewSetup(store, repo, inputs)).toMatchObject({ ok: true, models: null });
+});
+
+test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
+  const cookie = await login("alex", password);
+  const modelsJson = JSON.parse(await (await fetch(`${base}/engine/models`, { headers: { cookie, accept: "application/json" } })).text()) as {
+    roles: { key: string; choices: { provider: string; label: string; models: { value: string; label: string }[] }[] }[];
+  };
+  const buildChoices = modelsJson.roles.find(one => one.key === "build")!.choices;
+  expect(buildChoices.find(one => one.provider === "antigravity")?.label).toMatch(/^Gemini/);
+  expect(buildChoices.find(one => one.provider === "gemini")?.label).toMatch(/^Gemini CLI/);
+  expect(buildChoices.some(one => one.provider === "pi")).toBe(true);
+  expect(buildChoices.some(one => one.provider === "opencode")).toBe(true);
+  // buildsOnly agents are not offered for planning or review.
+  const planChoices = modelsJson.roles.find(one => one.key === "plan")!.choices;
+  expect(planChoices.some(one => one.provider === "antigravity" || one.provider === "pi")).toBe(false);
+
+  // Set up claude with explicit repair + repair-strong, then save build + build-strong to antigravity via free-text id.
+  const now = new Date();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", SONNET, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
+
+  const html = await page(cookie);
+  expect(html).toContain('value="antigravity|__custom__"');
+  const csrf = field(html, "csrf"), digest = field(html, "digest");
+
+  // Blank custom model is cleanly rejected.
+  const blank = new URLSearchParams({ csrf, digest, scope: INSTALLATION_SCOPE, build: "antigravity|", password });
+  expect((await post({ cookie }, "/settings/models/agent", blank)).location).toMatch(/problem=Enter a model id/);
+
+  // Saving antigravity build + build-strong moves both routine repair and repair-strong along in one transaction.
+  const save = new URLSearchParams({
+    csrf, digest, scope: INSTALLATION_SCOPE, password,
+    plan: `claude|${OPUS}`,
+    build: "antigravity|gemini-4-neon",
+    "build-strong": "antigravity|gemini-4-neon",
+    repair: `claude|${SONNET}`,
+    review: "codex|gpt-5.4",
+  });
+  expect((await post({ cookie }, "/settings/models/agent", save)).location).toMatch(/Repairs now follow the builder/);
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseConfig(INSTALLATION_SCOPE, "repair")).toBeNull();
+  expect(store.phaseTierConfig(INSTALLATION_SCOPE, "repair", "strong")).toBeNull();
+});
+
+test("Settings -> Models project save with mixed tiers (build=antigravity, build-strong=clear/inherit claude) writes explicit repair-strong and passes routeProblems for small and large tasks", async () => {
+  const cookie = await login("alex", password);
+  const now = new Date();
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", now);
+  store.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "strong", "claude", OPUS, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "repair", "claude", HAIKU, "alex", now);
+  store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
+
+  const html = await page(cookie, `/settings/models?scope=${encodeURIComponent(repo)}`);
+  const csrf = field(html, "csrf"), digest = field(html, "digest");
+
+  const save = new URLSearchParams({
+    csrf, digest, scope: repo, password,
+    plan: "clear",
+    "plan-strong": "clear",
+    "build-light": "clear",
+    build: "antigravity|gemini-4-neon",
+    "build-strong": "clear",
+    repair: "clear",
+    review: "clear",
+    "review-strong": "clear",
+  });
+  const res = await post({ cookie }, "/settings/models/agent", save);
+  expect(res.location).toMatch(/said=.*Repairs now follow the builder/);
+  expect(store.phaseConfig(repo, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseTierConfig(repo, "build", "strong")).toBeNull();
+  expect(store.phaseConfig(repo, "repair")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  expect(store.phaseTierConfig(repo, "repair", "strong")).toMatchObject({ provider: "claude", model: OPUS });
+
+  const candidates = resolveRouteCandidates(store, repo);
+  expect(candidates.ok).toBe(true);
+  if (!candidates.ok) throw new Error(candidates.problem);
+  for (const size of ["small", "large"] as const) {
+    const route = recommendRoute({
+      qualityMode: "default", evidence: [], publication: "none", overrides: [],
+      candidates: candidates.candidates,
+      size: { size, risky: false, source: "heuristic", reason: "" },
+    });
+    expect(routeProblems(route), `http settings size=${size}`).toEqual([]);
+  }
+});
+
+test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and CLI); Secure mode offers Re-route N tasks (button and --reroute)", async () => {
+  const cookie = await login("alex", password);
+  const now = new Date();
+  for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig(INSTALLATION_SCOPE, phase, "claude", SONNET, "alex", now);
+
+  const fileApproved = (id: string) => {
+    store.createTask({ id, title: `Waiting ${id}` }, now);
+    const ref = store.refFor("built-in", id).id;
+    store.placeTask(ref, repo, {}, now);
+    const sc = propose(store, { taskId: id, goal: `Goal ${id}`, touches: ["a.ts"], acceptance: [{ id: "c1", statement: "ok", how: null, evidence: ["check"] }], now });
+    const yes = approve(store, id, "alex", now, sc.digest, password);
+    if (!yes.ok) throw new Error(`approve ${id}: ${yes.reason}`);
+    return ref;
+  };
+
+  // --- Secure mode: saving in Settings -> Models does NOT auto-reroute; shows "Re-route N tasks" button ---
+  setOwnerMode(store, "secure", "alex", now);
+  fileApproved("t-sec-1");
+  fileApproved("t-sec-2");
+
+  const secBefore = await page(cookie);
+  const secSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf: field(secBefore, "csrf"),
+    digest: field(secBefore, "digest"),
+    scope: INSTALLATION_SCOPE,
+    password,
+    plan: `claude|${SONNET}`,
+    build: `claude|${OPUS}`,
+    review: `claude|${SONNET}`,
+  }));
+  expect(secSave.location).toMatch(/said=.*Re-route 2 tasks below to match/);
+  // Tasks stayed on sonnet and still approved.
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    expect(approvalOf(store.getScope(id)).approved).toBe(true);
+    expect(legOf(routeFromJson(store.getScope(id)!.approvedRouteJson!)!, "build").model).toBe(SONNET);
+  }
+  // Settings -> Models renders the "Re-route 2 tasks" form button.
+  const secAfter = await page(cookie);
+  expect(secAfter).toContain("Re-route 2 tasks");
+  expect(secAfter).toContain('name="reroute" value="1"');
+
+  // Clicking "Re-route 2 tasks" requires step-up auth in Secure mode, then re-routes them and requires re-approval.
+  const badReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
+    csrf: field(secAfter, "csrf"),
+    scope: INSTALLATION_SCOPE,
+    reroute: "1",
+    password: "wrong",
+  }));
+  expect(badReroute.location).toMatch(/problem=Enter your Toolroll password/);
+  expect(approvalOf(store.getScope("t-sec-1")).approved).toBe(true);
+
+  const okReroute = await post({ cookie }, "/settings/models/apply", new URLSearchParams({
+    csrf: field(secAfter, "csrf"),
+    scope: INSTALLATION_SCOPE,
+    reroute: "1",
+    password,
+  }));
+  expect(okReroute.location).toMatch(/said=2 waiting tasks moved to Claude .*they need your approval again/);
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    const sc = store.getScope(id)!;
+    expect(approvalOf(sc).approved).toBe(false);
+    expect(legOf(routeFromJson(sc.proposedRouteJson!)!, "build").model).toBe(OPUS);
+  }
+  // Once re-routed, the "Re-route N tasks" button disappears.
+  expect(await page(cookie)).not.toContain('name="reroute" value="1"');
+
+  // --- Secure mode CLI `config set`: offers `--reroute`, moves when `--reroute` is passed ---
+  const dbPath = join(dir, "orders.db");
+  const runCli = async (argv: string[]) => {
+    const out: string[] = [];
+    const code = await runOperate("config", argv, line => out.push(line), { databaseFile: dbPath });
+    return { code, text: out.join("\n") };
+  };
+  const secCli1 = await runCli(["set", "build", "--provider", "claude", "--model", HAIKU, "--as", "alex", "--token", password]);
+  expect(secCli1.code).toBe(0);
+  expect(secCli1.text).toContain("Re-route 2 tasks to match: re-run with --reroute");
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(OPUS);
+
+  const secCli2 = await runCli(["set", "build", "--provider", "claude", "--model", HAIKU, "--reroute", "--as", "alex", "--token", password]);
+  expect(secCli2.code).toBe(0);
+  expect(secCli2.text).toMatch(/2 waiting tasks moved to Claude .*they need your approval again/);
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(HAIKU);
+
+  // --- Fast mode: both Settings -> Models save and CLI `config set` auto-reroute immediately ---
+  setOwnerMode(store, "fast", "alex", now);
+  const fastBefore = await page(cookie);
+  const fastSave = await post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf: field(fastBefore, "csrf"),
+    digest: field(fastBefore, "digest"),
+    scope: INSTALLATION_SCOPE,
+    password,
+    plan: `claude|${SONNET}`,
+    build: `claude|${OPUS}`,
+    review: `claude|${SONNET}`,
+  }));
+  expect(fastSave.location).toMatch(/said=.*2 waiting tasks moved to Claude .*they need your approval again/);
+  for (const id of ["t-sec-1", "t-sec-2"]) {
+    expect(legOf(routeFromJson(store.getScope(id)!.proposedRouteJson!)!, "build").model).toBe(OPUS);
+    expect(approvalOf(store.getScope(id)).approved).toBe(false);
+  }
+
+  // Fast mode CLI `config set`: auto-reroutes without needing `--reroute`.
+  const fastCli = await runCli(["set", "build", "--provider", "claude", "--model", SONNET, "--as", "alex", "--token", password]);
+  expect(fastCli.code).toBe(0);
+  expect(fastCli.text).toMatch(/2 waiting tasks moved to Claude .*they need your approval again/);
+  expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(SONNET);
 });

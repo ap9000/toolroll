@@ -7,10 +7,10 @@
  * a real repository, a person's approval with release terms, checks sealed as the builder seals them.
  */
 import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
+import { approveReleaseWithPasskey, releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
 import { classifyCheckFailure, classifyRunCheck, recheckReleaseTask, releaseCheckStanding, RELEASE_RECHECK_ACTION, retriedInside } from "../../src/check-failure.js";
 import { regateTask } from "../../src/dispose.js";
-import { approve, propose } from "../../src/scope.js";
+import { propose } from "../../src/scope.js";
 import type { CheckReport } from "../../src/contracts/release-check.js";
 import { CHECK_LOAD_CAPTURE, checkLimitFor } from "../../src/check-load.js";
 import { sealJson } from "../../src/check-report.js";
@@ -226,7 +226,7 @@ describe("a release check purpose without terms: the same-candidate rerun, and o
     const scope = propose(f.store, { taskId: f.taskId, goal: `Verify ${f.approved}`, candidate: other, acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }], releaseCheck: purpose, now: LATER });
     // The earlier yes is withdrawn first: approve() refuses a release whose terms changed after an earlier approval.
     f.store.handle.prepare("UPDATE task_scope SET approved_at = NULL, approved_by = NULL, approved_digest = NULL, approved_profile_json = NULL WHERE task_id = ?").run(f.taskId);
-    expect(approve(f.store, f.taskId, "alex", LATER, scope.digest, f.password).ok).toBe(true);
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, scope.digest).ok).toBe(true);
     const { runId } = sealedCheck(f, f.taskId, other, () => null, { forceFull: true, plane: { configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" } });
     f.store.saveProofVerdict(runId, "refuted", ["the approved release check failed"], RELEASE_NOW, []);
     f.store.setTaskState(f.taskId, "done", RELEASE_NOW);

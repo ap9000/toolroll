@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 
 type HistoricalWitness = { observedAt: unknown; finishedAt: unknown; exitedAt?: unknown };
 
@@ -26,7 +27,7 @@ function newerMacProcess(pid: number, witness: HistoricalWitness | undefined): b
   if (observed === null || finished === null) return false;
   try {
     const start = birthOf(execFileSync("/bin/ps", ["-p", String(pid), "-o", "lstart="], {
-      encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      encoding: "utf8", env: withoutLeadTokenEnv({ ...process.env, LC_ALL: "C", TZ: "UTC" }),
       stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024,
       // Bound only this owned diagnostic child, never an agent or task.
       // A stalled/oversized lookup throws and leaves the witness occupied.
@@ -56,7 +57,7 @@ function groupTakenSinceExit(pgid: number, witness: HistoricalWitness | undefine
   const since = Math.max(observed, Math.min(exited, finished));
   try {
     const table = execFileSync("/bin/ps", ["-axo", "pid=,pgid=,lstart="], {
-      encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
+      encoding: "utf8", env: withoutLeadTokenEnv({ ...process.env, LC_ALL: "C", TZ: "UTC" }),
       stdio: ["ignore", "pipe", "ignore"], maxBuffer: 16 * 1024 * 1024, timeout: 5_000, killSignal: "SIGKILL",
     });
     let members = 0;

@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import { liveWindowLines, readLiveWindow } from "./live.js";
 import { validKeyTail } from "./live-records.js";
 import { runLiveCommands, type Store } from "./store.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
 
 export const PEEK_TAIL_LINES = 400;
@@ -265,7 +266,7 @@ export async function openInTmux(
 /** Hand the terminal to tmux and wait for it to come back. */
 export function attachTmux(session = "toolroll"): Promise<number> {
   return new Promise(resolve => {
-    const child = spawn("tmux", ["attach", "-t", session], { stdio: "inherit" });
+    const child = spawn("tmux", ["attach", "-t", session], { stdio: "inherit", env: withoutLeadTokenEnv(process.env) });
     child.on("exit", code => resolve(code ?? 0));
     child.on("error", () => resolve(1));
   });

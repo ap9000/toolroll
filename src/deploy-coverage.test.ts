@@ -14,9 +14,9 @@ import { storeEvidence } from "./evidence.js";
 import { releaseCheckPurposeFor } from "./release-carry.js";
 import { MAIN_PROOF_VALID_MS, mainReleaseProofProblem, recordMainReleaseProof, recordMainReleaseProofFailure } from "./release-main-proof.js";
 import { settleCoverage } from "./release-recheck.js";
-import { approve, propose } from "./scope.js";
+import { propose } from "./scope.js";
 import { effectiveCheckFacts, sealVerificationReceipt, verificationEvidence } from "./verification-evidence.js";
-import { builtRun, EVIDENCE, RELEASE_NOW, releaseFixture, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
+import { approveReleaseWithPasskey, builtRun, EVIDENCE, RELEASE_NOW, releaseFixture, VERSION, type ReleaseFixture } from "../test/release-fixture.js";
 import { mainReleaseProofProblem as candidateRule } from "../scripts/deploy-candidate.mjs";
 import { DEPLOY_PART_NAMES, parseHandshake } from "../scripts/release-check.mjs";
 
@@ -34,7 +34,7 @@ function mainRelease(kind: "main" | "branch" = "main") {
   const purpose = releaseCheckPurposeFor(g.store, { repo: g.repo, version: VERSION, branch: `release-${VERSION}`, pr: 240, candidate: g.approved, ...(kind === "main" ? { main: { check: "deploy" as const } } : {}) });
   if (!purpose.ok) throw new Error(purpose.why);
   const scope = propose(g.store, { taskId: g.taskId, goal: `Release ${VERSION} from main`, candidate: g.approved, acceptance: [{ id: "c1", statement: "The deploy check passes", how: null, evidence: ["check"] }], releaseCheck: purpose.purpose, now: RELEASE_NOW });
-  const yes = approve(g.store, g.taskId, "alex", RELEASE_NOW, scope.digest, g.password);
+  const yes = approveReleaseWithPasskey(g.store, g.taskId, "alex", RELEASE_NOW, scope.digest);
   if (!yes.ok) throw new Error(yes.reason);
   return purpose.purpose;
 }

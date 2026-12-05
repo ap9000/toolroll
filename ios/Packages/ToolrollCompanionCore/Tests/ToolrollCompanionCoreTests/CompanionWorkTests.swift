@@ -2,6 +2,19 @@ import Foundation
 import Testing
 @testable import ToolrollCompanionCore
 
+@Test("Decision-card RPC models preserve task, note and receipt")
+func decisionCardRPCModels() throws {
+    let key = "00000000-0000-4000-8000-000000000001"
+    let replan = TaskReplanRequest(task: "t-plan", note: "Explain the migration.", idempotencyKey: key)
+    let decline = TaskDeclineRequest(task: "t-plan", note: "No longer needed.", idempotencyKey: key)
+    #expect(try JSONDecoder().decode(TaskReplanRequest.self, from: JSONEncoder().encode(replan)) == replan)
+    #expect(try JSONDecoder().decode(TaskDeclineRequest.self, from: JSONEncoder().encode(decline)) == decline)
+    let replanned = try JSONDecoder().decode(TaskReplanResult.self, from: Data(#"{"task":"t-plan","planning":true,"noteId":7,"replayed":false}"#.utf8))
+    #expect(replanned.task == replan.task && replanned.planning && replanned.noteId == 7 && replanned.replayed == false)
+    let declined = try JSONDecoder().decode(TaskDeclineResult.self, from: Data(#"{"task":"t-plan","declined":true,"replayed":true}"#.utf8))
+    #expect(declined.task == decline.task && declined.declined && declined.replayed == true)
+}
+
 private func line(_ kind: DiffLineKind, _ text: String, old: Int?, new: Int?) -> DiffLine {
     DiffLine(kind: kind, text: text, oldLine: old, newLine: new)
 }

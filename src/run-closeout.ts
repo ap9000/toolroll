@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { basename, sep } from "node:path";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { localWitnessSql, type Store, type WorktreeRow } from "./store.js";
 import { sleep as defaultSleep } from "./sleep.js";
 
@@ -31,7 +32,7 @@ export type ProcessRow = { pid: number; ppid: number; pgid: number; bornAt: numb
  * carry private provider inputs. */
 export function processCensus(now = Date.now()): ProcessRow[] {
   if (process.platform === "win32") return [];
-  const text = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,etime=,tty=,comm="], { encoding: "utf8", timeout: 5_000, maxBuffer: 16 * 1024 * 1024 });
+  const text = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,etime=,tty=,comm="], { encoding: "utf8", timeout: 5_000, maxBuffer: 16 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) });
   return parseCensus(text, now);
 }
 
@@ -188,7 +189,7 @@ export function processesIn(paths: readonly string[]): Map<string, number[]> {
     return found;
   }
   let text = "";
-  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+  try { text = execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }); }
   catch (error) { text = String((error as { stdout?: unknown }).stdout ?? ""); }
   let pid = 0;
   for (const line of text.split("\n")) {

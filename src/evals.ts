@@ -38,6 +38,7 @@ import { runOracle, type OracleVerdict } from "./eval-oracle.js";
 import { personProof } from "./person-proof.js";
 import { observeProcessTree, stopProcessTree } from "./process-tree.js";
 import { processMayBeAlive } from "./process-liveness.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { combineReportedModels, type ReportedAmount } from "./reported-usage.js";
 import { authenticateApprover } from "./scope.js";
 import { deriveRunEfficiency } from "./run-efficiency.js";
@@ -495,7 +496,7 @@ async function runWorldProcess(spec: { file: string; args: string[]; env: Record
   onSpawn: (pgid: number) => void, persist: (processes: WorldProcesses) => void):
   Promise<{ timedOut: boolean; report: ChildReport; lingering: boolean; stopped: boolean; why: string | null; code: number | null }> {
   persist({ state: "starting", witnesses: [] });
-  const child: ChildProcess = spawn(spec.file, spec.args, { cwd, env: spec.env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+  const child: ChildProcess = spawn(spec.file, spec.args, { cwd, env: withoutLeadTokenEnv(spec.env), detached: true, stdio: ["ignore", "pipe", "pipe"] });
   const seen = new Map<number, boolean>();
   let unknownAncestry = false;
   const pgid = child.pid ?? -1;

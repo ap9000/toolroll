@@ -345,7 +345,7 @@ export type BrowserTaskApproval =
   | { key: string; kind: 'revision-problem'; leads: boolean; problem: string }
   | { key: string; kind: 'unresolved-profile'; leads: boolean; note: string; editHref: string }
   | { key: string; kind: 'consent-closed'; leads: boolean; title: string; why: string; href: string; actionLabel: string }
-  | { key: string; kind: 'sheet'; leads: boolean; sheet: BrowserPlanSheet };
+  | { key: string; kind: 'sheet'; leads: boolean; sheet: BrowserPlanSheet; decision?: import("./approval-summary.js").ApprovalDecision };
 export type BrowserTaskControl = {
   taskId: string;
   surface: 'task' | 'chat';
@@ -615,6 +615,7 @@ export type BrowserPlanTermRow = {
 
 export type BrowserPlanSheet = {
   digest: string;
+  decision?: import("./approval-summary.js").ApprovalDecision;
   deliverable: "report" | "branch";
   lead: string;
   approachRest: string;
@@ -1698,6 +1699,8 @@ export type BrowserWorkspace = {
   scripted?: boolean;
   /** Passwordless is on for this signed-in browser: ceremony password fields are left out (docs/plans/passwordless.md). */
   passwordless?: boolean;
+  /** Fast-mode acts currently authorized for this exact browser session + transport (`fastOwnerMay` in `serve.ts`). */
+  fastActs?: readonly string[];
   /** Signed in with the identity provider: step-up status (confirmed or confirm link) for workspace forms. */
   stepUp?: BrowserStepUp;
   /** Easy start: local owner with no password yet — href to /password/set carrying this page on. */

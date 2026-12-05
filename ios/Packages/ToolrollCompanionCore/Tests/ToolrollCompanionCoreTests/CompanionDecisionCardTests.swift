@@ -1,0 +1,156 @@
+import Foundation
+import Testing
+@testable import ToolrollCompanionCore
+
+@Test("ApprovalTerms decodes full decision card payload and preserves legacy fields")
+func decodesApprovalTermsWithDecision() throws {
+    let json = #"""
+    {
+      "key": "7a4e91c0b2f30000",
+      "revision": "Revision of #12",
+      "rows": [
+        { "label": "Goal", "words": "Show learned lessons on the Knowledge page", "lines": [] },
+        { "label": "Files", "words": "3 files", "lines": ["src/knowledge.ts", "src/server/pages.ts", "src/knowledge.test.ts"] }
+      ],
+      "warnings": ["Project checks: not sandboxed"],
+      "usualLabel": "Your usual project settings",
+      "usual": [{ "label": "Branch", "words": "Opens a pull request" }],
+      "decision": {
+        "question": "Build “Show learned lessons on the Knowledge page”?",
+        "from": "Claude Opus",
+        "summary": [
+          "Lists waiting lessons with Keep and Drop",
+          "Shows source task and project context",
+          "Adds unit tests for Keep and Drop transitions"
+        ],
+        "planSteps": 4,
+        "planFiles": 3,
+        "agents": { "plan": "Claude Opus", "build": "Gemini Neon", "review": "Codex" },
+        "estimateMinutes": 25,
+        "risk": {
+          "reach": "low",
+          "undo": "low",
+          "proof": "medium",
+          "secrets": "high"
+        },
+        "unusual": ["This project protects these files: two people must approve."],
+        "recommended": "approve",
+        "waiting": { "index": 1, "total": 4 }
+      }
+    }
+    """#
+    let terms = try JSONDecoder().decode(ApprovalTerms.self, from: Data(json.utf8))
+    #expect(terms.key == "7a4e91c0b2f30000")
+    #expect(terms.warnings == ["Project checks: not sandboxed"])
+    #expect(terms.rows.count == 2)
+
+    let decision = try #require(terms.decision)
+    #expect(decision.question == "Build “Show learned lessons on the Knowledge page”?")
+    #expect(decision.from == "Claude Opus")
+    #expect(decision.fromLine == "from Claude Opus")
+    #expect(decision.summary.count == 3)
+    #expect(decision.summaryBullets.count == 3)
+    #expect(decision.planSteps == 4)
+    #expect(decision.planFiles == 3)
+    #expect(decision.planScopeLine == "4 steps · 3 files")
+    #expect(decision.agents == .init(plan: "Claude Opus", build: "Gemini Neon", review: "Codex"))
+    #expect(decision.estimateMinutes == 25)
+    #expect(decision.executionLine == "Gemini Neon builds → Codex reviews · ~25 min")
+    #expect(decision.risk == .init(reach: .low, undo: .low, proof: .medium, secrets: .high))
+    #expect(decision.unusual == ["This project protects these files: two people must approve."])
+    #expect(decision.recommended == .approve)
+    #expect(decision.waiting == .init(index: 1, total: 4))
+    #expect(decision.waitingLine == "1 of 4 waiting")
+}
+
+@Test("ApprovalTerms decodes without decision and with nullable decision fields")
+func decodesAbsentAndNullableDecisionFields() throws {
+    let legacyJSON = #"""
+    {
+      "key": "legacy-key",
+      "rows": [{ "label": "Goal", "words": "Fix typo", "lines": [] }],
+      "warnings": ["Project checks: not sandboxed"],
+      "usualLabel": "Your usual project settings",
+      "usual": []
+    }
+    """#
+    let legacy = try JSONDecoder().decode(ApprovalTerms.self, from: Data(legacyJSON.utf8))
+    #expect(legacy.decision == nil)
+    #expect(legacy.warnings == ["Project checks: not sandboxed"])
+
+    let nullableJSON = #"""
+    {
+      "key": "no-plan-key",
+      "rows": [],
+      "warnings": [],
+      "usualLabel": "Your usual project settings",
+      "usual": [],
+      "decision": {
+        "question": "Approve the new plan for “Tighten auth”?",
+        "from": null,
+        "summary": ["One", "Two", "Three", "Four"],
+        "planSteps": null,
+        "planFiles": null,
+        "agents": { "plan": null, "build": "Neon", "review": null },
+        "estimateMinutes": null,
+        "risk": { "reach": "high", "undo": "medium", "proof": "low", "secrets": "future-level" },
+        "unusual": [],
+        "recommended": "replan",
+        "waiting": { "index": 0, "total": 0 }
+      }
+    }
+    """#
+    let withNulls = try JSONDecoder().decode(ApprovalTerms.self, from: Data(nullableJSON.utf8))
+    let decision = try #require(withNulls.decision)
+    #expect(decision.from == nil)
+    #expect(decision.fromLine == nil)
+    #expect(decision.summaryBullets == ["One", "Two", "Three"])
+    #expect(decision.planSteps == nil)
+    #expect(decision.planFiles == nil)
+    #expect(decision.planScopeLine == nil)
+    #expect(decision.executionLine == "Neon builds")
+    #expect(decision.risk.secrets == .other)
+    #expect(decision.recommended == .replan)
+    #expect(decision.waitingLine == nil)
+}
+
+@Test("StepCards waitingTerms carries decoded decision and executionLine omits null parts")
+func stepCardsWaitingTermsCarriesDecision() throws {
+    var raw = try JSONSerialization.jsonObject(with: repoFixture("engine-api/step-cards-sent-back.json")) as! [String: Any]
+    var cards = raw["cards"] as! [[String: Any]]
+    let approveIndex = try #require(cards.firstIndex { ($0["key"] as? String) == "approve" })
+    var terms = cards[approveIndex]["terms"] as! [String: Any]
+    terms["decision"] = [
+        "question": "Build “Sent back task”?",
+        "from": "Claude Opus",
+        "summary": ["Keep API compatible"],
+        "planSteps": 2,
+        "planFiles": 1,
+        "agents": ["plan": "Claude Opus", "build": NSNull(), "review": "Codex"],
+        "estimateMinutes": 10,
+        "risk": ["reach": "low", "undo": "low", "proof": "low", "secrets": "low"],
+        "unusual": [],
+        "recommended": "approve",
+        "waiting": ["index": 2, "total": 3],
+    ] as [String: Any]
+    cards[approveIndex]["terms"] = terms
+    raw["cards"] = cards
+
+    let data = try JSONSerialization.data(withJSONObject: raw)
+    let decoded = try JSONDecoder().decode(StepCards.self, from: data)
+    let decision = try #require(decoded.waitingTerms?.decision)
+    #expect(decision.question == "Build “Sent back task”?")
+    #expect(decision.executionLine == "Codex reviews · ~10 min")
+    #expect(decision.planScopeLine == "2 steps · 1 file")
+    #expect(decision.waitingLine == "2 of 3 waiting")
+
+    let emptyExec = ApprovalDecision(
+        question: "Q?",
+        agents: .init(plan: nil, build: nil, review: nil),
+        estimateMinutes: nil,
+        risk: .init(reach: .low, undo: .low, proof: .low, secrets: .low)
+    )
+    #expect(emptyExec.executionLine == nil)
+    #expect(DecisionRiskLevel.low.barFraction < DecisionRiskLevel.medium.barFraction)
+    #expect(DecisionRiskLevel.medium.barFraction < DecisionRiskLevel.high.barFraction)
+}

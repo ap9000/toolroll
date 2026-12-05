@@ -305,6 +305,8 @@ describe("tick, against real git", () => {
 
   test("a missing verification executable replays approved setup once, verifies, and never duplicates the build", async () => {
     const { runnerToken, approverToken } = await credentials();
+    // An explicit reviewer turns review on by default; this case is about setup replay, so review is off.
+    await run(["review", "off", "--repo", repo, "--as", "alex", "--token", approverToken]);
     const criterion = "The task records its new dependency declaration.";
 
     // The setup is intentionally state-sensitive. Before the agent changes

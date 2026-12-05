@@ -10,14 +10,15 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { subscriptionCredentialKey } from "../converse.js";
 import { PersonalQueue } from "../lead-queue.js";
+import { plannerSourceOf } from "../planner-source.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, SCHEMA_VERSION, type Store } from "../store.js";
 import { createCompanionChat } from "./chat.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, pruneDeviceIdempotency, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
 
 const T0 = new Date("2026-11-29T10:00:00.000Z");
@@ -56,7 +57,7 @@ function pairPhone(deviceId: string, account: string): PairedDevicePrincipal {
   };
 }
 
-function makeTaskAndRun(taskId: string): { refId: number; runId: number; digest: string } {
+function makeUnstartedTask(taskId: string): number {
   store.createTask({ id: taskId, title: "Wave 2 test task" }, clock());
   const ref = store.lookupRef(taskId)!.id;
   store.placeTask(ref, repo, {}, clock());
@@ -65,6 +66,11 @@ function makeTaskAndRun(taskId: string): { refId: number; runId: number; digest:
     acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["manual-review"] }],
     now: clock(),
   });
+  return ref;
+}
+
+function makeTaskAndRun(taskId: string): { refId: number; runId: number; digest: string } {
+  const ref = makeUnstartedTask(taskId);
   const scope = store.getScope(taskId)!;
   const app = approve(store, taskId, "alex", clock(), scope.digest, token);
   if (!app.ok) throw new Error(app.reason);
@@ -102,11 +108,135 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   store.close();
   rmSync(dir, { recursive: true, force: true });
 });
 
 describe("Wave 2 companion actions (v192)", () => {
+  test.each([null, "drafted", "requested"] as const)("task.replan requests a plan with the person's note, retaining the task (%s)", async plan => {
+    let mutations = 0;
+    const work = workHarness(() => { mutations++; });
+    const phone = pairPhone("dev-replan", "alex");
+    const task = "t-replan", refId = makeUnstartedTask(task);
+    store.setPlanState(refId, plan);
+    const scope = store.getScope(task);
+    const before = plannerSourceOf(store, evidenceRoot, task, []);
+    expect(before.ok).toBe(true);
+    const params = { task, note: "Keep the existing API and explain the migration.", idempotencyKey: KEY(90) };
+    const result = await work.call(phone, "task.replan", params);
+    expect(result).toMatchObject({ task, planning: true, replayed: false });
+    expect(store.lookupRef(task)).toMatchObject({ id: refId, plan: "requested", planningGeneration: plan === null ? 0 : 1 });
+    expect(store.getScope(task)).toEqual(scope);
+    expect(store.listSteerNotes(refId)).toMatchObject([{ author: "alex", note: params.note, authorshipState: "verified" }]);
+    const source = plannerSourceOf(store, evidenceRoot, task, []);
+    expect(source.ok).toBe(true);
+    if (before.ok && source.ok) {
+      expect(source.source.contract.feedback).toMatchObject([{ author: "alex", note: params.note }]);
+      expect(source.source.sourceDigest).not.toBe(before.source.sourceDigest);
+    }
+    // The receipt lasts for the pairing, even after the task moved on and the ordinary receipt sweep ran.
+    store.setTaskState(task, "done", clock());
+    pruneDeviceIdempotency(store.handle, new Date(clockAt + 2 * 24 * 60 * 60_000));
+    expect(await work.call(phone, "task.replan", params)).toEqual({ ...(result as object), replayed: true });
+    expect(await codeOf(() => work.call(phone, "task.replan", { ...params, note: "Different feedback" }))).toBe("idempotency_key_conflict");
+    expect(store.listSteerNotes(refId)).toHaveLength(1);
+    expect(mutations).toBe(1);
+  });
+
+  test("task.decline cancels an unapproved task and records the person's reason once", async () => {
+    const work = workHarness();
+    const phone = pairPhone("dev-decline", "alex");
+    const task = "t-decline", refId = makeUnstartedTask(task);
+    const params = { task, note: "We no longer need this change.", idempotencyKey: KEY(91) };
+    expect(await work.call(phone, "task.decline", params)).toMatchObject({ task, declined: true, replayed: false });
+    expect(store.getTask(task)?.state).toBe("cancelled");
+    const ledger = () => store.handle.prepare("SELECT actor, detail FROM action_ledger WHERE task_id = ? AND action = 'declined from iPhone'").all(task);
+    expect(ledger()).toEqual([{ actor: "alex", detail: JSON.stringify({ device: phone.deviceId, note: params.note }) }]);
+    pruneDeviceIdempotency(store.handle, new Date(clockAt + 2 * 24 * 60 * 60_000));
+    expect(await work.call(phone, "task.decline", params)).toMatchObject({ task, declined: true, replayed: true });
+    expect(await codeOf(() => work.call(phone, "task.decline", { ...params, note: "Other reason" }))).toBe("idempotency_key_conflict");
+    expect(ledger()).toHaveLength(1);
+    expect(store.listSteerNotes(refId)).toEqual([]);
+  });
+
+  test.each(["running", "running-without-claim", "claimed", "approved", "done", "cancelled", "previous-build"])("decision-card RPCs refuse %s tasks without changing them", async state => {
+    const work = workHarness();
+    const phone = pairPhone("dev-refused", "alex");
+    const task = "t-refused";
+    let refId: number;
+    if (state === "running" || state === "running-without-claim" || state === "claimed" || state === "previous-build") {
+      const run = makeTaskAndRun(task);
+      refId = run.refId;
+      if (state === "running" || state === "running-without-claim") store.handle.prepare("UPDATE task SET state = 'running' WHERE id = ?").run(task);
+      if (state === "running-without-claim") store.handle.prepare("UPDATE claim SET released_at = ? WHERE task_ref = ?").run(clock().toISOString(), refId);
+      if (state === "claimed") store.handle.prepare("UPDATE task SET state = 'queued' WHERE id = ?").run(task);
+      if (state === "previous-build") {
+        store.finishRun(run.runId, { outcome: "failed", reason: "failed", now: clock() });
+        store.handle.prepare("UPDATE claim SET released_at = ? WHERE task_ref = ?").run(clock().toISOString(), refId);
+        store.handle.prepare("UPDATE task SET state = 'queued' WHERE id = ?").run(task);
+        store.handle.prepare("UPDATE task_scope SET approved_at = NULL, approved_digest = NULL WHERE task_id = ?").run(task);
+      }
+    } else {
+      refId = makeUnstartedTask(task);
+      if (state === "approved") expect(approve(store, task, "alex", clock(), store.getScope(task)!.digest, token).ok).toBe(true);
+      else store.setTaskState(task, state as "done" | "cancelled", clock());
+    }
+    const before = { task: store.getTask(task), ref: store.lookupRef(task), scope: store.getScope(task), runs: store.runsFor(refId) };
+    for (const method of ["task.replan", "task.decline"]) {
+      await expect(work.call(phone, method, { task, note: "Please change it.", idempotencyKey: KEY(92) })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/running|approved|ended|started/) });
+    }
+    expect({ task: store.getTask(task), ref: store.lookupRef(task), scope: store.getScope(task), runs: store.runsFor(refId) }).toEqual(before);
+    expect(store.listSteerNotes(refId)).toEqual([]);
+    expect(store.handle.prepare("SELECT count(*) AS n FROM device_idempotency").get()?.["n"]).toBe(0);
+  });
+
+  test.each(["task.steer", "task.replan", "task.decline"])("%s requires the same paired person and visible project", async method => {
+    const work = workHarness();
+    const phone = pairPhone("dev-auth", "alex");
+    const refId = makeUnstartedTask("t-auth");
+    const params = { task: "t-auth", note: "Keep the existing API.", idempotencyKey: KEY(93) };
+    expect(await codeOf(() => work.call({ ...phone, accountName: "other" }, method, params))).toBe("standing_revoked");
+    expect(await codeOf(() => work.call({ ...phone, workspaceId: "other" }, method, params))).toBe("standing_revoked");
+    // A scoped task can't be moved through placeTask; construct an out-of-view placement in the fixture directly.
+    store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(join(dir, "hidden"), refId);
+    expect(await codeOf(() => work.call(phone, method, params))).toBe("not_found");
+    store.handle.prepare("UPDATE task_ref SET repo = ? WHERE id = ?").run(repo, refId);
+    store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = 'alex'").run();
+    expect(await codeOf(() => work.call(phone, method, params))).toBe("not_approver");
+    store.handle.prepare("UPDATE approver SET role = 'approver' WHERE name = 'alex'").run();
+    revokePairedDeviceRecord(store.handle, phone.deviceId, clock(), "removed");
+    expect(await codeOf(() => work.call(phone, method, params))).toBe("standing_revoked");
+    expect(store.getTask(params.task)?.state).toBe("queued");
+    expect(store.listSteerNotes(refId)).toEqual([]);
+  });
+
+  test.each(["task.replan", "task.decline"])("%s rechecks eligibility in the write transaction", async method => {
+    const work = workHarness();
+    const phone = pairPhone("dev-race", "alex");
+    makeUnstartedTask("t-race");
+    const transact = store.transact.bind(store);
+    vi.spyOn(store, "transact").mockImplementationOnce(work => {
+      expect(approve(store, "t-race", "alex", clock(), store.getScope("t-race")!.digest, token).ok).toBe(true);
+      return transact(work);
+    });
+    await expect(work.call(phone, method, { task: "t-race", note: "Please change it.", idempotencyKey: KEY(94) })).rejects.toMatchObject({ code: "refused" });
+    expect(store.listSteerNotes(store.lookupRef("t-race")!.id)).toEqual([]);
+    expect(store.lookupRef("t-race")?.plan).toBeNull();
+  });
+
+  test.each(["task.replan", "task.decline"])("%s validates feedback before changing a task", async method => {
+    const work = workHarness();
+    const phone = pairPhone("dev-note", "alex");
+    const refId = makeUnstartedTask("t-note");
+    for (const note of [undefined, "  ", "bad\u0000note", "AKIAIOSFODNN7EXAMPLE", ...(method === "task.decline" ? ["x".repeat(501)] : [])]) {
+      expect(await codeOf(() => work.call(phone, method, { task: "t-note", note, idempotencyKey: KEY(95) }))).toMatch(/invalid_params|invalid_note|secret_in_message/);
+    }
+    expect(store.getTask("t-note")?.state).toBe("queued");
+    expect(store.lookupRef("t-note")?.plan).toBeNull();
+    expect(store.listSteerNotes(refId)).toEqual([]);
+  });
+
   test("schema is v192 and admits via='phone' on decision and run_stop", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(192);
   });

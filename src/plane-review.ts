@@ -177,7 +177,7 @@ export function reviewPlane(store: Store, now: Date, canSee: (repo: string | nul
   }
   if (tableExists(store, "provider_limit")) {
     for (const row of store.handle.prepare("SELECT provider, window, used_percent, resets_at FROM provider_limit WHERE reached = 1 AND observed_at >= ? ORDER BY provider, window").all(since)) {
-      const provider = row["provider"] === "gemini" && String(row["window"]).endsWith("_partner") ? "Antigravity partner models" : String(row["provider"]);
+      const provider = (row["provider"] === "gemini" || row["provider"] === "antigravity") && String(row["window"]).endsWith("_partner") ? "Antigravity partner models" : String(row["provider"]);
       add(`pause/limit/${keyPart(provider)}`, `${provider} hit its plan limit`, ["time", "times"], {
         evidence: `The ${excerpt(str(row["window"]), 20)} limit was reached (${Math.round(Number(row["used_percent"]))}% used)${row["resets_at"] === null ? "" : `; resets ${String(row["resets_at"]).slice(0, 16).replace("T", " ")} UTC`}` });
     }

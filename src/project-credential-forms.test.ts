@@ -1,7 +1,7 @@
 /**
  * The four project settings that widen what builds and checks reach (docs/plans/passwordless.md: network, where builds
- * write, home folder, check access) are credential acts: their handlers take a password typed now, Passwordless or not.
- * So their forms always show the password field — with Passwordless on too, where ordinary step-ups hide it.
+ * write, home folder, check access) are credential acts in Secure mode, even with legacy Passwordless on. Fast mode
+ * lets the owner's session authorize network, sandbox and check access; writes is outside FAST_OWNER_ACTS.
  */
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -14,6 +14,7 @@ import { openStore, writeAdvancedPreference, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { passwordlessOn } from "./passwordless.js";
+import { ownerMode, setOwnerMode } from "./owner-mode.js";
 
 let dir: string, repo: string, store: Store, server: Server, base: string, password: string;
 const NOW = new Date();
@@ -66,14 +67,19 @@ async function passwordlessCookie(): Promise<{ cookie: string; csrf: string }> {
   return { cookie, csrf };
 }
 
-test("with Passwordless on, each of the four forms still shows the password field", async () => {
+test("Fast mode omits only authorized credential fields; Secure mode keeps all four even with Passwordless on", async () => {
   const before = await page(await signIn());
   for (const action of ACTS) expect(formOf(before, action), action).toMatch(PASSWORD_FIELD);
   const { cookie } = await passwordlessCookie();
+  expect(ownerMode(store)).toBe("fast");
   const html = await page(cookie);
-  for (const action of ACTS) expect(formOf(html, action), action).toMatch(PASSWORD_FIELD);
+  expect(formOf(html, "/settings/project/writes")).toMatch(PASSWORD_FIELD);
+  for (const action of ACTS.slice(1)) expect(formOf(html, action), action).not.toMatch(/type="password"/);
   // An ordinary step-up on the same page still drops its field: Passwordless is in force for this browser.
   expect(formOf(html, "/settings/project/live-view")).not.toMatch(/type="password"/);
+  setOwnerMode(store, "secure", "alex", NOW);
+  const secure = await page(cookie);
+  for (const action of ACTS) expect(formOf(secure, action), action).toMatch(PASSWORD_FIELD);
 });
 
 test("with Advanced off and live view commands not on, the live view form is gone and the four forms still ask for a password", async () => {
@@ -83,8 +89,9 @@ test("with Advanced off and live view commands not on, the live view form is gon
   for (const action of ACTS) expect(formOf(html, action), action).toMatch(PASSWORD_FIELD);
 });
 
-test("with Passwordless on, each act still refuses without a typed password and saves with it", async () => {
+test.each(["secure", "fast"] as const)("with Passwordless on in %s mode, only authorized acts save without a typed password", async mode => {
   const { cookie, csrf } = await passwordlessCookie();
+  setOwnerMode(store, mode, "alex", NOW);
   const acts: Array<{ action: string; fields: Record<string, string>; refused: RegExp; saved: () => boolean }> = [
     { action: "/settings/project/writes", fields: { writes: "anywhere" }, refused: /Enter your Toolroll password to change where builds may write/, saved: () => store.projectWrites(repo) === "anywhere" },
     { action: "/settings/project/sandbox", fields: { "read-deny": "~/.ssh", mach: "" }, refused: /Enter your Toolroll password to change the project's sandbox/, saved: () => store.projectSandbox(repo).readDeny.length === 1 },
@@ -92,10 +99,13 @@ test("with Passwordless on, each act still refuses without a typed password and 
     { action: "/settings/project/network", fields: { hosts: "api.stripe.com" }, refused: /Enter your Toolroll password to change what builds may reach/, saved: () => store.projectNetwork(repo).hosts.includes("api.stripe.com") },
   ];
   for (const act of acts) {
-    expect(await post(cookie, act.action, { csrf, repo, ...act.fields }), act.action).toMatch(act.refused);
-    expect(await post(cookie, act.action, { csrf, repo, ...act.fields, password: "wrong" }), act.action).toMatch(act.refused);
-    expect(act.saved(), act.action).toBe(false);
-    expect(await post(cookie, act.action, { csrf, repo, ...act.fields, password }), act.action).toMatch(/said=Saved/);
+    const needsPassword = mode === "secure" || act.action === "/settings/project/writes";
+    if (needsPassword) {
+      expect(await post(cookie, act.action, { csrf, repo, ...act.fields }), act.action).toMatch(act.refused);
+      expect(await post(cookie, act.action, { csrf, repo, ...act.fields, password: "wrong" }), act.action).toMatch(act.refused);
+      expect(act.saved(), act.action).toBe(false);
+    }
+    expect(await post(cookie, act.action, { csrf, repo, ...act.fields, ...(needsPassword ? { password } : {}) }), act.action).toMatch(/said=Saved/);
     expect(act.saved(), act.action).toBe(true);
   }
 });

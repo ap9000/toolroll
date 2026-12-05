@@ -26,6 +26,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathS
 import { dirname, join, relative, isAbsolute } from "node:path";
 import { run } from "./exec.js";
 import { SCOUT_BROWSER_LOCK, SCOUT_BROWSER_MANIFEST } from "./scout-browser-lock.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
 
 export type BrowserLaunch = { command: string; args: readonly string[] };
@@ -97,7 +98,7 @@ async function serveBrowser(launch: BrowserLaunch, options: BrowserOptions, dead
   const port = await freePort();
   const child = spawn(launch.command, [...launch.args, "--host", "127.0.0.1", "--port", String(port), "--allowed-hosts", `127.0.0.1:${port}`], {
     cwd: options.folder,
-    env: options.env,
+    env: withoutLeadTokenEnv(options.env ?? process.env),
     stdio: ["ignore", "ignore", "pipe"],
     detached: process.platform !== "win32",
   });

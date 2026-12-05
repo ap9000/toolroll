@@ -9,7 +9,7 @@ import { runCheckLevel } from "../check-levels.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForRun } from "../check-recovery-hold.js";
 import { readVerificationView } from "../contracts/verification-view.js";
 import { run } from "../exec.js";
-import { soloNow } from "../install-mode.js";
+import { ownerMode } from "../owner-mode.js";
 import { gitCommand, UNSAFE_FOLDER } from "../local-landing.js";
 import { localActNow } from "../local-owner.js";
 import { taskBranch } from "../names.js";
@@ -647,7 +647,7 @@ function previewWithInspection(store: Store, input: DcPreviewInput): { ok: true;
 }
 export function executeDirectChatShip(store: Store, input: { stateRoot: string; owner: string; threadId: string; mode: DirectChatShipMode; termsDigest: string; title?: string | undefined; goal?: string | undefined; password?: string | undefined; localOwner?: { localGeneration: number } | null | undefined; now?: Date | undefined }): { ok: true; ship: DirectChatShipRow } | { ok: false; status: number; error: string; code?: string } {
   if (machineActing()) return dcFail(403, "Only a person can ship a chat's changes.");
-  if (!soloNow(store)) return dcFail(403, "Direct chat shipping is only available on solo local installs.");
+  if (ownerMode(store) !== "fast") return dcFail(403, "Direct chat shipping is only available on solo local installs.");
   const previewRes = previewWithInspection(store, { stateRoot: input.stateRoot, owner: input.owner, threadId: input.threadId, mode: input.mode, title: input.title, goal: input.goal });
   if (!previewRes.ok) return previewRes;
   const { preview, inspected } = previewRes;
@@ -678,7 +678,7 @@ export function executeDirectChatShip(store: Store, input: { stateRoot: string; 
   try { fetchTrustedSnapshotIntoMainRepo({ binding, repo, candidateSha, targetRef: `refs/heads/${branch}` }); } catch (e) { return dcFail(500, `Could not import snapshot commit into main repo: ${e instanceof Error ? e.message : String(e)}`); }
   try {
     const sealedShip = store.transact(() => {
-      if (!soloNow(store)) throw new Error("Direct chat shipping requires solo mode.");
+      if (ownerMode(store, now) !== "fast") throw new Error("Direct chat shipping requires solo mode.");
       sqlRun(store, insertShipSql, shipId, input.threadId, preview.terms.seq, repo, "ship", baseSha, candidateSha, branch, termsJson, input.owner, preview.terms.ownerGeneration, input.localOwner?.localGeneration ?? null, proof, "imported", stamp, stamp);
       const sealed = fileAndSealVerifyTask(store, { taskId, title: preview.title, repo, goal: preview.goal, outOfScope: DIRECT_CHAT_SHIP_OUT_OF_SCOPE, acceptance: DC_ACCEPTANCE, filedVia: `${DIRECT_CHAT_FILED_PREFIX}${shipId}`, actor: input.owner, candidate: candidateSha, token: input.password ?? "", now });
       if (!sealed.ok) throw new Error(sealed.kind === "approval" ? `Approval refused: ${sealed.message}` : sealed.message);
@@ -714,7 +714,7 @@ function readDcShipRow(raw: Record<string, unknown> | undefined): DirectChatShip
   return { id: String(raw["id"]), threadId: String(raw["thread_id"]), seq: Number(raw["seq"]), repo: String(raw["repo"]), mode: raw["mode"] === "keep-branch" ? "keep-branch" : "ship", baseSha: String(raw["base_sha"]), candidateSha: String(raw["candidate_sha"]), branch: String(raw["branch"]), terms, approvedBy: String(raw["approved_by"]), approvedGeneration: Number(raw["approved_generation"]), localGeneration: typeof raw["local_generation"] === "number" ? raw["local_generation"] : null, proof: raw["proof"] === "local-owner" ? "local-owner" : raw["proof"] === "password-now" ? "password-now" : "solo-session", state: String(raw["state"]) as DirectChatShipState, taskId: opt("task_id"), scopeDigest: opt("scope_digest"), prUrl: opt("pr_url"), mergeToken: opt("merge_token"), mergeReservedAt: opt("merge_reserved_at"), detail: opt("detail"), createdAt: String(raw["created_at"]), stateAt: String(raw["state_at"]) };
 }
 function directChatShipAuthorityProblem(store: Store, ship: DirectChatShipRow): string | null {
-  if (!soloNow(store)) return "install is no longer solo";
+  if (ownerMode(store) !== "fast") return "install is no longer solo";
   if (!verifyApproverStanding(store, ship.approvedBy, ship.approvedGeneration, [ship.repo]).ok) return "approver standing or account generation changed";
   if (ship.proof === "local-owner") { const err = ship.localGeneration === null ? "laptop consent missing" : laptopShipProblem(store, { owner: ship.approvedBy, localGeneration: ship.localGeneration }); if (err !== null) return err; }
   return shipTaskDestinationProblem(store, { taskId: ship.taskId, scopeDigest: ship.scopeDigest, candidate: ship.candidateSha, repo: ship.repo, github: ship.terms.github, checkDigest: ship.terms.check?.digest ?? null });

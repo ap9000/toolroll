@@ -20,6 +20,7 @@ import { register } from "../../src/runner.js";
 import { presented } from "../serve-kit.js";
 import { request as httpRequest } from "node:http";
 import { LOCAL_OWNER_ELSEWHERE } from "../../src/local-owner.js";
+import { setOwnerMode } from "../../src/owner-mode.js";
 /** File for a plan (Plan first): a solo install offers Build on its own terms otherwise (fast-start.ts SOLO_START_RULE). */
 const PLAN_FIRST = { "planning-policy": "choice", "plan-first": "1" } as const;
 
@@ -33,11 +34,19 @@ describe("the console's rows, as a local owner", () => {
     const { cookie, csrf } = await world.localSession();
     const before = JSON.stringify([world.store.handle.prepare("SELECT * FROM approver").all(), world.store.handle.prepare("SELECT * FROM credential").all(),
       world.store.handle.prepare("SELECT * FROM confinement_setting").all(), world.store.handle.prepare("SELECT * FROM project_check_access").all()]);
-    for (const [path, form] of [["/people/invite", { name: "robin" }], ["/settings/project/check-access", { repo: world.repo, level: "unsandboxed" }],
-      ["/settings/passwordless", { on: "yes" }], ["/settings/sessions", {}], ["/mode/sign", {}]] as const) {
+    // Still proof-gated even in fast mode: invites, passwordless toggle, sessions.
+    for (const [path, form] of [["/people/invite", { name: "robin" }],
+      ["/settings/passwordless", { on: "yes" }], ["/settings/sessions", {}]] as const) {
       const answer = await world.post(path, cookie, { csrf, ...form });
       expect(answer.headers["x-toolroll-refused"], path).toBe("local-owner");
     }
+    // Fast-mode acts (plan-v2 §Slice B #2) stay refused to a local owner in secure mode.
+    setOwnerMode(world.store, "secure", "alex", LOCAL_T0);
+    for (const [path, form] of [["/settings/project/check-access", { repo: world.repo, level: "unsandboxed" }], ["/mode/sign", {}]] as const) {
+      const answer = await world.post(path, cookie, { csrf, ...form });
+      expect(answer.headers["x-toolroll-refused"], path).toBe("local-owner");
+    }
+    world.store.handle.prepare("DELETE FROM owner_mode").run();
     // A JSON caller hears the same refusal, with where to go: set a password, then on to the page the form belongs to.
     const json = await world.post("/people/invite", cookie, { csrf }, "application/json");
     expect(JSON.parse(json.body)).toEqual({ ok: false, said: "Set a password to do this.", href: "/password/set?next=%2Fpeople" });

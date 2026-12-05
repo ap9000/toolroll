@@ -8,12 +8,15 @@ import { checkAccessOf, widerThan, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./project-sandbox.js";
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
-import { networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
+import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
+import { ownerMode } from "./owner-mode.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 import { adoptPluginBundles, pluginBundlesShapeProblem, V197_STEPS } from "./plugin-bundles-schema.js";
+import { acpCheckRepoShapeProblem, adoptAcpCheckRepo, V198_STEPS } from "./acp-check-repo-schema.js";
+import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-schema.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
 import { codeMapRemoteChanged, forgetCodeMap } from "./code-map-store.js";
 import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReading } from "./check-stamp.js";
@@ -140,7 +143,7 @@ import { DEFAULT_CLEANUP, DEFAULT_IDLE, cleanupWords, idleWords, type CheckoutCl
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
-import { configBase, envValue, namedPath, headWithin } from "./names.js";
+import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
 import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
@@ -282,11 +285,11 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 197;
+export const SCHEMA_VERSION = 199;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number];
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1591,7 +1594,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1635,6 +1638,8 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("every-agent", adoptEveryAgent, everyAgentShapeProblem, true);
   runStep("pi-threads", d => importPiThreads(d, file), everyAgentShapeProblem);
   runStep("plugin-bundles", adoptPluginBundles, pluginBundlesShapeProblem, true);
+  runStep("acp-check-repo", adoptAcpCheckRepo, acpCheckRepoShapeProblem, true);
+  runStep("fast-owner", adoptFastOwner, fastOwnerShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -1899,7 +1904,7 @@ function hasColumn(db: Database, table: string, column: string): boolean {
 
 /** A check request as the job and the screens read it. */
 export type AcpCheckRequest = {
-  id: number; provider: string; runner: string; model: string; conformanceVersion: number;
+  id: number; provider: string; runner: string; model: string; repo: string | null; conformanceVersion: number;
   requestedBy: string; requestedAt: string; expiresAt: string;
   state: "pending" | "running" | "passed" | "failed" | "expired";
   watch: { repo: string; owner: string } | null; taskRef: number | null; launchJson: string | null;
@@ -3284,7 +3289,7 @@ export class Store {
      * filed from outside text: `terms`, and the digest of every word the card showed (chat-terms.ts). */
     card?: "release" | "terms" | "shown"; cardDigest?: string;
     /** `shown`: the exact words a card showed whole, whose digest (kept when it was made) is `cardDigest`. */
-    shownTerms?: string }, approverKind?: ApproverKind): boolean {
+    shownTerms?: string }, approverKind?: ApproverKind, passkeyWitness?: ConsumedPasskeyApproval): boolean {
     // ONE TRANSACTION, the primitive's own (Codex review of the steps page, round 2): every check below is read in
     // the same write transaction as the seal and the release authority it opens, so a task cancelled or put away on
     // another connection can't slip between the check and the write, and a seal whose release authority can't open
@@ -3393,26 +3398,38 @@ export class Store {
         // with the release card's evidence (its act and card digest), never through the plain plan card or a generic
         // one. Read from the raw row, so a terms column that doesn't parse is a deploy gate too.
         const deployGate = (typeof working["candidate"] === "string" && working["candidate"] !== "") || working["release_terms_json"] != null || working["release_check_json"] != null;
-        // A RELEASE CHECK PURPOSE (v138) seals, like terms, only on a person's own yes: the ceremony or a paired-chat tap
-        // through the release card — never a mode, a grant, a carry or an automatic seal (those need terms).
+        // A RELEASE CHECK PURPOSE (v138) and RELEASE TERMS (release-once.md): shared release-authority boundary
+        // (plan-v2 §Slice B #4, Codex review finding 1). Every person seal of a release scope requires a live,
+        // exact-action passkey witness consumed inside this transaction — never a chat tap, password, session, CLI or
+        // direct store call. The one non-person exception is the project's opt-in auto-approve-when-green automation
+        // (`auto-check` / `auto-green`), which stands ONLY while enabled for that project by an active approver and
+        // backed by the plane's matching evidence row.
         const purpose = storedReleaseCheckPurpose(working["release_check_json"]);
         if (!purpose.ok) return false;
-        if (purpose.purpose !== null && basis !== undefined && basis.kind !== "chat") return false;
+        const isReleaseScope = terms.terms !== null || purpose.purpose !== null;
+        if (isReleaseScope && basis?.kind === "chat") return false;
+        if (purpose.purpose !== null && basis !== undefined) return false;
         if (deployGate && basis?.kind === "chat" && !(basis.card === "release" && typeof basis.cardDigest === "string" && /^[0-9a-f]{64}$/.test(basis.cardDigest))) return false;
         // The outside-request quarantine's chat road (above): the card showed every word of these live terms.
         if (basis?.kind === "chat" && !personReadTerms && (this.filedViaOf(taskId) === YOUIYOUX_FILED_VIA || issueImported(this, taskId))
           && !(basis.card === "terms" && typeof basis.cardDigest === "string" && basis.cardDigest === shownTermsDigest(readScope(working)))) return false;
         // AUTOMATIC RELEASE SEALS (auto-approve-green.md): only on a release task (a candidate and release terms signed
-        // in), only naming the evidence row the plane wrote for exactly this task, kind, digest and candidate.
+        // in), while the project's opt-in setting is enabled by an active approver, naming the evidence row the plane
+        // wrote for exactly this task, kind, digest and candidate.
         const automatic = basis?.kind === "auto-check" || basis?.kind === "auto-green";
         // A FAST START (fast-start.ts) stays a person's: no automatic release seal ever lands on one.
         if (automatic && this.exists("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND fast_start_at IS NOT NULL", BUILT_IN, taskId)) return false;
         if (automatic) {
           if (terms.terms === null || typeof working["candidate"] !== "string" || working["candidate"] === "") return false;
+          const autoSetting = releaseApprovalSetting(this, terms.terms.repo);
+          const autoActor = autoSetting.setBy === null ? null : this.accountOf(autoSetting.setBy);
+          if (!autoSetting.auto || autoSetting.setBy !== by || autoActor === null || autoActor.revokedAt !== null || autoActor.role !== "approver" || !this.accountCanAccess(by, terms.terms.repo)) return false;
           const evidence = autoEvidenceOf(this, taskId, basis!.modeDigest, basis!.kind as "auto-check" | "auto-green");
           if (evidence === null || evidence.digest !== String(working["digest"]) || evidence.candidate !== working["candidate"] || evidence.by !== by) return false;
+          if (basis!.kind === "auto-green" && (evidence.run === null || evidence.receipt === null || evidence.ci.length === 0)) return false;
         }
-        if (terms.terms !== null && basis !== undefined && basis.kind !== "chat" && !automatic) return false;
+        if (terms.terms !== null && basis !== undefined && !automatic) return false;
+        if (isReleaseScope && basis === undefined && !verifyConsumedPasskeyApproval(this, passkeyWitness, { accountName: by, taskId, digest: String(working["digest"]) })) return false;
         // Nor does a fast start ever anchor a release, whoever approves it.
         if (terms.terms !== null && this.exists("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND fast_start_at IS NOT NULL", BUILT_IN, taskId)) return false;
         if (terms.terms !== null && releaseSealProblem(this, terms.terms) !== null) return false;
@@ -3430,9 +3447,12 @@ export class Store {
                     -- copied, never re-resolved.
                     approved_route_json = proposed_route_json
               WHERE task_id = ?`, now.toISOString(), by, basis === undefined ? "password" : basis.kind, basis === undefined ? null : basis.modeDigest, taskId);
-        // `auto-check` only lets the check run: it opens no release authority (only `auto-green` and a person's yes do).
+        // `auto-check` only lets the check run: it opens no release authority (only `auto-green` and a live passkey do).
         if (changed.changes > 0 && terms.ok && terms.terms !== null && basis?.kind !== "auto-check") {
-          if (openReleaseAuthority(this, { taskId, digest: String(working["digest"]), terms: terms.terms, by, now }) === null) throw new ReleaseSealRefused();
+          const releaseProof = basis?.kind === "auto-green"
+            ? { kind: "auto-green" as const, modeDigest: basis.modeDigest, candidate: String(working["candidate"]) }
+            : { kind: "passkey" as const, witness: passkeyWitness! };
+          if (openReleaseAuthority(this, { taskId, digest: String(working["digest"]), terms: terms.terms, by, now, proof: releaseProof }) === null) throw new ReleaseSealRefused();
         }
         if (changed.changes > 0) {
           // A real seal is work a builder can take now: wake the loops (live-wakeups.md). Inside the seal's own
@@ -4193,13 +4213,25 @@ export class Store {
     this.recordAction({ at: now.toISOString(), actor: by, repo, taskId: null, runId: null, action, outcome, source: "policy", detail: `${before} → ${after}` });
   }
 
+  /** Whether someone explicitly chose a review agent for `repo` (a project or installation `review` row) that can
+   * review. A planner alone never turns review on: review falls back to the planner when it runs, but only an
+   * explicit reviewer choice makes it the default. */
+  private hasResolvedReviewer(repo: string): boolean {
+    const row = this.phaseConfig(repo, "review") ?? this.phaseConfig("installation", "review");
+    if (row === null) return false;
+    if (row.provider !== "claude" && row.provider !== "codex" && row.provider !== "openrouter") return false;
+    if (row.provider === "openrouter" && row.model === null) return false;
+    return true;
+  }
+
   /** The project's automatic review switch: its explicit setting, else on
-   * while a hands-off mode is active on it, else off. */
+   * while a hands-off mode is active on it, else on when a review agent was
+   * explicitly chosen for it (project or installation), else off. */
   reviewSwitch(repo: string, now: Date): ReviewSwitch {
     const row = this.getOne("SELECT enabled, changed_by, changed_at FROM review_switch WHERE repo = ?", repo);
     if (row !== undefined) return { on: bool(row["enabled"]), source: "project", changedBy: String(row["changed_by"]), changedAt: String(row["changed_at"]) };
-    const handsOff = this.activeMode(repo, now)?.name === "hands-off";
-    return { on: handsOff, source: handsOff ? "hands-off" : "default", changedBy: null, changedAt: null };
+    if (this.activeMode(repo, now)?.name === "hands-off") return { on: true, source: "hands-off", changedBy: null, changedAt: null };
+    return { on: this.hasResolvedReviewer(repo), source: "default", changedBy: null, changedAt: null };
   }
 
   /** Turn a project's automatic review on or off; the policy log keeps before → after. */
@@ -6070,6 +6102,9 @@ export class Store {
        * TIGHTEN the inherited ceiling; its escalated posture may apply only when the source already
        * permits full access (or no source scope exists). */
       coverage?: { defaultBudgetMicrousd: number | null; escalated: boolean } | null;
+      /** When true (repair drafts), pin the child to the source build run's provider and model so repair always stays
+       * on the agent that built the work (owner decision 5). */
+      pinToSourceRun?: boolean;
     },
     now: Date,
   ): { ok: true; id: string; artifactId: number; terms: RevisionTerms } | { ok: false; reason: RevisionRefusal; detail: string } {
@@ -6143,6 +6178,28 @@ export class Store {
           }
           // THE TERMS, from the source rows this transaction just proved.
           const terms = revisionTermsOf(sourceRef, sourceScope, args.coverage ?? null, this.permissionDefault().mode, this.qualityDefault().mode);
+          let childAgentPin = terms.agentPin;
+          let childOverridesJson = terms.routeOverridesJson;
+          if (args.pinToSourceRun === true && sourceRun.role === "builder") {
+            const sourceRoute = routeFromJson(sourceScope?.approvedRouteJson ?? sourceScope?.proposedRouteJson ?? null);
+            const sourceBuildLeg = sourceRoute === null ? null : legOf(sourceRoute, "build");
+            const pinModel = sourceRun.model ?? (sourceBuildLeg?.provider === sourceRun.provider ? sourceBuildLeg.model : null);
+            const exactPin = exactPinOf(sourceRun.provider, pinModel, "build");
+            if (exactPin.ok && exactPin.pin !== null) {
+              childAgentPin = exactPin.pin;
+              const existingOverrides = (childOverridesJson === null ? [] : (overridesFromJson(childOverridesJson) ?? []))
+                .filter(one => (one.phase !== "build" && one.phase !== "repair") || one.provider === exactPin.pin!.provider);
+              const repo = sourceRef.repo;
+              const repairRow = (repo === null ? null : this.phaseConfig(repo, "repair")) ?? this.phaseConfig("installation", "repair");
+              const repairStrongRow = (repo === null ? null : this.phaseTierConfig(repo, "repair", "strong")) ?? this.phaseTierConfig("installation", "repair", "strong");
+              const repairConflicts = (repairRow !== null && repairRow.provider !== exactPin.pin.provider)
+                || (repairStrongRow !== null && repairStrongRow.provider !== exactPin.pin.provider);
+              const nextOverrides = repairConflicts && !existingOverrides.some(one => one.phase === "repair")
+                ? [...existingOverrides, { phase: "repair" as const, provider: exactPin.pin.provider, model: exactPin.pin.model, by: "toolroll", at: now.toISOString(), reason: "repair stays on the build's agent" }]
+                : existingOverrides;
+              childOverridesJson = nextOverrides.length === 0 ? null : canonicalOverridesJson(nextOverrides);
+            }
+          }
           const goal = `${terms.fromScope ? terms.goal : `revise ${args.source.task}`} — ${args.child.repair}`;
           // Only the newly authored repair/title face new-request limits.
           // Inherited bytes came from the source rows proved above. This
@@ -6154,7 +6211,7 @@ export class Store {
             {
               id: this.#nextRevisionId(ancestry.chain.at(-1) ?? args.source.task), title: args.child.title, ...(sourceRef.repo === null ? {} : { repo: sourceRef.repo }), goal,
               outOfScope: terms.outOfScope, touches: terms.touches, acceptance: terms.acceptance, budgetMicrousd: terms.budgetMicrousd, permissionMode: terms.permissionMode,
-              qualityMode: terms.qualityMode, routeOverridesJson: terms.routeOverridesJson, agentPin: terms.agentPin, planPin: terms.planPin,
+              qualityMode: terms.qualityMode, routeOverridesJson: childOverridesJson, agentPin: childAgentPin, planPin: terms.planPin,
               ...(terms.escalated ? { posture: "escalated" as const } : {}), filedVia: "revision", filedBy: filerFor(args.requestedBy),
             },
             now,
@@ -6465,7 +6522,7 @@ export class Store {
               return { ok: false as const, reason: "source-terms" as const, detail: "the automatic repair authority is absent, changed, or spent" };
             }
           } else if (args.modeDigest !== null) return { ok: false as const, reason: "source-terms" as const, detail: "a human repair draft cannot carry an automatic approval basis" };
-          const sealed = this.sealRevision({ source: args.source, brief: args.brief, child: args.child, commentIds: null }, now);
+          const sealed = this.sealRevision({ source: args.source, brief: args.brief, child: args.child, commentIds: null, pinToSourceRun: true }, now);
           if (!sealed.ok) return sealed;
           // The chain row rides the same savepoint as the seal: a second
           // drafter of the same source run trips `source_run UNIQUE` here,
@@ -9036,14 +9093,20 @@ export class Store {
   }
 
   /** Ask for an ACP agent check on a runner (the caller proved the password); the request's id. Valid 30 minutes. */
-  requestAcpCheck(input: { provider: string; runner: string; model: string; by: string }, now: Date): number {
-    return this.insertId(`INSERT INTO acp_check_request (provider, runner, model, conformance_version, requested_by, requested_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)`, input.provider, input.runner, input.model, ACP_CONFORMANCE_VERSION, input.by, now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
+  requestAcpCheck(input: { provider: string; runner: string; model: string; repo?: string | null; by: string }, now: Date): number {
+    return this.insertId(`INSERT INTO acp_check_request (provider, runner, model, repo, conformance_version, requested_by, requested_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, input.provider, input.runner, input.model, input.repo ?? null, ACP_CONFORMANCE_VERSION, input.by, now.toISOString(), new Date(now.getTime() + 30 * 60_000).toISOString());
   }
 
   acpCheck(id: number): AcpCheckRequest | null { return this.mapOne("SELECT * FROM acp_check_request WHERE id = ?", readAcpCheck, id); }
 
   /** The checks asked for an agent, newest first (for the providers screen). */
-  acpChecksFor(provider: string, limit = 10): AcpCheckRequest[] { return this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? ORDER BY id DESC LIMIT ?", readAcpCheck, provider, limit); }
+  /** The latest checks of `provider`, newest first. With `runner`: every check on that runner, uncapped (a failure since
+   * an attestation must never age out of view behind other runners' checks). */
+  acpChecksFor(provider: string, limit = 10, runner?: string): AcpCheckRequest[] {
+    return runner === undefined
+      ? this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? ORDER BY id DESC LIMIT ?", readAcpCheck, provider, limit)
+      : this.mapAll("SELECT * FROM acp_check_request WHERE provider = ? AND runner = ? ORDER BY id DESC", readAcpCheck, provider, runner);
+  }
 
   /** The SQL that proves a watch still holds its lease (runner, repo, owner) at `?` — appended with its bindings. */
   private static readonly WATCH_LIVE = "EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = acp_check_request.runner AND w.repo = acp_check_request.watch_repo AND w.owner = acp_check_request.watch_owner AND w.expires_at > ?)";
@@ -9055,8 +9118,8 @@ export class Store {
   claimAcpCheck(runner: string, watch: { repo: string; owner: string }, now: Date): AcpCheckRequest | null {
     const at = now.toISOString();
     try {
-      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ? WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? ORDER BY id
-                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, runner, at, runner, watch.repo, watch.owner, at);
+      return this.mapOne(`UPDATE acp_check_request SET state = 'running', watch_repo = ?, watch_owner = ?, repo = COALESCE(repo, ?) WHERE id = (SELECT id FROM acp_check_request WHERE runner = ? AND state = 'pending' AND expires_at > ? AND (repo IS NULL OR repo = ?) ORDER BY id
+                           LIMIT 1) AND EXISTS (SELECT 1 FROM watch_lease w WHERE w.runner = ? AND w.repo = ? AND w.owner = ? AND w.expires_at > ?) RETURNING id`, (claimed) => this.acpCheck(Number(claimed["id"])), watch.repo, watch.owner, watch.repo, runner, at, watch.repo, runner, watch.repo, watch.owner, at);
     } catch (error) {
       if (/UNIQUE constraint failed/.test(String(error))) return null;
       throw error;
@@ -11788,7 +11851,12 @@ export class Store {
   /** What one attempt launched with (first launch of the run wins its record; a resumed turn updates it). */
   recordRunTools(run: number, toolsJson: string, now: Date): void {
     this.runSql(`INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, ?, ?) ON CONFLICT (run) DO UPDATE SET tools_json =
-      CASE WHEN json_extract(tools_json, '$.fence') IS NULL THEN excluded.tools_json ELSE json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence'))) END`, run, toolsJson, now.toISOString());
+      CASE
+        WHEN json_extract(tools_json, '$.fence') IS NULL AND json_extract(tools_json, '$.acp') IS NULL THEN excluded.tools_json
+        WHEN json_extract(tools_json, '$.fence') IS NOT NULL AND json_extract(tools_json, '$.acp') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')), '$.acp', json(json_extract(tools_json, '$.acp')))
+        WHEN json_extract(tools_json, '$.fence') IS NOT NULL THEN json_set(excluded.tools_json, '$.fence', json(json_extract(tools_json, '$.fence')))
+        ELSE json_set(excluded.tools_json, '$.acp', json(json_extract(tools_json, '$.acp')))
+      END`, run, toolsJson, now.toISOString());
   }
 
   /** How one attempt was kept away from Toolroll's own secrets (the agent fence), kept beside its tools. */
@@ -13142,7 +13210,7 @@ export class Store {
   /** A project's network (egress.ts): its saved setting, or the default when none is saved or it doesn't read. */
   projectNetwork(repo: string): ProjectNetwork {
     const row = this.getOne("SELECT network_json FROM project_network WHERE repo = ?", repo);
-    if (row === undefined) return PROJECT_NETWORK_DEFAULT;
+    if (row === undefined) return ownerMode(this) === "fast" ? FAST_PROJECT_NETWORK_DEFAULT : PROJECT_NETWORK_DEFAULT;
     let parsed: unknown = null;
     try { parsed = JSON.parse(String(row["network_json"])); } catch { parsed = null; }
     // A damaged row reads as the narrowest setting, never a wider one.
@@ -14868,6 +14936,7 @@ function readAcpCheck(row: Record<string, unknown>): AcpCheckRequest {
   const state = String(row["state"]);
   return {
            id: Number(row["id"]), provider: String(row["provider"]), runner: String(row["runner"]), model: String(row["model"]),
+           repo: text("repo"),
            conformanceVersion: Number(row["conformance_version"]), requestedBy: String(row["requested_by"]), requestedAt: String(row["requested_at"]),
            expiresAt: String(row["expires_at"]), state: state === "running" || state === "passed" || state === "failed" || state === "expired" ? state : "pending",
            watch: row["watch_repo"] == null || row["watch_owner"] == null ? null : { repo: String(row["watch_repo"]), owner: String(row["watch_owner"]) },
@@ -14960,16 +15029,34 @@ export {
   type ReleaseAuthority, type ReleaseCarry, type ReleaseOperation, type ReleaseState,
 } from "./release-authority.js";
 import {
-  LIVE_RELEASE_STATES, autoEvidenceOf, belongsToRelease, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
+  LIVE_RELEASE_STATES, autoEvidenceOf, belongsToRelease, releaseApprovalSetting, releaseExpiredAt, newestReleaseGeneration, outstandingReleaseOperations, releaseAuthority, releaseCarryTo, releaseOperation, releaseSealProblem,
   type ReleaseCarry, type ReleaseOperation,
 } from "./release-authority.js";
+import { verifyConsumedPasskeyApproval, type ConsumedPasskeyApproval } from "./companion/passkey-gate.js";
+
+export type ReleaseAuthorityProof =
+  | { kind: "passkey"; witness: ConsumedPasskeyApproval }
+  | { kind: "auto-green"; modeDigest: string; candidate: string };
 
 /**
- * Open a release's authority for a person's seal of its terms (inside the seal's transaction): the next generation,
- * superseding the live one. False when it can't (releaseSealProblem), which refuses the seal.
+ * Open a release's authority for a live passkey seal or verified opt-in `auto-green` seal (inside the seal's
+ * transaction): the next generation, superseding the live one. Null when the proof or release state fails, which
+ * refuses the seal.
  */
-export function openReleaseAuthority(store: Store, input: { taskId: string; digest: string; terms: ReleaseTerms; by: string; now: Date }): number | null {
-  const { terms, now } = input;
+export function openReleaseAuthority(store: Store, input: { taskId: string; digest: string; terms: ReleaseTerms; by: string; now: Date; proof?: ReleaseAuthorityProof }): number | null {
+  const { terms, now, proof } = input;
+  if (proof === undefined) return null;
+  if (proof.kind === "passkey") {
+    if (!verifyConsumedPasskeyApproval(store, proof.witness, { accountName: input.by, taskId: input.taskId, digest: input.digest })) return null;
+  } else if (proof.kind === "auto-green") {
+    const setting = releaseApprovalSetting(store, terms.repo);
+    const actor = setting.setBy === null ? null : store.accountOf(setting.setBy);
+    if (!setting.auto || setting.setBy !== input.by || actor === null || actor.revokedAt !== null || actor.role !== "approver" || !store.accountCanAccess(input.by, terms.repo)) return null;
+    const evidence = autoEvidenceOf(store, input.taskId, proof.modeDigest, "auto-green");
+    if (evidence === null || evidence.digest !== input.digest || evidence.candidate !== proof.candidate || evidence.by !== input.by || evidence.run === null || evidence.receipt === null || evidence.ci.length === 0) return null;
+  } else {
+    return null;
+  }
   if (releaseSealProblem(store, terms) !== null) return null;
   const live = newestReleaseGeneration(store, terms.repo, terms.packageVersion, terms.pr);
   if (live !== null && LIVE_RELEASE_STATES.includes(live.state)) {
@@ -15290,7 +15377,7 @@ export function releaseIssuerGone(op: ReleaseOperation): boolean {
 function processStartedAt(pid: number): number | null {
   if (process.platform === "win32") return null;
   try {
-    const raw = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024, timeout: 1_000, killSignal: "SIGKILL" })
+    const raw = execFileSync("ps", ["-p", String(pid), "-o", "lstart="], { encoding: "utf8", env: withoutLeadTokenEnv({ ...process.env, LC_ALL: "C", TZ: "UTC" }), stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1024, timeout: 1_000, killSignal: "SIGKILL" })
       .trim().replace(/ +/g, " ");
     const match = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{1,2}) (\d{2}:\d{2}:\d{2}) (\d{4})$/.exec(raw);
     if (match === null) return null;
@@ -17032,4 +17119,63 @@ export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCr
     .run(toCredentialKey, fromCredentialKey).changes)
     + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
       .run(toCredentialKey, fromCredentialKey).changes));
+}
+
+/**
+ * Bind an open builder run on a repair draft task to its source build run's session, in one transaction: the attempt
+ * is open, a builder, and unparented; the task is genuinely a repair draft for `sourceRunId`; `sourceRunId` is a
+ * builder run on the same provider carrying exactly `sessionId`; and this repair task has not already tried resuming
+ * it (at most one resume try per repair task, so a dead session falls back on retry). Appended so reviewed functions
+ * above keep their ordinals (password-freshness.test.ts).
+ */
+export function bindRepairResume(store: Store, runId: number, sourceRunId: number, sessionId: string): { ok: true } | { ok: false; problem: string } {
+  return store.transact(() => {
+    const attempt = store.getRun(runId);
+    const source = store.getRun(sourceRunId);
+    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    if (attempt.parentRun !== null) return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
+    const taskId = store.externalIdFor(attempt.taskRef);
+    const rev = store.revisionSourceOf(attempt.taskRef);
+    const chain = taskId === null ? null : store.repairChainForDraft(taskId);
+    if (rev === null || chain === null || rev.sourceRun !== sourceRunId || chain.sourceRun !== sourceRunId) {
+      return { ok: false as const, problem: `run #${runId} is not a repair draft for run #${sourceRunId}` };
+    }
+    if (source === null || source.role !== "builder" || source.provider !== attempt.provider) {
+      return { ok: false as const, problem: `run #${sourceRunId} is not a matching builder run on ${attempt.provider}` };
+    }
+    if (source.sessionId === null || source.sessionId !== sessionId) {
+      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
+    }
+    const tried = store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(attempt.taskRef, sourceRunId, runId);
+    if (tried !== undefined) return { ok: false as const, problem: `run #${sourceRunId} was already resumed once for this repair task` };
+    const bound = store.handle.prepare("UPDATE run SET parent_run = ?, session_id = COALESCE(session_id, ?) WHERE id = ? AND parent_run IS NULL AND outcome IS NULL").run(sourceRunId, sessionId, runId);
+    if (Number(bound.changes) !== 1) return { ok: false as const, problem: `run #${runId} moved under the binding` };
+    return { ok: true as const };
+  });
+}
+
+/** Undo an unstarted resume binding (when an ACP agent refused `initialize` with `resume-unsupported` before any
+ * prompt ran and `withdrawProviderStart` cleared `provider_started_at`): allows the fallback fresh session on the
+ * same open run without ever mutating a started or finished run. Appended to keep ordinals stable. */
+export function clearUnstartedResume(store: Store, runId: number): boolean {
+  const changed = store.handle.prepare("UPDATE run SET parent_run = NULL, session_id = NULL WHERE id = ? AND outcome IS NULL AND provider_started_at IS NULL").run(runId);
+  return Number(changed.changes) === 1;
+}
+
+/** ACP capabilities observed during an attempt's `initialize` handshake (kept beside its fence and network). Appended
+ * to keep ordinals stable. */
+export function recordRunAcpCapabilities(store: Store, run: number, capabilities: { loadSession: boolean }, now: Date): void {
+  const json = JSON.stringify({ loadSession: capabilities.loadSession === true });
+  store.handle.prepare("INSERT INTO run_tool (run, tools_json, created_at) VALUES (?, json_object('acp', json(?)), ?) ON CONFLICT (run) DO UPDATE SET tools_json = json_set(tools_json, '$.acp', json(?))")
+    .run(run, json, now.toISOString(), json);
+}
+
+/** Read ACP capabilities recorded for a run during `initialize`, or null if none. Appended to keep ordinals stable. */
+export function runAcpCapabilities(store: Store, run: number): { loadSession: boolean } | null {
+  const row = store.handle.prepare("SELECT json_extract(tools_json, '$.acp') AS acp FROM run_tool WHERE run = ?").get(run) as Record<string, unknown> | undefined;
+  if (row === undefined || row["acp"] === null) return null;
+  try {
+    const parsed = JSON.parse(String(row["acp"])) as Record<string, unknown>;
+    return typeof parsed?.["loadSession"] === "boolean" ? { loadSession: parsed["loadSession"] } : null;
+  } catch { return null; }
 }

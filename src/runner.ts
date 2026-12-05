@@ -25,7 +25,7 @@ import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { piSignIns } from "./pi-build.js";
 import { verifyLaunch } from "./acp-attest.js";
 import type { AcpAttestation } from "./store.js";
-import { inspectAcpAgent, inspectionWords } from "./acp-inspect.js";
+import { inspectionWords, resolveAcpAgentForRunner } from "./acp-inspect.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
@@ -579,7 +579,7 @@ export async function observeProviderReadiness(
             ? { provider, state: "ready" as const, reason: `${checked.agent.name} ${checked.agent.version}, checked ${checked.recordedAt.slice(0, 10)}`, probe: "version" }
             : { provider, state: "unavailable" as const, reason: `${verified.problem}`, probe: "version" };
         }
-        const seen = inspectAcpAgent(provider, env);
+        const seen = resolveAcpAgentForRunner(provider, { env });
         return seen.found
           ? { provider, state: "unavailable" as const, reason: `${inspectionWords(seen)}; not checked on this computer — run \`toolroll agents check ${provider}\``, probe: "version" }
           : { provider, state: "unavailable" as const, reason: inspectionWords(seen), probe: PATH_PROBE };

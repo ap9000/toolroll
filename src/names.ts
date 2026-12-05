@@ -86,6 +86,32 @@ export function envValue(env: Record<string, string | undefined>, suffix: string
 export const TELEGRAM_TOKEN_ENV = `${ENV_PREFIX}TELEGRAM_TOKEN`;
 export const TELEGRAM_TOKEN_ENVS: readonly string[] = [TELEGRAM_TOKEN_ENV, `${LEGACY_ENV_PREFIX}TELEGRAM_TOKEN`];
 
+/** Lead-token variables (both product names and file pointers): no build, repair, review, check, tool or agent child
+ * ever receives one. */
+export const LEAD_TOKEN_ENVS: readonly string[] = [
+  `${ENV_PREFIX}LEAD_TOKEN`,
+  `${LEGACY_ENV_PREFIX}LEAD_TOKEN`,
+  `${ENV_PREFIX}LEAD_TOKEN_FILE`,
+  `${LEGACY_ENV_PREFIX}LEAD_TOKEN_FILE`,
+];
+
+/** True for TOOLROLL_LEAD_TOKEN, STANDING_ORDERS_LEAD_TOKEN, any *_LEAD_TOKEN, or any lead-token-file env variable. */
+export function isLeadTokenEnvName(name: string): boolean {
+  return /(?:^|_)LEAD_TOKEN(?:$|_|FILE)/i.test(name);
+}
+
+/** Every lead-token variable name to strip from `env`: the fixed names plus any matching keys present. */
+export function leadTokenEnvNames(env: Readonly<Record<string, string | undefined>> = {}): string[] {
+  return [...new Set([...LEAD_TOKEN_ENVS, ...Object.keys(env).filter(isLeadTokenEnvName)])];
+}
+
+/** `env` without any lead-token or lead-token-file variable. */
+export function withoutLeadTokenEnv<T extends Record<string, string | undefined>>(env: T): T {
+  const out = { ...env };
+  for (const name of Object.keys(out)) if (isLeadTokenEnvName(name)) delete out[name];
+  return out;
+}
+
 /** Both names of a setting, for a child the plane starts: older tools read the old one. */
 export function envTwins(suffix: string, value: string): Record<string, string> {
   return { [ENV_PREFIX + suffix]: value, [LEGACY_ENV_PREFIX + suffix]: value };

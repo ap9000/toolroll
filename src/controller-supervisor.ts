@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
+import { withoutLeadTokenEnv } from "./names.js";
 import { stopProcessTree } from "./process-tree.js";
 
 export type ControllerState = {
@@ -76,7 +77,7 @@ export async function superviseController(args: {
         const output = args.label === undefined ? "inherit" : "pipe";
         const owned = spawn(args.file, [...args.argv], {
           ...(args.cwd === undefined ? {} : { cwd: args.cwd }),
-          ...(args.env === undefined ? {} : { env: args.env }),
+          env: withoutLeadTokenEnv(args.env ?? process.env),
           stdio: args.ipc === true ? ["ignore", output, output, "ipc"] : args.label === undefined ? "inherit" : ["ignore", "pipe", "pipe"],
           windowsHide: true,
         });

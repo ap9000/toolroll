@@ -4,8 +4,10 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExecutable } from "./attest.js";
+import { runnerPathOf } from "./acp-inspect.js";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { readCodexLimits } from "./codex-limits.js";
+import { parseAgyCatalog, recordAgyCatalog, type AgyCatalogModel } from "./model-catalog.js";
 import { claudeLimitsOf, geminiLimitsOf, type LimitReading } from "./provider-limits.js";
 import { billingOf } from "./spend.js";
 import type { Store } from "./store.js";
@@ -16,6 +18,7 @@ export type GeminiSubscriptionStatus = {
   provider: "antigravity";
   topModel: string | null;
   modelCount: number;
+  models?: AgyCatalogModel[];
   observedAt: string;
   note: string | null;
 };
@@ -121,14 +124,16 @@ function readClaudeLimits(options: { command?: string; timeoutMs?: number } = {}
 }
 
 /** Both commands only inspect the sign-in; neither starts a model turn. */
-async function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus & { limits: LimitReading | null }> {
+export async function readGeminiSubscription(options: { command?: string; timeoutMs?: number; now?: Date } = {}): Promise<GeminiSubscriptionStatus & { limits: LimitReading | null }> {
   const status: GeminiSubscriptionStatus = { connected: false, provider: "antigravity", topModel: null, modelCount: 0, observedAt: (options.now ?? new Date()).toISOString(), note: null };
-  const bin = options.command ?? resolveExecutable("agy");
+  const bin = options.command ?? resolveExecutable("agy", runnerPathOf());
   if (!bin) return { ...status, note: "Install Antigravity CLI (agy)", limits: null };
   const models = await readAgyCommand(bin, ["models"], options.timeoutMs);
   const modelLines = models.out.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").split("\n").map(line => line.trim()).filter(line => /^gemini-/i.test(line));
   if (models.code !== 0 || modelLines.length === 0) return { ...status, note: models.note ?? "Sign in with `agy acp --login`", limits: null };
   status.connected = true;
+  const parsedModels = parseAgyCatalog(models.out);
+  if (parsedModels.length > 0) status.models = parsedModels;
   status.modelCount = modelLines.length;
   status.topModel = modelLines.some(line => /gemini-4-neon/i.test(line)) ? "Gemini 4 Neon" : (modelLines[0]?.split(/\s{2,}/)[1] ?? modelLines[0]?.split(/\s+/)[0] ?? null);
   const usage = await readAgyCommand(bin, ["usage", "--json"], options.timeoutMs);
@@ -232,9 +237,10 @@ export async function refreshSubscriptions(
   if (readGemini) {
     // A failed or timed-out read keeps the last reading: forgetting a spent window would route work into it.
     if (gemini.limits) store.recordProviderLimits(gemini.limits, now);
+    if (gemini.models && gemini.models.length > 0) recordAgyCatalog(gemini.models, store);
     if (databaseFile !== null) {
-      const { connected, provider, topModel, modelCount, observedAt, note } = gemini;
-      writeStoredGeminiStatus(databaseFile, { connected, provider, topModel, modelCount, observedAt, note });
+      const { connected, provider, topModel, modelCount, models, observedAt, note } = gemini;
+      writeStoredGeminiStatus(databaseFile, { connected, provider, topModel, modelCount, ...(models ? { models } : {}), observedAt, note });
     }
   }
 

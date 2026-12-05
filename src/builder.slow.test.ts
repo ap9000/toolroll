@@ -3737,6 +3737,8 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
   });
 
   test.each([0, 1])("pending final check settles from the machine once (exit %i), with the original receipt retained", async exitCode => {
+    // An explicit reviewer now turns review on by default; this case is about the proof, so review is off.
+    store.setReviewSwitch(REPO, false, "test", T0);
     claimIt();
     const statement = "The safeguards pass and the final repository check succeeds";
     propose(store, { taskId: "t-1", goal: "add a guard", now: T0, acceptance: [{ id: "c6", statement, how: null, evidence: ["check"] }] });

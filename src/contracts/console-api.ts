@@ -125,6 +125,8 @@ export const CONSOLE_FORMS = {
   passwordless: formContract("POST /settings/passwordless", ["action", "password"]),
   localModeOff: formContract("POST /settings/local-mode/off", ["password"]),
   justMe: formContract("POST /settings/install-mode/solo", ["password"]),
+  ownerMode: formContract("POST /settings/owner-mode", ["mode", "password", "passkey"]),
+  agentsAttest: formContract("POST /engine/agents/attest", ["provider", "model", "runner", "repo", "billing", "password"]),
   taskSizing: formContract("POST /settings/task-sizing", ["password", "enabled", "sizer"]),
   flexibleSwitch: formContract("POST /settings/flexible", ["password", "enabled"]),
   // Your own Claude sign-in for threads (flexible-sign-in.ts): saved (the token from `claude setup-token`, a credential
@@ -195,7 +197,7 @@ export const CONSOLE_FORMS = {
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
   // preset or switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to",
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "preset", "switch", "to", "reroute",
     "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "review", "review-strong"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
   // password for accepting, keeping and switching suggestions on.
@@ -336,11 +338,14 @@ export const CONSOLE_FORMS = {
   taskCancel: formContract("POST /t/<task>/cancel", ["reason", "state", "run"]),
   taskRoute: formContract("POST /t/<task>/route", ["size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
   taskScope: formContract("POST /t/<task>/scope", ["sawDigest", "permission-mode", "quality-mode", "budget-usd", "budget-microusd", "requirement", "requirement-new", "requirement-how", "requirement-new-how", "goal-brief", "goal", "not", "touches", "acceptance"]),
-  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet"]),
+  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey"]),
+  releasePasskeyChallenge: formContract("POST /t/<task>/release/passkey/challenge", ["digest"]),
+  releasePushPhone: formContract("POST /t/<task>/release/push-phone", ["digest"]),
+  releaseStart: formContract("POST /release/start", ["repo", "version", "branch", "full"]),
   taskAcceptProof: formContract("POST /t/<task>/accept-proof", ["run", "note", "return"]),
   taskComplete: formContract("POST /t/<task>/complete", ["receipt", "run", "accept", "note", "publish", "return"]),
   // Land on main (everyday-8 #1): the key the page showed (absent: show what lands), another branch, or an undo.
-  taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo"]),
+  taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo", "when-clean", "resolve", "intent", "intent-commit", "intent-old"]),
   taskStop: formContract("POST /t/<task>/stop", ["run", "return"]),
   // Pause, or Pause and steer when a note rides along, or Resume (mode=resume): the exact run shown, and the page's own
   // request id.

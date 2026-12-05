@@ -37,11 +37,16 @@ const assistant = (text: string, stopReason: string, usage: Record<string, unkno
 const SESSION = { type: "session", version: 3, id: "s-1", timestamp: "2026-12-02T12:00:00.000Z", cwd: "/work" };
 
 describe("the adapter", () => {
-  test("argv: JSON events, a session never saved, none of the operator's extensions, MCP, skills or project settings, the exact model, the tools extension, the brief last", () => {
+  test("argv: JSON events, session kept in isolated home (resumed via --session), none of the operator's extensions, MCP, skills or project settings, the exact model, the tools extension, the brief last", () => {
     expect(pi.binary).toBe("pi");
     expect(pi.argv({ ...ASK, toolArgv: ["--extension", "/dist/pi-tools-extension.js"] })).toEqual([
-      "--mode", "json", "--no-session", "--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates",
+      "--mode", "json", "--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates",
       "--model", "anthropic/claude-sonnet-4-5", "--extension", "/dist/pi-tools-extension.js", "-p", "Build the widget.",
+    ]);
+    // Repair continues the build's own session via --session <id>.
+    expect(pi.argv({ ...ASK, resumeSession: "s-build-1", toolArgv: ["--extension", "/dist/pi-tools-extension.js"] })).toEqual([
+      "--mode", "json", "--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates",
+      "--model", "anthropic/claude-sonnet-4-5", "--session", "s-build-1", "--extension", "/dist/pi-tools-extension.js", "-p", "Build the widget.",
     ]);
     // Pi reads a leading - or @ as a flag or a file to attach: such a brief is led by a space.
     expect(pi.argv({ ...ASK, brief: "--help me" }).at(-1)).toBe(" --help me");
@@ -59,8 +64,8 @@ describe("the adapter", () => {
     expect(pi.inheritEnv).not.toContain("PI_CODING_AGENT_SESSION_DIR");
   });
 
-  test("facts: a fresh session each time, exit 0 believed only with a clean finish, never priced, no dollar cap", () => {
-    expect(auditOf("pi")).toMatchObject({ resume: "none", terminalContract: "required", isolation: { enforced: true } });
+  test("facts: native session resume in isolated home, exit 0 believed only with a clean finish, never priced, no dollar cap", () => {
+    expect(auditOf("pi")).toMatchObject({ resume: "native", terminalContract: "required", isolation: { enforced: true, resumeSafe: true } });
     expect(MONEY_CAPABILITIES.pi).toEqual({ incrementalUsage: false, nativeDollarCapFlag: null, usageSemantics: "per-invocation" });
   });
 
@@ -415,11 +420,45 @@ describe("the fence around Pi's own folder", () => {
 });
 
 describe("a Pi chat launches as isolated as a Pi build", () => {
-  test("it turns off everything a build does but its session, which a chat resumes", () => {
-    expect([...PI_CHAT_ISOLATION_ARGV].sort()).toEqual(PI_BUILD_ISOLATION_ARGV.filter(flag => flag !== "--no-session").sort());
+  test("it turns off everything a build does and both keep and resume sessions via --session", () => {
+    expect([...PI_CHAT_ISOLATION_ARGV].sort()).toEqual([...PI_BUILD_ISOLATION_ARGV].sort());
     const argv = buildProviderCommand({ provider: "pi", modelId: "anthropic/claude-sonnet-4-5", effort: null, prompt: "hi", sessionId: "s1" });
     for (const flag of PI_CHAT_ISOLATION_ARGV) expect(argv).toContain(flag);
     expect(argv).not.toContain("--no-session");
     expect(argv.slice(argv.indexOf("--session"), argv.indexOf("--session") + 2)).toEqual(["--session", "s1"]);
+  });
+
+  test("isolatedPiHome carries only the task's kept sessions into the launch and saves new sessions back without touching operator sessions", () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-pi-sessions-"));
+    try {
+      const home = join(dir, "home");
+      const agent = join(home, ".pi", "agent");
+      const kept = join(dir, "kept-sessions");
+      mkdirSync(join(agent, "sessions", "--other-project--"), { recursive: true });
+      writeFileSync(join(agent, "auth.json"), JSON.stringify({ anthropic: { type: "api_key", key: "sk-test" } }));
+      writeFileSync(join(agent, "sessions", "--other-project--", "operator.jsonl"), "{\"type\":\"session\",\"id\":\"op\"}\n");
+
+      const runs = join(dir, "runs");
+      mkdirSync(runs, { recursive: true });
+      // First build launch: operator's sessions are never copied in; build writes its own session and keeps it on cleanup.
+      const first = isolatedPiHome(piCredentialSnapshot("anthropic/claude-sonnet-4-5", home), home, runs, { sessions: kept });
+      expect(existsSync(join(first.dir, "sessions", "--other-project--"))).toBe(false);
+      mkdirSync(join(first.dir, "sessions", "--work--"), { recursive: true });
+      writeFileSync(join(first.dir, "sessions", "--work--", "2026-12-04_s-build.jsonl"), "{\"type\":\"session\",\"id\":\"s-build\"}\n");
+      // If processes aren't proven gone, keep(false) saves nothing; once proven gone, keep(true) persists sessions.
+      first.keep(false);
+      expect(existsSync(join(kept, "--work--", "2026-12-04_s-build.jsonl"))).toBe(false);
+      first.keep(true);
+      first.cleanup();
+      expect(existsSync(join(kept, "--work--", "2026-12-04_s-build.jsonl"))).toBe(true);
+
+      // Repair launch in the same family: kept session is copied into the new isolated home so `--session s-build` can load it.
+      const repair = isolatedPiHome(piCredentialSnapshot("anthropic/claude-sonnet-4-5", home), home, runs, { sessions: kept });
+      expect(readFileSync(join(repair.dir, "sessions", "--work--", "2026-12-04_s-build.jsonl"), "utf8")).toContain("s-build");
+      expect(existsSync(join(repair.dir, "sessions", "--other-project--"))).toBe(false);
+      repair.cleanup();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

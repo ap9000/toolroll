@@ -12,7 +12,8 @@ import { buildsOnly } from "./acp-agents.js";
 import { currentLocalOwner, localActNow, localModeOn, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
 import { INSTALLATION_SCOPE, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
 import { seenModels, type SeenModel } from "./model-catalog.js";
-import { sessionStandsIn, soloNow } from "./install-mode.js";
+import { sessionStandsIn } from "./install-mode.js";
+import { ownerMode } from "./owner-mode.js";
 import { exactModelId, recommendRoute, routeProblems, type EarnedRule, type PhaseRoute, type RouteCandidates } from "./phase-routing.js";
 import { liveEarnedRules } from "./route-store.js";
 import { isProviderId, validateSpec } from "./provider.js";
@@ -96,33 +97,76 @@ function diffOf(store: Store, scope: string, change: readonly ModelChange[]): Di
   });
 }
 
-// ---- presets (owner decision D5, 2026-10-31) -------------------------------
+// ---- presets (owner decision D5, 2026-10-31; plan-v2 §Slice B #7) -----------
 
 export const OPUS = "claude-opus-5-5";
 export const SONNET = "claude-sonnet-5-5";
 export const HAIKU = "claude-haiku-5-5";
-export type PresetName = "sized" | "opus";
-export const PRESETS: Record<PresetName, { label: string; words: string; rows: Record<string, string | null> }> = {
+export const GEMINI_NEON = "gemini-4-neon";
+/** Codex's exact ids for its presets: the frontier model plans, reviews and builds large or risky work, the workhorse
+ * builds routine work, the small model builds small work (the ids Codex lists as of 2026-11). */
+export const CODEX_FRONTIER = "gpt-6-astra";
+export const CODEX_WORKHORSE = "gpt-6-sol";
+export const CODEX_SMALL = "gpt-6-luna";
+export type PresetName = "sized" | "opus" | "team";
+export type PresetRow = { provider: string; model: string } | null;
+const claudeRow = (model: string): { provider: string; model: string } => ({ provider: "claude", model });
+export const PRESETS: Record<PresetName, { label: string; words: string; rows: Record<string, PresetRow> }> = {
   sized: {
     label: "Sized by job",
     words: "Small tasks build on Haiku 5.5, routine tasks on Sonnet 5.5, large or risky tasks on Opus 5.5. Planning and review always use Opus 5.5.",
-    rows: { plan: OPUS, "plan-strong": OPUS, "build-light": HAIKU, build: SONNET, "build-strong": OPUS, repair: null, "repair-strong": null, review: OPUS, "review-strong": OPUS },
+    rows: {
+      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
+      "build-light": claudeRow(HAIKU), build: claudeRow(SONNET), "build-strong": claudeRow(OPUS),
+      repair: null, "repair-strong": null,
+      review: claudeRow(OPUS), "review-strong": claudeRow(OPUS),
+    },
   },
   opus: {
     label: "Opus for everything",
     words: "Every task plans, builds and is reviewed on Opus 5.5, whatever its size.",
-    rows: { plan: OPUS, "plan-strong": OPUS, "build-light": OPUS, build: OPUS, "build-strong": OPUS, repair: null, "repair-strong": null, review: OPUS, "review-strong": OPUS },
+    rows: {
+      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
+      "build-light": claudeRow(OPUS), build: claudeRow(OPUS), "build-strong": claudeRow(OPUS),
+      repair: null, "repair-strong": null,
+      review: claudeRow(OPUS), "review-strong": claudeRow(OPUS),
+    },
+  },
+  team: {
+    label: "Team",
+    words: "Opus plans → Gemini Neon builds → Codex reviews. Claude Opus 5.5 plans, Gemini 4 Neon builds every size, repairs follow each builder, and Codex reviews.",
+    rows: {
+      plan: claudeRow(OPUS), "plan-strong": claudeRow(OPUS),
+      "build-light": { provider: "antigravity", model: GEMINI_NEON },
+      build: { provider: "antigravity", model: GEMINI_NEON },
+      "build-strong": { provider: "antigravity", model: GEMINI_NEON },
+      repair: null, "repair-strong": null,
+      review: { provider: "codex", model: CODEX_FRONTIER },
+      "review-strong": { provider: "codex", model: CODEX_FRONTIER },
+    },
   },
 };
 export const DEFAULT_PRESET: PresetName = "sized";
-export const isPresetName = (value: string | null): value is PresetName => value === "sized" || value === "opus";
+export const isPresetName = (value: string | null): value is PresetName => value === "sized" || value === "opus" || value === "team";
 
-/** A preset as a change: every slot, as exact Claude ids, never an alias. Repair rows are cleared so repairs follow
- * the builder of each size. */
-export function presetChange(name: PresetName): ModelChange[] {
+/** A preset as a change: every slot, exact ids, never an alias. Repair rows are cleared so repairs follow the builder
+ * of each size; at a project scope, if the installation has an inherited repair row on another provider, this overrides
+ * that project repair row with the preset's builder so the project stays valid in one transaction. */
+export function presetChange(name: PresetName, context?: { store: Store; scope: string }): ModelChange[] {
+  const rows = PRESETS[name].rows;
   return ALL_SLOTS.map(slot => {
-    const model = PRESETS[name].rows[slotKey(slot)];
-    return { slot, to: model === null || model === undefined ? null : { provider: "claude", model } };
+    if (slot.phase === "repair") {
+      if (context !== undefined && context.scope !== INSTALLATION_SCOPE) {
+        const inherited = rowAt(context.store, INSTALLATION_SCOPE, slot);
+        const builder = (slot.tier === "strong" ? rows["build-strong"] : rows["build"]) ?? rows["build"] ?? null;
+        if (inherited !== null && builder !== null && inherited.provider !== builder.provider) {
+          return { slot, to: { provider: builder.provider, model: builder.model } };
+        }
+      }
+      return { slot, to: null };
+    }
+    const row = rows[slotKey(slot)] ?? null;
+    return { slot, to: row === null ? null : { provider: row.provider, model: row.model } };
   });
 }
 
@@ -158,13 +202,26 @@ export function presetInUse(store: Store, scope: string): PresetName | null {
   const effective = effectiveRoutes(store, scope === INSTALLATION_SCOPE ? null : scope, { rules: false });
   if (!effective.ok) return null;
   const legs = (label: string) => effective.routes.find(one => one.label === label)!.route.legs;
-  const model = (label: string, phase: string) => legs(label).find(leg => leg.phase === phase);
-  const want: Record<PresetName, Record<string, string>> = { sized: { small: HAIKU, routine: SONNET, large: OPUS, risky: OPUS, strict: OPUS }, opus: { small: OPUS, routine: OPUS, large: OPUS, risky: OPUS, strict: OPUS } };
-  for (const name of ["sized", "opus"] as const) {
+  const leg = (label: string, phase: string) => legs(label).find(one => one.phase === phase);
+  const want = (rows: Record<string, PresetRow>, label: string, phase: "plan" | "build" | "review"): PresetRow => {
+    if (phase === "build") {
+      if (label === "small") return rows["build-light"] ?? rows["build"] ?? null;
+      if (label === "routine") return rows["build"] ?? null;
+      return rows["build-strong"] ?? rows["build"] ?? null;
+    }
+    if (label === "small" || label === "routine") return rows[phase] ?? null;
+    return rows[`${phase}-strong`] ?? rows[phase] ?? null;
+  };
+  for (const name of ["sized", "opus", "team"] as const) {
+    const rows = PRESETS[name].rows;
     const fits = ROUTE_CASES.every(one => {
-      const build = model(one.label, "build"), repair = model(one.label, "repair"), plan = model(one.label, "plan"), review = model(one.label, "review");
-      return build?.provider === "claude" && build.model === want[name][one.label] && repair?.model === build.model
-        && plan?.provider === "claude" && plan.model === OPUS && review?.provider === "claude" && review.model === OPUS;
+      const build = leg(one.label, "build"), repair = leg(one.label, "repair"), plan = leg(one.label, "plan"), review = leg(one.label, "review");
+      const wb = want(rows, one.label, "build"), wp = want(rows, one.label, "plan"), wr = want(rows, one.label, "review");
+      return wb !== null && wp !== null && wr !== null
+        && build?.provider === wb.provider && build.model === wb.model
+        && repair?.provider === build.provider && repair.model === build.model
+        && plan?.provider === wp.provider && plan.model === wp.model
+        && review?.provider === wr.provider && review.model === wr.model;
     });
     if (fits) return name;
   }
@@ -227,13 +284,18 @@ export type ApplyInput = {
   /** The command line's other rows, under the same proof, target and result checks: another provider's candidate on
    * a tier (`--also`), and removing a light planner left from before light became build-only. */
   extra?: readonly ExtraWrite[];
+  /** When true, switching the routine or strong builder to provider X also moves routine repair (and repair-strong for
+   * the strong tier, or when no strong builder is set) onto X in the same transaction, keeping a repair model only when
+   * it already belongs to X. */
+  followRepair?: boolean;
 };
+type RepairFollow = { slot: Slot; to: Pair | null; effective: Pair };
 export type ExtraWrite =
   | { kind: "also-set"; phase: "plan" | "build"; tier: SlotTier; provider: string; model: string }
   | { kind: "also-clear"; phase: "plan" | "build"; tier: SlotTier; provider: string | null }
   | { kind: "legacy-light-clear"; phase: SlotPhase };
 type ApplyRefusal = { ok: false; reason: "authority" | "unknown-project" | "stale" | "invalid"; problem: string };
-export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number } | ApplyRefusal;
+export type ApplyResult = { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number; repairFollowed?: RepairFollow[] } | ApplyRefusal;
 
 class Refused extends Error { constructor(readonly refusal: ApplyRefusal) { super(refusal.problem); } }
 
@@ -333,18 +395,115 @@ export function applyModelChoices(store: Store, input: ApplyInput, authority: Mo
   }
 }
 
-function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number } {
+function withRepairFollowing(store: Store, scope: string, change: readonly ModelChange[]): { change: ModelChange[]; followed: RepairFollow[] } {
+  const out = [...change];
+  const followed: RepairFollow[] = [];
+  const planned = (slot: Slot): Pair | null => {
+    const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
+    return idx >= 0 ? out[idx]!.to : rowAt(store, scope, slot);
+  };
+  const effectiveBefore = (slot: Slot): Pair | null => {
+    const own = rowAt(store, scope, slot);
+    if (own !== null) return own;
+    return scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+  };
+  const effective = (slot: Slot): Pair | null => {
+    const own = planned(slot);
+    if (own !== null) return own;
+    return scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, slot);
+  };
+  const upsert = (slot: Slot, to: Pair | null, effectivePair: Pair) => {
+    const idx = out.findIndex(one => slotKey(one.slot) === slotKey(slot));
+    if (idx >= 0) out[idx] = { slot, to };
+    else out.push({ slot, to });
+    followed.push({ slot, to, effective: effectivePair });
+  };
+
+  const buildSlot: Slot = { phase: "build", tier: "routine" };
+  const buildStrongSlot: Slot = { phase: "build", tier: "strong" };
+  const repairSlot: Slot = { phase: "repair", tier: "routine" };
+  const repairStrongSlot: Slot = { phase: "repair", tier: "strong" };
+
+  const beforeRoutine = effectiveBefore(buildSlot);
+  const beforeStrong = effectiveBefore(buildStrongSlot);
+  const effBuildRoutine = effective(buildSlot);
+  const effBuildStrong = effective(buildStrongSlot);
+
+  const builderProviderChanged =
+    (beforeRoutine?.provider ?? "claude") !== (effBuildRoutine?.provider ?? "claude")
+    || (beforeStrong?.provider ?? null) !== (effBuildStrong?.provider ?? null);
+  const repairExplicitlyChanged =
+    !samePair(rowAt(store, scope, repairSlot), planned(repairSlot))
+    || !samePair(rowAt(store, scope, repairStrongSlot), planned(repairStrongSlot));
+
+  // If no builder moved providers and the caller explicitly edited a repair row, leave their choice for validation
+  // rather than silently undoing an invalid cross-provider repair edit.
+  if (!builderProviderChanged && repairExplicitlyChanged) {
+    return { change: out, followed };
+  }
+
+  // 1. Reconcile routine repair against the effective resulting routine builder (including unchanged or inherited).
+  const buildRoutine = effBuildRoutine ?? { provider: "claude", model: null };
+  {
+    const X = buildRoutine.provider;
+    const effRepair = effective(repairSlot);
+    if (effRepair !== null && effRepair.provider !== X) {
+      const inheritedRepair = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, repairSlot);
+      const target: Pair | null = inheritedRepair !== null && inheritedRepair.provider !== X
+        ? { provider: X, model: buildRoutine.model }
+        : null;
+      const effAfter: Pair = target ?? (inheritedRepair !== null && inheritedRepair.provider === X ? inheritedRepair : buildRoutine);
+      upsert(repairSlot, target, effAfter);
+    }
+  }
+
+  // 2. Reconcile repair-strong against the effective resulting strong builder (or routine builder when no strong
+  //    builder is configured), even when that builder is unchanged or inherited from the installation.
+  const strongBuilder = effBuildStrong ?? effBuildRoutine;
+  if (strongBuilder !== null) {
+    const Xs = strongBuilder.provider;
+    const effRepairStrong = effective(repairStrongSlot);
+    const effRepairRoutine = effective(repairSlot);
+    const inheritedRepairStrong = scope === INSTALLATION_SCOPE ? null : rowAt(store, INSTALLATION_SCOPE, repairStrongSlot);
+    if (effRepairStrong !== null && effRepairStrong.provider !== Xs) {
+      const fallbackProvider = inheritedRepairStrong !== null ? inheritedRepairStrong.provider : effRepairRoutine?.provider ?? null;
+      const needsExplicit = fallbackProvider !== null && fallbackProvider !== Xs;
+      const target: Pair | null = needsExplicit && strongBuilder.model !== null
+        ? { provider: Xs, model: strongBuilder.model }
+        : null;
+      const effAfter: Pair = target
+        ?? (inheritedRepairStrong !== null && inheritedRepairStrong.provider === Xs ? inheritedRepairStrong
+          : effRepairRoutine !== null && effRepairRoutine.provider === Xs ? effRepairRoutine
+          : strongBuilder);
+      upsert(repairStrongSlot, target, effAfter);
+    } else if (effRepairStrong === null && effRepairRoutine !== null && effRepairRoutine.provider !== Xs && strongBuilder.model !== null) {
+      // No strong repair row exists, so large/risky tasks would fall back to routine repair on another provider.
+      // Write an explicit repair-strong row on the effective strong builder's provider.
+      const target: Pair = { provider: Xs, model: strongBuilder.model };
+      upsert(repairStrongSlot, target, target);
+    }
+  }
+
+  return { change: out, followed };
+}
+
+/** Re-verify instance-operator authority inside the write transaction (used by model saves and Secure-mode re-routes). */
+export function verifyModelAuthority(store: Store, authority: ModelAuthority, now: Date = new Date()): boolean {
+  const account = store.accountOf(authority.actor);
+  // A local owner (the terminal workbench's session) stands only on a solo install, acting now as exactly
+  // `change-models`, re-read here inside this transaction (local-owner.ts localActNow): never any other act, never
+  // a team install's local sign-in.
+  const local = authority.method === "local-owner" ? localActNow(store, "change-models") : null;
+  const standsNow = authority.method === "local-owner"
+    ? local !== null && local.account === authority.actor && ownerMode(store, now) === "fast"
+    : PERSON_PROOFS.has(authority.method) && ((authority.method !== "session" && authority.method !== "cli-login") || sessionStandsIn(store));
+  return account !== null && account.revokedAt === null && account.generation === authority.generation && store.isInstanceOperator(authority.actor) && authority.live() && standsNow;
+}
+
+function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority, now: Date): { ok: true; diff: DiffRow[]; unresolved: string | null; extra: number; repairFollowed?: RepairFollow[] } {
   {
     {
-      const account = store.accountOf(authority.actor);
-      // A local owner (the terminal workbench's session) stands only on a solo install, acting now as exactly
-      // `change-models`, re-read here inside this transaction (local-owner.ts localActNow): never any other act, never
-      // a team install's local sign-in.
-      const local = authority.method === "local-owner" ? localActNow(store, "change-models") : null;
-      const standsNow = authority.method === "local-owner"
-        ? local !== null && local.account === authority.actor && soloNow(store)
-        : PERSON_PROOFS.has(authority.method) && ((authority.method !== "session" && authority.method !== "cli-login") || sessionStandsIn(store));
-      if (account === null || account.revokedAt !== null || account.generation !== authority.generation || !store.isInstanceOperator(authority.actor) || !authority.live() || !standsNow) {
+      if (!verifyModelAuthority(store, authority, now)) {
         throw new Refused({ ok: false, reason: "authority", problem: "Only an instance operator, signed in now, can change models." });
       }
       const scope = input.scope;
@@ -362,9 +521,14 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
         const problem = rowProblem(one, input.strict);
         if (problem !== null) throw new Refused({ ok: false, reason: "invalid", problem });
       }
+      const { change, followed } = input.followRepair ? withRepairFollowing(store, scope, input.change) : { change: input.change, followed: [] };
+      for (const one of change) {
+        const problem = rowProblem(one, input.strict);
+        if (problem !== null) throw new Refused({ ok: false, reason: "invalid", problem });
+      }
       const affected: (string | null)[] = scope === INSTALLATION_SCOPE ? [null, ...projectsWithRows(store)] : [scope];
       const before = new Map(affected.map(repo => [repo, checkScope(store, repo).kind]));
-      const diff = diffOf(store, scope, input.change);
+      const diff = diffOf(store, scope, change);
       const repo = scope === INSTALLATION_SCOPE ? null : scope;
       for (const row of diff) {
         const { slot, after } = row;
@@ -393,7 +557,7 @@ function applyLocked(store: Store, input: ApplyInput, authority: ModelAuthority,
         }
         if (target === repo) unresolved = checked.problem;
       }
-      return { ok: true as const, diff, unresolved, extra };
+      return { ok: true as const, diff, unresolved, extra, ...(followed.length > 0 ? { repairFollowed: followed } : {}) };
     }
   }
 }
@@ -437,16 +601,15 @@ function extraWrite(store: Store, scope: string, repo: string | null, op: ExtraW
 
 // ---- a first agent's default routing (easy start) -------------------------------
 
-/** Codex's exact ids for its "Sized by job" preset: the frontier model plans, reviews and builds large or risky
- * work, the workhorse builds routine work, the small model builds small work (the ids Codex lists as of 2026-11). */
-export const CODEX_FRONTIER = "gpt-6-astra";
-export const CODEX_WORKHORSE = "gpt-6-sol";
-export const CODEX_SMALL = "gpt-6-luna";
 /** The agents a first choice can name ("Use this one", the lead chosen at a first start). */
 export type DefaultAgent = "claude" | "codex";
 /** Each agent's default preset: what a new installation runs on once that agent is chosen and nothing is set yet. */
 export const AGENT_PRESETS: Readonly<Record<DefaultAgent, { label: string; words: string; rows: Record<string, string | null> }>> = Object.freeze({
-  claude: PRESETS[DEFAULT_PRESET],
+  claude: {
+    label: PRESETS[DEFAULT_PRESET].label,
+    words: PRESETS[DEFAULT_PRESET].words,
+    rows: { plan: OPUS, "plan-strong": OPUS, "build-light": HAIKU, build: SONNET, "build-strong": OPUS, repair: null, "repair-strong": null, review: OPUS, "review-strong": OPUS },
+  },
   codex: {
     label: "Sized by job",
     words: `Small tasks build on ${CODEX_SMALL}, routine tasks on ${CODEX_WORKHORSE}, large or risky tasks on ${CODEX_FRONTIER}. Planning and review always use ${CODEX_FRONTIER}.`,

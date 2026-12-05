@@ -10,6 +10,7 @@
 import { ACP_LINE_CAP, createAcpConversation, type AcpMcpOffer } from "./acp-client.js";
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { withoutProtectedEnv } from "./protected-storage.js";
+import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { readlinkSync, realpathSync } from "node:fs";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
@@ -244,11 +245,11 @@ export function confined(file: string, args: readonly string[], bag: { fence?: r
   return { file, args: [...args], env: {} };
 }
 
-/** A spawn's environment with what its sandbox needs added (nothing added: the caller's, as it was). */
-export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> | undefined {
-  // A fenced launch never gets a chat or vault variable (protected-storage.ts), whoever made its environment.
+/** A spawn's environment with what its sandbox needs added (always stripped of lead-token variables). */
+export function withSandboxEnv<T extends Record<string, string | undefined>>(env: T | undefined, added: Record<string, string>, fenced = false): T | Record<string, string | undefined> {
+  // A fenced launch never gets a chat, vault or lead-token variable (protected-storage.ts), whoever made its environment.
   if (fenced) return withoutProtectedEnv({ ...(env ?? process.env), ...added });
-  return Object.keys(added).length === 0 ? env : { ...(env ?? process.env), ...added };
+  return withoutLeadTokenEnv({ ...(env ?? process.env), ...added });
 }
 
 /** A spawn callback refused custody AFTER the child existed: the caller
@@ -319,7 +320,7 @@ function spawnContained(
       detached: spawnOptions.detached,
       stdio: [...spawnOptions.stdio, ...(launch === null ? [] : launch.extraStdio)],
       ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
-      ...(spawnOptions.env === undefined ? {} : { env: spawnOptions.env }),
+      env: spawnOptions.env ?? withoutLeadTokenEnv(process.env),
     });
   } catch (error) {
     // The OS spawn itself threw: this invocation made no target process.
@@ -501,7 +502,7 @@ function killGroup(child: import("node:child_process").ChildProcess): void {
     // with it instead of writing to the worktree after "stopped". Untested
     // on physical Windows, like the daemon — stated, not hidden.
     try {
-      spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).on("error", () => {});
+      spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true, env: withoutLeadTokenEnv(process.env) }).on("error", () => {});
     } catch {
       // taskkill missing or refused — the direct kill below still runs.
     }
@@ -556,7 +557,7 @@ export function liveProviderCount(): number {
  */
 const CHAT_KEYS_NEVER_INHERITED: readonly string[] = ["ANTHROPIC_API_KEY"];
 
-function resolveChildEnv(options: RunOptions): Record<string, string | undefined> | undefined {
+export function resolveChildEnv(options: RunOptions): Record<string, string | undefined> | undefined {
   const { env, omitEnv, envAllowlist } = options;
   if (envAllowlist !== undefined) {
     const picked: Record<string, string | undefined> = {};
@@ -569,6 +570,7 @@ function resolveChildEnv(options: RunOptions): Record<string, string | undefined
     for (const name of CHAT_KEYS_NEVER_INHERITED) {
       if (env?.[name] === undefined) delete picked[name];
     }
+    for (const name of Object.keys(picked)) if (isLeadTokenEnvName(name)) delete picked[name];
     return picked;
   }
   const merged: Record<string, string | undefined> = { ...process.env, ...env };
@@ -576,6 +578,7 @@ function resolveChildEnv(options: RunOptions): Record<string, string | undefined
   for (const name of CHAT_KEYS_NEVER_INHERITED) {
     if (env?.[name] === undefined) delete merged[name];
   }
+  for (const name of Object.keys(merged)) if (isLeadTokenEnvName(name)) delete merged[name];
   return merged;
 }
 
@@ -766,7 +769,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             encoding: "utf8",
             shell: false,
             windowsHide: true,
-            ...((env => env === undefined ? {} : { env }))(withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0)),
+            env: withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0),
           },
           (error, stdout, stderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
@@ -1580,8 +1583,10 @@ export type AcpRun = {
   onControl?: (control: AcpControl) => void;
   /** Each handshake step's deadline (ACP_HANDSHAKE_MS unless a test shortens it). */
   handshakeMs?: number;
-  /** The launch's project tools, offered at session/new (project-tools.ts acpToolArgs). */
+  /** The launch's project tools, offered at session/new or session/load (project-tools.ts acpToolArgs). */
   mcpOffer?: AcpMcpOffer;
+  /** When non-null, continue this prior session through `session/load` (only when `initialize` advertises `loadSession`). */
+  resumeSession?: string | null;
 };
 
 /** What a caller (the conformance check) may do with a running ACP conversation. */
@@ -1604,7 +1609,7 @@ type ProcessRow = { pid: number; parent: number; group: number; state: string; n
 /** One process listing: ids, group, state and command name only (never arguments — they can carry a brief). */
 function processRows(): ProcessRow[] | null {
   try {
-    return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024 })
+    return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid=,stat=,comm="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) })
       .split("\n").flatMap(line => {
         const parts = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line);
         return parts === null ? [] : [{ pid: Number(parts[1]), parent: Number(parts[2]), group: Number(parts[3]), state: parts[4]!, name: parts[5]!.trim() }];
@@ -1708,7 +1713,7 @@ export function runAcpSession(
     const { child, container, attach } = started;
     if (acp.startGate === true) child.stdin?.write("start\n");
 
-    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }) });
+    const conversation = createAcpConversation({ cwd: options.cwd ?? process.cwd(), prompt: acp.prompt, model: acp.model, expect: acp.expect, authMethod: acp.authMethod ?? null, ...(acp.mcpOffer === undefined ? {} : { mcpOffer: acp.mcpOffer }), ...(acp.resumeSession == null ? {} : { resumeSession: acp.resumeSession }) });
     // The agent's own process, as a listing names it: the launched file, or the script a pinned interpreter runs.
     const agentNames = [...new Set([file, ...args.slice(0, 2)].filter(one => one.startsWith("/")).map(one => one.split("/").pop()!).filter(one => one !== ""))];
     let stderr = "";
@@ -1746,7 +1751,7 @@ export function runAcpSession(
       const limit = acp.handshakeMs ?? ACP_HANDSHAKE_MS;
       later(limit, () => {
         if (settled || conversation.phase() !== phase) return;
-        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? "session/new" : "the model choice";
+        const stepName = phase === "initialize" ? "initialize" : phase === "authenticate" ? "authenticate" : phase === "session" ? (acp.resumeSession ? "session/load" : "session/new") : "the model choice";
         conversation.refuse(`the agent took more than ${limit / 1000} s to answer ${stepName}`);
         forceKill();
       });

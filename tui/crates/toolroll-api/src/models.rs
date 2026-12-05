@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "7c4f03f1da79308d6a0266f4ffafbcccd35436c2bb3f91778e2620521059391d";
+    "65572e2844547728a1e95ab236f034a98a0aaa966efbd2d4c808d934bf56398d";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -528,6 +528,46 @@ pub struct TermsRow {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct DecisionAgents {
+    pub plan: Option<String>,
+    pub build: Option<String>,
+    pub review: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionRisk {
+    pub reach: String,
+    pub undo: String,
+    pub proof: String,
+    pub secrets: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionWaiting {
+    pub index: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApprovalDecision {
+    pub question: String,
+    pub from: Option<String>,
+    pub summary: Vec<String>,
+    pub plan_steps: Option<i64>,
+    pub plan_files: Option<i64>,
+    pub agents: DecisionAgents,
+    pub estimate_minutes: Option<i64>,
+    pub risk: DecisionRisk,
+    pub unusual: Vec<String>,
+    pub recommended: String,
+    pub waiting: DecisionWaiting,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UsualTerm {
     pub label: String,
     pub words: String,
@@ -540,6 +580,8 @@ pub struct StepTerms {
     pub revision: Option<String>,
     pub rows: Vec<TermsRow>,
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<ApprovalDecision>,
     pub usual_label: String,
     pub usual: Vec<UsualTerm>,
 }

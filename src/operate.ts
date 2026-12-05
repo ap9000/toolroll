@@ -3,7 +3,7 @@ import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillB
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
 import { executeTaskHandoff } from "./agent-handoff.js";
-import { CARD_HELP, CONFIG_HELP, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
+import { CARD_HELP, configHelp, FLOWS_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
@@ -17,7 +17,7 @@ import { CARD_PANEL_VALUE_FLAGS, isPanelCardCliInvocation, runPanelCardCommand }
 import type { OperateCommand } from "./operate-commands.js";
 import { mintSecret } from "./secret-mint.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "./acp-agents.js";
-import { inspectAcpAgent } from "./acp-inspect.js";
+import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { runAcpChecks } from "./acp-check.js";
 import { verifyLaunch } from "./acp-attest.js";
 import { notificationClaimHeld, claimNotifications, finalizeNotification, notificationCommandEnv, notificationDestination } from "./notification-delivery.js";
@@ -169,7 +169,7 @@ import { isWritesMode, writesWords, type WritesMode } from "./writes-mode.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } from "./project-sandbox.js";
 import { LOCAL_POLICY } from "./surface.js";
-import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, type LandAuthority } from "./local-landing.js";
+import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, runPendingLocalLands, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
 import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan, type CheckAccess } from "./check-access.js";
@@ -350,7 +350,7 @@ import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { completedByOf } from "./task-status.js";
 import { createScheduledFlow, describeSchedule, parseSchedule } from "./flow-schedule.js";
-import { fileTaskProposal, validateTaskText } from "./proposal.js";
+import { fileTaskProposal, validateTaskText, type TaskProposalInput } from "./proposal.js";
 import { TEMPLATES, templateByName } from "./templates.js";
 import { isDirectChatProvider, isSubscriptionChatProvider, priceOf, PRICED_MODELS } from "./converse.js";
 import { clearFallbackChain, dispatchEntryOf, entryMovesOnWords, entryWords, fallbackSettingOf, parseEntry, reconcileWalks, setFallbackChain, setPaidGrant, type FallbackEntry } from "./fallback.js";
@@ -364,7 +364,7 @@ import { requestMissingRechecks } from "./check-only.js";
 import { checkRepairOfRun, resumeParkedRepairs, startCheckRepair } from "./check-repair.js";
 import { capturesCommand, evidenceCommand, failingFirstCommand, findingCommand, handoverCommand, type FollowThroughContext } from "./follow-through-cli.js";
 import { recordBuilderWish } from "./builder-restart.js";
-import { expireFastStarts, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
+import { expireFastStarts, fastAcceptance, fastRefusalWords, fastStartBuild, keepGrownChange, prepareFastStart, type FastBuild, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { resumeAllowedReleases } from "./release-next.js";
 import { RELEASE_CHECK_WAIT, runningReleaseCheck } from "./release-quiet.js";
@@ -373,7 +373,8 @@ import { sweepOrphanedReleases } from "./release-resume.js";
 import { fileGithubItem, readGithubItem } from "./github-import.js";
 import { runRelease } from "./release.js";
 import { releaseAdapters } from "./release-adapters.js";
-import { proposeNetworkChanges, routeChangeOf, routeLegacyPlans } from "./route-change.js";
+import { eligibleModelChangeTasks, proposeNetworkChanges, rerouteReplyWords, rerouteWaitingTasks, routeChangeOf, routeLegacyPlans } from "./route-change.js";
+import { ownerMode } from "./owner-mode.js";
 import { installModeNow, sessionStandsIn } from "./install-mode.js";
 import { parseDemoUrl, projectDemoUrl, saveProjectDemo } from "./project-demo.js";
 import { effectiveConcurrency, maySlotTake, parseProjectConcurrency, PROJECT_CONCURRENCY_DEFAULT, ProjectPasses, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
@@ -515,6 +516,25 @@ export type OperateOptions = {
 export type OnboardSeams = Partial<Pick<OnboardIo, "home" | "env" | "cwd" | "interactive" | "confirm" | "findRepo" | "checkConnection" | "pullRequests" | "youiyoux">>;
 
 const STATES: readonly TaskState[] = ["queued", "running", "done", "failed", "cancelled"];
+
+/** Filing options for `toolroll task add --help`, without opening the database. */
+export const TASK_ADD_HELP = `toolroll task add "<title>" [options]
+
+  --goal <text>       what the task should accomplish (--body is an alias)
+  --plan              request a plan before coding
+  --just-code         skip planning
+  --repo <folder>     the task's repository
+  --id <id>           choose the task id
+  --replaces <id>     replace an earlier task
+  --checks quick|full|off
+  --report            deliver a report instead of a branch
+  --backend <name>    file in an external tracker (title only)
+  --key <key>         retry the same filing safely
+  --as <name> --token <token>
+  --db <file> --json --help
+
+Choose at most one of --plan and --just-code. A goal also becomes a manual-review acceptance criterion.
+Filing does not approve the scope.`;
 
 /** Focused help for `toolroll task --help` (and bare `toolroll task`), keeping the task loop scannable. */
 export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tasks
@@ -713,7 +733,7 @@ External trackers — build what a tracker nominates, under local approvals
                                         commands as you on this computer can
                                         reset it, as they could read the
                                         saved first password
-  toolroll task scope <id> --goal <what success is>
+  toolroll task scope <id> --goal <what success is> --acceptance "<statement>|<evidence,kinds>"
       [--not <text>] [--touches a,b] [--budget-usd <n>]
   toolroll task approve <id>         the yes — interactive, or
       --yes --digest <d> --terms <key> --as <you> --token <t>
@@ -870,10 +890,11 @@ Agents — which provider and model each phase runs on
       what coordinators proposed over the MCP gateway; confirming runs the
       same door the console runs, under your password
   toolroll config show [--repo <path>]
-  toolroll config set <phase> --provider claude|codex|openrouter
+  toolroll config set <phase> --provider <p>
       [--model <m>] [--repo <path>] --as <you> --token <t>
-                                        phases: plan | build | repair. The
-                                        repo form is a project override;
+                                        providers: ${PROVIDER_IDS.join(", ")}
+                                        phases: plan | build | repair | review.
+                                        The repo form is a project override;
                                         without it, installation-wide.
                                         Repair's PROVIDER always inherits
                                         the build it mends.
@@ -1069,6 +1090,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "despite",
 ]);
 export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
+  "plan", "just-code",
   // task accept --finish: the person's Accept, exactly task complete's exact-receipt completion.
   "finish",
   // task new --preview: the terminal UI's own, the exact terms with nothing started.
@@ -1106,8 +1128,8 @@ export const OPERATE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
   "revoke",
   // task merge: merge without waiting for the full check (Quick or Off results).
   "anyway",
-  // config set/clear: another provider's candidate on the same tier.
-  "also",
+  // config set/clear: another provider's candidate on the same tier, or re-route waiting tasks in Secure mode.
+  "also", "reroute",
   // tokens: the person's password, piped (never an argument).
   "password-stdin",
   // task steer: pause the running Claude build, then send the note.
@@ -1219,8 +1241,8 @@ async function runOperateLocal(
   // findings 2/7).
   if (flags.has("help")) {
     const helpText =
-      command === "task" && positional.length === 0
-        ? TASK_HELP
+      command === "task" && (positional.length === 0 || positional[0] === "add")
+        ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
         : command === "plugin"
           ? "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>\nAdd --json for a machine-readable envelope."
         : command === "flows"
@@ -1230,7 +1252,7 @@ async function runOperateLocal(
             : command === "card"
               ? CARD_HELP
               : command === "config"
-                ? CONFIG_HELP
+                ? configHelp(PROVIDER_IDS)
                 : command === "models"
                   ? MODELS_HELP
                   : OPERATE_HELP;
@@ -2880,17 +2902,23 @@ async function tickCommand(
       dispatched.push({ id, outcome: "skipped", reason: "agent-config", detail: resolution.problem });
       continue;
     }
-    const explicitWorkerChoice =
-      (wantsPlan && (planLeg !== null ? (planLeg.chosen === "override" || planLeg.chosen === "pinned") : (ref.planProvider !== null || planProvider !== undefined || planModel !== undefined || providerFlag !== undefined || model !== undefined))) ||
-      (!wantsPlan && (sealedBuildLeg !== null || resolution.source === "pinned" || resolution.source === "flag"));
-    const routedDecision = explicitWorkerChoice
-      ? null
-      : routeWorkerModel(store, {
-          taskKind: ref.sizing?.size === "small" ? (wantsPlan ? "single-file-edit" : "simple-fix") : "multi-file-build",
+    // Never step down a plan leg or a sealed build leg: only an unsealed build (no sealed route or approved profile,
+    // and no explicit pin or flag) may step down before sealing.
+    const mayStepDownBuild =
+      !wantsPlan &&
+      sealedBuildLeg === null &&
+      route === null &&
+      store.getScope(id)?.approvedProfile == null &&
+      resolution.source !== "pinned" &&
+      resolution.source !== "flag";
+    const routedDecision = mayStepDownBuild
+      ? routeWorkerModel(store, {
+          taskKind: ref.sizing?.size === "small" ? "simple-fix" : "multi-file-build",
           provider: resolution.spec.provider,
           fallbackModel: resolution.spec.model,
           now: clock(),
-        });
+        })
+      : null;
     const spec = routedDecision !== null && routedDecision.steppedDown
       ? { provider: resolution.spec.provider, model: routedDecision.model }
       : resolution.spec;
@@ -4959,7 +4987,7 @@ async function providersCommand(
       // An ACP agent is looked at, never run (acp-inspect.ts): its version is its package's, read; whether it may
       // run is its conformance check.
       if (isAcpProvider(id)) {
-        const seen = inspectAcpAgent(id);
+        const seen = resolveAcpAgentForRunner(id);
         const version = { code: seen.found ? 0 : 127, stdout: seen.found ? (seen.package?.version ?? "") : "", stderr: "", notFound: !seen.found, timedOut: false };
         return { id, facts, version, installed: seen.found, identity: seen.found ? `not checked on this computer — run \`toolroll agents check ${id}\`` : null };
       }
@@ -5114,18 +5142,20 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   const runnerGiven = text(flags, "runner");
   const runner = runnerGiven ?? (runners.length === 1 ? runners[0]! : undefined);
   if (action === "list") {
+    const runnerPath = runnerPathOf();
     const rows = ACP_PROVIDER_IDS.map(id => {
-      const seen = inspectAcpAgent(id);
+      const seen = resolveAcpAgentForRunner(id);
       const checked = runners.flatMap(name => { const one = store.acpAttestationFor(id, name); return one === null ? [] : [{ runner: name, agent: one.agent, models: one.models, at: one.recordedAt }]; });
       const latest = store.acpChecksFor(id, 1)[0] ?? null;
-      return { provider: id, name: ACP_AGENTS[id].name, installed: seen.found ? seen.realpath : null, checked, latestCheck: latest === null ? null : { id: latest.id, state: latest.state, model: latest.model, result: latest.result } };
+      return { provider: id, name: ACP_AGENTS[id].name, installed: seen.found ? seen.realpath : null, checked, latestCheck: latest === null ? null : { id: latest.id, state: latest.state, model: latest.model, repo: latest.repo, result: latest.result } };
     });
     // Instant start (agent-detect.ts): every supported agent on this computer, whether it is signed in, and who the
     // first task goes to — the same lines the first-run screens show. Nothing here makes a model call or prints a token.
     const { detectAgents, detectionReport } = await import("./agent-detect.js");
     const { agentsReadOf } = await import("./engine-reads.js");
-    const { acpCheckedHere, firstTaskRouted } = await import("./welcome-facts.js");
-    const detection = await detectAgents({ routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store), store,
+    const { acpCheckedHere, acpCheckEvidenceHere, firstTaskRouted } = await import("./welcome-facts.js");
+    const agentEnv = { ...process.env, PATH: runnerPath };
+    const detection = await detectAgents({ env: agentEnv, routed: firstTaskRouted(store), acpChecked: acpCheckedHere(store, { env: agentEnv }), acpCheckEvidence: acpCheckEvidenceHere(store), store,
       ...(context.easySeams?.check === undefined ? {} : { check: context.easySeams.check }) });
     const { openRouterChatModels } = await import("./agent-thread/openrouter-chat.js");
     const { version: _version, ...detected } = agentsReadOf(detection, "full", null, null, { piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) });
@@ -5167,9 +5197,17 @@ async function agentsCommand(positional: readonly string[], flags: Map<string, s
   // check
   const model = text(flags, "model");
   if (model === undefined || !validModelId(model)) return fail(write, json, "agents check", "usage", "`agents check <agent> --model <id>` — a model the agent offers (its own list shows after the check)", EXIT.usage);
-  const id = store.requestAcpCheck({ provider, runner, model, by: verified.who.name }, now);
-  return succeed(write, json, "agents check", { provider, runner, model, request: id }, () => [
-    `Check #${id} asked for: ${name} on ${model}, on ${runner}. Its watch runs it on its next pass (two short runs, in the fence; the model's own spend).`,
+  const repoGiven = text(flags, "repo");
+  const repo = repoGiven === undefined ? null : (canonicalProject(repoGiven) ?? resolve(repoGiven));
+  if (repo !== null) {
+    const runnerRow = store.getRunner(runner);
+    if (runnerRow !== null && runnerRow.runner.repos.length > 0 && !runnerRow.runner.repos.includes(repo)) {
+      return fail(write, json, "agents check", "unauthorized-repo", `${runner} is not bound to ${repo}`, EXIT.refused);
+    }
+  }
+  const id = store.requestAcpCheck({ provider, runner, model, repo, by: verified.who.name }, now);
+  return succeed(write, json, "agents check", { provider, runner, model, repo, request: id }, () => [
+    `Check #${id} asked for: ${name} on ${model}, on ${runner}${repo === null ? "" : ` for ${projectName(repo)}`}. Its watch runs it on its next pass (two short runs, in the fence; the model's own spend).`,
     "→ `toolroll agents` shows how it went.",
   ]);
 }
@@ -5686,9 +5724,45 @@ async function configCommand(
   const proof = { actor: acting.name, generation: provedGeneration, method: verified.method };
   const written = (slot: Slot | null, to: ModelChange["to"], extra: ExtraWrite[] = []) => writeModelRow(store, proof, scope, () => projectKnown, slot, to, clock(), extra);
   // A configuration still missing a role's model is saved, and said (JSON: `incomplete`).
+  // Waiting tasks (unapproved, or approved and unclaimed) follow the change automatically in Fast mode; in Secure
+  // mode they stay put unless `--reroute` is passed (and the reply offers it).
+  const fast = ownerMode(store, clock()) === "fast";
+  const askReroute = flag(flags, "reroute");
   const said = (command: string, result: ApplyResult, payload: Record<string, unknown>, lines: () => string[]) => {
     const incomplete = result.ok ? result.unresolved : null;
-    return succeed(write, json, command, { ...payload, ...(incomplete === null ? {} : { incomplete }) }, () => [...lines(), ...(incomplete === null ? [] : [`  ! new tasks can't be filed here yet: ${incomplete}`])]);
+    const changedSlots = result.ok && result.diff.length > 0 ? result.diff.map(one => one.slot) : undefined;
+    const changed = result.ok && (result.diff.length > 0 || result.extra > 0);
+    let reroutePayload: Record<string, unknown> = {};
+    const rerouteLines: string[] = [];
+    if (result.ok && ((fast && changed) || askReroute)) {
+      const moved = rerouteWaitingTasks(store, scope, clock(), changedSlots === undefined ? {} : { changedSlots });
+      const words = rerouteReplyWords(moved);
+      if (words !== null) {
+        reroutePayload = {
+          rerouted: {
+            count: moved.moved.length,
+            tasks: moved.moved.map(one => one.taskId),
+            replanned: moved.replanned,
+            agent: moved.agentLabel,
+          },
+        };
+        rerouteLines.push(`  ${words}`);
+      } else if (askReroute) {
+        reroutePayload = { rerouted: { count: 0, tasks: [], replanned: 0, agent: moved.agentLabel } };
+        rerouteLines.push("  No waiting tasks needed re-routing.");
+      }
+    } else if (result.ok && !fast && !askReroute && changed) {
+      const eligible = eligibleModelChangeTasks(store, scope, clock(), changedSlots === undefined ? {} : { changedSlots });
+      if (eligible.length > 0) {
+        reroutePayload = { reroutable: { count: eligible.length, tasks: eligible.map(one => one.taskId) } };
+        rerouteLines.push(`  Re-route ${eligible.length} task${eligible.length === 1 ? "" : "s"} to match: re-run with --reroute (or use Settings → Models).`);
+      }
+    }
+    return succeed(write, json, command, { ...payload, ...reroutePayload, ...(incomplete === null ? {} : { incomplete }) }, () => [
+      ...lines(),
+      ...rerouteLines,
+      ...(incomplete === null ? [] : [`  ! new tasks can't be filed here yet: ${incomplete}`]),
+    ]);
   };
 
   // Another provider's candidate on the same tier (`--also`): one per provider, and at filing the one whose plan
@@ -5775,8 +5849,19 @@ async function configCommand(
     if (modelGiven === null) return fail(write, json, "config set", "usage", `a strong ${phase} agent names an exact --model — approvals bind exact routing`, EXIT.usage);
     const strongSet = written({ phase: phase as SlotPhase, tier: "strong" }, { provider: providerGiven, model: modelGiven });
     if (!strongSet.ok) return fail(write, json, "config set", strongSet.reason, strongSet.problem, EXIT.refused);
-    return said("config set", strongSet, { scope, phase, tier: "strong", provider: providerGiven, model: modelGiven }, () => [
+    const followed = (strongSet.repairFollowed ?? []).map(one => ({
+      slot: one.slot.tier === "routine" ? one.slot.phase : `${one.slot.phase}-${one.slot.tier}`,
+      provider: one.effective.provider,
+      model: one.effective.model,
+    }));
+    const followedLines = (strongSet.repairFollowed ?? []).map(one => {
+      const name = one.slot.tier === "strong" ? "strong repair" : "repair";
+      const target = `${one.effective.provider}${one.effective.model === null ? "" : ` · ${one.effective.model}`}`;
+      return `  ${name} moved with it to ${target}.`;
+    });
+    return said("config set", strongSet, { scope, phase, tier: "strong", provider: providerGiven, model: modelGiven, ...(followed.length > 0 ? { repairFollowed: followed } : {}) }, () => [
       `strong ${phase} at ${scope === INSTALLATION_SCOPE ? "the installation" : scope} is ${providerGiven}${modelGiven === null ? "" : ` · ${modelGiven}`}, set by ${acting.name}.`,
+      ...followedLines,
       "  large or risky, strict, screenshot-proof, and automerge routes filed from now on reach for it; sealed routes are untouched.",
       ...(phase === "repair" ? ["  a strong repair agent applies only when its provider is the build's — cross-provider repair does not exist."] : []),
     ]);
@@ -5784,6 +5869,16 @@ async function configCommand(
   // A routine row may still name no model on the command line (said below); the editor never writes one.
   const routineSet = written({ phase: phase as SlotPhase, tier: "routine" }, { provider: providerGiven, model: modelGiven });
   if (!routineSet.ok) return fail(write, json, "config set", routineSet.reason, routineSet.problem, EXIT.refused);
+  const followed = (routineSet.repairFollowed ?? []).map(one => ({
+    slot: one.slot.tier === "routine" ? one.slot.phase : `${one.slot.phase}-${one.slot.tier}`,
+    provider: one.effective.provider,
+    model: one.effective.model,
+  }));
+  const followedLines = (routineSet.repairFollowed ?? []).map(one => {
+    const name = one.slot.tier === "strong" ? "strong repair" : "repair";
+    const target = `${one.effective.provider}${one.effective.model === null ? "" : ` · ${one.effective.model}`}`;
+    return `  ${name} moved with it to ${target}.`;
+  });
   const warnings: string[] = [];
   if (modelGiven === null) {
     warnings.push(`no --model named: approvals bind exact routing, so scopes cannot file until ${phase} has an exact model — \`config set ${phase} --provider ${providerGiven} --model <model>\``);
@@ -5794,8 +5889,9 @@ async function configCommand(
   if (providerGiven !== "claude") {
     warnings.push(`${providerGiven} does not report dollar cost: its runs land as UNMEASURED, and any schedule with a weekly limit fails closed on them by design.`);
   }
-  return said("config set", routineSet, { scope, phase, provider: providerGiven, model: modelGiven, warnings }, () => [
+  return said("config set", routineSet, { scope, phase, provider: providerGiven, model: modelGiven, warnings, ...(followed.length > 0 ? { repairFollowed: followed } : {}) }, () => [
     `${phase} at ${scope === INSTALLATION_SCOPE ? "the installation" : scope} now runs ${providerGiven}${modelGiven === null ? "" : ` · ${modelGiven}`}, set by ${acting.name}.`,
+    ...followedLines,
     ...warnings.map(one => `  ! ${one}`),
   ]);
 }
@@ -7199,6 +7295,9 @@ async function runWatchLoop(args: {
       resumeParkedRepairs(store, context.evidenceRoot, context.clock());
       const ran = await runWaitingChecks(store, context.evidenceRoot, { now: context.clock, shouldStop: stopping });
       if (ran > 0) progress(`watch: ran ${ran} follow-up check(s)`);
+      // Plan-v2 §Slice B #5: retry queued "Land when clean" requests once the main checkout is clean.
+      const pendingLand = await runPendingLocalLands(store, context.clock(), { root: context.evidenceRoot, ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }) });
+      if (pendingLand.landed.length > 0) progress(`watch: landed ${pendingLand.landed.length} queued local task(s)`);
       // The nightly check of main and the release checks that clear its failures (release-once.md, part 3).
       await refreshTrustedMains(store, context.evidenceRoot, context.clock(), context.gitRunner);
       const settledChecks = settleReleaseChecks(store, context.evidenceRoot, context.clock());
@@ -9694,18 +9793,29 @@ async function addTask(
   fromNew = false,
 ): Promise<number> {
   const { store, write, json, now } = context;
+  if (!fromNew) {
+    const allowed = new Set(["goal", "body", "plan", "just-code", "repo", "id", "replaces", "checks", "report", "backend", "json", "db", "key", "as", "token"]);
+    for (const name of flags.keys()) if (!allowed.has(name)) return fail(write, json, "task add", "usage", `--${name} is not a task add option.`, EXIT.usage);
+  }
   const title = positional.join(" ").trim();
   if (title === "") return fail(write, json, "task add", "usage", "a task needs a title", EXIT.usage);
+  if (flags.has("plan") && flags.has("just-code")) return fail(write, json, "task add", "usage", "choose --plan or --just-code", EXIT.usage);
+  if (flags.has("goal") && flags.has("body")) return fail(write, json, "task add", "usage", "--body is an alias for --goal; use one", EXIT.usage);
+  const goal = text(flags, "goal") ?? text(flags, "body");
+  const proposal: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> | undefined = goal !== undefined || flags.has("plan") || flags.has("just-code")
+    ? { ...(goal === undefined ? {} : { goal, acceptance: fastAcceptance(goal) }), planning: flags.has("plan") ? "required" : flags.has("just-code") ? "skip" : "auto" }
+    : undefined;
   // --checks quick|full|off: this task's checks, overriding the project's level.
   const checks = text(flags, "checks");
   if (checks !== undefined && !isCheckLevel(checks)) return fail(write, json, "task add", "usage", "--checks is quick, full or off", EXIT.usage);
   // The same text rules every filing door applies (Codex adoption review,
   // finding 7): the bare CLI path must not accept a title the console or a
   // template would refuse.
-  const badText = validateTaskText({ title });
+  const badText = validateTaskText({ title, ...(goal === undefined ? {} : { goal }) });
   if (badText !== null) return fail(write, json, "task add", badText.reason, badText.message, EXIT.usage);
 
   const backendName = text(flags, "backend") ?? BUILT_IN;
+  if (proposal !== undefined && backendName !== BUILT_IN) return fail(write, json, "task add", "usage", "--goal, --body, --plan and --just-code require the built-in backend", EXIT.usage);
   // A scout task lives in the built-in backend (v4 review, finding 2):
   // the deliverable is a column on OUR task_ref, stamped in the same
   // transaction as the filing — a tracker's item has no such promise.
@@ -9779,13 +9889,18 @@ async function addTask(
       // The deliverable rides the SAME transaction as the filing (v4
       // review, finding 2): a crash can never leave a scout ask as a
       // branch task.
-      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now });
+      if (replaces !== undefined) return createBuiltinReplacement(store, { id, title, report: flags.has("report"), repo: text(flags, "repo") ?? null, replaces, now, ...(proposal === undefined ? {} : { proposal }) });
+      if (proposal !== undefined) {
+        const filed = fileTaskProposal(store, { id, title, ...proposal, ...(text(flags, "repo") === undefined ? {} : { repo: text(flags, "repo")! }), ...(flags.has("report") ? { deliverable: "report" as const } : {}), filedVia: "cli" }, now);
+        return filed.ok ? { ok: true as const, task: store.getTask(filed.id)! } : filed;
+      }
       return { ok: true as const, task: store.createTask({ id, title, ...(flags.has("report") ? { deliverable: "report" as const } : {}) }, now) };
     },
     result => result.ok,
   );
 
   if (!outcome.ok) {
+    if ("reason" in outcome && "message" in outcome && typeof outcome.message === "string") return fail(write, json, "task add", outcome.reason, outcome.message, EXIT.usage);
     if ("reason" in outcome) return fail(write, json, "task add", outcome.reason,
       outcome.reason === "recovery-held" ? "This task can't be replaced while earlier check execution is unverified after recovery." : "The replacement couldn't be filed. Nothing was changed.", EXIT.refused);
     return fail(write, json, "task add", "exists", `\`${id}\` already exists`, EXIT.refused);
@@ -9806,7 +9921,7 @@ async function addTask(
   // Placement is explicit, never inferred from where the command happened to
   // run: a task filed from the wrong directory would silently bind to it.
   const placedIn = text(flags, "repo");
-  if (placedIn !== undefined && replaces === undefined) {
+  if (placedIn !== undefined && replaces === undefined && proposal === undefined) {
     const placed = store.placeTask(store.refFor(BUILT_IN, filedId).id, canonicalProject(placedIn) ?? resolve(placedIn));
     if (typeof placed === "object" && !placed.ok) return fail(write, json, "task add", "scoped", "this task already has a scope — placement is immutable once somebody could have approved it", EXIT.refused);
   }
@@ -9828,11 +9943,8 @@ async function addTask(
       if (agentless !== null) noAgent = `${NO_AGENT_TITLE}. Run \`${agentless.command}\` so it can be planned.`;
     } catch { noAgent = null; }
   }
-  // Nothing is planned until a plan is asked for, and filing from a shell never asks: `task add` carries no credential
-  // (a coding agent may run it) and a plan dispatches an agent that spends. So the reply says where to ask: one line,
-  // the same for everyone. `task add` is unauthenticated, so nothing about accounts or passwords may change its reply.
-  // Words only; who may ask is unchanged.
-  const next = filedRef !== null && filedRef.repo !== null && filedRef.plan === null && !flags.has("report")
+  // Bare-title filing keeps its existing next step. Explicit filing choices use the shared proposal policy.
+  const next = proposal === undefined && filedRef !== null && filedRef.repo !== null && filedRef.plan === null && !flags.has("report")
     ? `Next: run \`toolroll\`, select it and press p to ask for a plan.${fromNew ? "" : " To build without a plan, file it with `toolroll task new` instead."}` : null;
   return succeed(
     write,
@@ -12677,7 +12789,12 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const given = text(flags, "repo");
   if (given === undefined) return fail(write, json, command, "usage", "Name the project: toolroll review " + action + " --repo <path>.", EXIT.usage);
   const repo = canonicalProject(given) ?? resolve(given);
-  const words = (on: boolean, source: string) => `${projectName(repo)}: automatic review is ${on ? "on" : "off"}${source === "hands-off" ? " (on while the hands-off mode lasts)" : source === "default" ? " (the default)" : ""}.`;
+  const words = (on: boolean, source: string) =>
+    source === "hands-off"
+      ? `${projectName(repo)}: automatic review is on (on while the hands-off mode lasts).`
+      : source === "default"
+        ? `${projectName(repo)}: automatic review is ${on ? "on: a reviewer is set" : "off (the default)"}.`
+        : `${projectName(repo)}: automatic review is ${on ? "on" : "off"}.`;
   if (action === "show") {
     const state = store.reviewSwitch(repo, context.clock());
     return succeed(write, json, command, { repo, ...state }, () => [words(state.on, state.source)]);
@@ -14157,7 +14274,8 @@ export function consoleIdentitiesInBackground(identities: ProjectIdentities, pat
  * token, the lead's token) never changes which models run. The write re-proves them inside its transaction: still an
  * unrestricted instance operator, at that very generation, by a proof that still stands. */
 export function writeModelRow(store: Store, proved: { actor: string; generation: number; method: string }, scope: string, knownProject: (repo: string) => boolean, slot: Slot | null, to: ModelChange["to"], now: Date, extra: readonly ExtraWrite[] = []): ApplyResult {
-  return applyModelChoices(store, { scope, change: slot === null ? [] : [{ slot, to }], expected: null, strict: false, knownProject, extra },
+  const followRepair = slot !== null && to !== null && slot.phase === "build" && (slot.tier === "routine" || slot.tier === "strong");
+  return applyModelChoices(store, { scope, change: slot === null ? [] : [{ slot, to }], expected: null, strict: false, knownProject, extra, followRepair },
     { ...proved, live: () => true }, now);
 }
 
@@ -16011,15 +16129,17 @@ export function shipOutcomeWord(ship: string | null): string {
 
 // Replacement helpers stay at EOF: existing password-proof function ordinals must not move.
 class BuiltinReplacementRefused extends Error { constructor(readonly reason: string) { super(reason); } }
-function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date }):
+function createBuiltinReplacement(store: Store, input: { id: string; title: string; report: boolean; repo: string | null; replaces: string; now: Date; proposal?: Pick<TaskProposalInput, "goal" | "acceptance" | "planning"> }):
   { ok: true; task: ReturnType<Store["createTask"]> } | { ok: false; reason: string } {
   try {
     return store.transact(() => store.savepoint(() => {
       if (store.getTask(input.replaces) === null) return { ok: false as const, reason: "unknown-task" };
-      const task = store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now);
+      const filed = input.proposal === undefined ? null : fileTaskProposal(store, { id: input.id, title: input.title, ...input.proposal, ...(input.repo === null ? {} : { repo: input.repo }), ...(input.report ? { deliverable: "report" as const } : {}), filedVia: "cli" }, input.now);
+      if (filed !== null && !filed.ok) return filed;
+      const task = filed === null ? store.createTask({ id: input.id, title: input.title, ...(input.report ? { deliverable: "report" as const } : {}) }, input.now) : store.getTask(input.id)!;
       const ref = store.refFor(BUILT_IN, task.id).id;
       store.stampFiledVia(ref, "cli");
-      if (input.repo !== null) {
+      if (input.repo !== null && filed === null) {
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");
       }

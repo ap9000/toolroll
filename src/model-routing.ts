@@ -119,6 +119,8 @@ export type ModelRoutingInput = {
   explicitModel?: string | null;
   /** Optional fallback/configured model when provider family is unknown or policy disallows the bucket model. */
   fallbackModel?: string | null;
+  /** True when the caller is running a sealed route leg (e.g. a sealed plan, build or review leg): never stepped down. */
+  sealed?: boolean;
   /** Quota headroom reading (single reading or list of ProviderRoom snapshots). */
   headroom?: HeadroomReading | readonly ProviderRoom[] | null;
   /** Minimum remaining headroom (%) reserved for flagship Lead (default 20). */
@@ -204,8 +206,9 @@ function headroomReadingFromRoom(room: ProviderRoom): HeadroomReading {
 
 /** Read current quota headroom for a provider from the Toolroll store's provider_limit table. */
 export function readProviderHeadroom(store: Store, provider: string, now = new Date()): HeadroomReading {
+  const normalized = provider.trim().toLowerCase();
   const family = providerFamilyOf(provider);
-  const limitProvider = family === "claude" ? "claude" : family === "codex" ? "codex" : family === "gemini" ? "gemini" : provider;
+  const limitProvider = normalized === "antigravity" ? "antigravity" : family === "claude" ? "claude" : family === "codex" ? "codex" : family === "gemini" ? "gemini" : provider;
   let rooms: ProviderRoom[] = [];
   try {
     rooms = headroomFrom(store.providerLimits(), now);
@@ -279,6 +282,25 @@ export function routeModel(input: ModelRoutingInput): ModelRoutingDecision {
       remainingHeadroomPercent: remaining,
       headroomFloorPercent: floor,
       routingReason: `Kept your selected model (${explicit}).`,
+    };
+  }
+
+  // 1b. A sealed leg is never stepped down: only an unsealed build may step down before sealing.
+  if (input.sealed === true) {
+    const sealedModel = (typeof input.fallbackModel === "string" && input.fallbackModel.trim() !== "" ? input.fallbackModel.trim() : null)
+      ?? modelForBucket(input.provider, requestedBucket, input.fallbackModel)
+      ?? "default";
+    return {
+      bucket: requestedBucket,
+      requestedBucket,
+      provider: input.provider,
+      providerFamily: family,
+      model: sealedModel,
+      steppedDown: false,
+      explicitOverride: false,
+      remainingHeadroomPercent: remaining,
+      headroomFloorPercent: floor,
+      routingReason: `Kept sealed model (${sealedModel}).`,
     };
   }
 

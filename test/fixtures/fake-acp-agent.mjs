@@ -19,7 +19,8 @@ let mode = process.env.FAKE_ACP ?? "auto";
 const log = line => { if (process.env.FAKE_ACP_LOG) appendFileSync(process.env.FAKE_ACP_LOG, `${line}\n`); };
 if (process.env.FAKE_ACP_RAN) writeFileSync(process.env.FAKE_ACP_RAN, String(process.pid));
 const send = message => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
-const sessionId = "ses_fake_1";
+let sessionId = "ses_fake_1";
+let loaded = false;
 let cwd = process.cwd();
 let prompt = null;
 let buffer = "";
@@ -35,10 +36,21 @@ process.stdin.on("data", chunk => {
     log(message.method ?? `answer:${message.id}`);
     if (message.method === "initialize") {
       if (mode === "silent-init") continue;
-      send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: { sessionCapabilities: { close: {} } }, authMethods: [] } });
+      const caps = mode === "no-load-session" ? { sessionCapabilities: { close: {} } } : { loadSession: true, sessionCapabilities: { close: {} } };
+      send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: caps, authMethods: [] } });
     } else if (message.method === "session/new") {
       cwd = message.params.cwd;
+      loaded = false;
       if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
+      send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
+    } else if (message.method === "session/load") {
+      cwd = message.params.cwd;
+      sessionId = message.params.sessionId;
+      loaded = true;
+      log(`load:${sessionId}`);
+      if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
+      // Replay a history chunk before responding (as real ACP agents do); the client suppresses it from the new turn.
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Replayed history." } });
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
@@ -94,6 +106,24 @@ process.stdin.on("data", chunk => {
       if (mode === "descendant") {
         const child = spawn("sleep", ["300"], { stdio: "ignore" });
         writeFileSync(join(cwd, "descendant.pid"), String(child.pid));
+      }
+      if (mode === "handoff" || mode === "no-load-session" || process.env.FAKE_ACP_HANDOFF === "1") {
+        const doneFile = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(asked)?.[0];
+        const prev = existsSync(join(cwd, "done.txt")) ? readFileSync(join(cwd, "done.txt"), "utf8") : "";
+        const nextText = loaded ? "repaired-via-load\n" : prev === "built\n" ? "repaired-fresh\n" : "built\n";
+        update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "write done.txt", kind: "edit", status: "pending", locations: [{ path: join(cwd, "done.txt") }] });
+        writeFileSync(join(cwd, "done.txt"), nextText);
+        if (doneFile) {
+          writeFileSync(join(cwd, doneFile), JSON.stringify({
+            version: 2,
+            status: "completed",
+            conclusion: loaded ? "Repaired via session/load." : prev === "built\n" ? "Repaired via fresh session." : "Initial build completed.",
+          }));
+        }
+        update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: loaded ? "Resumed and fixed done.txt." : prev === "built\n" ? "Fixed done.txt in fresh session." : "Initial build transcript marker: wrote done.txt." } });
+        send({ id: prompt, result: { stopReason: "end_turn" } });
+        continue;
       }
       update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "write done.txt", kind: "edit", status: "pending", locations: [{ path: join(cwd, "done.txt") }] });
       writeFileSync(join(cwd, "done.txt"), "ok\n");

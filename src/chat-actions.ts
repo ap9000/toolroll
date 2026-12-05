@@ -6,6 +6,7 @@ import { endHoldout, setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
 import { codeMapOn } from "./code-map-store.js";
 import { dismissSuggestion, ruleById, stopTrial, suggestionsFor, suggestionWords, taskEvidenceWords, trialWords } from "./route-rules.js";
 import type { RuleDoor } from "./route-store.js";
+import { startReleaseAction, validateReleaseTarget, type ReleaseStartDeps } from "./release-start.js";
 import { CHAT_ACTION_LOCAL_ACTS, currentLocalOwner, type Authority } from "./local-owner.js";
 import { fileTaskProposal } from "./proposal.js";
 import { heuristicSizing } from "./task-sizing.js";
@@ -224,6 +225,7 @@ export const CHAT_ACTIONS = {
   direct_chat_ship: { label: "Open Ship preview", protected: false, password: false },
   task_handoff: { label: "Hand off task", protected: false, password: false },
   workflow_orchestrate: { label: "Orchestrate workflow", protected: false, password: false },
+  release_start: { label: "Start release", protected: false, password: false },
 } as const;
 /** Shared actions that add what builds run or reach (a tool, a flow's browser): credential acts. Their secure screen
  * takes a password typed now or a one-use identity-provider re-check, never the session (solo or Passwordless). */
@@ -1867,6 +1869,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
   // by position).
   task_handoff: taskHandoffAction(),
   workflow_orchestrate: workflowOrchestrateAction(),
+  release_start: releaseStartActionSpec(),
 };
 
 /** No writes, including at preview. Store-derived snapshots are never accepted
@@ -2077,6 +2080,8 @@ export type SharedActionOptions = {
   binding?: number;
   /** A paired iPhone's device id (ADR 0006 Slice 3): verified for solo seat standing inside the confirm transaction. */
   deviceId?: string;
+  /** Seam for deterministic tests of `release_start`. */
+  releaseStart?: ReleaseStartDeps;
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5): the inbound message that was the yes. The only other
    * way past the "confirm this" gate, for `task_start` alone, on Telegram alone, and only while that message's unsettled
    * typed-yes record names this proposal (typedStartOpens). It is never `confirm`, mints no review and changes no `via`. */
@@ -2575,6 +2580,37 @@ function pluginInstallSpec(): ActionSpec {
       if (!options.deferSignal) throw Error("Confirm the plug-in through its chat approval control.");
       const result = saveFetchedSkillBundle(store, bundle, { actor, deferSync: options.deferSignal }, now);
       return actionDone(result.bundle.heldCommit ? "Update held for review." : "Plug-in installed.", "/settings/skills");
+    },
+  };
+}
+
+/** Plan-v2 §Slice B #4: Start a release from lead chat through the shared release-start action. Kept last to preserve ordinals. */
+function releaseStartActionSpec(): ActionSpec {
+  return {
+    prepare: ({ project, input }) => {
+      const version = typeof input["version"] === "string" ? input["version"].trim() : undefined;
+      const branch = typeof input["branch"] === "string" ? input["branch"].trim() : undefined;
+      const full = input["full"] === true;
+      const validated = validateReleaseTarget({ version, branch });
+      if (!validated.ok) throw Error(validated.message);
+      return {
+        state: { target: validated.target, full },
+        title: `Start release ${validated.target} in ${project}`,
+        terms: [
+          `Project: ${project}`,
+          `Target: ${validated.branch !== null ? `branch ${validated.branch}` : validated.version !== null ? `version ${validated.version}` : "main's current version"}`,
+          full ? "Check: Full release check on this computer." : "Check: Deploy check on this computer.",
+          "Runs release checks and files the release task. Approving the release still requires your live passkey tap.",
+        ],
+      };
+    },
+    run: ({ store, repo, actor, req, now, options }) => {
+      const version = typeof req["version"] === "string" ? req["version"] : undefined;
+      const branch = typeof req["branch"] === "string" ? req["branch"] : undefined;
+      const full = req["full"] === true;
+      const started = startReleaseAction(store, { repo, actor, version, branch, full, now }, options.releaseStart);
+      if (!started.ok) throw Error(started.message);
+      return actionDone(started.message, "/work");
     },
   };
 }

@@ -12,6 +12,8 @@
 .models-presets .k-acts { padding-top: 4px; }
 .models-editor { display: grid; gap: 12px; padding-top: 4px; }
 .models-editor > .k-field { max-width: 300px; }
+.models-role-ctl { display: grid; gap: var(--so-space-sm); width: 100%; max-width: 300px; }
+.k-frow-c .models-role-ctl .k-selw { max-width: none; }
 .models .k-grp { padding: 16px 0 0; }
 .models .k-disclose[open]>summary { margin-bottom: 8px; }
 .models-diff dd .k-mono { overflow-wrap: anywhere; }
@@ -20,6 +22,7 @@
 @media (max-width:760px) {
   .models-scope { max-width: none; }
   .models-editor > .k-field { max-width: none; }
+  .models-role-ctl { max-width: none; }
   .models .k-btn.k-btn-primary.k-docked { display: none; }
 }
 

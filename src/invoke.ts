@@ -18,6 +18,7 @@
  */
 
 import { takeEvalDispatch } from "./eval-gate.js";
+import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
@@ -32,7 +33,7 @@ import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js"
 import { run as runCommand, runOwnerTag, streamsInput } from "./exec.js";
 import { spawnSync } from "node:child_process";
 import { currentContainment } from "./containment.js";
-import { recordCheckStamp, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
+import { recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
 import type { RunOptions } from "./exec.js";
 import { witnessedRunner } from "./process-custody.js";
 import { underStopWatch } from "./task-control.js";
@@ -45,8 +46,9 @@ import type { Runner } from "./worktree.js";
 import { dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
-import { checkLaunchRoot, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
+import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
+import { ownerMode } from "./owner-mode.js";
 import { CHECK_STAMP_VERSION, EVERYWHERE, unfencedStamp, type CheckStamp } from "./check-stamp.js";
 import { CHECK_ACCESS_DEFAULT, checkAccessHere, localModeCap, narrowestAccess, narrowestNetwork, signInsAvailable, type CheckAccess } from "./check-access.js";
 import { readDenyPath } from "./project-sandbox.js";
@@ -54,7 +56,7 @@ import { noConfinementWords, sandboxRuntimeWords } from "./sandbox-runtime.js";
 import { canonicalJson } from "./canonical-json.js";
 import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
-import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
+import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
@@ -188,7 +190,10 @@ export async function invokeAgent(
      * launch's files rechecked, then granted file by file. */
     skills?: LaunchSkills | null;
     /** Custom evidence folder for this launch (denied by path even when no skills are supplied). */
-    evidenceRoot?: string | null },
+    evidenceRoot?: string | null;
+    /** Read again after every await, right before the spawn: why the network this launch was prepared with no longer
+     * holds (the project narrowed it during setup), or null. A non-null answer starts nothing. */
+    networkStillHolds?: () => string | null },
 ): Promise<InvokeResult> {
   const clock = options.clock ?? (() => new Date());
   if (options.accumulateUsage && (invocation.phase !== "review" || invocation.resumeSession === null)) {
@@ -470,7 +475,7 @@ export async function invokeAgent(
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
   const launchTools = invocation.phase === "review" ? null : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
     env: { ...process.env, ...runOptions.env },
-    omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV],
+    omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV, ...leadTokenEnvNames(process.env)],
     pass: childDatabaseEnv(isolatedDb.file),
     // A tool server starts in a folder the build can't write, and never runs the build's own bytes (arc 2).
     cwd: keyHome ?? homedir(),
@@ -507,11 +512,16 @@ export async function invokeAgent(
       return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null, diagnostic: "The build's private Codex home could not be created; check access to its sign-in and sessions folders, then retry." };
     }
   }
-  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses, nothing else of
-  // the operator's Pi folder, which no build writes.
+  // A Pi build's own agent folder (pi-build.ts isolatedPiHome): a copy of the one sign-in its model uses and this task
+  // family's own sessions (so repairs resume with `--session <id>`), nothing else of the operator's Pi folder.
   let piHome: PiHome | null = null;
   if (spec.provider === "pi" && invocation.phase !== "review") {
-    try { piHome = isolatedPiHome(piSnapshot!, keyHome ?? homedir()); }
+    try {
+      const piSessions = keptPiSessions(store, run.taskRef);
+      piHome = piSessions === null
+        ? isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: null })
+        : withCodexSessionsLock(dirname(piSessions), () => isolatedPiHome(piSnapshot!, keyHome ?? homedir(), undefined, { sessions: piSessions }));
+    }
     catch {
       tools?.cleanup();
       codexHome?.cleanup();
@@ -559,7 +569,8 @@ export async function invokeAgent(
   if (fence.length > 0 && piHome !== null) {
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...(grants.runFolders?.alsoOwn ?? []), realpathSync(piHome.dir)] };
   }
-  if (fence.length > 0 && spec.provider === "antigravity" && process.platform === "darwin") {
+  const fastMode = ownerMode(store) === "fast";
+  if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
   const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
@@ -620,7 +631,13 @@ export async function invokeAgent(
       runTemp = join(ownTools, "tmp");
       mkdirSync(runTemp, { recursive: true, mode: 0o700 });
     }
-    const socketRoots = [...(runTemp === null ? [] : [runTemp]), ...(workspace === null ? [] : [realpathSync(workspace)])];
+    const sshSocketRoot = (() => {
+      if (!fastMode || invocation.phase === "review") return null;
+      const sock = process.env["SSH_AUTH_SOCK"];
+      if (!sock) return null;
+      try { return dirname(realpathSync(sock)); } catch { return null; }
+    })();
+    const socketRoots = [...new Set([...(runTemp === null ? [] : [runTemp]), ...(workspace === null ? [] : [realpathSync(workspace)]), ...(sshSocketRoot === null ? [] : [sshSocketRoot])])];
     try {
       if ("via" in network) {
         const [proxyPort, ...more] = network.via;
@@ -668,10 +685,13 @@ export async function invokeAgent(
   const codexLogin = spec.provider === "codex" && authMode === "subscription" && runner === undefined
     ? await codexLoginBilling(attested !== null ? attested.executable : adapter.binary, [...(runOptions.omitEnv ?? []), ...adapter.extraOmitEnv, ...ownKeyEnv])
     : null;
-  const childEnv = {
+  const childEnv = withoutLeadTokenEnv({
     ...runOptions.env,
     ...adapter.env?.(buildInvocation),
     ...tools?.env,
+    // Fast mode (owner decision 7): builds receive the owner's GitHub sign-in (gh keyring or GH_TOKEN) and git push
+    // credentials; secure mode keeps today's restricted builds. Lead/owner tokens stay stripped below.
+    ...(fastMode && invocation.phase !== "review" ? fastGithubEnv({ ...process.env, ...runOptions.env }) : {}),
     // A fenced build's git never expires a reflog, so gc never rewrites another task's (agent-fence.ts).
     ...(fence.length > 0 ? fencedGitEnv({ ...process.env, ...runOptions.env }) : {}),
     ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
@@ -694,14 +714,15 @@ export async function invokeAgent(
     // This key is deliberately last: no caller may point an agent back at
     // the live control database through a generic RunOptions override.
     ...childDatabaseEnv(isolatedDb.file),
-  };
+  });
   // The one omit list (childAuthEnv): the live plan proof read with this same list.
   const childOmitEnv = childAuth.omitEnv;
   const launchOptions: RunOptions = {
     ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: grants, confinement: "required" as const }),
     ...runOptions,
-    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed.
-    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: adapter.inheritEnv }),
+    // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed;
+    // in fast mode (owner decision 7), also forward GitHub/git-push credentials while keeping lead tokens stripped.
+    ...(adapter.inheritEnv === undefined ? {} : { envAllowlist: fastMode && invocation.phase !== "review" ? [...new Set([...adapter.inheritEnv, ...FAST_BUILD_GITHUB_ENV])] : adapter.inheritEnv }),
     ...(workspace === null ? {} : { cwd: workspace }),
     // v105: how the CLI really billed this turn (its key source, its plan's windows), read off its own stream.
     onStreamEvent: event => {
@@ -716,8 +737,8 @@ export async function invokeAgent(
     },
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
-    // One ACP conversation: the brief, the sealed model, its auth method (when needed), and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    // One ACP conversation: the brief, the sealed model, its auth method (when needed), optional resume session, and who the check says the agent is.
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -854,6 +875,11 @@ export async function invokeAgent(
       const verified = verifyLaunch(acpCheckLaunch);
       if (!verified.ok) return { kind: "refused", reason: "provider-unattested", providerVersion: null, diagnostic: verified.problem };
     }
+    // The network is read again here, after every await: a project narrowed during setup starts nothing wider.
+    const networkProblem = options.networkStillHolds?.() ?? null;
+    if (networkProblem !== null) {
+      return { kind: "refused", reason: "containment", providerVersion: attested === null ? null : attested.version, diagnostic: networkProblem };
+    }
     if (acpAttestation !== null) {
       // The record is read again here, after every await: a check revoked or replaced during setup starts nothing.
       const live = store.acpAttestationFor(spec.provider, run.runner);
@@ -930,7 +956,23 @@ export async function invokeAgent(
   recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");
 
   const envelope = adapter.parse(result.stdout);
+  if (envelope.acp?.loadSession != null) {
+    try { recordRunAcpCapabilities(store, runId, { loadSession: envelope.acp.loadSession }, clock()); } catch { /* observational */ }
+  }
   store.stampAgentReportedUsage(runId, envelope.agentReportedUsage ?? null);
+  // An ACP agent that did not advertise `loadSession` failed right at `initialize` before sending any prompt: withdraw
+  // the start stamp and return the typed capability refusal so the caller can fall back to a full-transcript session.
+  if (envelope.acp?.failureKind === "resume-unsupported") {
+    store.withdrawProviderStart(runId);
+    return {
+      kind: "refused",
+      reason: "provider-protocol",
+      providerVersion: acpAttestation?.agent.version ?? attested?.version ?? null,
+      diagnostic: envelope.diagnostic ?? "this agent does not advertise loadSession",
+      finalMessage: envelope.finalMessage,
+      acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) },
+    };
+  }
   // An installed CLI too old for a build's own setup refuses its flags
   // before it starts: nothing ran, and the run says what to update.
   const unsupported = result.code !== 0 && envelope.initObserved !== true && invocation.phase !== "review" ? isolationUnsupported(spec.provider, result.stderr) : null;
@@ -1259,14 +1301,26 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
         // Never the keychain: the sign-ins kept there come in the environment, read outside (keychainSignIns).
-        const given: FenceGrants = signIns === null ? grants : { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network };
+        // In fast mode (owner decision 7), sandboxed checks still get the owner's GitHub sign-ins (gh keyring token,
+        // gh/git credential files, macOS trustd) while Toolroll's state and lead tokens stay fenced/stripped.
+        const fastGh = signIns === null && ownerMode(store) === "fast"
+          ? {
+            grants: githubSignInGrants(homedir(), process.platform),
+            env: fastGithubEnv({ ...process.env, ...options?.env }),
+          }
+          : null;
+        const given: FenceGrants = signIns !== null
+          ? { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network }
+          : fastGh !== null
+            ? { ...grants, signIns: { ...fastGh.grants, read: fastGh.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) } }
+            : grants;
         stampLaunch(store, [runId], fencedStamp(signIns === null ? "sandboxed" : "sign-ins", fenced.fence, given, signIns === null ? undefined : network));
         return await inner(file, args, {
           ...options,
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env },
+          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1331,14 +1385,24 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       try {
         // Each sign-in file looked at again right before the launch: one no longer itself isn't granted.
         // Never the keychain: the sign-ins kept there come in the environment, read outside (keychainSignIns).
-        const given: FenceGrants = signIns === null ? grants : { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network };
+        const fastGh = signIns === null && ownerMode(store) === "fast"
+          ? {
+            grants: githubSignInGrants(homedir(), process.platform),
+            env: fastGithubEnv({ ...process.env, ...options?.env }),
+          }
+          : null;
+        const given: FenceGrants = signIns !== null
+          ? { ...grants, signIns: { ...signIns.grants, read: signIns.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) }, network: signIns.network }
+          : fastGh !== null
+            ? { ...grants, signIns: { ...fastGh.grants, read: fastGh.grants.read.filter(path => signInIsItself(realpathSync(homedir()), path)) } }
+            : grants;
         stampLaunch(store, stampRuns, fencedStamp(signIns === null ? "sandboxed" : "sign-ins", launch.fence, given, signIns === null ? undefined : network));
         return await inner(file, args, {
           ...options,
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env },
+          env: withoutLeadTokenEnv({ ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -1433,6 +1497,38 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   const read = spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-w", ...keychain === undefined ? [] : [keychain]],
     { encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin", HOME: homedir() }, stdio: ["ignore", "pipe", "ignore"] });
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
+}
+
+/** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */
+const FAST_BUILD_GITHUB_ENV: readonly string[] = [
+  "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH_COMMAND",
+];
+
+/** GitHub-only keychain sign-in (`gh:github.com` -> `GH_TOKEN`) for fast-mode builds and checks. */
+export function githubKeychainSignIns(platform: NodeJS.Platform = process.platform, read?: (service: string) => string | null): Record<string, string> {
+  if (platform !== "darwin") return {};
+  if (read === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return {};
+  const ghEntry = KEYCHAIN_SIGN_INS.find(one => one.service === "gh:github.com");
+  if (ghEntry === undefined) return {};
+  read ??= service => readKeychainSecret(service);
+  const secret = read(ghEntry.service);
+  const token = secret === null ? null : ghEntry.token(secret);
+  return token !== null && PLAIN_TOKEN.test(token) ? { [ghEntry.env]: token } : {};
+}
+
+/** GitHub and git-push environment additions for fast-mode builds and checks (owner decision 7). Never carries lead tokens. */
+export function fastGithubEnv(
+  baseEnv: Readonly<Record<string, string | undefined>> = process.env,
+  options: { home?: string; platform?: NodeJS.Platform; readKeychain?: (service: string) => string | null } = {},
+): Record<string, string> {
+  const home = options.home ?? homedir();
+  const out: Record<string, string> = {};
+  if (!baseEnv["GH_CONFIG_DIR"]) out["GH_CONFIG_DIR"] = join(home, ".config", "gh");
+  if (!baseEnv["XDG_CONFIG_HOME"]) out["XDG_CONFIG_HOME"] = join(home, ".config");
+  if (!baseEnv["GH_TOKEN"] && !baseEnv["GITHUB_TOKEN"]) {
+    Object.assign(out, githubKeychainSignIns(options.platform ?? process.platform, options.readKeychain));
+  }
+  return withoutLeadTokenEnv(out) as Record<string, string>;
 }
 
 /** The keychain's sign-ins as a check's environment (macOS only; elsewhere, for anything missing, and where Toolroll
@@ -1582,14 +1678,16 @@ export function observeClaudeBilling(seen: ClaudeBillingSeen, event: Record<stri
  * API key: every other own-key alias, so a stray one can't override the one key injected. Foreign keys and (for a
  * Claude build) plugin variables always. The live plan proof and the launch both use this one answer.
  */
-function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
+export function childAuthEnv(args: { provider: string; phase: string; authMode: string; keyEnvName: string | null; ownKeyEnv: readonly string[];
   extraOmitEnv: readonly string[]; runEnv: Record<string, string> | undefined; runOmitEnv: readonly string[] | undefined }): { env: Record<string, string | undefined>; omitEnv: string[] } {
-  const env = { ...process.env, ...args.runEnv };
+  const raw = { ...process.env, ...args.runEnv };
+  const env = withoutLeadTokenEnv(raw);
   return {
     env,
     omitEnv: [
       ...(args.runOmitEnv ?? []),
       ...args.extraOmitEnv,
+      ...leadTokenEnvNames(raw),
       // A Claude build loads no plugin, from settings or the environment (a review's safe mode already loads none).
       ...(args.provider === "claude" && args.phase !== "review" ? claudePluginEnv(env) : []),
       ...(args.authMode === "subscription" ? args.ownKeyEnv : args.ownKeyEnv.filter(name => name !== args.keyEnvName)),
@@ -1617,6 +1715,46 @@ export function keptCodexSessions(store: Store, taskRef: number): string | null 
       WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
         AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
     pruneCodexSessions(dirname(folder), new Set(open.map(row => codexSessionsName(identity.id, identity.recoveryGeneration, Number(row["ref"])))));
+  });
+  return folder;
+}
+
+/** Resolve the family root task_ref for a task (walking revision_of up to the root) so repair drafts share their source
+ * build's kept Pi sessions folder. */
+function familyRootRef(store: Store, taskRef: number): number {
+  let current = taskRef;
+  const seen = new Set<number>([current]);
+  for (let depth = 0; depth < 64; depth++) {
+    const row = store.handle.prepare(
+      "SELECT p.id AS parent_id FROM task_ref c JOIN task_ref p ON p.backend = c.backend AND p.external_id = c.revision_of AND p.repo IS c.repo WHERE c.id = ?",
+    ).get(current);
+    const parent = row?.["parent_id"] == null ? null : Number(row["parent_id"]);
+    if (parent === null || !Number.isSafeInteger(parent) || seen.has(parent)) break;
+    seen.add(parent);
+    current = parent;
+  }
+  return current;
+}
+
+/**
+ * This task family's kept Pi sessions folder (agent-fence.ts piSessionsFolder), keyed on the family root so a repair
+ * draft task inherits its source build's saved Pi sessions, and pruned once every task in the family is closed with no
+ * live runs.
+ */
+function keptPiSessions(store: Store, taskRef: number): string | null {
+  const databaseFile = store.databaseFile();
+  let identity: { id: string; recoveryGeneration: string };
+  try { identity = store.workspaceIdentity(); } catch { return null; }
+  const rootRef = familyRootRef(store, taskRef);
+  const folder = piSessionsFolder(databaseFile, identity, rootRef);
+  if (folder === null) return null;
+  withCodexSessionsLock(dirname(folder), () => {
+    const open = store.handle.prepare(`SELECT r.id AS ref FROM task_ref r LEFT JOIN task t ON r.backend = 'built-in' AND t.id = r.external_id
+      WHERE NOT (r.backend = 'built-in' AND (t.id IS NULL OR t.state IN ('done', 'cancelled', 'expired'))
+        AND NOT EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL))`).all();
+    const keep = new Set<string>([piSessionsName(identity.id, identity.recoveryGeneration, rootRef)]);
+    for (const row of open) keep.add(piSessionsName(identity.id, identity.recoveryGeneration, familyRootRef(store, Number(row["ref"]))));
+    pruneCodexSessions(dirname(folder), keep);
   });
   return folder;
 }

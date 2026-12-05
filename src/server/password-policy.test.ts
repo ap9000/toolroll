@@ -47,6 +47,8 @@ const COOKIE_ONLY_POSTS = [
   'settings.local-mode-off',
   // Solo or team: "It's just me", an operator's credential act from a full browser session.
   'settings.just-me',
+  // Fast or Secure owner mode: switching to Secure is one tap; Secure → Fast proves a credential or passkey in the handler.
+  'settings.owner-mode',
   // Saving a credential (a provider key, the Telegram bot token, the mail account, a Google account): from a browser.
   'settings.provider-key-send', 'settings.telegram-token-send', 'settings.email-send', 'settings.google-send',
   // Release approval: an approver's project switch, from a browser (automatic proves a typed password in the handler).
@@ -74,6 +76,10 @@ const COOKIE_ONLY_POSTS = [
   'settings.flexible-sign-in', 'settings.flexible-sign-in-check', 'settings.flexible-sign-in-clear',
   // Browser-confirmed CLI device pairing: credential step-up from a full browser session only, never a token.
   'edge.connect-pair-confirm',
+  // Check agent from console (plan-v2 §Slice B #2 & #8): operator cookie session only, never a token.
+  'engine.agents-attest',
+  // Start release & console release passkey / phone-push handoff (plan-v2 §Slice B #4, Codex finding 8): approver cookie session only, never a token.
+  'release.start', 'task.release.passkey-challenge', 'task.release.push-phone',
   // Direct Chat: local-clone direct agent chats, loopback + cookie session only, never a token.
   'direct-chat.start', 'direct-chat.send', 'direct-chat.stop', 'direct-chat.model', 'direct-chat.delete',
   'direct-chat.attach', 'direct-chat.apply-main', 'direct-chat.repair', 'direct-chat.ship-preview', 'direct-chat.ship', 'direct-chat.ship-cancel',
@@ -108,6 +114,8 @@ const PASSWORD_CEREMONIES = [
   '/t/guarded/reopen', '/t/guarded/accept-revision', '/t/guarded/resume', '/t/guarded/approve',
   // Passkey phone approvals (ADR 0005): set up and revoke are an approver's own; the prompt window is an instance operator's.
   '/settings/phone/passkey/enable', '/settings/phone/passkey/revoke', '/settings/phone/passkey/window',
+  // Fast/Secure owner mode & Check agent from console (plan-v2 §Slice B #1, #2, #8).
+  '/settings/owner-mode', '/engine/agents/attest',
 ];
 
 test('every password ceremony has a cookie-only step-up declaration', () => {

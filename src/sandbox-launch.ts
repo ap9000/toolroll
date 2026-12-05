@@ -12,6 +12,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { checkLinuxDependencies, cleanupBwrapMountPoints, getLinuxDependencyStatus, initializeLinuxNetworkBridge, wrapCommandWithSandboxLinux, type LinuxNetworkBridgeContext } from "@anthropic-ai/sandbox-runtime/dist/sandbox/linux-sandbox-utils.js";
 import { SANDBOX_LAUNCH_SPEC, shellQuote, withRuntimeTemp, type SandboxLaunchSpec } from "./sandbox-runtime.js";
 import { isLinuxSandboxTools, sandboxToolExclusions, verifyLinuxSandboxTools, type LinuxSandboxTools, type ToolExclusions } from "./sandbox-tools.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 const REFUSED = 126;
 /** The status a launch stopped before it ran ends with (128 + SIGTERM). */
@@ -50,7 +51,7 @@ async function main(): Promise<number> {
   const exclusions = sandboxToolExclusions(spec.terms, spec.cwd);
   // The launch keeps the environment it was given. This helper's own PATH is only `which`'s root-owned folder: the
   // runtime still runs `which` by name to look up the shell it is handed by path, and its answer is checked below.
-  const launchEnv = { ...process.env };
+  const launchEnv = withoutLeadTokenEnv({ ...process.env });
   process.env["PATH"] = tools.whichFolder;
   process.chdir(spec.cwd);
   // A stop at any point: what is running is passed it, and nothing starts after it.

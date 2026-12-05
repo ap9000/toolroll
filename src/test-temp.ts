@@ -13,6 +13,7 @@ import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { withoutLeadTokenEnv } from "./names.js";
 
 const DAY_MS = 86_400_000;
 /** In a suite's temp root: who made it (scripts/suite-lifecycle.mjs). */
@@ -126,6 +127,6 @@ const nextTurn = () => new Promise<void>(resolve => setImmediate(resolve));
 /** rm -r; a tree a test made read-only (a shared dependency copy, a locked fixture) is made writable first. */
 async function removeTree(path: string): Promise<void> {
   try { await rm(path, { recursive: true, force: true, maxRetries: 3 }); return; } catch { /* read-only inside */ }
-  if (process.platform !== "win32") await new Promise<void>(resolve => execFile("chmod", ["-R", "u+w", path], { timeout: 120_000 }, () => resolve()));
+  if (process.platform !== "win32") await new Promise<void>(resolve => execFile("chmod", ["-R", "u+w", path], { timeout: 120_000, env: withoutLeadTokenEnv(process.env) }, () => resolve()));
   await rm(path, { recursive: true, force: true, maxRetries: 3 });
 }

@@ -20,10 +20,12 @@ vi.mock("node:child_process", async original => {
   const isRun = (argv: readonly string[]) => !argv.includes("--file") && !(argv.includes("config") && argv.includes("--show-scope"));
   // The plant's own git (busy) is never itself a window.
   const act = (what: null | (() => void)) => { race.busy = true; try { what?.(); } finally { race.busy = false; } };
+  // Git as the helper runs it: bare `git`, or the developer-dir git a macOS shim resolves to (teardown-git.ts).
+  const isGit = (file: unknown) => file === "git" || (typeof file === "string" && file.startsWith("/") && file.endsWith("/git"));
   const spawnSync = ((...args: Parameters<typeof real.spawnSync>) => {
     const argv = Array.isArray(args[1]) ? args[1] as string[] : [];
     const ran = real.spawnSync(...args);
-    if (race.armed && !race.busy && args[0] === "git") {
+    if (race.armed && !race.busy && isGit(args[0])) {
       if (argv.includes("config") && argv.includes("--show-scope")) { act(race.plant); race.planted++; }
       else if (isRun(argv)) act(race.unplant);
     }
@@ -31,7 +33,7 @@ vi.mock("node:child_process", async original => {
   }) as typeof real.spawnSync;
   const execFileSync = ((...args: Parameters<typeof real.execFileSync>) => {
     const argv = Array.isArray(args[1]) ? args[1] as string[] : [];
-    const plain = race.armed && !race.busy && args[0] === "git" && isRun(argv);
+    const plain = race.armed && !race.busy && isGit(args[0]) && isRun(argv);
     if (plain) { act(race.plant); race.planted++; }
     try { return real.execFileSync(...args); } finally { if (plain) act(race.unplant); }
   }) as typeof real.execFileSync;

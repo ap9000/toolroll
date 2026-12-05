@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":80,"ceremonies":12},
+  "ceiling": {"destinations":80,"ceremonies":13},
   "routes": {
     "code.page": {"kind":"page","path":"/code"},
     "code.session": {"kind":"page","path":"/code/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
@@ -90,7 +90,7 @@
     "task.diff": {"kind":"data","path":"/t/one/diff","what":"a result's changed files, or one file's hunks (JSON, the engine API)"},
     "task.result": {"kind":"data","path":"/t/one/result","what":"a task's verified report, handoff summary, and screenshots (JSON, the engine API)"},
     "task.land-again": {"kind":"alias","path":"/t/one/land","to":"/t/:name"},
-    "task.release": {"kind":"ceremony","path":"/t/one/release","why":"the release sheet: one release's exact terms and the approval (password, or a one-time nonce under a fresh session); its own document"},
+    "task.release": {"kind":"ceremony","path":"/t/one/release","why":"the release sheet: one release's exact terms and a live passkey tap on that exact release; its own document"},
     "release.locate": {"kind":"alias","path":"/approve/1","to":"/t/:task/release"},
     "ledger.export": {"kind":"data","path":"/ledger/export","what":"the audit log as CSV"},
     "runs": {"kind":"alias","path":"/runs","to":"/agents"},
@@ -170,6 +170,7 @@
     "settings.change.retire-computer": {"kind":"ceremony","path":"/settings/change/retire-computer","why":"retiring a computer: a password step-up on its own document (a settings change document: never in place, no script)"},
     "settings.change.local-mode": {"kind":"ceremony","path":"/settings/change/local-mode","why":"turning local mode off: an instance operator's password step-up on its own document (a settings change document: never in place, no script)"},
     "settings.change.just-me": {"kind":"ceremony","path":"/settings/change/just-me","why":"It's just me: an instance operator's credential act (a password typed now) on its own document (a settings change document: never in place, no script)"},
+    "settings.change.owner-mode": {"kind":"ceremony","path":"/settings/change/owner-mode","why":"Fast or Secure owner mode: switching Secure → Fast proves a password or passkey on its own document (a settings change document: never in place, no script)"},
     "settings.change.task-sizing": {"kind":"ceremony","path":"/settings/change/task-sizing","why":"Task sizing on or off: an instance operator's step-up (a solo session stands in) on its own document, naming the classifier it consents to (a settings change document: never in place, no script)"},
     "settings.change.flexible": {"kind":"ceremony","path":"/settings/change/flexible","why":"Interactive agent threads (beta) on or off: an instance operator's step-up (a solo session stands in) on its own document (a settings change document: never in place, no script)"},
     "settings.change.flexible-sign-in": {"kind":"ceremony","path":"/settings/change/flexible-sign-in","why":"Add or replace your own Claude sign-in for threads: a credential act (a password typed now) with a write-only token field, on its own document (never in place, no script)"},

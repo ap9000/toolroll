@@ -4,6 +4,7 @@
  * GitHub's nightly (nightly-github.ts) builds its default reader from here without loading the release machinery.
  */
 import { execFile } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
 import { retryingExec, type ExecResult } from "./release-net.js";
 
@@ -12,7 +13,7 @@ export type Exec = (command: string, args: readonly string[], options?: { cwd?: 
 
 /** A child process, its output kept whole; a missing program or a time limit is exit 127 or 124, never a throw. */
 export const exec: Exec = (command, args, options = {}) => new Promise(done => {
-  const child = execFile(command, [...args], { cwd: options.cwd, env: options.env ?? process.env, timeout: options.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" },
+  const child = execFile(command, [...args], { cwd: options.cwd, env: withoutLeadTokenEnv(options.env ?? process.env), timeout: options.timeoutMs ?? 120_000, maxBuffer: 64 * 1024 * 1024, encoding: "utf8" },
     (error, stdout, stderr) => {
       const failure = error as (NodeJS.ErrnoException & { code?: number | string; killed?: boolean }) | null;
       const code = failure === null ? 0 : failure.code === "ENOENT" ? 127 : failure.killed === true ? 124 : typeof failure.code === "number" ? failure.code : 1;

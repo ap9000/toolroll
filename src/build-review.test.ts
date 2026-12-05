@@ -119,21 +119,42 @@ afterEach(() => {
 });
 
 describe("the review switch (c5)", () => {
-  test("off by default, on by default under a hands-off mode, set from the CLI and recorded in the policy log", async () => {
-    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: false, source: "default" });
-    signHandsOff();
-    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "hands-off" });
-    expect(modeWords(presetTerms("hands-off", new Date(Date.now() + 86_400_000).toISOString())).join("\n")).toMatch(/one read-only review.*HIGH finding sends it back once/);
+  test("on by default when a reviewer is configured, off when no reviewer is set, explicit off stays off, and review show explains why", async () => {
+    // Fixture configures review = claude · opus: unset switch defaults to on.
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "default" });
     store.close();
-
+    const cliText = async (...args: string[]) => {
+      const lines: string[] = [];
+      const code = await runOperate("review", args, line => lines.push(line), { databaseFile: db, now: now() });
+      return { code, out: lines.join("\n") };
+    };
     const cli = async (...args: string[]) => {
       const lines: string[] = [];
       const code = await runOperate("review", [...args, "--json"], line => lines.push(line), { databaseFile: db, now: now() });
       return { code, body: JSON.parse(lines.join("\n")) };
     };
+    expect(await cliText("show", "--repo", REPO)).toMatchObject({ code: 0, out: expect.stringContaining("on: a reviewer is set") });
+    expect(await cli("show", "--repo", REPO)).toMatchObject({ code: 0, body: { on: true, source: "default" } });
+
+    // No reviewer (neither review nor plan configured, or ineligible gemini): unset switch defaults to off.
+    store = openStore(db);
+    store.clearPhaseConfig("installation", "review");
+    store.clearPhaseConfig("installation", "plan");
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: false, source: "default" });
+    store.setPhaseConfig("installation", "plan", "gemini", "gemini-2.5-pro", "alex", now());
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: false, source: "default" });
+    // Restore Codex reviewer: unset switch is on again.
+    store.setPhaseConfig("installation", "review", "codex", "gpt-5.4", "alex", now());
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "default" });
+    signHandsOff();
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "hands-off" });
+    expect(modeWords(presetTerms("hands-off", new Date(Date.now() + 86_400_000).toISOString())).join("\n")).toMatch(/one read-only review.*HIGH finding sends it back once/);
+    store.close();
+
     expect(await cli("off", "--repo", REPO, "--as", "alex", "--token", `${token}x`)).toMatchObject({ code: 3, body: { ok: false } });
     expect(await cli("off", "--repo", REPO)).toMatchObject({ code: 2, body: { ok: false } });
     expect(await cli("off", "--repo", REPO, "--as", "alex", "--token", token)).toMatchObject({ code: 0, body: { ok: true, on: false, source: "project" } });
+    // Explicit off stays off even with a configured reviewer.
     expect(await cli("show", "--repo", REPO)).toMatchObject({ body: { on: false, source: "project" } });
     expect(await cli("on", "--repo", REPO, "--as", "alex", "--token", token)).toMatchObject({ body: { on: true, source: "project" } });
 
@@ -145,6 +166,9 @@ describe("the review switch (c5)", () => {
   });
 
   test("Settings → Checks shows the switch and an approver turns it on with the password; the change is logged", async () => {
+    // Clear configured reviewer/planner so the default starts off before turning it on via Settings → Checks.
+    store.clearPhaseConfig("installation", "review");
+    store.clearPhaseConfig("installation", "plan");
     const server: Server = createDecisionServer({ store, evidenceRoot: root, repo: REPO });
     await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
     try {
@@ -188,7 +212,8 @@ describe("the review switch (c5)", () => {
 });
 
 describe("one review per finished build (c1)", () => {
-  test("nothing is queued while the switch is off or when the check failed", () => {
+  test("nothing is queued while the switch is explicitly off or when the check failed", () => {
+    store.setReviewSwitch(REPO, false, "alex", now());
     fileTask("off");
     const off = finishedBuild("off");
     maybeRequestAutoReview(store, REPO, off, true, false, now(), root);
@@ -258,6 +283,33 @@ describe("one review per finished build (c1)", () => {
     expect(await pass(reviewer([], calls))).toEqual([]);
     expect(calls).toHaveLength(1);
     expect(reviewers("work")).toHaveLength(1);
+  });
+
+  test("a sealed review leg survives low headroom without stepping down or settling as not-reviewed (and queues automatically when a reviewer is set)", async () => {
+    store.setPhaseConfig("installation", "plan", "claude", "claude-opus-5-5", "alex", now());
+    store.setPhaseConfig("installation", "build", "claude", "claude-sonnet-5-5", "alex", now());
+    store.setPhaseConfig("installation", "review", "claude", "claude-opus-5-5", "alex", now());
+    // Low headroom (5% remaining < 20% floor) on claude.
+    store.recordProviderLimits({
+      provider: "claude",
+      plan: "max",
+      windows: [{ window: "five_hour", usedPercent: 95, windowMinutes: 300, resetsAt: new Date(Date.now() + 2 * 3_600_000).toISOString(), reached: false }],
+    }, now());
+    // No explicit review_switch row: Fix 7 defaults on because a reviewer is configured.
+    expect(store.reviewSwitch(REPO, now())).toMatchObject({ on: true, source: "default" });
+
+    fileTask("low-headroom-review");
+    const run = finishedBuild("low-headroom-review");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+
+    const calls: { args: string[] }[] = [];
+    const reports = await pass(reviewer([], calls));
+    expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+    expect(calls).toHaveLength(1);
+    const argv = calls[0]!.args;
+    expect(argv[argv.indexOf("--model") + 1]).toBe("claude-opus-5-5");
+    expect(reviewers("low-headroom-review")[0]).toMatchObject({ provider: "claude", model: "claude-opus-5-5", outcome: "no-change" });
   });
 });
 

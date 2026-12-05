@@ -43,6 +43,16 @@ function humanBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+
+/** Toolroll's passkeys are made for its own domain (companion/webauthn.ts PASSKEY_RP_ID): a browser can use them only on
+ * that domain or under it. Anywhere else (localhost, an IP, a tailnet name) the phone approves. */
+const PASSKEY_DOMAIN = "toolroll.dev";
+function browserPasskeyWorks(): boolean {
+  if (typeof location === "undefined") return false;
+  const host = location.hostname.toLowerCase();
+  return host === PASSKEY_DOMAIN || host.endsWith(`.${PASSKEY_DOMAIN}`);
+}
+
 export function LedgerView({ view }: { view: BrowserLedgerView }) {
   const activeCount = [view.filters.project, view.filters.actor, view.filters.source, view.filters.outcome, view.filters.task].filter(Boolean).length;
   return (
@@ -1436,13 +1446,143 @@ export function EvidenceView({ view }: { view: BrowserEvidenceView }) {
 
 const stripControls = (text: string) => text.replace(/[\x00-\x1f\x7f\u202a-\u202e]/g, "");
 
+function fromBase64Url(input: string): Uint8Array<ArrayBuffer> {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (input.length % 4)) % 4);
+  const raw = atob(padded);
+  const buf = new ArrayBuffer(raw.length);
+  const bytes = new Uint8Array(buf);
+  for (let i = 0; i < raw.length; i += 1) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+}
+
+function toBase64Url(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
 export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
-  const [token, setToken] = useState("");
+  const csrf = useContext(FormToken);
   const [goOnPassword, setGoOnPassword] = useState("");
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [phoneBusy, setPhoneBusy] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const [phoneNotice, setPhoneNotice] = useState<string | null>(null);
   const taskHref = `/t/${encodeURIComponent(view.taskId)}`;
   const title = `Release ${view.packageVersion}`;
   const releaseTerms = view.terms.filter(t => t.key.startsWith("release.") || t.key.startsWith("releaseCheck."));
   const scopeTerms = view.terms.filter(t => !t.key.startsWith("release.") && !t.key.startsWith("releaseCheck."));
+
+  const approveWithPasskey = async () => {
+    setPasskeyError(null);
+    setPhoneNotice(null);
+    if (typeof navigator === "undefined" || typeof navigator.credentials?.get !== "function" || typeof PublicKeyCredential === "undefined") {
+      setPasskeyError("This browser doesn't support passkeys here. Use Approve on your iPhone instead.");
+      return;
+    }
+    setPasskeyBusy(true);
+    try {
+      const challengeRes = await fetch(`${taskHref}/release/passkey/challenge`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: new URLSearchParams({ csrf, digest: view.digest }).toString(),
+      });
+      const challengeData = (await challengeRes.json()) as {
+        ok?: boolean;
+        error?: string;
+        challenge?: string;
+        rpId?: string;
+        deviceId?: string;
+        digest?: string;
+        allowCredentials?: Array<{ id: string; type: "public-key" }>;
+      };
+      if (!challengeRes.ok || !challengeData.ok || !challengeData.challenge || !challengeData.rpId || !challengeData.deviceId) {
+        setPasskeyError(challengeData.error ?? "Couldn't start passkey confirmation.");
+        return;
+      }
+      const cred = await navigator.credentials.get({
+        publicKey: {
+          challenge: fromBase64Url(challengeData.challenge),
+          rpId: challengeData.rpId,
+          userVerification: "required",
+          allowCredentials: (challengeData.allowCredentials ?? []).map(c => ({
+            id: fromBase64Url(c.id),
+            type: "public-key" as const,
+          })),
+        },
+      });
+      if (cred === null || cred.type !== "public-key") {
+        setPasskeyError("Passkey confirmation was cancelled.");
+        return;
+      }
+      const pkCred = cred as PublicKeyCredential;
+      const assertionResp = pkCred.response as AuthenticatorAssertionResponse;
+      const userHandle = assertionResp.userHandle === null ? "" : toBase64Url(assertionResp.userHandle);
+      const passkeyPayload = JSON.stringify({
+        deviceId: challengeData.deviceId,
+        challenge: challengeData.challenge,
+        assertion: {
+          credentialId: toBase64Url(pkCred.rawId),
+          authenticatorData: toBase64Url(assertionResp.authenticatorData),
+          clientDataJSON: toBase64Url(assertionResp.clientDataJSON),
+          signature: toBase64Url(assertionResp.signature),
+          userHandle,
+        },
+      });
+      const approveRes = await fetch(`${taskHref}/approve`, {
+        method: "POST",
+        credentials: "same-origin",
+        redirect: "follow",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded" }),
+        body: new URLSearchParams({
+          csrf,
+          nonce: view.nonce,
+          digest: view.digest,
+          sheet: "release",
+          passkey: passkeyPayload,
+        }).toString(),
+      });
+      if (approveRes.ok) {
+        window.location.assign(approveRes.url || window.location.href);
+        return;
+      }
+      setPasskeyError("Release approval was refused. Reload and try again.");
+    } catch (error) {
+      if (error instanceof DOMException && error.name === "NotAllowedError") {
+        setPasskeyError("Passkey confirmation was cancelled.");
+      } else {
+        setPasskeyError("Passkey confirmation couldn't finish. Try again or approve on your iPhone.");
+      }
+    } finally {
+      setPasskeyBusy(false);
+    }
+  };
+
+  const pushToPhone = async () => {
+    setPasskeyError(null);
+    setPhoneNotice(null);
+    setPhoneBusy(true);
+    try {
+      const res = await fetch(`${taskHref}/release/push-phone`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: new URLSearchParams({ csrf, digest: view.digest }).toString(),
+      });
+      const data = (await res.json()) as { ok?: boolean; message?: string; error?: string };
+      if (res.ok && data.ok) {
+        setPhoneNotice(data.message ?? "Sent a release approval prompt to your iPhone.");
+      } else {
+        setPasskeyError(data.error ?? "Couldn't send the release approval prompt to your iPhone.");
+      }
+    } catch {
+      setPasskeyError("Couldn't reach Toolroll to notify your iPhone.");
+    } finally {
+      setPhoneBusy(false);
+    }
+  };
 
   const summaryBlock = (
     <>
@@ -1479,17 +1619,45 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
     actsEl = <KLinkButton variant="primary" href={view.local.href} label={view.local.action} />;
     termsText = view.local.message;
   } else {
-    termsText = view.passwordless ? "No password needed: this computer's Passwordless is on."
-      : view.remembered ? "No password needed: your password is remembered on this computer."
-      : "Asks for your password. After this, standard approvals on this computer need no password for 15 minutes.";
+    termsText = "Requires your live passkey, on your iPhone. Passwords and browser sessions can't approve a release.";
     actsEl = view.nonce === "" ? null : (
-      <PostForm action={`${taskHref}/approve`} className="k-form" data-release-approve={view.digest}>
+      <PostForm
+        action={`${taskHref}/approve`}
+        className="k-form"
+        data-release-approve={view.digest}
+        onSubmit={event => {
+          event.preventDefault();
+          void approveWithPasskey();
+        }}
+      >
         <input type="hidden" name="nonce" value={view.nonce} />
         <input type="hidden" name="digest" value={view.digest} />
         <input type="hidden" name="sheet" value="release" />
-        {/* A remembered password is the proof: the form carries no password field at all. */}
-        {view.remembered ? null : <StepUpField proof="mode-sign" value={token} onChange={setToken} label="Your password" />}
-        <KActs><KButton variant="primary" type="submit" label="Approve release" /></KActs>
+        {passkeyError !== null && <KNotice>{passkeyError}</KNotice>}
+        {phoneNotice !== null && <KInfoLine>{phoneNotice}</KInfoLine>}
+        <KActs>
+          {/* Your passkeys belong to Toolroll's own domain (the iPhone app's), so a browser elsewhere can't use them:
+              the phone is the approval there, and this browser's passkey shows only where it can work. */}
+          <KButton
+            variant={browserPasskeyWorks() ? "outline" : "primary"}
+            type="button"
+            label="Approve on your iPhone"
+            busy={phoneBusy ? "Sending…" : false}
+            disabled={phoneBusy}
+            onClick={() => void pushToPhone()}
+            data-release-phone-push=""
+          />
+          {browserPasskeyWorks() && (
+            <KButton
+              variant="primary"
+              type="submit"
+              label="Approve with passkey here"
+              busy={passkeyBusy ? "Waiting for passkey…" : false}
+              disabled={passkeyBusy}
+              data-release-passkey-approve=""
+            />
+          )}
+        </KActs>
       </PostForm>
     );
   }
@@ -1501,9 +1669,18 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
         {view.problem !== null && <KNotice>{view.problem}</KNotice>}
         <KSlots wait={wait} status={statusEl} text={textEl} body={summaryBlock} acts={actsEl} terms={termsText} />
         {view.stopped !== null && (
-          <KInfoLine>
-            The release isn't running (it stopped at {view.stopped.step}). After you approve, run <code className="k-mono">toolroll release {view.branch}</code>.
-          </KInfoLine>
+          <section className="k-sec" data-release-stopped="">
+            <KInfoLine>
+              The release isn't running (it stopped at {view.stopped.step}).
+            </KInfoLine>
+            <PostForm action="/release/start" className="k-form" data-release-start-form="">
+              {view.repo !== undefined && <input type="hidden" name="repo" value={view.repo} />}
+              <input type="hidden" name="branch" value={view.branch} />
+              <KActs>
+                <KButton sm variant="outline" type="submit" label="Start release" />
+              </KActs>
+            </PostForm>
+          </section>
         )}
         {view.held !== null && (
           <section className="k-sec" data-release-held="">
@@ -1715,15 +1892,47 @@ export function TaskLandView({ view }: { view: BrowserTaskLandView }) {
     <div data-kit-page="">
       <h1>{view.title}</h1>
       {view.lines.map((line, i) => <p key={i}>{line}</p>)}
-      <PostForm action={view.action}>
-        <input type="hidden" name="key" value={view.key} />
-        {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
-        {view.undo && <input type="hidden" name="undo" value="1" />}
-        <KActs>
-          <KButton variant="primary" type="submit" label={view.submitLabel} />
-          <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
-        </KActs>
-      </PostForm>
+      {view.dirtyFiles && view.dirtyFiles.length > 0 && (
+        <ul>
+          {view.dirtyFiles.slice(0, 20).map((file, i) => <li key={i} className="k-mono">{file}</li>)}
+        </ul>
+      )}
+      {view.unresolved !== undefined ? (
+        <>
+          <KFacts
+            rows={[
+              ["Branch", <code className="k-mono">{view.unresolved.branch}</code>],
+              ["Previous commit", <code className="k-mono">{view.unresolved.old.slice(0, 7)}</code>],
+              ["Landing commit", <code className="k-mono">{view.unresolved.commit.slice(0, 7)}</code>],
+            ]}
+          />
+          <PostForm action={view.action}>
+            {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
+            {/* The exact landing this page showed: a stale or different one is refused, never acted on. */}
+            <input type="hidden" name="intent" value={String(view.unresolved.intentId)} />
+            <input type="hidden" name="intent-commit" value={view.unresolved.commit} />
+            <input type="hidden" name="intent-old" value={view.unresolved.old} />
+            <KActs>
+              <KButton variant="primary" type="submit" name="resolve" value="complete" label="Finish landing" />
+              <KButton variant="outline" type="submit" name="resolve" value="rollback" label="Restore branch" />
+              <KButton variant="ghost" type="submit" name="resolve" value="dismiss" label="Clear notice" />
+              <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
+            </KActs>
+          </PostForm>
+        </>
+      ) : (
+        <PostForm action={view.action}>
+          <input type="hidden" name="key" value={view.key} />
+          {view.into !== "" && <input type="hidden" name="into" value={view.into} />}
+          {view.undo && <input type="hidden" name="undo" value="1" />}
+          {view.whenClean && <input type="hidden" name="when-clean" value="1" />}
+          <KActs>
+            <KButton variant="primary" type="submit" label={view.submitLabel} />
+            {view.openPrHref && <KLinkButton variant="outline" href={view.openPrHref} label="Open PR" />}
+            <KLinkButton variant="ghost" href={view.cancelHref} label="Cancel" />
+          </KActs>
+        </PostForm>
+      )}
     </div>
   );
 }

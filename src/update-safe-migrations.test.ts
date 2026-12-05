@@ -62,9 +62,11 @@ describe("update-safe migrations", () => {
     // v195 widens seven provider CHECKs to admit Grok, Copilot, Kiro, Amp and Droid while keeping every row.
     // v196 widens the lead, Direct Chat and build provider CHECKs to every agent and restores Pi chats, keeping every row.
     // v197 preserves bundle history while adding local content pins and inert plug-in metadata.
+    // v198 binds ACP check requests to the project whose network they run under.
+    // v199 adds owner_mode, pending_local_land, and project_network.recovery_network_json.
     expect(MIN_COMPAT_SCHEMA_VERSION).toBe(190);
-    expect(SCHEMA_VERSION).toBe(197);
-    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197]);
+    expect(SCHEMA_VERSION).toBe(199);
+    expect([...UPDATE_SAFE_MIGRATIONS]).toEqual([191, 192, 193, 194, 195, 196, 197, 198, 199]);
   });
 
   test("a settled database reaches this build through update-safe migrations alone, or is refused", () => {

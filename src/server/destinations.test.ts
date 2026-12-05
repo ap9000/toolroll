@@ -118,6 +118,7 @@ async function openProject(world: { base: string; cookie: string }, path: string
   if (opened.status !== 303 || opened.headers.get("location") !== "/") throw Error(`opening ${path} answered ${opened.status}`);
 }
 
+describe("the real consoles", () => {
 let demo: World, operator: World;
 let demoStore: Store;
 /** The demo's own samples where a row's generic sample names nothing there. `${api}` is the demo's payments project. */
@@ -252,5 +253,6 @@ describe("each entry answers as its kind", () => {
       expectKind(id, "alias", await get(world(probes.alias.world), probes.alias.path), entry.when!.find(one => one.kind === "alias")!.to);
     }
   });
+});
 });
 

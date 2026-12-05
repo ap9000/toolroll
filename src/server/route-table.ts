@@ -311,6 +311,16 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   // The Mac app's Project Settings sheet: each takes a password typed into it (scope.ts LOCAL_PASSWORD_ACTS).
   "settings.project-network": "project-network",
   "settings.project-live-view": "project-live-view",
+  // Fast-mode local-owner admissions (plan-v2 §Slice B #2): handlers gate on fastOwnerMay(...) and refuse in secure mode.
+  "settings.project-check-access": "project-check-access",
+  "settings.project-sandbox": "project-sandbox",
+  "settings.models-apply": "change-models",
+  "mode.confirm": "mode-sign",
+  "mode.sign": "mode-sign",
+  "mode.revoke": "mode-sign",
+  "engine.agents-attest": "check-agent",
+  "task.act.merge": "pr-merge",
+  "release.start": "start-release",
   "agents.seen": "mark-seen",
   "agents.watch": "watch-agent",
 });
@@ -578,6 +588,8 @@ get("pages", "engine.projects", "/engine/projects", { limited: "unscoped", ...fr
 get("pages", "engine.chat", "/engine/chat", { project: "conversation", limited: "conversation", callers: ["cookie", "bearer"], ...free });
 // Look for this computer's agents again (the bounded status checks; no model call), for a browser or terminal session.
 post("pages", "engine.agents-check", "/engine/agents/check", { limited: "unscoped", callers: ["cookie"], ...free });
+// Check agent (plan-v2 §Slice B #2 & #8): request ACP conformance check and optional subscription/metered billing from console.
+post("pages", "engine.agents-attest", "/engine/agents/attest", { limited: "unscoped", callers: ["cookie"], scope: "step-up", ...operator("An instance operator runs Check agent.", "/agents") });
 get("pages", "search", "/search", { limited: "collection", ...free });
 // Retired pages (docs/plans/plain-toolroll.md P1.4): permanent redirects to Home and Tasks, admitted as their target is.
 const RETIRED = { limited: "collection", ...free, retired: true } as const;
@@ -880,6 +892,9 @@ post("settings", "settings.flexible-sign-in", "/settings/flexible-sign-in", { ca
 post("settings", "settings.flexible-sign-in-check", "/settings/flexible-sign-in-check", { callers: ["cookie"], scope: "step-up", limited: "self", ...approver("An approver checks their own Claude sign-in for threads.", "/settings/general?section=flexible-sign-in") });
 post("settings", "settings.flexible-sign-in-clear", "/settings/flexible-sign-in-clear", { callers: ["cookie"], scope: "step-up", limited: "self" });
 post("settings", "settings.just-me", "/settings/install-mode/solo", { callers: ["cookie"], scope: "step-up", ...operator("An instance operator says it's just them.", "/settings/general?section=install-mode") });
+// Fast or Secure owner mode (plan-v2 §Slice B #1): switching to Secure is one tap; switching Secure → Fast proves a
+// typed password or live passkey inside the write transaction.
+post("settings", "settings.owner-mode", "/settings/owner-mode", { callers: ["cookie"], scope: "step-up", ...operator("An instance operator switches Fast or Secure mode.", "/settings/general?section=owner-mode") });
 // Release approval (docs/plans/auto-approve-green.md): an approver of the project, from a browser. Approving releases
 // automatically takes a typed password (the handler proves it as a credential act); asking again is one click.
 post("settings", "settings.release-approval-send", "/settings/release-approval", { callers: ["cookie"], ...approver("An approver sets how releases are approved.", "/settings/approval") });
@@ -988,6 +1003,11 @@ post("pages", "fleet.retire", "/fleet/runner/retire", { scope: "step-up" });
 post("tasks", "decision.answer", `^\\/d\\/${ID}\\/answer$`, { project: "decision", limited: "resource", scope: "act", sample: "/d/1/answer" });
 // A held automatic release goes on: a person, with their password typed now (release-auto.ts allowAutoPublish).
 post("tasks", "task.release.go-on", `^\\/t\\/${TASK}\\/release\\/go-on$`, { project: "task", limited: "resource", scope: "step-up", sample: "/t/one/release/go-on", ...approver("An approver lets a release go on.", "/tasks") });
+// Console release approval passkey challenge & iPhone push handoff (Codex slice B finding 8).
+post("tasks", "task.release.passkey-challenge", `^\\/t\\/${TASK}\\/release\\/passkey\\/challenge$`, { project: "task", limited: "resource", callers: ["cookie"], sample: "/t/one/release/passkey/challenge", ...approver("An approver starts a release passkey check.", "/tasks") });
+post("tasks", "task.release.push-phone", `^\\/t\\/${TASK}\\/release\\/push-phone$`, { project: "task", limited: "resource", callers: ["cookie"], sample: "/t/one/release/push-phone", ...approver("An approver sends a release approval to their iPhone.", "/tasks") });
+// Plan-v2 §Slice B #4: Start release from console (no terminal needed; release approval still takes a live passkey).
+post("tasks", "release.start", "/release/start", { limited: "collection", callers: ["cookie"], ...approver("Only an approver can start a release.", "/work") });
 post("tasks", "task.act.keep-grown", `^\\/t\\/${TASK}\\/keep-grown$`, { project: "task", limited: "resource", sample: "/t/one/keep-grown", callers: ["cookie"], ...approver("An approver keeps a change.", "/tasks") });
 // Findings, a failed check's repair, before-and-after evidence: a person's acts from a browser, none of them an approval.
 post("tasks", "task.act.follow-through", `^\\/t\\/${TASK}\\/follow-through$`, { project: "task", limited: "resource", sample: "/t/one/follow-through", callers: ["cookie"], ...approver("An approver acts on a finding.", "/tasks") });

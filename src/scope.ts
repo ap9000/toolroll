@@ -3,6 +3,7 @@ export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contract
 import { directChatShipSealAllowed, flexibleCandidateChangeRefusal, laptopShipSealAllowed } from "./agent-thread/guards.js";
 import { cardShowsScope, cardTermsDigest } from "./chat-terms.js";
 import { mintSecret } from "./secret-mint.js";
+import { ownerModeSetting } from "./owner-mode.js";
 import { sessionStandsIn } from "./install-mode.js";
 import { agentOnlyChange } from "./agent-change-check.js";
 import { passwordlessOn } from "./passwordless.js";
@@ -20,7 +21,7 @@ import { parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { levelOfProfile } from "./policy.js";
 import { canonicalJson } from "./canonical-json.js";
-import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, passkeyRequiredForApprovals, usesPasskeyLease, verifyPasskeyLease, type ConsumedPasskeyApproval, type PasskeyActionProof, type PasskeyChecked, type PasskeyGateResult } from "./companion/passkey-gate.js";
 import { passkeyProofDetail } from "./companion/webauthn.js";
 export { isAcpProfile };
 /**
@@ -1281,6 +1282,8 @@ export type FreshFacts = {
   actor: string;
   /** Straight from this computer: a loopback peer naming a loopback host, with no forwarding headers of any kind. */
   local: boolean;
+  /** Verified loopback or Tailscale transport for Fast-mode session standing (defaults to `local` when absent). */
+  fastTransport?: () => boolean;
   /** The request's route is on the freshness allowlist (route-table.ts `freshness: "allowlist"`): the table decides. */
   allowlisted: boolean;
   /** The session is still signed in, under the account's current credential generation, not revoked. */
@@ -1367,12 +1370,11 @@ export function proveAccountNow(store: Store, by: string, token: string, options
   if (facts != null && facts.actor === by && !facts.live()) return { ok: false, reason: "not-an-approver" };
   // An empty password is never checked as a password (and never counts toward a lockout).
   if (token === "") {
-    // Passwordless (read live): the person's own live browser session is the proof. Only a browser request carries facts;
-    // a CLI, a token, a chat bridge or detached work has none, and falls through to the rules below.
-    // A credential act never takes this road, so its own proofs (a one-use provider re-check) are reached and spent.
-    // Solo (install-mode.ts) stands in the same way, derived here, inside the caller's transaction: a second person added
-    // since the page was drawn makes this team, and the empty password then proves nothing.
-    if (options.credential !== true && facts != null && facts.actor === by && facts.live() && sessionStandsIn(store)) return { ok: true, method: "session", at: now };
+    // Fast mode (read live, single derivation via ownerMode + verified loopback/Tailscale transport): the single
+    // install owner's own live browser session is the proof. Public HTTPS, LAN, non-owner accounts, CLIs, tokens,
+    // chat bridges and detached work all fail closed and fall back to normal proofs.
+    const transportOk = facts != null && (facts.fastTransport === undefined ? facts.local : facts.fastTransport());
+    if (options.credential !== true && facts != null && facts.actor === by && facts.live() && transportOk && sessionStandsIn(store) && ownerModeSetting(store).owner === by) return { ok: true, method: "session", at: now };
     if (ssoNowAvailable(by, now)) {
       const at = facts!.ssoNow()!;
       const refund = facts!.consumeSsoNow();
@@ -1404,7 +1406,8 @@ export function proveAccountNow(store: Store, by: string, token: string, options
  * session. Read only — the act itself proves it again inside `proveAccountNow`. */
 export function passwordlessSessionFor(store: Store, by: string): boolean {
   const facts = freshFacts.getStore();
-  return facts != null && facts.actor === by && facts.live() && sessionStandsIn(store);
+  const transportOk = facts != null && (facts.fastTransport === undefined ? facts.local : facts.fastTransport());
+  return facts != null && facts.actor === by && facts.live() && transportOk && sessionStandsIn(store) && ownerModeSetting(store).owner === by;
 }
 
 /** Whether a proof is one a credential act accepts: a password typed now, or a one-use identity-provider re-check. */
@@ -1531,6 +1534,9 @@ export function fileAndSealUnderMode(
   });
 }
 
+/** Said whenever a release approval is attempted without a live, exact-action passkey tap (plan-v2 §Slice B #4). */
+export const RELEASE_PASSKEY_REQUIRED = "Approving a release requires a live passkey tap on this exact release.";
+
 export function approve(
   store: Store,
   taskId: string,
@@ -1570,6 +1576,7 @@ export function approve(
     if (chat !== undefined && (account === null || account.revokedAt !== null || account.role !== "approver" || repoNow === null || !store.accountCanAccess(by, repoNow))) return { ok: false as const, reason: "not-an-approver" as const };
     let passkeyVerified: Extract<PasskeyGateResult, { ok: true }> | null = null;
     let passkeyChecked: PasskeyChecked | null = null;
+    let passkeyApprovalWitness: ConsumedPasskeyApproval | undefined;
     let authenticated: { ok: true; method: AuthMethod | "chat" | "passkey" | "passkey-fresh"; at: number } | { ok: false; reason: "no-approvers" | "not-an-approver" };
     if (passkey !== undefined) {
       // A live assertion is checked here and consumed with the seal below; an approvals window is looked up by the gate.
@@ -1660,6 +1667,11 @@ export function approve(
     // A release scope's yes opens its authority record (release-once.md); say first why it can't.
     const releaseProblem = scope.releaseTerms == null ? null : releaseSealProblem(store, scope.releaseTerms);
     if (releaseProblem !== null) return { ok: false as const, reason: "policy" as const, message: releaseProblem };
+    // Plan-v2 §Slice B #4: every Toolroll release approval requires a live, exact-action passkey on every surface.
+    // Never a session standing in, a password, a remembered proof, a passkey window lease, chat, local-owner or CLI.
+    if (releaseCheckScope(scope) && authenticated.method !== "passkey") {
+      return { ok: false as const, reason: "policy" as const, message: RELEASE_PASSKEY_REQUIRED };
+    }
     // Filed while CI still ran: nobody approves it before the plane read exact-head CI passing (round 1, finding 4).
     const ciHold = releaseCiHoldOf(store, taskId);
     if (ciHold !== null) return { ok: false as const, reason: "policy" as const, message: releaseCiHoldWords(ciHold) };
@@ -1688,6 +1700,7 @@ export function approve(
       const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(opensWindow ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, passkeyChecked.deviceId) } } : {}) });
       if (!consumed.ok) return { ok: false as const, reason: "policy" as const, message: consumed.message };
       passkeyVerified = consumed;
+      passkeyApprovalWitness = consumed.approvalWitness;
       return null;
     };
     if (gate.verdict === "vote") {
@@ -1711,7 +1724,7 @@ export function approve(
         // profile — the exact bytes the digest the approver signed was bound
         // to. Routing saveScope here would re-run resolution and could sign a
         // profile nobody saw.
-        const sealed = chat === undefined ? store.sealScopeApproval(taskId, by, now, mutation)
+        const sealed = chat === undefined ? store.sealScopeApproval(taskId, by, now, mutation, undefined, undefined, passkeyApprovalWitness)
           : store.sealScopeApproval(taskId, by, now, mutation, { kind: "chat", modeDigest: chat.modeDigest, ...(shown === null ? {} : { card: "shown" as const, cardDigest: shown.expect, shownTerms: shown.terms }) }, "person");
         const approved = sealed ? store.getScope(taskId) : null;
         if (!sealed || approved === null) { refused.result = { ok: false as const, reason: sealed ? "no-scope" as const : "changed" as const }; throw refused; }

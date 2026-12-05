@@ -20,7 +20,7 @@
  *
  * Fail closed: anything unreadable is team.
  */
-import { PASSWORDLESS_ACTION } from "./passwordless.js";
+import { ownerMode } from "./owner-mode.js";
 import type { Store } from "./store.js";
 
 export type InstallMode = "solo" | "team";
@@ -148,32 +148,12 @@ export function soloNow(store: Pick<Store, "handle">): boolean {
 }
 
 /**
- * Whether a person's own signed-in session (or, at this computer's CLI, its remembered login) stands in for a password
- * at a step-up: Passwordless is on, or the install is solo and its owner never turned Passwordless off (the newest
- * Passwordless entry wins: off means a password, solo or not). Credential acts never ask this (scope.ts
- * proveCredential). Read at the act, inside its transaction.
+ * Whether the install's single owner's live browser session stands in for a password at an ordinary step-up.
+ * Single mode derivation (Codex slice B finding 7): reads `ownerMode(store)` and nothing else.
  */
 export function sessionStandsIn(store: Store): boolean {
-  // Read on every signed-in request: the newest Passwordless entry and the newest mode declaration in one statement, so
-  // a team install (no solo declaration) costs what Passwordless alone did. Only a declared install derives its facts.
-  let rows: Record<string, unknown>[];
-  try {
-    rows = store.handle.prepare(`SELECT 'passwordless' AS kind, outcome FROM (SELECT outcome FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1)
-      UNION ALL SELECT 'mode' AS kind, outcome FROM (SELECT outcome FROM action_ledger WHERE action = ? AND source = 'access' AND repo IS NULL AND task_id IS NULL AND run_id IS NULL ORDER BY id DESC LIMIT 1)`)
-      .all(PASSWORDLESS_ACTION, INSTALL_MODE_ACTION);
-  } catch {
-    return false;
-  }
-  const passwordless = rows.find(row => row["kind"] === "passwordless")?.["outcome"];
-  if (passwordless === "on") return true;
-  // Any other entry is an explicit off (or one that can't be read): a password, solo or not.
-  if (passwordless !== undefined) return false;
-  if (rows.find(row => row["kind"] === "mode")?.["outcome"] !== "solo") return false;
-  return soloNow(store);
+  return ownerMode(store) === "fast";
 }
-
-/** The chain a new task starts with by default: solo files straight to code; team plans first. */
-export const defaultChainOf = (mode: InstallMode): "just-code" | "plan-first" => mode === "solo" ? "just-code" : "plan-first";
 
 function declare(store: Store, by: string, why: DeclaredWhy, now: Date): void {
   const counts = countsNow(store);

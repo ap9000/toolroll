@@ -16,6 +16,7 @@ import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.
 import { teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
 import { run, type ExecResult } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { sleep } from "./sleep.js";
 
 export type TerminalProgram = "claude" | "codex" | "antigravity" | "shell";
@@ -1185,7 +1186,7 @@ export type ProcessTable = Map<number, { ppid: number; uid: number; tty: string;
 /** Every process from `ps` (macOS and Linux take these options); null when it can't be read, never an empty guess. */
 export function readProcessTable(): ProcessTable | null {
   let text: string;
-  try { text = execFileSync("ps", ["-A", "-o", "pid=,ppid=,uid=,tty=,lstart="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024 }); } catch { return null; }
+  try { text = execFileSync("ps", ["-A", "-o", "pid=,ppid=,uid=,tty=,lstart="], { encoding: "utf8", timeout: 2_000, maxBuffer: 8 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) }); } catch { return null; }
   const table: ProcessTable = new Map();
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;
@@ -1242,7 +1243,7 @@ function cwdsOf(pids: readonly number[]): { cwds: Map<number, string>; unreadabl
     return { cwds, unreadable };
   }
   let text: string;
-  try { text = execFileSync("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024 }); }
+  try { text = execFileSync("lsof", ["-a", "-d", "cwd", "-Fpn", "-p", pids.join(",")], { encoding: "utf8", timeout: 10_000, maxBuffer: 16 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) }); }
   catch (error) {
     // lsof exits 1 (and nothing else) when some listed process is gone; a timeout or a signal is unreadable.
     const failure = error as { status?: unknown; signal?: unknown; code?: unknown; stdout?: unknown };

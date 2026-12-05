@@ -8,10 +8,19 @@ private struct OpenRouteKey: EnvironmentKey {
     static let defaultValue: @MainActor (Route) -> Void = { _ in }
 }
 
+private struct ReplaceTaskRouteKey: EnvironmentKey {
+    static let defaultValue: @MainActor (String) -> Void = { _ in }
+}
+
 extension EnvironmentValues {
     var openRoute: @MainActor (Route) -> Void {
         get { self[OpenRouteKey.self] }
         set { self[OpenRouteKey.self] = newValue }
+    }
+
+    var replaceTaskRoute: @MainActor (String) -> Void {
+        get { self[ReplaceTaskRouteKey.self] }
+        set { self[ReplaceTaskRouteKey.self] = newValue }
     }
 }
 

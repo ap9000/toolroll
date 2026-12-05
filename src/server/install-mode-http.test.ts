@@ -13,6 +13,7 @@ import { addApprover, hashPassword } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
 import { INSTALL_MODE_ACTION, installModeNow } from "../install-mode.js";
+import { setOwnerMode } from "../owner-mode.js";
 import { setPasswordless } from "../passwordless.js";
 import { taskSizingOn } from "../task-sizing.js";
 
@@ -127,7 +128,21 @@ describe("an existing install, then It's just me", () => {
     const page = await (await get("/settings/general")).text();
     expect(page).toContain("Just you.");
     expect(page).not.toContain('href="/settings/change/just-me"');
+    // Installation presets don't select a planner for this project. Fast mode defaults to just-code;
+    // Secure mode stays plan-first even without a project planner.
     expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
+    try {
+      setOwnerMode(store, "secure", "alex", new Date());
+      expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));
+    } finally {
+      store.handle.prepare("DELETE FROM owner_mode").run();
+    }
+    try {
+      store.handle.prepare("DELETE FROM phase_config WHERE scope = 'installation' AND phase = 'plan'").run();
+      expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
+    } finally {
+      store.setPhaseConfig("installation", "plan", "claude", "sonnet", "test", new Date());
+    }
     const form = await drawn("solo-one");
     expect(form.page).not.toContain('name="token" type="password"');
     expect((await post(`/t/solo-one/approve`, { nonce: form.nonce, digest: form.digest, token: "" })).status).toBe(303);

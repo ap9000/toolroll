@@ -27,6 +27,7 @@ import { closeSync, existsSync, fstatSync, lstatSync, openSync, constants as fsC
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 
 /** One app's storage, relative to the home folder, per platform. */
 export type ProtectedApp = { app: string; darwin: readonly string[]; linux: readonly string[] };
@@ -84,6 +85,7 @@ const PROFILE_INDEXES: Readonly<Record<"darwin" | "linux", readonly string[]>> =
 const PROTECTED_ENV_PREFIXES: readonly string[] = ["SLACK_", "TELEGRAM_", "DISCORD_", "TEAMS_", "OP_", "BW_", "BITWARDENCLI_"];
 
 export function isProtectedEnvName(name: string): boolean {
+  if (isLeadTokenEnvName(name)) return true;
   const upper = name.toUpperCase();
   return PROTECTED_ENV_PREFIXES.some(prefix => upper.startsWith(prefix));
 }
@@ -392,7 +394,7 @@ export function spawnLook(command: string, args: readonly string[], limitMs: num
     const finish = (outcome: SpawnedLook["outcome"], detail: string) => { if (settled) return; settled = true; clearTimeout(timer); settle({ stdout, outcome, detail }); };
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" } });
+      child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }) });
     } catch (error) { settle({ stdout: "", outcome: "failed", detail: error instanceof Error ? error.message : String(error) }); return; }
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, limitMs);
     child.stdout?.setEncoding("utf8");

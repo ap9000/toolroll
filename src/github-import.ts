@@ -14,6 +14,7 @@
 import { execFile } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { fileTaskProposal } from "./proposal.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { releaseTools } from "./release-git.js";
 import type { Store } from "./store.js";
 import { ISSUE_IMPORT_FILED_VIA, ISSUE_IMPORT_VERIFIED } from "./task-source.js";
@@ -62,7 +63,7 @@ export type ImportDeps = { exec?: GhExec; gh?: string };
 
 /** gh with exactly `options.env`: nothing of this process's environment rides along. */
 const ghExec: GhExec = (file, args, options) => new Promise(done => {
-  execFile(file, [...args], { cwd: options.cwd, env: options.env, timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+  execFile(file, [...args], { cwd: options.cwd, env: withoutLeadTokenEnv(options.env), timeout: options.timeoutMs, maxBuffer: 16 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
     const failure = error as (NodeJS.ErrnoException & { code?: number | string }) | null;
     done({ code: failure === null ? 0 : typeof failure.code === "number" ? failure.code : 1, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
   });

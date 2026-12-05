@@ -25,6 +25,7 @@ import { Worker } from "node:worker_threads";
 import { checkBackupFolder, databaseTag } from "./backup.js";
 import { holdLiveBackup, liveBackupState, recordLiveBackup, releaseLiveBackup, type LiveBackupCopy, type LiveBackupSettings, type Store } from "./store.js";
 import { LIVE_FULL_CHECK_EVERY_MS, liveCheckOf, MARKER_SOURCE, markerOffThread, newLiveCopyMemory, QUICK_SUFFIX, type LiveCheck, type LiveCopyMemory } from "./live-backup-change.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** Daily copies are kept this many days besides the newest `keep`. */
 const LIVE_DAILY_DAYS = 7;
@@ -155,7 +156,7 @@ function copyOffThread(source: string, folder: string, tag: string, now: Date, c
   for (let n = 2; (() => { try { lstatSync(join(folder, name)); return true; } catch { return false; } })(); n++) name = `live-${tag}-${stamp}-${n}${end}`;
   const target = join(folder, name), partial = join(folder, `.live-${tag}-${stamp}.${randomBytes(4).toString("hex")}.partial`);
   return new Promise(done => {
-    const thread = new Worker(COPY_THREAD, { eval: true, workerData: { source, partial, target, check } });
+    const thread = new Worker(COPY_THREAD, { eval: true, workerData: { source, partial, target, check }, env: withoutLeadTokenEnv(process.env) });
     let settled = false;
     const finish = (answer: Copied): void => { if (!settled) { settled = true; done(answer); } };
     thread.once("message", (message: { ok: boolean; sha256?: string; bytes?: number; schemaVersion?: number; marker?: string | null; problem?: string }) => finish(message.ok

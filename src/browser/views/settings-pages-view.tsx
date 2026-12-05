@@ -5,7 +5,7 @@ import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
-import type { ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
+import type { AcpCheckSectionView, ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
 import {
   KActs,
   KButton,
@@ -28,6 +28,7 @@ import {
   KTextarea,
 } from "../ui/kit/index.js";
 import { ReauthProof, StepUpField } from "../ui/index.js";
+import { keyed } from "../mutation-key.js";
 import {
   HiddenPostForm,
   PostButton,
@@ -429,9 +430,12 @@ export function ModelsPageView({
 }): React.ReactElement {
   const [query, setQuery] = useState("");
   const [applyPw, setApplyPw] = useState("");
+  const [reroutePw, setReroutePw] = useState("");
   const [rolesPw, setRolesPw] = useState("");
   const [acceptPw, setAcceptPw] = useState("");
   const [suggestPw, setSuggestPw] = useState("");
+  const [roleChoice, setRoleChoice] = useState<Record<string, string>>({});
+  const [customModel, setCustomModel] = useState<Record<string, string>>({});
   const [selectedPreset, setSelectedPreset] = useState(view.preview?.hidden["preset"] ?? view.presets.find((p) => p.inUse)?.name ?? "");
   const needle = query.trim().toLowerCase();
   const manage = view.canManage;
@@ -443,6 +447,7 @@ export function ModelsPageView({
   const mainRoles = view.roles.filter((r) => !r.tier);
   const tierRoles = view.roles.filter((r) => r.tier);
 
+  const CUSTOM_SENTINEL = "__custom__";
   const renderRoleSelect = (role: ModelsView["roles"][number]) => {
     if (!manage) {
       return (
@@ -451,32 +456,67 @@ export function ModelsPageView({
         </KFormRow>
       );
     }
+    const initial = role.current === "" ? "clear" : role.current;
+    const chosen = roleChoice[role.key] ?? initial;
+    const isCustom = chosen.endsWith(`|${CUSTOM_SENTINEL}`);
+    const customProvider = isCustom ? chosen.slice(0, -(CUSTOM_SENTINEL.length + 1)) : null;
+    const customValue = customModel[role.key] ?? "";
     const known = role.groups.some((g) => g.options.some((o) => `${g.provider}|${o.value}` === role.current));
     const filteredGroups = role.groups
-      .map((g) => ({
-        ...g,
-        options: g.options.filter((opt) =>
-          needle === "" || `${g.provider}|${opt.value}` === role.current ? true : `${opt.label} ${opt.value} ${g.provider}`.toLowerCase().includes(needle),
-        ),
-      }))
-      .filter((g) => g.options.length > 0);
+      .map((g) => {
+        const groupMatches = needle !== "" && `${g.label} ${g.provider}`.toLowerCase().includes(needle);
+        const options = g.options.filter((opt) =>
+          needle === "" || groupMatches || `${g.provider}|${opt.value}` === chosen
+            ? true
+            : `${opt.label} ${opt.value} ${g.label} ${g.provider}`.toLowerCase().includes(needle),
+        );
+        const showCustom = needle === "" || groupMatches || chosen === `${g.provider}|${CUSTOM_SENTINEL}`;
+        return { ...g, options, showCustom };
+      })
+      .filter((g) => g.options.length > 0 || g.showCustom);
     return (
       <KFormRow key={role.key} label={role.label} hint={role.current === "" ? role.words : null}>
-        <span className="k-selw wide">
-          <select className="k-sel" id={`role-${role.key}`} name={role.key} aria-label={role.label} defaultValue={role.current === "" ? "clear" : role.current}>
-            <option value="clear">{role.unset}</option>
-            {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
-            {filteredGroups.map((group) => (
-              <optgroup key={group.label} label={group.label}>
-                {group.options.map((opt) => (
-                  <option key={`${group.provider}|${opt.value}`} value={`${group.provider}|${opt.value}`}>
-                    {opt.label}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        </span>
+        <div className="models-role-ctl">
+          <span className="k-selw wide">
+            <select
+              className="k-sel"
+              id={`role-${role.key}`}
+              {...(isCustom ? {} : { name: role.key })}
+              aria-label={role.label}
+              value={chosen}
+              onChange={(e) => setRoleChoice((prev) => ({ ...prev, [role.key]: e.target.value }))}
+            >
+              <option value="clear">{role.unset}</option>
+              {!known && role.current !== "" ? <option value={role.current}>{role.words} · current</option> : null}
+              {filteredGroups.map((group) => (
+                <optgroup key={group.provider} label={group.label}>
+                  {group.options.map((opt) => (
+                    <option key={`${group.provider}|${opt.value}`} value={`${group.provider}|${opt.value}`}>
+                      {opt.label}
+                    </option>
+                  ))}
+                  {group.showCustom ? (
+                    <option value={`${group.provider}|${CUSTOM_SENTINEL}`}>
+                      {group.options.length === 0 ? "Enter model id…" : "Other model…"}
+                    </option>
+                  ) : null}
+                </optgroup>
+              ))}
+            </select>
+          </span>
+          {isCustom && customProvider !== null ? (
+            <>
+              <input type="hidden" name={role.key} value={`${customProvider}|${customValue.trim()}`} />
+              <KInput
+                id={`role-${role.key}-custom`}
+                aria-label={`${role.label} model id`}
+                placeholder={customProvider === "antigravity" ? "Model id (e.g. gemini-4-neon)" : "Exact model id"}
+                value={customValue}
+                onChange={(e) => setCustomModel((prev) => ({ ...prev, [role.key]: e.target.value }))}
+              />
+            </>
+          ) : null}
+        </div>
       </KFormRow>
     );
   };
@@ -553,6 +593,21 @@ export function ModelsPageView({
             </KFormRow>
           ) : null}
           {view.unresolved !== null ? <KNotice>{`New tasks can't be filed here yet: ${view.unresolved}`}</KNotice> : null}
+          {manage && view.reroutable !== undefined && !view.reroutable.fast && view.reroutable.count > 0 ? (() => {
+            const r = view.reroutable;
+            const replanCount = r.replanCount;
+            return (
+              <HiddenPostForm id="models-reroute" className="models-editor" action="/settings/models/apply" hiddenFields={{ scope: view.scope.value, reroute: "1" }}>
+                <KInfoLine>
+                  {`${r.count} waiting task${r.count === 1 ? "" : "s"} still use earlier models. Moving ${r.count === 1 ? "it" : "them"} to ${r.agentLabel} needs your approval again${replanCount > 0 ? ` and re-plans ${replanCount} drafted plan${replanCount === 1 ? "" : "s"}` : ""}.`}
+                </KInfoLine>
+                <StepUpField proof="models-apply" id="models-reroute-pw" value={reroutePw} onChange={setReroutePw} />
+                <KActs>
+                  <KButton type="submit" label={`Re-route ${r.count} task${r.count === 1 ? "" : "s"}`} />
+                </KActs>
+              </HiddenPostForm>
+            );
+          })() : null}
           {manage ? (
             <form method="get" action="/settings/models" className="models-presets" id="models-preset">
               {view.scope.value !== "installation" ? <input type="hidden" name="scope" value={view.scope.value} /> : null}
@@ -611,7 +666,11 @@ export function ModelsPageView({
                     {tierRoles.map(renderRoleSelect)}
                   </>
                 ) : null}
-                <KNote>Approved and waiting tasks keep the models they were filed with.</KNote>
+                <KNote>
+                  {view.reroutable?.fast
+                    ? "Waiting tasks move to these models and need your approval again. Running and claimed tasks keep theirs."
+                    : "Waiting, running and claimed tasks keep the models they were filed with until you re-route them."}
+                </KNote>
                 <StepUpField proof="models-agent" id="models-agent-pw" value={rolesPw} onChange={setRolesPw} />
                 <KActs>
                   <KButton type="submit" label="Save models" />
@@ -644,8 +703,8 @@ export function ModelsPageView({
               />
               <p>{view.routing}</p>
               <p>
-                Changing a model never re-sizes or re-routes a task that was already filed. One exception: an older build review saved without its own route
-                uses the reviewer set here now.
+                Changing a model never re-sizes a task, and running or claimed tasks keep their sealed route. One exception: an older build review saved without
+                its own route uses the reviewer set here now.
               </p>
               {view.waiting.length > 0 ? (
                 <p>
@@ -800,6 +859,10 @@ export function ModelsPageView({
           </KSettingsSection>
         ) : null}
 
+        {view.acpCheck ? (
+          <CheckAgentSection acpCheck={view.acpCheck} csrf={view.csrf} canManage={manage} defaultRepo={view.scope.value !== "installation" ? view.scope.value : view.acpCheck.projects[0]?.repo ?? ""} />
+        ) : null}
+
         <KSettingsSection id="tools" title="AI tools on this computer">
           {view.runtimes.length === 0 ? (
             <KNote>No Claude, Codex or Gemini CLI found on this computer yet.</KNote>
@@ -906,6 +969,198 @@ export function ModelsPageView({
         </KDock>
       ) : null}
     </KSettingsShell>
+  );
+}
+
+/** Check an ACP agent from the console, with billing choice (Subscription or Metered) and budget-refusal recovery (B8). */
+function CheckAgentSection({
+  acpCheck,
+  csrf,
+  canManage,
+  defaultRepo,
+}: {
+  acpCheck: AcpCheckSectionView;
+  csrf: string;
+  canManage: boolean;
+  defaultRepo: string;
+}): React.ReactElement {
+  const initialAgent = acpCheck.agents.find((a) => a.id === "antigravity") ?? acpCheck.agents[0];
+  const [provider, setProvider] = useState(initialAgent?.id ?? "antigravity");
+  const [model, setModel] = useState(initialAgent?.defaultModel ?? "");
+  const [runner, setRunner] = useState(acpCheck.runners[0] ?? "");
+  const [repo, setRepo] = useState(defaultRepo);
+  const [billing, setBilling] = useState<"subscription" | "metered">(initialAgent?.billing ?? "subscription");
+  const [password, setPassword] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [recovery, setRecovery] = useState<{ switchBilling?: "subscription"; spendHref: string } | null>(null);
+
+  const selected = acpCheck.agents.find((a) => a.id === provider) ?? initialAgent;
+  const pickProvider = (next: string) => {
+    setProvider(next);
+    const hit = acpCheck.agents.find((a) => a.id === next);
+    if (hit) {
+      setModel(hit.defaultModel);
+      setBilling(hit.billing);
+    }
+    setProblem(null);
+    setRecovery(null);
+  };
+
+  const runCheck = async (overrideBilling?: "subscription" | "metered") => {
+    const chosenBilling = overrideBilling ?? billing;
+    if (overrideBilling !== undefined) setBilling(overrideBilling);
+    setBusy(true);
+    setSaid(null);
+    setProblem(null);
+    setRecovery(null);
+    try {
+      const fields = new URLSearchParams({
+        csrf,
+        provider,
+        model: model.trim(),
+        billing: chosenBilling,
+        ...(runner !== "" ? { runner } : {}),
+        ...(repo !== "" ? { repo } : {}),
+        ...(acpCheck.needsPassword ? { password } : {}),
+      });
+      const response = await fetch("/engine/agents/attest", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: fields.toString(),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        id?: number;
+        billing?: "subscription" | "metered";
+        error?: string;
+        recovery?: { switchBilling?: "subscription"; spendHref: string };
+      };
+      if (response.ok && data.ok) {
+        const modeWord = data.billing === "subscription" ? "Subscription" : "Metered";
+        setSaid(`Check #${data.id} queued for ${selected?.name ?? provider} · ${model.trim()} (${modeWord}).`);
+        setPassword("");
+      } else {
+        setProblem(data.error ?? "Check agent could not start.");
+        setRecovery(data.recovery ?? null);
+      }
+    } catch {
+      setProblem("Could not reach Toolroll to start Check agent.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <KSettingsSection id="check-agent" title="Check agent" lead="Verify an agent on this computer and declare how its model is billed.">
+      {said !== null ? <KInfoLine>{said}</KInfoLine> : null}
+      {problem !== null ? (
+        <div className="k-form" data-check-agent-error="">
+          <KNotice>{problem}</KNotice>
+          {recovery !== null ? (
+            <KActs>
+              {recovery.switchBilling === "subscription" ? (
+                <KButton sm type="button" label="Switch to Subscription and check" busy={busy ? "Checking…" : false} disabled={busy} onClick={() => void runCheck("subscription")} />
+              ) : null}
+              <KLinkButton sm variant="ghost" href={recovery.spendHref} label="Open Spend" />
+            </KActs>
+          ) : null}
+        </div>
+      ) : null}
+      {canManage ? (
+        acpCheck.runners.length === 0 ? (
+          <KNote>No computer is connected to run checks yet.</KNote>
+        ) : (
+          <form
+            className="k-form"
+            data-check-agent-form=""
+            onSubmit={(event) => {
+              event.preventDefault();
+              void runCheck();
+            }}
+          >
+            <KField label="Agent">
+              {({ id }) => (
+                <KSelect
+                  id={id}
+                  name="provider"
+                  wide
+                  value={provider}
+                  onChange={(e) => pickProvider(e.target.value)}
+                  items={acpCheck.agents.map((a) => [a.id, a.name] as const)}
+                />
+              )}
+            </KField>
+            <KField label="Model" {...(selected && selected.models.length > 0 ? { hint: `Known models: ${selected.models.slice(0, 4).join(", ")}` } : {})}>
+              {({ id }) => (
+                <KInput id={id} name="model" value={model} onChange={(e) => setModel(e.target.value)} required placeholder="gemini-4-neon" autoCapitalize="none" spellCheck={false} />
+              )}
+            </KField>
+            {acpCheck.runners.length > 1 ? (
+              <KField label="Computer">
+                {({ id }) => (
+                  <KSelect id={id} name="runner" wide value={runner} onChange={(e) => setRunner(e.target.value)} items={acpCheck.runners.map((r) => [r, r] as const)} />
+                )}
+              </KField>
+            ) : null}
+            {acpCheck.projects.length > 0 ? (
+              <KField label="Project network">
+                {({ id }) => (
+                  <KSelect
+                    id={id}
+                    name="repo"
+                    wide
+                    value={repo}
+                    onChange={(e) => setRepo(e.target.value)}
+                    items={acpCheck.projects.map((p) => [p.repo, p.name] as const)}
+                  />
+                )}
+              </KField>
+            ) : null}
+            <KRadios
+              name="billing"
+              legend="Billing"
+              current={billing}
+              onChange={(next) => setBilling(next === "metered" ? "metered" : "subscription")}
+              items={[
+                { value: "subscription", label: "Subscription", text: "Included in your plan. No dollar cap needed." },
+                { value: "metered", label: "Metered", text: "Billed by usage under your Spend caps." },
+              ]}
+            />
+            {acpCheck.needsPassword ? (
+              <KField label="Password">
+                {({ id }) => (
+                  <KInput id={id} name="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
+                )}
+              </KField>
+            ) : null}
+            <KActs>
+              <KButton type="submit" label="Check agent" busy={busy ? "Checking…" : false} disabled={busy || model.trim() === ""} />
+            </KActs>
+          </form>
+        )
+      ) : null}
+      {acpCheck.recent.length > 0 ? (
+        <>
+          <div className="k-grp">Recent checks</div>
+          {acpCheck.recent.map((one) => (
+            <KFormRow
+              key={one.id}
+              label={`${one.name} · ${one.model}`}
+              hint={one.result ?? `${one.runner} · ${one.state}`}
+              variant="inline"
+            >
+              <KActs>
+                <KChip word={one.state === "passed" ? "Passed" : one.state === "failed" ? "Failed" : one.state === "running" ? "Running" : "Queued"} tone={one.state === "passed" ? "done" : one.state === "failed" ? "failed" : one.state === "running" ? "live" : ""} />
+                {one.budgetRefusal ? <KLinkButton sm variant="ghost" href="/spend" label="Open Spend" /> : null}
+              </KActs>
+            </KFormRow>
+          ))}
+        </>
+      ) : null}
+    </KSettingsSection>
   );
 }
 
@@ -2220,11 +2475,16 @@ function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalVie
   return (
     <KSettingsSection id="release-approval" title="Releases" state={since} lead={current}>
       <SettingsSectionForm form={{ id: "release-form", proof: "release-approval", action: "/settings/release-approval", gate: true, hidden: { repo: view.repo }, proofWhen: ["action", "auto"], confirm: "Approve releases automatically", fields: [
-        { kind: "radios", name: "action", legend: "Releases", hint: "Turning this on asks for your password, every time, even with Passwordless on.", current: view.auto ? "auto" : "ask", items: [
-          { value: "ask", label: "Ask me", text: "A release deploys only after you approve it." },
+        { kind: "radios", name: "action", legend: "Releases", hint: "Turning this on asks for your password, every time, even in Fast mode.", current: view.auto ? "auto" : "ask", items: [
+          { value: "ask", label: "Ask me", text: "A release deploys only after you approve it with your passkey." },
           { value: "auto", label: "Approve automatically when checks pass", text: "You’re told when a release approves itself. A failed check, red CI or a CI failure after the deploy still stops and asks you." },
         ] },
       ] }} />
+      <HiddenPostForm action="/release/start" hiddenFields={{ repo: view.repo }} className="k-form" data-release-start-form="">
+        <KActs>
+          <KButton sm variant="outline" type="submit" label="Start release" />
+        </KActs>
+      </HiddenPostForm>
     </KSettingsSection>
   );
 }
@@ -3079,7 +3339,7 @@ export function ChatApprovalConfirmPageView({ view }: { view: Extract<SettingsBr
           <p>Your own taps in your paired chat approve plans and merges until you turn this off. It doesn't expire.</p>
           <p className="recap">Limits: {view.limitsWords}.</p>
           <p className="recap">Plans written for you, protected paths, two-person rules and your organisation's policy still open in Toolroll.</p>
-          <ReauthProof kind="typed-password" field="token">
+          <ReauthProof kind="typed-password" field="token" fastAct="chat-approval">
             <KField label="Your password">
               {(ids) => (
                 <input
@@ -3442,7 +3702,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                   <SettingsSectionForm
                     form={{
                       id: "phone-hosted-form",
-                      proof: "phone-access",
+                      proof: data.hostedEnabled ? "phone-access-off" : "phone-access",
                       action: "/settings/phone/access",
                       native: true,
                       hidden: { act: data.hostedEnabled ? "hosted-off" : "hosted-on" },
@@ -3458,7 +3718,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                 <SettingsSectionForm
                   form={{
                     id: "phone-access-form",
-                    proof: "phone-access",
+                    proof: "phone-access-off",
                     action: "/settings/phone/access",
                     native: true,
                     hidden: { act: "off" },

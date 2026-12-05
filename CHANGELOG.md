@@ -4,6 +4,43 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.135 — 2026-12-04
+
+Fast mode: on your own Mac, Toolroll never asks for a password or a terminal command. Gemini Neon, Claude and Codex
+work as one team, approvals become a one-tap decision card on your iPhone, and a failed check is fixed in the same
+agent session.
+
+### New
+- Fast mode (Settings → General): no password for you on this Mac or over Tailscale for everyday and setup acts.
+  It's only for the install's owner and turns itself off if anyone else gets access. Choose Secure to restrict it.
+- In Fast mode agents get full access, including your GitHub sign-in, like T3 Code and Orca. A task's checkout isn't a
+  security sandbox; Toolroll's own approve and release stay out of builds' reach.
+- Team preset (Settings → Models): Claude Opus plans → Gemini Neon builds → Codex reviews, across every task size.
+- Approvals are a decision card on the iPhone: the question, the plan in three lines, who builds and reviews, a risk
+  chart, Approve and build (recommended), Plan it differently, Decline, a note, and the next waiting task.
+- Repair continues the build's own session (Gemini through Antigravity resumes it), so the next pass keeps its context.
+- Release: approve with one passkey tap on your iPhone (the console sends it). Start release has a button.
+- Land works from the phone and console with no terminal: a clean checked-out branch updates in place; a busy one
+  offers Land when clean or Open PR.
+
+### Changed
+- Automatic review is on by default when you've chosen a reviewer. Turn it off with `toolroll review off` or in
+  Settings.
+- Waiting tasks follow the project's agents after you change them; you approve them again.
+- Settings → Models lists every agent, including Gemini (Antigravity), Pi and the ACP agents, with their own models.
+  Switching the builder brings repair along.
+- New tasks plan first when you've chosen a planner.
+- `toolroll task add` takes `--goal`, `--plan` and `--just-code`; the Mac app's remote filing keeps your choice.
+
+### Fixed
+- Gemini (Antigravity) passes Check agent on a Mac and shows signed in from a passing check.
+- Gemini usage counts toward routing by remaining headroom.
+- Low plan headroom no longer swaps the planner or reviewer you approved.
+- Publishing a release now starts the signed Mac app build (it waits for Apple signing secrets).
+
+### Action needed
+- Mac app and Toolroll update together: an older Toolroll doesn't know the Mac app's new `--just-code` filing flag.
+
 ## 0.9.134 — 2026-12-03
 
 Every agent can chat and build: Claude, Codex, Gemini, OpenRouter, Pi, OpenCode and the other ACP agents. Claude Code

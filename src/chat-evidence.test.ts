@@ -155,12 +155,12 @@ describe("shared result image selection", () => {
   });
 
   test.each(["unchanged", "changed-terms", "planned"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
+    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
     const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
     diff(run, "chat-revision");
     const me = who([repos.a]);
     const read = readChatResult(store, me, evidenceRoot, "chat-revision", run);
     if (!read.ok) throw Error(read.message);
-    store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
     let payload: Record<string, unknown> = {};
     const ctx = { store, who: me, now: T0, evidenceRoot, step: 2, readDecisions: new Map<number, number>(),
       readResults: new Map([[run, { step: 1, snapshot: read.snapshot }]]),

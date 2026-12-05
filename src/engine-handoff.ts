@@ -7,6 +7,7 @@
  * redeems it at once (POST /login/once, where it is spent on first use) and keeps the session in memory only.
  */
 import { spawn, type ChildProcess } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 
 type Stdio = "inherit" | "ignore" | "pipe";
 
@@ -43,7 +44,7 @@ export function spawnWithLink(command: string, args: readonly string[], link: st
 export function spawnHoldingLink(command: string, args: readonly string[], link: string, options: HandoffOptions = {}): { child: ChildProcess; send: () => boolean } {
   if (!LINK.test(link)) throw new Error("not a local one-time sign-in link");
   const code = link.slice(link.lastIndexOf("/") + 1);
-  const env = options.env ?? process.env;
+  const env = withoutLeadTokenEnv(options.env ?? process.env);
   if (args.some(one => one.includes(code)) || Object.entries(env).some(([name, value]) => name.includes(code) || (value ?? "").includes(code))) {
     throw new Error("the sign-in link goes only over the pipe, never in arguments or the environment");
   }

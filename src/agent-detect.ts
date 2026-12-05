@@ -31,7 +31,7 @@ import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
-import { inspectAcpAgent } from "./acp-inspect.js";
+import { resolveAcpAgentForRunner, runnerPathOf } from "./acp-inspect.js";
 import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { excludedFolders, statusBinaryDiagnosis, statusProbe, STATUS_TIMEOUT_MS, type StatusProbeOptions } from "./status-probe.js";
@@ -79,6 +79,8 @@ type LoginCheck =
   | { kind: "key" }
   /** A login file's presence (stat only), from the home folder and environment. */
   | { kind: "file"; path: (home: string, env: Env) => string; how: string }
+  /** Proven signed in only by a passing check on this runner; never "not signed in" without proof. */
+  | { kind: "check"; how: string }
   | { kind: "none" };
 
 type Env = Readonly<Record<string, string | undefined>>;
@@ -96,7 +98,7 @@ const ACP_LOGIN: Readonly<Record<AcpProviderId, LoginCheck>> = {
   goose: { kind: "file", path: (home, env) => join(xdg(env, "XDG_CONFIG_HOME", home, ".config"), "goose", "config.yaml"), how: "set up" },
   cursor: { kind: "none" },
   cline: { kind: "none" },
-  antigravity: { kind: "file", path: home => join(home, ".gemini", "oauth_creds.json"), how: "Google account" },
+  antigravity: { kind: "check", how: "checked on this runner" },
   grok: { kind: "file", path: (home, env) => join(xdg(env, "GROK_HOME", home, ".grok"), "auth.json"), how: "login file" },
   copilot: { kind: "none" },
   kiro: { kind: "none" },
@@ -134,6 +136,19 @@ const SIGNED_OUT: ReadonlySet<ProviderConnection["state"]> = new Set(["signed-ou
 /** Answers the checker gives without running the agent (an API key): whether the agent is installed is the PATH's to say. */
 const KEY_ANSWERS: ReadonlySet<ProviderConnection["state"]> = new Set(["key-present", "key-works", "key-refused", "missing-key"]);
 
+/**
+ * Evidence of an ACP agent's conformance check on THIS computer's own runner for the currently resolved launch:
+ * - `valid`: passing attestation on this computer's own runner whose recorded binary path and launch bindings still
+ *   match the currently resolved launch, with no later failed check on that runner.
+ * - `stale`: a historical passing check on this computer's own runner exists, but the binary/launch changed or a later
+ *   check failed. Never counts as signed in.
+ * - `none`: no passing check on this computer's own runner (another runner's pass never counts here).
+ */
+export type AcpLocalCheck =
+  | { kind: "valid"; recordedAt: string }
+  | { kind: "stale"; recordedAt: string; reason: "changed-launch" | "failed-since" }
+  | { kind: "none" };
+
 export type DetectOptions = {
   env?: Env;
   home?: string;
@@ -145,6 +160,8 @@ export type DetectOptions = {
   routed?: string | null;
   /** Whether an ACP agent passed its one-time check on this computer (store.acpAttestationFor). */
   acpChecked?: (provider: AcpProviderId) => boolean;
+  /** Local-runner, launch-bound check evidence for ACP agents (welcome-facts.ts acpCheckEvidenceHere). */
+  acpCheckEvidence?: (provider: AcpProviderId, resolved: { realpath: string; path: string }) => AcpLocalCheck;
   /** More folders an agent can write, besides those status-probe.ts always derives from Toolroll's records. */
   untrusted?: () => readonly string[];
   /** Why an agent's install isn't run for its sign-in check, with its repair, in words (a test's stand-in; by default
@@ -182,14 +199,31 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
       ...(options.store === undefined ? {} : { store: options.store }), ...(options.databaseFile === undefined ? {} : { databaseFile: options.databaseFile }) }),
   });
   const routed = options.routed ?? null;
+  const acpValid = new Map<AcpProviderId, boolean>();
 
   const one = async (row: Row): Promise<DetectedAgent> => {
     const base = { id: row.id, name: row.name };
     const out = (state: DetectedState, how: string | null = null): DetectedAgent =>
       ({ ...base, state, how, signIn: state === "signed-out" || state === "unknown" ? row.signIn : null, ready: false, next: null });
     if (isAcpProvider(row.id)) {
-      if (!inspectAcpAgent(row.id, { PATH: path }).found) return out("not-installed");
+      const acpEnv = { ...env, PATH: path };
+      const acpPath = runnerPathOf({ env: acpEnv, home });
+      const resolvedAcp = resolveAcpAgentForRunner(row.id, { env: acpEnv, home });
+      if (!resolvedAcp.found) return out("not-installed");
+      const evidence = options.acpCheckEvidence?.(row.id, { realpath: resolvedAcp.realpath, path: acpPath });
+      if (evidence !== undefined) acpValid.set(row.id, evidence.kind === "valid");
       const login = row.login;
+      if (login.kind === "check") {
+        if (evidence !== undefined) {
+          if (evidence.kind === "valid") return out("signed-in", login.how);
+          if (evidence.kind === "stale") {
+            const date = /^\d{4}-\d{2}-\d{2}/.exec(evidence.recordedAt)?.[0] ?? evidence.recordedAt;
+            return out("unknown", `checked before (${date}) — check again`);
+          }
+          return out("unknown", "unknown — run Check agent");
+        }
+        return options.acpChecked?.(row.id) ? out("signed-in", login.how) : out("unknown", "unknown — run Check agent");
+      }
       return login.kind === "file" ? present(login.path(home, env)) ? out("signed-in", login.how) : out("signed-out") : out("unknown");
     }
     const resolved = resolveExecutable(row.binary, path);
@@ -228,7 +262,10 @@ export async function detectAgents(options: DetectOptions = {}): Promise<AgentDe
   };
 
   const seen = await Promise.all(DETECTED_AGENTS.map(row => one(row).catch(() => ({ id: row.id, name: row.name, state: "unknown" as const, how: null, signIn: row.signIn, ready: false, next: null }))));
-  const agents = seen.map(agent => withNext(agent, routed, options.acpChecked));
+  const checkedForNext = options.acpCheckEvidence !== undefined
+    ? (provider: AcpProviderId) => acpValid.get(provider) ?? false
+    : options.acpChecked;
+  const agents = seen.map(agent => withNext(agent, routed, checkedForNext));
   return { agents, firstTask: firstTaskOf(agents, routed), routed, checkedAt: clock().toISOString(), tookMs: Date.now() - started };
 }
 
@@ -304,7 +341,12 @@ export function detectionReport(detection: AgentDetection): string[] {
   const width = Math.max(...detection.agents.map(one => one.name.length));
   return [
     "Agents on this computer",
-    ...detection.agents.map(one => `  ${one.name.padEnd(width)}  ${STATE_WORDS[one.state]}${one.state === "signed-in" && one.how !== null ? ` (${one.how})` : ""}`),
+    ...detection.agents.map(one => {
+      const status = one.state === "unknown" && one.how !== null
+        ? one.how
+        : `${STATE_WORDS[one.state]}${one.state === "signed-in" && one.how !== null ? ` (${one.how})` : ""}`;
+      return `  ${one.name.padEnd(width)}  ${status}`;
+    }),
     "",
     ...detectionLines(detection),
   ];

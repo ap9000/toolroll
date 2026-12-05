@@ -1,4 +1,5 @@
 import { execFileSync, type ChildProcess } from "node:child_process";
+import { withoutLeadTokenEnv } from "./names.js";
 import { processMayBeAlive } from "./process-liveness.js";
 
 type ProcessRow = { pid: number; parent: number; group: number };
@@ -28,7 +29,7 @@ let timer: ReturnType<typeof setInterval> | null = null;
 
 /** Read identifiers only: command lines can contain private provider inputs. */
 function snapshot(): ProcessRow[] {
-  return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 })
+  return execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024, env: withoutLeadTokenEnv(process.env) })
     .trim().split("\n").map(line => {
       const [pid, parent, group] = line.trim().split(/\s+/).map(Number);
       if (!pid || !Number.isSafeInteger(pid) || !Number.isSafeInteger(parent) || parent! < 0 || !Number.isSafeInteger(group) || group! < 0 || line.trim().split(/\s+/).length !== 3) throw Object.assign(new Error("unreadable process ancestry"), { code: "MALFORMED_SNAPSHOT" });

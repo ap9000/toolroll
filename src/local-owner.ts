@@ -156,6 +156,14 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "manage-directions",
   // Shared Browser (`browser.v1`): open, take over, forward human input, trigger host-side 1Password fill, and close.
   "shared-browser",
+  // Fast mode (plan-v2 §Slice B #2): mode sign, ACP Check agent, PR merge, check-access and sandbox settings.
+  // Handlers admit local-owner only when fastOwnerMay(...) holds; secure mode keeps refusing local-owner here.
+  "mode-sign",
+  "check-agent",
+  "pr-merge",
+  "project-check-access",
+  "project-sandbox",
+  "start-release",
 ] as const);
 export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
 /**
@@ -166,6 +174,18 @@ export type LocalOwnerAct = (typeof LOCAL_OWNER_ACTS)[number];
  * session (its authority stays local-owner).
  */
 export const LOCAL_PASSWORD_ACTS: ReadonlySet<LocalOwnerAct> = new Set<LocalOwnerAct>(["flexible-switch", "flexible-sign-in-save", "flexible-sign-in-check", "project-flexible", "project-network", "project-live-view"]);
+/**
+ * Local-owner acts added for fast mode (plan-v2 §Slice B #2). In secure mode, the route boundary refuses them with
+ * `x-toolroll-refused: local-owner` before the handler even runs; in fast mode, handlers also check `fastOwnerMay`.
+ */
+export const FAST_ONLY_LOCAL_ACTS: ReadonlySet<LocalOwnerAct> = new Set<LocalOwnerAct>([
+  "mode-sign",
+  "check-agent",
+  "pr-merge",
+  "project-check-access",
+  "project-sandbox",
+  "start-release",
+]);
 const ACT_SET: ReadonlySet<string> = new Set(LOCAL_OWNER_ACTS);
 /** Whether a runtime string names an act a local owner may do. */
 export function localOwnerAct(value: unknown): value is LocalOwnerAct {
@@ -342,6 +362,7 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   direct_chat_ship: "direct-chat-ship",
   task_handoff: "change-task-agents",
   workflow_orchestrate: "file-task",
+  release_start: "start-release",
 });
 
 /** Every task card operation (chat-task-actions.ts), decided for the local owner. */

@@ -19,12 +19,13 @@
  *   says how the turn ended (`error` and `aborted` are failures); every assistant message's usage is added up once.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { runStreamJsonl, type ExecResult, type RunOptions } from "./exec.js";
 import { MODEL_ID } from "./contracts/provider.js";
 import { PLAIN_AGENT_ENV } from "./agent-fence.js";
+import { copySessions, keepSessions, PI_SESSION_NAME, withCodexSessionsLock } from "./provider-home.js";
 import type { StructuralTerminal } from "./exhaustion.js";
 
 /** A Pi build model: `provider/model`, inside the task contract's model id (argv safety, no TOML-hostile characters). */
@@ -179,23 +180,43 @@ const readJsonFile = (path: string): Record<string, unknown> | null => {
  * sign-in for that provider is carried back into the operator's file, and only when the operator's entry is still the
  * one copied out. A snapshot whose sign-in couldn't be read, or holds none, makes no folder.
  */
-export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = homedir(), root: string = tmpdir()): PiHome {
+export function isolatedPiHome(snapshot: PiCredentialSnapshot, home: string = homedir(), root: string = tmpdir(), options: { sessions?: string | null } = {}): PiHome {
   const provider = snapshot.provider;
   if (provider === null) throw new Error("a Pi build needs a provider/model");
   if (snapshot.login.kind === "unreadable") throw new Error("Pi's sign-ins couldn't be read");
   const copied = snapshot.entry;
   if (copied === null) throw new Error(`Pi isn't signed in to ${provider}`);
   const dir = mkdtempSync(join(root, "so-pi-"));
+  const realHome = realpathSync(dir);
+  const sessions = join(dir, "sessions");
+  let homeFd: number;
+  try { homeFd = openSync(realHome, fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW); }
+  catch (error) { rmSync(dir, { recursive: true, force: true }); throw error; }
   try {
     chmodSync(dir, 0o700);
     writeFileSync(join(dir, "auth.json"), JSON.stringify({ [provider]: copied }), { mode: 0o600, flag: "wx" });
     if (snapshot.custom !== null) writeFileSync(join(dir, "models.json"), JSON.stringify({ providers: { [provider]: snapshot.custom } }), { mode: 0o600, flag: "wx" });
-  } catch (error) { rmSync(dir, { recursive: true, force: true }); throw error; }
+    mkdirSync(sessions, { mode: 0o700 });
+    if (options.sessions != null) copySessions(options.sessions, sessions, PI_SESSION_NAME);
+  } catch (error) { closeSync(homeFd); rmSync(dir, { recursive: true, force: true }); throw error; }
+  const sameHome = (): boolean => {
+    try {
+      const held = fstatSync(homeFd), there = lstatSync(realHome);
+      return there.isDirectory() && !there.isSymbolicLink() && there.ino === held.ino && there.dev === held.dev;
+    } catch { return false; }
+  };
   let done = false;
   return {
     dir,
-    keep: provenGone => { if (provenGone && !done) carryBackPiRenewal(provider, copied, dir, home); },
-    cleanup: () => { done = true; rmSync(dir, { recursive: true, force: true }); },
+    keep: provenGone => {
+      if (!provenGone || done) return;
+      carryBackPiRenewal(provider, copied, dir, home);
+      if (options.sessions != null) {
+        const kept = options.sessions;
+        try { withCodexSessionsLock(dirname(kept), () => { if (!sameHome()) throw new Error("the launch's home changed"); keepSessions(sessions, realHome, kept, PI_SESSION_NAME); }); } catch { /* not kept */ }
+      }
+    },
+    cleanup: () => { if (!done) { done = true; closeSync(homeFd); } rmSync(dir, { recursive: true, force: true }); },
   };
 }
 
@@ -244,20 +265,22 @@ export function piSnapshotBilling(snapshot: PiCredentialSnapshot): "subscription
 }
 
 /**
- * A build's own setup: a session that is never saved, none of the operator's extensions (the built-in MCP one among
- * them), MCP servers, skills or prompt templates, and no project-local `.pi/` configuration. Long flags only: a Pi
- * older than one of these reads an unknown long flag as an extension's and goes on, where an unknown short one stops it.
+ * A build's own setup: none of the operator's extensions (the built-in MCP one among them), MCP servers, skills or
+ * prompt templates, and no project-local `.pi/` configuration. Sessions persist inside this launch's private
+ * `PI_CODING_AGENT_DIR/sessions/` so repairs resume with `--session <id>`. Long flags only: a Pi older than one of
+ * these reads an unknown long flag as an extension's and goes on, where an unknown short one stops it.
  */
-export const PI_BUILD_ISOLATION_ARGV: readonly string[] = ["--no-session", "--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates"];
+export const PI_BUILD_ISOLATION_ARGV: readonly string[] = ["--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates"];
 
 /** A Pi build's argv. The brief goes last, after `-p`; Pi reads an argument starting with `-` or `@` as a flag or a
  * file to attach, so such a brief is led by a space. A model that isn't `provider/model` is never rendered: the gateway
  * refuses that launch before anything starts (invoke.ts), and Pi's own default never stands in for it. */
-export function piBuildArgv(input: { brief: string; model: string | null; toolArgv?: readonly string[] }): string[] {
+export function piBuildArgv(input: { brief: string; model: string | null; resumeSession?: string | null; toolArgv?: readonly string[] }): string[] {
   return [
     "--mode", "json",
     ...PI_BUILD_ISOLATION_ARGV,
     ...(piModelProblem(input.model) === null ? ["--model", input.model!] : []),
+    ...(input.resumeSession ? ["--session", input.resumeSession] : []),
     ...(input.toolArgv ?? []),
     "-p", /^[-@]/.test(input.brief) ? ` ${input.brief}` : input.brief,
   ];

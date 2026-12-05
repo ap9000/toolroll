@@ -56,6 +56,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnHoldingLink } from "./engine-handoff.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { platformAcl, trustedBinary, trustedFolders } from "./trusted-path.js";
 export { aclVerdictOf, trustedBinary } from "./trusted-path.js";
 import { isTuiPage, type TuiExit, type TuiSession } from "./tui-contract.js";
@@ -109,7 +110,7 @@ const defaultRoot = (): string => packageRootOf(import.meta.url);
 /** The binary this package ships for `key` (a TUI_PACKAGES key, never a caller's string). */
 export const bundledBinary = (root: string, key: string): string => join(root, "dist", "tui", key, "toolroll-tui");
 const defaultSelfCheck = (binary: string) => {
-  const ran = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: SELF_CHECK_MS, stdio: ["ignore", "pipe", "ignore"] });
+  const ran = spawnSync(binary, ["--version"], { encoding: "utf8", timeout: SELF_CHECK_MS, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) });
   return { status: ran.status, stdout: ran.stdout ?? "", ...(ran.error === undefined ? {} : { error: (ran.error as NodeJS.ErrnoException).code ?? ran.error.message }) };
 };
 
@@ -277,7 +278,7 @@ async function defaultRebuildCheckoutTui(tuiDir: string, env: NodeJS.ProcessEnv)
   const pathValue = [existingPath, ...extras].filter(Boolean).join(delimiter);
   const child = spawn("cargo", ["build", "--release", "--locked", "-p", "toolroll-tui"], {
     cwd: tuiDir,
-    env: { ...env, PATH: pathValue },
+    env: withoutLeadTokenEnv({ ...env, PATH: pathValue }),
     stdio: ["ignore", "ignore", "pipe"],
   });
   let stderr = "";

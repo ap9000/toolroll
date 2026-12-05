@@ -24,8 +24,8 @@ export type RenderEnv = { now: number; zone: string; locale: string; width: numb
 export type Viewer = { zone: string; locale: string; width: number };
 type Renderer = {
   renderWorkspace(workspace: BrowserWorkspace, env: RenderEnv): string;
-  renderViewMarkup?: (view: NonNullable<BrowserWorkspace['view']>, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
-  renderFocusTaskMarkup?: (focus: BrowserFocusTask, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
+  renderViewMarkup?: (view: NonNullable<BrowserWorkspace['view']>, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
+  renderFocusTaskMarkup?: (focus: BrowserFocusTask, csrf: string, env: RenderEnv, options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string }) => string;
   createElement?: (...args: unknown[]) => ReactElement;
   renderToStaticMarkup?: (element: ReactElement) => string;
 };
@@ -120,7 +120,7 @@ export function drawView(
   csrf: string,
   viewer: Viewer,
   now: number = Date.now(),
-  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+  options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string },
 ): Html | null {
   const draw = loadRenderer();
   if (draw === null || typeof draw.renderViewMarkup !== 'function') return null;
@@ -139,7 +139,7 @@ export function drawFocusTask(
   csrf: string,
   viewer: Viewer,
   now: number = Date.now(),
-  options?: { passwordless?: boolean; stepUp?: BrowserStepUp; localStepUp?: string },
+  options?: { passwordless?: boolean; fastActs?: readonly string[]; stepUp?: BrowserStepUp; localStepUp?: string },
 ): Html | null {
   const draw = loadRenderer();
   if (draw === null || typeof draw.renderFocusTaskMarkup !== 'function') return null;

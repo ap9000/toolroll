@@ -21,8 +21,12 @@ public enum CompanionDemoFixtures {
     }
 
     public static func steps(task: String) throws -> StepCards {
+        let allowed = Set([decideTask, reviewTask, runningTask, doneTask])
+        guard allowed.contains(task) else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such task")
+        }
         do {
-            return try SharedDemoFixtures.steps(task: task)
+            return try SharedDemoFixtures.decode("steps-\(task)", as: StepCards.self)
         } catch SharedDemoFixtures.FixtureError.missing(let message) {
             throw CompanionRPCError(code: CompanionRPCError.notFound, message: message)
         }

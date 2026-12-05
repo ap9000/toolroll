@@ -392,7 +392,7 @@ describe("where freshness may be honoured", () => {
     // One-tap release approval: the release sheet's remembered-password preview (display only, task-views' rule) and its
     // Approve release (the task approval door's own standard-approval freshness and refund), both in tasks.ts.
     // Everyday 9 A6: Send back and build's offer (send-back-build.ts) and its shared yes (send-back-build.ts), the same class.
-    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 6 });
+    expect(hits["withFreshness()"]).toEqual({ "src/chat-actions.ts": 2, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 2, "src/server/task-views.ts": 1, "src/server/tasks.ts": 5 });
     expect(hits["consumeSsoNow()"]).toEqual({ "src/scope.ts": 1 });
     // Everyday 9 A6: Send back and build refunds around its yes and around the revision that holds it (tasks.ts 2 more).
     expect(hits["spendingOnlyOnSuccess()"]).toEqual({ "src/chat-actions.ts": 1, "src/server/chat.ts": 2, "src/server/send-back-build.ts": 1, "src/server/tasks.ts": 4 });
@@ -463,7 +463,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/device-pair.ts#<module>": 3,
     "src/scope.ts#<module>": 2,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
     "src/server/remote.ts#<module>": 3,
     "src/server/runtime.ts#<module>": 3,
   },
@@ -602,9 +602,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>pushSubscribe@13": 1,
     // Starting a Flexible thread (pre-enable): the person's yes to its terms card, proved as an approval's is.
     "src/server/engine-api.ts#<module>": 2,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@16": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@24": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@28": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@17": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@25": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@29": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     // The widening step-ups (chat-management.md §0a.3): a subagent's suggested looser rule, a gallery flow from anyone,
     // a trigger from anyone, the kit's GitHub issues, a tool grant and a looser rule; ordinary step-ups, never fresh.
@@ -701,7 +701,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "consumeSsoNow": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#proveAccountNow@38": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
   },
   "credentialHash": {
     // Deploy robustness (runner-process.ts): a digest of the runner's own stored hash names the incarnation in the
@@ -725,22 +725,22 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#authenticateAccount@32": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>joinSend@17": 1,
     "src/store.ts#Store.accountOf@128": 2,
-    "src/store.ts#Store.bootstrapApproverIfNone@837": 1,
-    "src/store.ts#Store.bootstrapApproverIfNone@837>transact(_)@1": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@182": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@182>transact(_)@1": 1,
-    "src/store.ts#Store.getRunner@215": 2,
+    "src/store.ts#Store.bootstrapApproverIfNone@838": 1,
+    "src/store.ts#Store.bootstrapApproverIfNone@838>transact(_)@1": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@183": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@183>transact(_)@1": 1,
+    "src/store.ts#Store.getRunner@216": 2,
     "src/store.ts#Store.saveApprover@127": 1,
     "src/store.ts#Store.saveApprover@127>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.saveRunner@212": 1,
-    "src/store.ts#Store.saveRunner@212>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.saveRunner@213": 1,
+    "src/store.ts#Store.saveRunner@213>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
     // Easy-start C4: the local owner's first password, written with password_set 1 in the one enrollment transaction
     // (its preconditions re-read there); the caller hashes it. It authenticates no one itself.
-    "src/store.ts#enrollOwnerPassword@1127": 1,
-    "src/store.ts#enrollOwnerPassword@1127>store.transact(_)@1": 1,
+    "src/store.ts#enrollOwnerPassword@1128": 1,
+    "src/store.ts#enrollOwnerPassword@1128>store.transact(_)@1": 1,
     // `toolroll password reset`: the new hash for an account that already signs in with a password (eight pw).
-    "src/store.ts#resetAccountPassword@1170": 1,
-    "src/store.ts#resetAccountPassword@1170>store.transact(_)@1": 1,
+    "src/store.ts#resetAccountPassword@1171": 1,
+    "src/store.ts#resetAccountPassword@1171>store.transact(_)@1": 1,
     "src/toolroll-update.ts#systemdLaptopService@99>recorded@3": 1,
   },
   "credential_hash": {
@@ -748,19 +748,19 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store-baseline.ts#<module>": 1,
     "src/store.ts#Store.accountOf@128": 2,
     "src/store.ts#Store.approverHash@137": 2,
-    "src/store.ts#Store.bootstrapApproverIfNone@837>transact(_)@1": 1,
-    "src/store.ts#Store.consumeInviteAndCreateAccount@182>transact(_)@1": 1,
-    "src/store.ts#Store.getRunner@215": 1,
+    "src/store.ts#Store.bootstrapApproverIfNone@838>transact(_)@1": 1,
+    "src/store.ts#Store.consumeInviteAndCreateAccount@183>transact(_)@1": 1,
+    "src/store.ts#Store.getRunner@216": 1,
     "src/store.ts#Store.saveApprover@127>once(mutation,saveApprover,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.saveRunner@212>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
-    "src/store.ts#Store.signInWithSso@206>transact(_)@1": 1,
+    "src/store.ts#Store.saveRunner@213>once(mutation,saveRunner,_)@1>transact(_)@1": 1,
+    "src/store.ts#Store.signInWithSso@207>transact(_)@1": 1,
     // Easy-start F and C4: the laptop owner's unusable hash (random bytes thrown away, password_set 0) and enrollment.
-    "src/store.ts#enrollOwnerPassword@1127>store.transact(_)@1": 1,
-    "src/store.ts#initLocalMode@1126>store.transact(_)@1": 1,
+    "src/store.ts#enrollOwnerPassword@1128>store.transact(_)@1": 1,
+    "src/store.ts#initLocalMode@1127>store.transact(_)@1": 1,
     // Eight pw: `toolroll password reset` proves the account has a password of its own (not an identity-provider-only
     // placeholder) and writes the new hash guarded by it; the sign-in footer asks only whether any password exists.
-    "src/store.ts#passwordResetRefusal@1169": 2,
-    "src/store.ts#resetAccountPassword@1170>store.transact(_)@1": 1,
+    "src/store.ts#passwordResetRefusal@1170": 2,
+    "src/store.ts#resetAccountPassword@1171>store.transact(_)@1": 1,
     "src/server/login-help.ts#anyPasswordSet@4": 1,
     // Easy-start D: the Linux update reads a runner's stored hash to authenticate its process record (never a password).
     "src/toolroll-update.ts#systemdLaptopService@99>recorded@3": 2,
@@ -781,8 +781,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/team-chat.tsx#TeamChat@7>send@13": 1,
     "src/browser/team-chat.tsx#restore@2": 1,
     // Reviewed UI-only stepUp.fresh read for workspace forms (mirrors flow-view.tsx StepUp / stepUpReady).
-    "src/browser/ui/step-up.tsx#ReauthProof@4": 1,
-    "src/browser/ui/step-up.tsx#stepUpReady@2": 1,
+    "src/browser/ui/step-up.tsx#ReauthProof@5": 1,
+    "src/browser/ui/step-up.tsx#stepUpReady@3": 1,
     "src/browser/views/flow-view.tsx#StepUp@45": 1,
     "src/browser/views/flow-view.tsx#stepUpReady@46": 1,
     // Runtime client schema check on BrowserWorkspace.stepUp.fresh.
@@ -839,11 +839,11 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/run-closeout.ts#closeOutCheckouts@11": 4,
     "src/runner.ts#recoverDead@17>recovery:store.transact(_)@1": 3,
     "src/scope.ts#proveAccountNow@38": 4,
-    "src/serve.ts#buildDecisionServer@2>checkLocalAgents@111": 2,
+    "src/serve.ts#buildDecisionServer@2>checkLocalAgents@113": 2,
     "src/serve.ts#buildDecisionServer@2>connectionCheck@45": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105": 4,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131": 2,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107": 4,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133": 2,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 2,
     // Reviewed UI-only ssoFacts.fresh read in taskStatus for drawFocusTask display.
     "src/server/chat.ts#createChatHandlers@1>taskStatus@10": 2,
@@ -854,8 +854,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/request-context.ts#<module>": 1,
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1>modelsView@104": 1,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 2,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 2,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19": 2,
     "src/server/tasks.ts#createTasksHandlers@2>peekFragment@41>work@2": 11,
     // ModelsView type definition (`fresh: SeenModel[]`) moved from models-ui.ts to settings-data.ts.
     "src/settings-data.ts#<module>": 1,
@@ -865,7 +864,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store.ts#Store.ledgerChain@156": 1,
     "src/store.ts#Store.ledgerChain@156>recent@1": 2,
     "src/store.ts#Store.recordApprovalVote@151": 2,
-    "src/store.ts#Store.seedPushPairs@954": 2,
+    "src/store.ts#Store.seedPushPairs@955": 2,
     "src/telegram-chat.ts#applyCallback@46": 3,
     "src/token-notices.ts#tokenNoticePass@1": 2,
     "src/worktree.ts#WorktreePool.discardChanges@36": 4,
@@ -893,9 +892,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105>requestFacts.sso.fresh@4": 1,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107": 2,
+    "src/serve.ts#buildDecisionServer@2>handle@107>requestFacts.sso.fresh@5": 1,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).confirm@14": 1,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10": 1,
@@ -905,7 +904,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30": 1,
   },
   "freshFloor": {
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>floor@6": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>floor@7": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
   },
@@ -920,9 +919,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18>fresh:withFreshness(approve-standard,_)@1": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19>fresh:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1>fresh:withFreshness(approve-standard,_)@1": 1,
     // Build's password rule (fast-start.ts) reads what the approve forms read.
     "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62>freshAt:withFreshness(approve-standard,_)@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42>withFreshness(approve-standard,_)@14": 1,
@@ -942,10 +940,10 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "passwordAt": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>passwordAt@2": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>stamp@7": 1,
-    "src/serve.ts#buildDecisionServer@2>sendScreen@131>workspace@6": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>passwordAt@3": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>stamp@8": 1,
+    "src/serve.ts#buildDecisionServer@2>sendScreen@133>workspace@6": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>loginSend@14": 1,
     // Easy-start C4: the first password typed on /password/set starts the fresh full session's window, as signing in does.
     "src/server/people-tokens.ts#createPeopleHandlers@2>passwordSetSend@29": 1,
@@ -989,12 +987,12 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
   },
   "ssoNowAt": {
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>consumeSsoNow@5": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>consumeSsoNow@5><anonymous>@1": 2,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoNow@4": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>consumeSsoNow@6": 2,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>consumeSsoNow@6><anonymous>@1": 2,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>ssoNow@5": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
@@ -1003,7 +1001,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#proveAccountNow@38": 1,
     "src/scope.ts#ssoNowAvailable@37": 1,
     "src/serve.ts#<module>": 2,
-    "src/serve.ts#buildDecisionServer@2>handle@105>requestFacts.sso.fresh@4": 1,
+    "src/serve.ts#buildDecisionServer@2>handle@107>requestFacts.sso.fresh@5": 1,
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).session@10>sso.fresh:freshFacts.run(runtime.freshFactsOf(request,who),_)@1": 1,
     "src/server/tasks.ts#<module>": 2,
@@ -1015,8 +1013,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "ssoReauthAt": {
     "src/scope.ts#<module>": 1,
     "src/scope.ts#freshnessFor@36": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55": 1,
-    "src/serve.ts#buildDecisionServer@2>freshFactsOf@55>ssoReauthAt@3": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57": 1,
+    "src/serve.ts#buildDecisionServer@2>freshFactsOf@57>ssoReauthAt@4": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@2>ssoFinish@12": 1,
     "src/server/session.ts#<module>": 1,
     "src/server/settings.ts#createSettingsHandlers@1>forgetPassword@43": 1,
@@ -1061,10 +1059,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30>opened:spendingOnlyOnSuccess(_,_)@10": 1,
     "src/server/chat.ts#createChatHandlers@1>sharedActionReview@5>freshSince@1": 1,
     "src/server/task-views.ts#<module>": 2,
-    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@18": 1,
+    "src/server/task-views.ts#createTaskViews@1>taskViewData@12><anonymous>@19": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createReleaseSheetHandlers@6>approveFromSheet@5>answer:spendingOnlyOnSuccess(_,_)@1": 1,
-    "src/server/tasks.ts#createReleaseSheetHandlers@6>sheetScreen@2>remembered@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>buildNow@63>built:spendingOnlyOnSuccess(_,_)@1": 1,
     "src/server/tasks.ts#createTasksHandlers@2>fastPasswordFacts@62": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
@@ -1079,6 +1076,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   authenticateCredential: {
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@2": 4,
+    // Fast/Secure owner mode: Check agent from console requires operator credential proof in secure mode.
+    "src/server/engine-api.ts#createEngineHandlers@6>agentsAttest@37>done:store.transact(_)@6": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     "src/server/flows.ts#createFlowsHandlers@1>triggerAct@33><anonymous>@1": 2,
     "src/server/guards.ts#createSharedGuards@1>authenticateCredential@1": 1,
@@ -1098,6 +1097,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>teamsAct@86><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>discordAct@87><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>modeAct@98><anonymous>@1": 1,
+    // Fast/Secure owner mode: switching Secure → Fast is a credential act proved inside the write transaction.
+    "src/server/settings.ts#createSettingsHandlers@1>ownerModeAct@167>saved:store.transact(_)@2": 1,
     // Passwordless review round 1: reviewed new sites.
     "src/server/flows.ts#createFlowsHandlers@1>flowAct@31><anonymous>@1": 3,
     // Agent Baseline arc 1: Settings → Project → Network, a password typed now (reviewed new site).
@@ -1187,7 +1188,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/lead-tools.ts#<module>": 2,
     "src/lead-tools.ts#LEAD_TOOL_HANDLERS.propose_review.handle@63": 1,
     "src/server/engine-api.ts#<module>": 2,
-    "src/server/engine-api.ts#createEngineHandlers@6>taskSteps@18": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>taskSteps@19": 1,
     "src/server/send-back-build.ts#revisionApproval@2": 1,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
     "src/server/task-views.ts#<module>": 2,

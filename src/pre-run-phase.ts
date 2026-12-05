@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { withoutLeadTokenEnv } from "./names.js";
 
 export type PreRunPhaseKind =
   | "claiming"
@@ -58,6 +59,7 @@ export function countIcloudDatalessGitObjects(repo: string): number {
       timeout: 500,
       maxBuffer: 256 * 1024,
       stdio: ["ignore", "pipe", "ignore"],
+      env: withoutLeadTokenEnv(process.env),
     });
     if (!out.trim()) return 0;
     return out.trim().split("\n").filter(Boolean).length;

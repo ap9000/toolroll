@@ -15,12 +15,14 @@ import { type IntegrationIo } from "../integrations.js";
 import { type VersionRunner } from "../model-catalog.js";
 import { type cloneGithubRepo,type listGithubRepos,type previewGithubRepo } from "../onboard.js";
 import { type PublishExec } from "../publish.js";
+import { type ReleaseStartDeps } from "../release-start.js";
 import { type ResultTab } from "../result-review.js";
 import { type Store } from "../store.js";
 import { type SubscriptionLeadRunner } from "../subscription-chat.js";
 import { type launchRuntimeUpdate } from "../toolroll-update.js";
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
+import type { NetworkInterfaceInfo } from "node:os";
 import { SIGN_IN_LINK_PATH } from "./session.js";
 import { requestContext } from "./request-context.js";
 import { encodeBody, encodedHeaders, type Compression } from "./compress.js";
@@ -81,6 +83,8 @@ export type ServeOptions = {
   platform?: NodeJS.Platform;
   /** Test seam: whether this machine has an OS fence (macOS sandbox or bubblewrap) for checks. */
   fenceAvailable?: () => boolean;
+  /** Test seam: starting a release from console (`POST /release/start`). */
+  releaseStart?: ReleaseStartDeps;
   /** Extra Host values this server answers as (a Tailscale name, a LAN ip:port). */
   allowedHosts?: readonly string[];
   /**
@@ -89,6 +93,8 @@ export type ServeOptions = {
    * --allow-host, and the phone card names the address. Absent = none.
    */
   tailnetNames?: () => Promise<readonly string[]>;
+  /** Test seam: network interfaces used to verify direct Tailscale socket local addresses. */
+  tailnetInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
   /**
    * The first-account road (setup review): while NO approver exists, the
    * login page offers "create the first account", gated by this code —

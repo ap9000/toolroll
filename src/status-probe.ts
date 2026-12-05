@@ -39,6 +39,7 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { ExecResult, RunOptions } from "./exec.js";
 import type { Store } from "./store.js";
 import { trustRepair, type TrustRepair } from "./trust-repair.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { boundedAcl, trustedBinary, trustedFolders, type AclReader } from "./trusted-path.js";
 
 /** How long a status command may take, every check before it included. */
@@ -299,7 +300,7 @@ export function runBoundedStatus(file: string, args: readonly string[], options:
     if (options.timeoutMs <= 0) return finish({ code: 124, stdout: "", stderr: "", timedOut: true, notFound: false });
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(file, [...args], { cwd: options.cwd, env: options.env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      child = spawn(file, [...args], { cwd: options.cwd, env: withoutLeadTokenEnv(options.env), detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
     } catch (error) {
       const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
       return finish({ code: missing ? 127 : -1, stdout: "", stderr: "", timedOut: false, notFound: missing });

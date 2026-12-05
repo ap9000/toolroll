@@ -1,8 +1,8 @@
 # Build, sign, notarize, and attach the native macOS Toolroll.dmg to GitHub Releases,
 # and generate/open the matching Homebrew Cask update in ap9000/homebrew-toolroll.
 #
-# Runs automatically when a GitHub Release is published (right after publish.yml creates
-# the release for a v* tag), or on demand via workflow_dispatch (dry-run by default).
+# Dispatched by publish.yml after it creates the release for a v* tag. Also runs when
+# a person publishes a GitHub Release, or on demand (dry-run by default).
 # Actions are pinned to full commit SHAs.
 name: macOS Release
 
@@ -53,7 +53,8 @@ jobs:
         id: secrets
         env:
           EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           APPLE_DEVELOPER_ID_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_PASSWORD }}
           APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
@@ -69,7 +70,7 @@ jobs:
           if [ -n "$APPLE_NOTARY_KEY_BASE64" ] && [ -n "$APPLE_NOTARY_KEY_ID" ] && [ -n "$APPLE_NOTARY_ISSUER_ID" ]; then
             HAS_NOTARY=1
           fi
-          if [ "$EVENT_NAME" = "release" ] && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
+          if { [ "$EVENT_NAME" = "release" ] || [ "$PUBLISH_RELEASE" = "true" ]; } && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
             echo "::notice::Apple signing/notarization secrets are not configured yet; skipping macOS DMG build and release upload for ${RELEASE_TAG}. See docs/guide/mac-release.md."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -134,6 +135,7 @@ jobs:
         id: pack
         env:
           EVENT_NAME: ${{ github.event_name }}
+          PUBLISH_RELEASE: ${{ inputs.publish_release }}
           ALLOW_UNSIGNED: ${{ inputs.allow_unsigned }}
           APP_VERSION: ${{ steps.ver.outputs.version }}
           APPLE_DEVELOPER_ID_P12: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
@@ -170,7 +172,7 @@ jobs:
             HAS_NOTARY=1
           fi
 
-          if [ "$EVENT_NAME" = "release" ] && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
+          if { [ "$EVENT_NAME" = "release" ] || [ "$PUBLISH_RELEASE" = "true" ]; } && { [ "$HAS_SIGNING" -eq 0 ] || [ "$HAS_NOTARY" -eq 0 ]; }; then
             echo "::error::Published releases require APPLE_DEVELOPER_ID_P12, APPLE_DEVELOPER_ID_PASSWORD, APPLE_SIGN_IDENTITY, APPLE_NOTARY_KEY_BASE64, APPLE_NOTARY_KEY_ID, and APPLE_NOTARY_ISSUER_ID secrets. See docs/guide/mac-release.md."
             exit 1
           fi

@@ -6,16 +6,20 @@
  * installed CLIs are current. Everything lands in orders.db so pickers,
  * spend pins and "new model" notices read one saved snapshot.
  */
-import { isAcpProvider } from "./acp-agents.js";
+import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
+import { runnerPathOf } from "./acp-inspect.js";
 import { piBuildModels } from "./pi-build.js";
 import { execFile } from "node:child_process";
-import { accessSync, constants, lstatSync, readFileSync, realpathSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import type { Store } from "./store.js";
 import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models.js";
 import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./contracts/model-catalog.js";
+import { MODEL_ID } from "./contracts/provider.js";
 import { readCappedBody } from "./converse.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { type ProviderId } from "./provider.js";
 import { activeUpdateWork } from "./update-gate.js";
 
@@ -167,6 +171,9 @@ export function modelWords(store: Store, provider: string, model: string | null)
     if (alias !== null) return `${title(model)} (now ${alias.name})`;
     return seenModel(store, "claude", model)?.name ?? model;
   }
+  if (provider === "antigravity") {
+    return readCapturedAgyCatalog(store).find(one => one.id === model)?.label ?? model;
+  }
   const source: ModelSource | null = provider === "codex" || provider === "codex-subscription" ? "codex" : provider === "gemini" || provider === "gemini-subscription" ? "gemini" : provider === "openrouter" || provider === "openrouter-api" ? "openrouter" : null;
   return source === null ? model : seenModel(store, source, model)?.name ?? model;
 }
@@ -194,8 +201,22 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
     });
   }
   if (provider === "gemini") return seenModels(store, "gemini").slice(0, 20).map(option);
-  // An ACP agent offers only the models its check recorded, on the runner that checked it — read there, never guessed.
-  if (isAcpProvider(provider)) return [];
+  // ACP agents offer the models they themselves list: for antigravity, captured `agy models` output first, else the
+  // models of the last passing check on a live runner; for every other ACP agent, the models of its last passing check.
+  if (isAcpProvider(provider)) {
+    const attested = acpAttestedModels(store, provider);
+    if (provider === "antigravity") {
+      const fromAgy = readCapturedAgyCatalog(store);
+      if (fromAgy.length > 0) {
+        const listed = new Set(fromAgy.map(one => one.id));
+        return [
+          ...fromAgy.map(one => ({ value: one.id, label: one.label, isNew: false })),
+          ...attested.filter(id => !listed.has(id)).map(id => ({ value: id, label: id, isNew: false })),
+        ];
+      }
+    }
+    return attested.map(id => ({ value: id, label: id, isNew: false }));
+  }
   // Pi: the exact provider/model ids its own settings name (pi-build.ts); any other is typed in full.
   if (provider === "pi") return piBuildModels(home).map(id => ({ value: id, label: id, isNew: false }));
   return seenModels(store, "openrouter").filter(model => model.tools).sort((a, b) => a.name.localeCompare(b.name)).map(option);
@@ -222,7 +243,7 @@ function compareVersions(a: string, b: string): number {
 const versionIn = (text: string) => /\b(\d+\.\d+\.\d+)\b/.exec(text)?.[1] ?? null;
 
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, ...(options.env === undefined ? {} : { env: options.env }) }, (error, stdout, stderr) => {
+  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -304,7 +325,7 @@ export async function updateRuntime(store: Store, tool: RuntimeTool, by: string,
   if (busy > 0) return { ok: false, message: `Work is running (${busy} item${busy === 1 ? "" : "s"}). Update ${state.name} when it finishes.` };
   const runner = seams.runner ?? defaultRunner;
   const [command, ...args] = state.updateCommand;
-  const env = { ...process.env };
+  const env = withoutLeadTokenEnv({ ...process.env });
   delete env["NODE_OPTIONS"];
   const ran = await runner(command!, args, { timeoutMs: 300_000, env });
   const after = (await checkRuntimes(store, now, seams)).find(one => one.tool === tool);
@@ -335,6 +356,7 @@ export async function checkModels(store: Store, now: Date, seams: CatalogSeams =
   let added: SeenModel[] = [];
   if (fetched.ok) added = recordCatalog(store, catalogRows(fetched.models, codexCatalog(seams.home)), now);
   const runtimes = await checkRuntimes(store, now, seams);
+  await captureAgyModels(store, seams);
   const problem = fetched.ok ? null : fetched.problem;
   store.handle.prepare(`INSERT INTO model_watch (id, checked_at, problem) VALUES (1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at, problem = excluded.problem`).run(now.toISOString(), problem);
@@ -362,4 +384,131 @@ export async function modelWatchPass(store: Store, now: Date, seams: CatalogSeam
   if (state.checkedAt !== null && now.getTime() - Date.parse(state.checkedAt) < WATCH_EVERY_MS) return false;
   await checkModels(store, now, seams);
   return true;
+}
+
+// ---------------------------------------------------------------- ACP / agy catalog
+
+export type AgyCatalogModel = { id: string; label: string };
+
+const agyCatalogByStore = new WeakMap<Store, AgyCatalogModel[]>();
+let liveAgyCatalog: AgyCatalogModel[] | null = null;
+
+const AGY_EFFORT_LABELS: Readonly<Record<string, string>> = {
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "XHigh",
+  max: "Max",
+};
+
+/** Parse `agy models` stdout into exact listed model ids and human labels (strips ANSI; never invents unlisted ids). */
+export function parseAgyCatalog(stdout: string): AgyCatalogModel[] {
+  const cleaned = stdout.replace(/\r/g, "\n").replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
+  const byId = new Map<string, string>();
+  const order: string[] = [];
+  for (const rawLine of cleaned.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "" || line.toLowerCase().startsWith("fetching ") || line.startsWith("---")) continue;
+    const parts = line.split(/\t+|\s{2,}/);
+    const rawId = (parts[0] ?? "").trim();
+    const rawLabel = (parts[1] ?? "").trim();
+    if (rawId === "" || /\s/.test(rawId) || rawId.startsWith("claude-") || /^(model|id)$/i.test(rawId)) continue;
+    if (!MODEL_ID.test(rawId)) continue;
+    let label = rawLabel || rawId;
+    if (rawLabel !== "") {
+      const eff = /^.+-(low|medium|high|xhigh|max)$/i.exec(rawId);
+      const tier = eff ? AGY_EFFORT_LABELS[eff[1]!.toLowerCase()] : undefined;
+      if (tier !== undefined && !new RegExp(`\\(${tier}\\)$`, "i").test(rawLabel)) {
+        label = `${rawLabel} (${tier})`;
+      }
+    }
+    if (!byId.has(rawId)) {
+      byId.set(rawId, label.slice(0, 120));
+      order.push(rawId);
+    }
+  }
+  return order.map(id => ({ id, label: byId.get(id)! }));
+}
+
+function normalizeAgyCatalog(models: readonly AgyCatalogModel[]): AgyCatalogModel[] {
+  const seen = new Set<string>();
+  const out: AgyCatalogModel[] = [];
+  for (const one of models) {
+    const id = typeof one.id === "string" ? one.id.trim() : "";
+    if (id === "" || !MODEL_ID.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const label = typeof one.label === "string" && one.label.trim() !== "" ? one.label.trim().slice(0, 120) : id;
+    out.push({ id, label });
+  }
+  return out;
+}
+
+function agyCatalogFile(databaseFile: string): string {
+  return join(dirname(databaseFile), ".toolroll-run", "agy-models.json");
+}
+
+function subscriptionStatusFile(databaseFile: string): string {
+  return join(dirname(databaseFile), ".toolroll-run", "subscription-status.json");
+}
+
+/** Remember models returned by `agy models` for this store (and on disk when file-backed) or for the running process. */
+export function recordAgyCatalog(models: readonly AgyCatalogModel[], store?: Store): void {
+  const clean = normalizeAgyCatalog(models);
+  if (clean.length === 0) return;
+  if (store === undefined) {
+    liveAgyCatalog = clean;
+    return;
+  }
+  agyCatalogByStore.set(store, clean);
+  const dbFile = store.databaseFile();
+  if (dbFile === null) return;
+  try {
+    const path = agyCatalogFile(dbFile);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const tmp = `${path}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
+    writeFileSync(tmp, JSON.stringify({ version: 1, models: clean }, null, 2) + "\n", { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, path);
+  } catch { /* Non-fatal cache write failure; in-memory entry still serves this store. */ }
+}
+
+function readAgyCatalogJson(path: string, pick: (doc: unknown) => unknown): AgyCatalogModel[] {
+  if (!existsSync(path)) return [];
+  try {
+    if (lstatSync(path).size >= 512_000) return [];
+    const list = pick(JSON.parse(readFileSync(path, "utf8")));
+    if (!Array.isArray(list)) return [];
+    return normalizeAgyCatalog(list.filter((one): one is AgyCatalogModel => one !== null && typeof one === "object" && typeof (one as Record<string, unknown>)["id"] === "string"));
+  } catch { return []; }
+}
+
+function readCapturedAgyCatalog(store: Store): AgyCatalogModel[] {
+  const inMemory = agyCatalogByStore.get(store);
+  if (inMemory !== undefined && inMemory.length > 0) return inMemory;
+  const dbFile = store.databaseFile();
+  if (dbFile === null) return [];
+  const fromCatalog = readAgyCatalogJson(agyCatalogFile(dbFile), doc => (doc as { models?: unknown } | null)?.models);
+  if (fromCatalog.length > 0) return fromCatalog;
+  const fromSubscription = readAgyCatalogJson(subscriptionStatusFile(dbFile), doc => (doc as { gemini?: { models?: unknown } } | null)?.gemini?.models);
+  if (fromSubscription.length > 0) return fromSubscription;
+  return liveAgyCatalog ?? [];
+}
+
+function acpAttestedModels(store: Store, provider: AcpProviderId): string[] {
+  const runners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
+  const offered = runners.map(name => store.acpAttestationFor(provider, name)).filter(one => one !== null);
+  return [...new Set(offered.flatMap(one => one.models))];
+}
+
+async function captureAgyModels(store: Store, seams: CatalogSeams): Promise<void> {
+  const path = seams.path ?? runnerPathOf();
+  const agy = onPath("agy", path);
+  if (agy === null) return;
+  const runner = seams.runner ?? defaultRunner;
+  try {
+    const ran = await runner(agy, ["models"], { timeoutMs: 8_000, env: withoutLeadTokenEnv(process.env) });
+    if (ran.code !== 0) return;
+    const models = parseAgyCatalog(ran.stdout);
+    if (models.length > 0) recordAgyCatalog(models, store);
+  } catch { /* Never fail the whole catalog check if agy models is unavailable. */ }
 }

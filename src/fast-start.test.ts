@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover, approve, approvalOf, propose } from "./scope.js";
+import { setOwnerMode } from "./owner-mode.js";
 import { withActor } from "./actor.js";
 import { register } from "./runner.js";
 import { scopeApprovedForDispatch } from "./dispatch.js";
@@ -50,6 +51,7 @@ beforeEach(() => {
   const owner = addApprover(store, "owner", NOW);
   if (!owner.ok) throw new Error("no owner");
   password = owner.token;
+  setOwnerMode(store, "secure", "owner", NOW);
   for (const phase of ["build", "plan", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "owner", NOW);
   store.upsertProject(REPO, "shop", NOW);
   register(store, { name: "worker", host: "fixture", capacity: 4, repos: [REPO], now: NOW, newToken: () => "tok" });
@@ -58,7 +60,7 @@ beforeEach(() => {
 afterEach(() => { dropSizer(); store.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const prepare = (title = "Fix the typo in the footer", extra: Partial<Parameters<typeof prepareFastStart>[1]> = {}, via: Exclude<FastVia, "chat"> = "console") =>
-  prepareFastStart(store, { actor: "owner", repo: REPO, title, via, password: FACTS, ...extra }, NOW);
+  prepareFastStart(store, { actor: "owner", repo: REPO, title, via, password: FACTS, planFirst: false, ...extra }, NOW);
 const press = (preview: string, digest: string, at = NOW, via: FastVia = "console") => fastStartBuild(store, { preview, digest, actor: "owner", via, password: FACTS,
   approveNow: (taskId, saw, fast) => approve(store, taskId, "owner", at, saw, password, {}, fast) }, at);
 async function started(title?: string): Promise<{ taskId: string; ref: number }> {
@@ -216,6 +218,17 @@ describe("plans that take the ordinary road", () => {
     const held = vi.spyOn(store, "budgetGate").mockReturnValue((() => ({ over: { scope: "installation" } })) as never);
     await refused("monthly");
     held.mockRestore();
+  });
+  test("Plan first excludes the small-task shortcut (explicit planFirst: true and Fast-mode explicit-planner default) (Finding 11)", async () => {
+    await refused("plan", "Fix the typo in the footer", { planFirst: true });
+    // In Fast mode with a planner chosen for this project, omitted planFirst defaults to Plan first — even for a small task.
+    setOwnerMode(store, "fast", "owner", NOW);
+    store.setPhaseConfig(REPO, "plan", "claude", "sonnet", "owner", NOW);
+    await refused("plan", "Fix the typo in the footer", { planFirst: true });
+    expect(await prepareFastStart(store, { actor: "owner", repo: REPO, title: "Fix the typo in the footer", via: "console", password: FACTS }, NOW)).toEqual({ eligible: false, reason: "plan" });
+    // Explicit Just code (planFirst: false) keeps the shortcut eligible.
+    const justCode = await prepare("Fix the typo in the footer", { planFirst: false });
+    expect(justCode.eligible).toBe(true);
   });
   test("a mode that auto-approves filings comes first", async () => {
     store.handle.prepare("INSERT INTO operating_mode (repo, name, terms_json, digest, signed_by, signed_at, absolute_expiry) VALUES (?, 'hands-off', ?, 'd', 'owner', ?, ?)").run(REPO, JSON.stringify({ autoApproveFiling: true }), NOW.toISOString(), later(86_400_000).toISOString());

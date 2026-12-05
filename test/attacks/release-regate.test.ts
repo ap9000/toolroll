@@ -10,7 +10,7 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
+import { approveReleaseWithPasskey, releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
 import { maybeTriggerRepair, regateTask } from "../../src/dispose.js";
 import { deploymentGate } from "../../src/deploy-gate.js";
 import { gateStateOf } from "../../src/release-adapters.js";
@@ -137,7 +137,7 @@ describe("attack: a regate never stands in for different code, base or words", (
     expect(approve(f.store, f.taskId, "alex", LATER, changed.digest, f.password)).toEqual({ ok: false, reason: "policy", message: "The release's terms changed after an earlier approval. Read them again." });
     // Approved by the person after all (the earlier yes withdrawn first): the failed attempt was under the old words, so the regate still refuses.
     f.store.handle.prepare("UPDATE task_scope SET approved_at = NULL, approved_by = NULL, approved_digest = NULL, approved_profile_json = NULL WHERE task_id = ?").run(f.taskId);
-    expect(approve(f.store, f.taskId, "alex", LATER, changed.digest, f.password).ok).toBe(true);
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, changed.digest).ok).toBe(true);
     expect(regateTask(f.store, f.taskId, LATER, alex(f))).toMatchObject({ ok: false, reason: "not-approved" });
     expect(f.store.getTask(f.taskId)?.state).toBe("done");
   });
@@ -148,7 +148,7 @@ describe("attack: a regate never stands in for different code, base or words", (
     propose(f.store, { taskId: f.taskId, goal: "Verify, reworded", candidate: f.approved, acceptance: before.acceptance, releaseTerms: before.releaseTerms ?? null, now: LATER });
     // The earlier yes is withdrawn first: approve() refuses a release whose terms changed after an earlier approval.
     f.store.handle.prepare("UPDATE task_scope SET approved_at = NULL, approved_by = NULL, approved_digest = NULL, approved_profile_json = NULL WHERE task_id = ?").run(f.taskId);
-    expect(approve(f.store, f.taskId, "alex", LATER, f.store.getScope(f.taskId)!.digest, f.password).ok).toBe(true);
+    expect(approveReleaseWithPasskey(f.store, f.taskId, "alex", LATER, f.store.getScope(f.taskId)!.digest).ok).toBe(true);
     const run = attempt(f, f.taskId, built, allPass, "no-change");
     // The build at that commit was under the old words: the rerun is not that build's check again.
     expect(deploymentGate(f.store, { runId: run, evidenceRoot: EVIDENCE(f), now: LATER })).toMatchObject({ ok: false, message: `Run ${run} is not a built candidate at ${built.slice(0, 7)}.` });

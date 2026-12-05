@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readMonitoring } from "./monitoring-settings.js";
-import { existingFolders } from "./names.js";
+import { configBase, existingFolders, withoutLeadTokenEnv } from "./names.js";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { ensureRunnerProcessFolder, RUNNER_PROCESS_DIR } from "./runner-process.js";
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
@@ -170,12 +170,16 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     try { mkdirSync(backups, { mode: 0o700 }); } catch { /* name and target remain denied */ }
     fence.add(backups);
     fence.add(real(backups));
-    // Each task's kept Codex sessions (provider-home.ts): copied into a launch's own home and back by Toolroll, never
-    // reached by any launch, so no run reads or writes another task's session.
+    // Each task's kept Codex and Pi sessions (provider-home.ts, pi-build.ts): copied into a launch's own home and back
+    // by Toolroll, never reached by any launch, so no run reads or writes another task's session.
     const codexSessions = join(state, CODEX_SESSIONS_DIR);
     try { mkdirSync(codexSessions, { mode: 0o700 }); } catch { /* name and target remain denied */ }
     fence.add(codexSessions);
     fence.add(real(codexSessions));
+    const piSessions = join(state, PI_SESSIONS_DIR);
+    try { mkdirSync(piSessions, { mode: 0o700 }); } catch { /* name and target remain denied */ }
+    fence.add(piSessions);
+    fence.add(real(piSessions));
     // Where Toolroll writes what it hands one launch to read (coding sessions' skills, builds' code maps): denied by
     // path, whatever the state folder is called, so no launch reaches another's files there (a launch's own files are
     // granted back one by one). Made first (owner-only), like the folders above, so a launch never creates them.
@@ -218,6 +222,8 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     // missing path would be stubbed into being for the launch, and nothing writes that name any more.
     const legacyLogin = legacyLoginFileOf(state);
     if (process.platform === "darwin" || existsSync(legacyLogin)) fence.add(legacyLogin);
+    const leadToken = join(state, "lead.token");
+    if (process.platform === "darwin" || existsSync(leadToken)) fence.add(leadToken);
     // Only a folder that is Toolroll's own (~/.config/toolroll or an older name,
     // the desktop app's "Toolroll") is fenced whole: a database kept
     // in a shared folder (a projects folder, a test's temp folder) must not
@@ -242,6 +248,30 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   try { ensureGitViewsRoot(home); } catch { /* fenced by name below either way */ }
   fence.add(gitViewsRoot(home));
   for (const secrets of existingFolders(home, { dot: true })) fence.add(secrets);
+  // Toolroll's config folders (~/.config/toolroll, ~/.config/standing-orders, ~/.config/nightorders, plus XDG_CONFIG_HOME
+  // when using the real home) hold lead.token and legacy state even when the active database lives elsewhere.
+  const stateDir = options.databaseFile !== null && options.databaseFile !== "" && options.databaseFile !== ":memory:" ? dirname(real(options.databaseFile)) : null;
+  const configRoots = new Set<string>([join(home, ".config"), ...(options.home === undefined ? [configBase(process.env, home)] : [])]);
+  for (const base of configRoots) {
+    for (const folder of existingFolders(base)) {
+      const target = real(folder);
+      if (stateDir !== null && target === stateDir) continue;
+      const holdsNeeded = [worktree, options.binding?.main ?? null].some(needed => needed !== null && (needed === target || inside(needed, target)));
+      if (!holdsNeeded) { fence.add(folder); continue; }
+      const keepConfig = new Set<string>();
+      for (const needed of [worktree, options.binding?.main ?? null]) {
+        if (needed !== null && inside(needed, target)) keepConfig.add(relative(target, needed).split(sep)[0]!);
+      }
+      const leadToken = join(target, "lead.token");
+      if (process.platform === "darwin" || existsSync(leadToken)) fence.add(leadToken);
+      let entries: string[] = [];
+      try { entries = readdirSync(target); } catch { entries = []; }
+      for (const entry of entries) {
+        if (keepConfig.has(entry) || existsSync(join(target, entry, ".git"))) continue;
+        fence.add(join(target, entry));
+      }
+    }
+  }
   // The operator's own Codex home (its sessions, sign-in and history), under every policy version, by name whether or
   // not it is there: no launch reads or writes it. A Codex build signs in and keeps its sessions in a home of its own
   // (provider-home.ts isolatedCodexHome), a sign-ins check reads its sign-in file inside it by name and nothing else.
@@ -780,6 +810,8 @@ export function operatorCodexHomes(home: string, worktree: string | null = null,
 /** Where each task's Codex sessions are kept between its launches, beside the database (agentFence denies the
  * folder to every launch). */
 export const CODEX_SESSIONS_DIR = "codex-sessions";
+/** Where each task family's Pi sessions are kept between launches, beside the database (denied to every launch). */
+export const PI_SESSIONS_DIR = "pi-sessions";
 /** The kept-sessions folder's name for one task: its database's own workspace id (random, made with the database, so a
  * database recreated in the same folder never matches), its recovery generation (rotated by every restore, which can
  * bring back row ids handed out after the backup), and the task's row id (AUTOINCREMENT: never reused within one
@@ -790,6 +822,13 @@ export function codexSessionsName(workspaceId: string, recoveryGeneration: strin
 export function codexSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
   if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;
   return join(dirname(real(databaseFile)), CODEX_SESSIONS_DIR, codexSessionsName(identity.id, identity.recoveryGeneration, taskRef));
+}
+export function piSessionsName(workspaceId: string, recoveryGeneration: string, taskRef: number): string {
+  return createHash("sha256").update(`pi-sessions:${workspaceId}:${recoveryGeneration}:${taskRef}`, "utf8").digest("hex").slice(0, 32);
+}
+export function piSessionsFolder(databaseFile: string | null, identity: { id: string; recoveryGeneration: string }, taskRef: number): string | null {
+  if (databaseFile === null || databaseFile === "" || databaseFile === ":memory:" || identity.id === "" || identity.recoveryGeneration === "") return null;
+  return join(dirname(real(databaseFile)), PI_SESSIONS_DIR, piSessionsName(identity.id, identity.recoveryGeneration, taskRef));
 }
 
 const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
@@ -1043,7 +1082,7 @@ export function macosFenceAvailable(platform: NodeJS.Platform = process.platform
   };
   if (probe !== undefined) return works(probe);
   seatbeltWorks ??= works(() => {
-    const ran = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, encoding: "utf8" });
+    const ran = spawnSync(SANDBOX_EXEC, ["-p", SEATBELT_PROBE, "/usr/bin/true"], { timeout: 5_000, encoding: "utf8", env: withoutLeadTokenEnv(process.env) });
     return { status: ran.status, stderr: ran.stderr ?? "" };
   });
   return seatbeltWorks;
@@ -1186,6 +1225,25 @@ const SIGN_IN_FILES = (platform: NodeJS.Platform): string[] => [
   ".claude.json", join(".claude", "settings.json"), ...(platform === "linux" ? [join(".claude", ".credentials.json")] : []),
   join(".config", "gh", "hosts.yml"), join(".config", "gh", "config.yml"), join(".codex", "config.toml"), join(".codex", "auth.json"),
 ];
+
+/** The GitHub and git credential files a fast-mode check may read by exact name (never following a symlink). */
+const GITHUB_SIGN_IN_FILES: readonly string[] = [
+  join(".config", "gh", "hosts.yml"),
+  join(".config", "gh", "config.yml"),
+  ".gitconfig",
+  ".git-credentials",
+];
+
+/**
+ * Fast-mode GitHub sign-in grants for checks (owner decision 7): exact gh/git credential files verified not to be
+ * symlinks, plus macOS trustd for Go TLS verification in `gh`. Never grants keychain access directly (the GitHub
+ * keyring token is extracted outside the sandbox by `githubKeychainSignIns`).
+ */
+export function githubSignInGrants(home: string, platform: NodeJS.Platform = process.platform): SignInGrants {
+  const base = real(home);
+  const read = GITHUB_SIGN_IN_FILES.map(name => join(base, name)).filter(path => signInIsItself(base, path));
+  return { read, transcripts: [], writes: [], mach: platform === "darwin" ? ["com.apple.trustd.agent"] : [] };
+}
 
 /**
  * A `sign-ins` check's grants (sandbox parity C10, srt-style): each sign-in file by its name, read by the check itself

@@ -12,7 +12,7 @@ describe("Antigravity usage contract", () => {
       group([bucket("gemini-weekly", "weekly", 0.579412043094635), bucket("gemini-5h", "5h", 0.8101559281349182)]),
       { name: "Claude and GPT models", buckets: [bucket("3p-weekly", "weekly", 1, "1970-01-01T00:00:00Z"), bucket("3p-5h", "5h", 0)] },
     ]));
-    expect(reading).toEqual({ provider: "gemini", plan: null, partial: true, windows: [
+    expect(reading).toEqual({ provider: "antigravity", plan: null, partial: true, windows: [
       { window: "seven_day", usedPercent: 42.1, windowMinutes: 10080, resetsAt: "2026-12-08T07:12:10.000Z", reached: false },
       { window: "five_hour", usedPercent: 19, windowMinutes: 300, resetsAt: "2026-12-08T07:12:10.000Z", reached: false },
       { window: "seven_day_partner", usedPercent: 0, windowMinutes: 10080, resetsAt: null, reached: false },
@@ -30,15 +30,18 @@ describe("Antigravity usage contract", () => {
     ]);
   });
 
-  test("partial readings preserve windows that were absent or malformed", () => {
+  test("partial readings preserve windows that were absent or malformed, and stay distinct from Gemini CLI readings", () => {
     const store = openStore(":memory:");
     try {
       const at = new Date("2026-12-01T00:00:00Z");
-      store.recordProviderLimits({ provider: "gemini", plan: null, windows: [{ window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: null, reached: true }] }, at);
+      store.recordProviderLimits({ provider: "antigravity", plan: null, windows: [{ window: "five_hour", usedPercent: 100, windowMinutes: 300, resetsAt: null, reached: true }] }, at);
+      store.recordProviderLimits({ provider: "gemini", plan: null, windows: [{ window: "five_hour", usedPercent: 15, windowMinutes: 300, resetsAt: null, reached: false }] }, at);
       const reading = geminiLimitsOf(document([group([bucket("gemini-5h", "5h", "broken"), bucket("3p-5h", "5h", 1)])]));
       expect(reading).not.toBeNull();
+      expect(reading!.provider).toBe("antigravity");
       store.recordProviderLimits(reading!, at);
-      expect(store.providerLimits().find(one => one.provider === "gemini" && one.window === "five_hour")).toMatchObject({ reached: true, usedPercent: 100 });
+      expect(store.providerLimits().find(one => one.provider === "antigravity" && one.window === "five_hour")).toMatchObject({ reached: true, usedPercent: 100 });
+      expect(store.providerLimits().find(one => one.provider === "gemini" && one.window === "five_hour")).toMatchObject({ reached: false, usedPercent: 15 });
     } finally { store.close(); }
   });
 

@@ -11,8 +11,10 @@ import { assignmentOf, owedAcceptance } from "../src/assignment.js";
 import { register } from "../src/runner.js";
 import { COMPLETION_ACTION } from "../src/result-completion.js";
 import { savePublishing } from "../src/pull-request-flow.js";
+import { checkPasskeyAction, consumePasskeyAction } from "../src/companion/passkey-gate.js";
 import type { ReleaseCheckPurpose } from "../src/contracts/release-terms.js";
 import type { LocalWorld } from "./local-owner-world.js";
+import { mintReleasePasskeyAssertion } from "./release-fixture.js";
 
 export const RESULT_T0 = new Date("2026-11-03T12:00:00.000Z");
 const T0 = RESULT_T0;
@@ -80,8 +82,26 @@ export function resultFixtures(world: LocalWorld, evidence: string) {
       store.handle.prepare("UPDATE task_ref SET coordinator_cid = 'c-1' WHERE external_id = ?").run(id);
       store.handle.exec("PRAGMA foreign_keys = ON");
     }
-    // A person approved it with a password, earlier (the local owner could not have).
-    if (!store.sealScopeApproval(id, "alex", T0)) throw Error(`seal ${kind}`);
+    // A person approved it earlier (the local owner could not have); release tasks require a live exact-action passkey witness.
+    if (kind === "release") {
+      const scopeDigest = store.getScope(id)!.digest;
+      const proof = mintReleasePasskeyAssertion(store, id, "alex", T0, scopeDigest);
+      const checked = checkPasskeyAction(store, {
+        accountName: "alex",
+        repo: world.repo,
+        verb: "approve",
+        expectedBinding: { verb: "approve", taskId: id, sawDigest: scopeDigest },
+        proof,
+        now: T0,
+      });
+      if ("ok" in checked && !checked.ok) throw Error(`check ${kind}: ${checked.message}`);
+      const ok = store.transact(() => {
+        const consumed = consumePasskeyAction(store, checked, { repo: world.repo, now: T0 });
+        if (!consumed.ok || consumed.approvalWitness === undefined) return false;
+        return store.sealScopeApproval(id, "alex", T0, {}, undefined, undefined, consumed.approvalWitness);
+      });
+      if (!ok) throw Error(`seal ${kind}`);
+    } else if (!store.sealScopeApproval(id, "alex", T0)) throw Error(`seal ${kind}`);
     if (kind === "declared-protected" || kind === "changed-protected" || inherited !== undefined) {
       // The project protects infra/ (since the seal): its scope declares infra/ ("declared"), or only its build changed
       // it ("changed"), where a second person's yes on record makes today's two-person rule let the owner complete it.

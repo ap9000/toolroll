@@ -35,6 +35,7 @@ import { stampRefusal } from "./check-stamp.js";
 import { CARRY_RULES_VERSION, readReleasePolicy, releasePolicyDigest, type ReleaseCheckPurpose, type ReleasePolicy, type ReleaseTerms } from "./contracts/release-terms.js";
 import { run, type ExecResult } from "./exec.js";
 import { proxyEnv, startEgressProxy } from "./egress.js";
+import { withoutLeadTokenEnv } from "./names.js";
 import { liveReleaseOf } from "./scope.js";
 import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "./release-authority.js";
 import {
@@ -375,20 +376,20 @@ const realScanIO = (): WriterScanIO => ({
   },
   nowTicks: () => {
     try {
-      const hz = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"] }).trim());
+      const hz = Number(execFileSync("getconf", ["CLK_TCK"], { encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }).trim());
       const up = Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]);
       return Number.isFinite(hz) && hz > 0 && Number.isFinite(up) ? { ticks: Math.floor(up * hz), hz } : null;
     } catch { return null; }
   },
   processes: () => {
     try {
-      return execFileSync("ps", ["-A", "-o", "pid=,uid=,stat="], { encoding: "utf8", timeout: 20_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] })
+      return execFileSync("ps", ["-A", "-o", "pid=,uid=,stat="], { encoding: "utf8", timeout: 20_000, maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) })
         .split("\n").map(line => line.trim().split(/\s+/)).filter(parts => parts.length === 3 && /^\d+$/.test(parts[0]!) && /^\d+$/.test(parts[1]!))
         .map(([pid, uid, stat]) => ({ pid: Number(pid), uid: Number(uid), zombie: stat!.startsWith("Z") }));
     } catch { return null; }
   },
   lsof: () => {
-    try { return { stdout: execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }), status: 0, signal: null, code: null }; }
+    try { return { stdout: execFileSync("lsof", ["-nP", "-d", "cwd", "-Fpn"], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv(process.env) }), status: 0, signal: null, code: null }; }
     catch (error) {
       const e = error as { stdout?: unknown; status?: unknown; signal?: unknown; code?: unknown };
       return { stdout: typeof e.stdout === "string" ? e.stdout : "", status: typeof e.status === "number" ? e.status : null, signal: typeof e.signal === "string" ? e.signal : null, code: typeof e.code === "string" ? e.code : null };
@@ -396,7 +397,7 @@ const realScanIO = (): WriterScanIO => ({
   },
   describe: pids => {
     let text: string;
-    try { text = execFileSync("ps", ["-o", "pid=,uid=,stat=,lstart=", "-p", pids.join(",")], { encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" }, timeout: 20_000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
+    try { text = execFileSync("ps", ["-o", "pid=,uid=,stat=,lstart=", "-p", pids.join(",")], { encoding: "utf8", env: withoutLeadTokenEnv({ ...process.env, LC_ALL: "C", TZ: "UTC" }), timeout: 20_000, maxBuffer: 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); }
     catch (error) {
       // ps exits 1 when some of the pids are gone; what it printed is the rest. Anything else: no answer.
       const e = error as { status?: unknown; signal?: unknown; stdout?: unknown };

@@ -112,6 +112,7 @@ struct WorkInboxView: View {
                 switch route {
                 case .task(let id):
                     TaskDetailView(appState: appState, taskId: id)
+                        .id(id)
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
                 }
@@ -205,6 +206,16 @@ struct WorkInboxView: View {
             // A send-back's revision takes the diff's place: Back goes to the task, not to drafts already sent.
             if case .diff = path.last { path.removeLast() }
             path.append(route)
+        })
+        .environment(\.replaceTaskRoute, { nextTaskId in
+            if let index = path.lastIndex(where: {
+                if case .task = $0 { return true }
+                return false
+            }) {
+                path = Array(path.prefix(index)) + [.task(nextTaskId)]
+            } else {
+                path = [.task(nextTaskId)]
+            }
         })
         .discardingLinks()
         .onAppear(perform: applyDebugScreen)

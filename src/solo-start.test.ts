@@ -16,7 +16,7 @@ import { addApprover, approvalOf, approve, freshFacts, hashPassword, type FreshF
 import { register } from "./runner.js";
 import { scopeApprovedForDispatch } from "./dispatch.js";
 import { installFilingSizer } from "./task-sizing.js";
-import { fastStartBuild, prepareFastStart, SOLO_START_ACTION, type FastVia, type PasswordFacts } from "./fast-start.js";
+import { fastStartBuild, prepareFastStart, setFastStart, SOLO_START_ACTION, type FastVia, type PasswordFacts } from "./fast-start.js";
 import { fastTermsLines } from "./fast-terms.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { asLocalOwner } from "./local-owner.js";
@@ -44,10 +44,14 @@ function world(kind: "solo" | "team" | "laptop"): Store {
   const s = openStore(join(dir, "orders.db"));
   sizingOn(s);
   if (kind === "solo") expect(s.bootstrapApproverIfNone("owner", hashPassword("owner-password-1"), NOW)).toEqual({ ok: true });
-  else if (kind === "team") expect(addApprover(s, "owner", NOW).ok).toBe(true);
+  else if (kind === "team") {
+    expect(addApprover(s, "owner", NOW).ok).toBe(true);
+    s.saveApprover("robin", hashPassword("robin-password-1"), NOW);
+  }
   else expect(initLocalMode(s, { owner: "owner", fenceAvailable: true, now: NOW })).toMatchObject({ ok: true });
   for (const phase of ["build", "plan", "review"] as const) s.setPhaseConfig("installation", phase, "claude", "sonnet", "owner", NOW);
   s.upsertProject(REPO, "shop", NOW);
+  if (kind === "team") setFastStart(s, REPO, true, "owner", NOW);
   register(s, { name: "worker", host: "fixture", capacity: 4, repos: [REPO], now: NOW, newToken: () => "tok" });
   return s;
 }
@@ -55,7 +59,7 @@ beforeEach(() => { dropSizer = installFilingSizer(async () => ({ size: "small", 
 afterEach(() => { dropSizer(); store.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const prepare = (title = BIG, extra: Partial<Parameters<typeof prepareFastStart>[1]> = {}, via: Exclude<FastVia, "chat"> = "console") =>
-  freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title, via, password: FACTS, ...extra }, NOW));
+  freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title, via, password: FACTS, planFirst: false, ...extra }, NOW));
 /** Build on the person's own live session with nothing typed: the solo road. */
 const press = (preview: string, digest: string, via: FastVia = "console") => freshFacts.run(liveSession(), () => fastStartBuild(store, { preview, digest, actor: "owner", via, password: FACTS,
   approveNow: (taskId, saw, fast) => approve(store, taskId, "owner", NOW, saw, "", {}, fast) }, NOW));
@@ -116,7 +120,7 @@ describe("on a solo install, filing with Just code is the approval", () => {
     expect(soloNow(store)).toBe(true);
     const owner = { account: "owner", localGeneration: 1, accountGeneration: store.accountOf("owner")!.generation, transport: "browser" as const, act: "build-now" as const, sessionHash: null, request: null };
     const facts: PasswordFacts = { passwordless: false, localOwner: true, freshAt: null, returnTo: "/" };
-    const shown = await asLocalOwner(owner, () => prepareFastStart(store, { actor: "owner", repo: REPO, title: BIG, via: "console", password: facts }, NOW));
+    const shown = await asLocalOwner(owner, () => prepareFastStart(store, { actor: "owner", repo: REPO, title: BIG, via: "console", password: facts, planFirst: false }, NOW));
     if (!shown.eligible) throw new Error(shown.reason);
     const built = asLocalOwner(owner, () => fastStartBuild(store, { preview: shown.preview, digest: shown.digest, actor: "owner", via: "console", password: facts,
       approveNow: (taskId, saw, fast) => approve(store, taskId, "owner", NOW, saw, "", {}, fast) }, NOW));
@@ -125,9 +129,17 @@ describe("on a solo install, filing with Just code is the approval", () => {
 });
 
 describe("what keeps today's approval", () => {
-  test("Plan first chosen: no Just code", async () => {
+  test("Plan first chosen: no Just code and no small-task shortcut (Finding 11)", async () => {
     store = world("solo");
-    expect(await prepare(BIG, { planFirst: true })).toEqual({ eligible: false, reason: "size" });
+    expect(await prepare(BIG, { planFirst: true })).toEqual({ eligible: false, reason: "plan" });
+    expect(await prepare("Fix the typo in footer.txt", { planFirst: true })).toEqual({ eligible: false, reason: "plan" });
+  });
+
+  test("fast mode with an explicit planner defaults omitted planFirst to plan-first (no Just code or small-task shortcut) (Finding 11)", async () => {
+    store = world("solo");
+    store.setPhaseConfig(REPO, "plan", "claude", "sonnet", "owner", NOW);
+    expect(await freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title: BIG, via: "console", password: FACTS }, NOW))).toEqual({ eligible: false, reason: "plan" });
+    expect(await freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title: "Fix the typo in footer.txt", via: "console", password: FACTS }, NOW))).toEqual({ eligible: false, reason: "plan" });
   });
 
   test("a team install: no Just code", async () => {

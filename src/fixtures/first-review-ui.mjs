@@ -13,7 +13,8 @@ import { createDecisionServer } from '../../dist/serve.js';
 export async function startFirstReviewFixture() {
   const output = resolve('output/playwright/first-review'); mkdirSync(output, { recursive: true });
   const dir = mkdtempSync(join(output, 'fixture-')), repo = join(dir, 'repo'), root = join(dir, 'evidence'); mkdirSync(repo);
-  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const gitEnv = { PATH: process.env.PATH ?? '/usr/bin:/bin', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' };
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', env: gitEnv }).trim();
   git('init', '-q', '-b', 'main'); git('config', 'user.name', 'Synthetic fixture'); git('config', 'user.email', 'fixture@example.invalid');
   writeFileSync(join(repo, 'guard.js'), 'export const limit = 9;\n'); git('add', '.'); git('commit', '-qm', 'fixture base'); const base = git('rev-parse', 'HEAD');
   writeFileSync(join(repo, 'guard.js'), 'export const limit = 3;\n'); git('add', '.'); git('commit', '-qm', 'fixture candidate'); const head = git('rev-parse', 'HEAD');
@@ -32,7 +33,7 @@ export async function startFirstReviewFixture() {
   store.stampRun(run, { scopeDigest: scope.digest, baseRevision: base }); store.recordOutcomeFacts(run, { headRevision: head, handoff: 'Limited retries to three.' });
   const evidence = (kind, file, bytes, capture) => storeEvidence(store, root, run, kind, file, Buffer.from(bytes), capture, now, { captureStatus: 'ok' });
   const diff = evidence('terminal-diff', 'diff.patch', git('diff', base, head)+'\n', 'machine diff');
-  evidence('diff-stat', 'stat.json', budgetedStatJson(parseNumstat(execFileSync('git', ['diff','--numstat','-z',base,head], {cwd:repo,encoding:'utf8'}), base, head)), 'machine diff stat');
+  evidence('diff-stat', 'stat.json', budgetedStatJson(parseNumstat(execFileSync('git', ['diff','--numstat','-z',base,head], {cwd:repo,encoding:'utf8',env:gitEnv}), base, head)), 'machine diff stat');
   const proof = evidence('proof', 'proof.json', JSON.stringify({ version:1, criteria:[{id:'guard',statement:rubric[0].statement,verdict:'met',how:'Fixture check passed.',evidence:[{kind:'check',ref:'npm test'},{kind:'changed-path',ref:'guard.js'}]}], checks:[{command:'npm test',exitCode:0,summary:'Synthetic passing gate'}],changed:['guard.js'],caveats:[],screenshots:[] }), 'validated proof fixture');
   const check = evidence('check-log', 'check.txt', '=== Attempt summary ===\n- Project check · attempt 1: (exit 0)\n\n=== Project check · attempt 1 ===\n$ npm test\n(exit 0)\n\n--- stdout ---\nSynthetic passing gate\n\n--- stderr ---\n', 'sh -c npm test (attempt recorded)');
   store.saveProofVerdict(run, 'verified', ['the repository\'s approved verification command passed'], now, [{id:'guard',statement:rubric[0].statement,requiredEvidence:rubric[0].evidence,state:'pass',detail:[],answered:[],review:null}]);

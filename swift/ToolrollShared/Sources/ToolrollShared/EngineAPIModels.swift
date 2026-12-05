@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "7c4f03f1da79308d6a0266f4ffafbcccd35436c2bb3f91778e2620521059391d"
+    public static let engineContractDigest = "65572e2844547728a1e95ab236f034a98a0aaa966efbd2d4c808d934bf56398d"
     public static let engineAPIVersion = 1
 }
 
@@ -1072,6 +1072,70 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
         }
     }
 
+    public struct DecisionAgents: Codable, Equatable, Sendable {
+        public let plan: String?
+        public let build: String?
+        public let review: String?
+
+        public init(plan: String? = nil, build: String? = nil, review: String? = nil) {
+            self.plan = plan
+            self.build = build
+            self.review = review
+        }
+    }
+
+    public struct DecisionRisk: Codable, Equatable, Sendable {
+        public let reach: String
+        public let undo: String
+        public let proof: String
+        public let secrets: String
+
+        public init(reach: String, undo: String, proof: String, secrets: String) {
+            self.reach = reach
+            self.undo = undo
+            self.proof = proof
+            self.secrets = secrets
+        }
+    }
+
+    public struct DecisionWaiting: Codable, Equatable, Sendable {
+        public let index: Int
+        public let total: Int
+
+        public init(index: Int, total: Int) {
+            self.index = index
+            self.total = total
+        }
+    }
+
+    public struct Decision: Codable, Equatable, Sendable {
+        public let question: String
+        public let from: String?
+        public let summary: [String]
+        public let planSteps: Int?
+        public let planFiles: Int?
+        public let agents: ApprovalTerms.DecisionAgents
+        public let estimateMinutes: Int?
+        public let risk: ApprovalTerms.DecisionRisk
+        public let unusual: [String]
+        public let recommended: String
+        public let waiting: ApprovalTerms.DecisionWaiting
+
+        public init(question: String, from: String? = nil, summary: [String] = [], planSteps: Int? = nil, planFiles: Int? = nil, agents: ApprovalTerms.DecisionAgents, estimateMinutes: Int? = nil, risk: ApprovalTerms.DecisionRisk, unusual: [String] = [], recommended: String, waiting: ApprovalTerms.DecisionWaiting) {
+            self.question = question
+            self.from = from
+            self.summary = summary
+            self.planSteps = planSteps
+            self.planFiles = planFiles
+            self.agents = agents
+            self.estimateMinutes = estimateMinutes
+            self.risk = risk
+            self.unusual = unusual
+            self.recommended = recommended
+            self.waiting = waiting
+        }
+    }
+
     public struct Usual: Codable, Equatable, Sendable {
         public let label: String
         public let words: String
@@ -1086,14 +1150,16 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
     public let revision: String?
     public let rows: [ApprovalTerms.Row]
     public let warnings: [String]
+    public let decision: ApprovalTerms.Decision?
     public let usualLabel: String
     public let usual: [ApprovalTerms.Usual]
 
-    public init(key: String, revision: String? = nil, rows: [ApprovalTerms.Row] = [], warnings: [String] = [], usualLabel: String, usual: [ApprovalTerms.Usual] = []) {
+    public init(key: String, revision: String? = nil, rows: [ApprovalTerms.Row] = [], warnings: [String] = [], decision: ApprovalTerms.Decision? = nil, usualLabel: String, usual: [ApprovalTerms.Usual] = []) {
         self.key = key
         self.revision = revision
         self.rows = rows
         self.warnings = warnings
+        self.decision = decision
         self.usualLabel = usualLabel
         self.usual = usual
     }

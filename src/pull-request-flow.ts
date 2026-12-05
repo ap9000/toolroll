@@ -25,6 +25,7 @@ import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import { authenticateApprover, personProof } from "./scope.js";
+import { fastOwnerMay, type FastOwnerPrincipal } from "./owner-mode.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { BRANCH_PREFIX, headWithin } from "./names.js";
 import type { VerifiedApprover } from "./principal.js";
@@ -419,7 +420,7 @@ export const MERGED_ELSEWHERE_ACTION = "merged elsewhere";
 /** A person's merge: their password or a verified Passkey assertion (ADR 0005), then the same checked merge. */
 export async function mergeAsPerson(
   store: Store,
-  input: { runId: number; name: string; password?: string; passkey?: PasskeyAssertionProof; exec?: PublishExec; clock?: () => Date;
+  input: { runId: number; name: string; password?: string; passkey?: PasskeyAssertionProof; fastOwner?: FastOwnerPrincipal | null; exec?: PublishExec; clock?: () => Date;
     /** A person's choice to merge without waiting for the full check (Quick or Off results). */
     anyway?: boolean },
 ): Promise<Result<{ commit: string | null }>> {
@@ -499,6 +500,27 @@ export async function mergeAsPerson(
     return merged;
   }
 
+  const fastAuthorized = input.fastOwner != null && input.fastOwner.name === input.name && fastOwnerMay("pr-merge", input.fastOwner, clock());
+  if (fastAuthorized) {
+    if (!store.accountCanAccess(input.name, repo)) return refuse("password", "You can't merge in this project.");
+    const fastOwner = input.fastOwner!;
+    return mergePullRequest(store, {
+      runId: input.runId,
+      by: input.name,
+      ...(input.anyway === true ? { anyway: true } : {}),
+      ...(input.exec === undefined ? {} : { exec: input.exec }),
+      ...(input.clock === undefined ? {} : { clock: input.clock }),
+      // Codex slice B finding 3: re-prove Fast-owner standing, mode, session, account generation and project access
+      // inside the merge-reservation transaction after async GitHub reads settle.
+      beforeReserve: () => {
+        const now = clock();
+        if (fastOwner.name !== input.name || !fastOwnerMay("pr-merge", fastOwner, now) || !store.accountCanAccess(input.name, repo)) {
+          return { ok: false, reason: "password", message: "Fast mode or your access changed before the merge started. Sign in or enter your password to merge." };
+        }
+        return { ok: true };
+      },
+    });
+  }
   if (input.password === undefined || input.password === "") return refuse("password", "Enter your password to merge.");
   const proved = authenticateApprover(store, input.name, input.password, repo);
   if (!proved.ok) return refuse("password", "That password didn't work, or you can't merge in this project.");
@@ -616,6 +638,9 @@ export async function mergePullRequest(
   if (before.state !== "OPEN") return fail("closed", "This pull request is closed on GitHub.");
   if (before.draft) return fail("draft", "This pull request is a draft. Mark it ready on GitHub first.");
   if (before.head !== publication.headSha) return fail("moved", "The pull request has commits that weren't part of the completed result, so it won't be merged from here.");
+  // Decision 7 guard: refuse when the PR head moved away from the exact commit that was checked.
+  const checkedHead = mergedRun?.headRevision ?? null;
+  if (checkedHead !== null && before.head !== checkedHead) return fail("moved", "The pull request head moved since it was checked, so it won't be merged from here.");
   if (before.checks !== "passing") return fail("checks", before.checks === "failing" ? "Checks are failing, so it can't merge." : before.checks === "running" ? "Checks are still running. Merge once they pass." : "No checks have reported yet. Merge once they pass.");
 
   // The merge is reserved with the put-away check in one write (v145): a put away that committed first refuses it, and

@@ -8,7 +8,7 @@
  *   shows, and may be left empty.
  * - `required`: a password typed now: protected or escalated work, terms an agent wrote, or nothing remembered.
  * - `local-refused`: a local owner who can't approve this here, with where to go instead. */
-import { freshlyApprovable, localApprovalEligible } from "./scope.js";
+import { freshlyApprovable, localApprovalEligible, releaseCheckScope } from "./scope.js";
 import { localOwnerRefusal } from "./local-owner.js";
 import type { Scope } from "./scope.js";
 import type { Store } from "./store.js";
@@ -39,6 +39,7 @@ export function approvalPasswordField(store: Store, facts: ApprovalPasswordFacts
     if (localApprovalEligible(store, facts.name, facts.taskId).ok) return { field: "none", why: "local-owner" };
     return { field: "local-refused", ...localOwnerRefusal(store.accountOf(facts.name)?.passwordSet === true, facts.returnTo) };
   }
+  if (releaseCheckScope(facts.scope)) return { field: "required" };
   if (facts.passwordless) return { field: "none", why: "passwordless" };
   if (facts.freshAt === null) return { field: "required" };
   const gate = store.approvalGate(facts.taskId, facts.name, "person");

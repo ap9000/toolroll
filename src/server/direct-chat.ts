@@ -12,7 +12,7 @@ import { readOpenRouterKey } from "../openrouter-key.js";
 import { cancelDirectChatShip, executeDirectChatShip, listDirectChatShips, previewDirectChatShip, type DirectChatShipMode, type DirectChatShipRow } from "../agent-thread/ship.js";
 import { checkEngineResponse, ENGINE_API_VERSION, type DirectChatAttached, type DirectChatMutated, type DirectChatShipped, type DirectChatShipPreviewRead, type DirectChatStarted, type EngineResponseName } from "../contracts/engine-api.js";
 import { html } from "../html.js";
-import { soloNow } from "../install-mode.js";
+import { fastOwnerMay, liveInstallOwner, ownerMode } from "../owner-mode.js";
 import { backgroundInstalled } from "../laptop-background.js";
 import type { LiveBus } from "../live-bus.js";
 import { gitCommand, UNSAFE_FOLDER } from "../local-landing.js";
@@ -81,7 +81,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     onNotify: note => { deps.seams?.onNotify?.(note); deps.bus.publish({ revision: `dc:${note.threadId}:${Date.now()}` }); },
   });
   const rehearsing = inRehearsal();
-  if (!rehearsing && !deps.disableLegacyImport && !store.isDemo() && dbFile && dbFile !== ":memory:" && soloNow(store)) {
+  if (!rehearsing && !deps.disableLegacyImport && !store.isDemo() && dbFile && dbFile !== ":memory:" && ownerMode(store) === "fast") {
     try {
       const owners = store.handle.prepare("SELECT name, generation FROM approver WHERE revoked_at IS NULL").all() as Array<{ name: string; generation: number }>;
       if (owners.length === 1 && owners[0]) importLegacyDirectChatJson({ store, owner: owners[0].name, accountGeneration: owners[0].generation });
@@ -102,12 +102,16 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   function admit(ctx: HandlerContext, act: LocalOwnerAct | null): { ok: true; who: CookieWho } | { ok: false; status: number; error: string } {
     if (store.isDemo()) return { ok: false, status: 403, error: "Direct chat is unavailable in demo mode." };
     if (ctx.who.via !== "cookie") return { ok: false, status: 403, error: "Direct chat requires a local browser or desktop session." };
-    if (!runtime.fromThisComputer(ctx.request)) return { ok: false, status: 403, error: "Direct chat is only available from this computer over loopback." };
-    if (!soloNow(store)) return { ok: false, status: 403, error: "Direct chat is only available on solo local installs." };
     const current = rereadBrowser(runtime, ctx.request, ctx.who);
     if (current === null || current.role !== "approver") return { ok: false, status: 403, error: "Your sign-in changed. Sign in again." };
+    const hash = runtime.sessions.hashOf(current.session);
+    const fastOk = fastOwnerMay("direct-chat", runtime.fastPrincipalOf(current, ctx.request), runtime.clock());
+    const fromHere = runtime.fromThisComputer(ctx.request);
+    // Plan-v2 §Slice B #3: in fast mode, fastOwnerMay verifies owner identity and loopback/Tailscale transport.
+    // Secure mode keeps loopback-only on a single-owner install.
+    if (!fromHere && !(fastOk && current.authority === "full")) return { ok: false, status: 403, error: "Direct chat is only available from this computer over loopback." };
+    if (!fastOk && !liveInstallOwner(store, runtime.clock()).ok) return { ok: false, status: 403, error: "Direct chat is only available on solo local installs." };
     if (current.authority === "local-owner" && act !== null) {
-      const hash = runtime.sessions.hashOf(current.session);
       if (current.session.localGeneration === null || hash === null || !localOwnerStandsNow(store, {
         account: current.name, localGeneration: current.session.localGeneration, accountGeneration: current.session.generation,
         transport: "browser", act, sessionHash: hash, request: null,

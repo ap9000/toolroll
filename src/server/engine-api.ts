@@ -17,6 +17,9 @@ import { sessionYesPossible } from "./send-back-build.js";
  * person's yes to its terms card (flexible-start.ts), named by the card's key and proved as an approval's yes is; its
  * agent's network and storage come from this console's launcher (flexible-launcher.ts).
  */
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider } from "../acp-agents.js";
+import { defaultChainFor, fastOwnerMay } from "../owner-mode.js";
+import { validModelId } from "../provider.js";
 import { readPiConfiguredModels } from "../agent-thread/providers.js";
 import { geminiChatAllowed } from "../agent-thread/gemini-chat.js";
 import { projectName } from "../project.js";
@@ -39,7 +42,7 @@ import { summaryLines, type ApprovalSummary } from "../approval-summary.js";
 import { termsOfLines } from "../fast-terms.js";
 import { localActNow, type LocalOwnerAct } from "../local-owner.js";
 import { authenticateApprover, type AuthMethod } from "../scope.js";
-import { defaultChainOf, installModeNow } from "../install-mode.js";
+import { installModeNow } from "../install-mode.js";
 import { packageVersion } from "../monitoring.js";
 import { readChildWindow, type ChildWindow } from "../live-children-read.js";
 import { readMainWindow, type MainWindow } from "../live-main-read.js";
@@ -123,13 +126,16 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** The contract's digest, computed once per start (it changes only with the code). */
   let contract: string | null = null;
+  /** The project a client's new tasks start in (the console's current one for this person), for its default chain: a
+   * planner chosen for that project makes it Plan first. */
+  const helloProject = (ctx: HandlerContext): string | null => ctx.project ?? ctx.chosenProject ?? null;
   /** GET /engine/hello: the handshake a client makes first: this build, the API version and the contract's digest. */
   async function hello(ctx: HandlerContext): Promise<void> {
     const { url, response } = ctx;
     if ([...url.searchParams.keys()].length > 0) return refusal(response, 400, "request");
     contract ??= engineContractDigest();
     const mode = installModeNow(store).mode;
-    return sendChecked(response, 200, "hello", { version: ENGINE_API_VERSION, toolroll: packageVersion(), contract, responses: Object.keys(ENGINE_RESPONSES), mode, defaultChain: defaultChainOf(mode) });
+    return sendChecked(response, 200, "hello", { version: ENGINE_API_VERSION, toolroll: packageVersion(), contract, responses: Object.keys(ENGINE_RESPONSES), mode, defaultChain: defaultChainFor(store, helloProject(ctx), clock()) });
   }
 
   /** GET /engine/agents: the coding agents on this computer, as the console's last detection saw them (its background
@@ -899,6 +905,83 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }));
   }
 
+  /**
+   * POST /engine/agents/attest (plan-v2 §Slice B #2 & #8): start an ACP agent check (and optionally declare billing as
+   * `subscription` or `metered`) from the console without a terminal. In fast mode, authorized by `fastOwnerMay("check-agent")`;
+   * in secure mode, requires the operator's credential proof (typed password or fresh SSO). Checked and written in one transaction.
+   */
+  async function agentsAttest(ctx: HandlerContext): Promise<void> {
+    const { who, request, response, posted, now } = ctx;
+    if (who.via !== "cookie") return json(response, 403, { ok: false, error: "Only an operator signed in here can check an agent." });
+    const current = rereadBrowser(runtime, request, who);
+    if (current === null || !store.isInstanceOperator(current.name)) return json(response, 403, { ok: false, error: "Only an installation operator can check an agent." });
+    const body = readForm(posted, CONSOLE_FORMS.agentsAttest);
+    if (["provider", "model", "runner", "repo", "billing", "password"].some(field => body.sent.getAll(field).length > 1)) {
+      return json(response, 400, { ok: false, error: "Submit one value for each field." });
+    }
+    const provider = (body.get("provider") ?? "").trim();
+    if (!isAcpProvider(provider)) return json(response, 400, { ok: false, error: `Choose an ACP agent (${ACP_PROVIDER_IDS.join(", ")}).` });
+    const model = (body.get("model") ?? "").trim();
+    if (!validModelId(model)) return json(response, 400, { ok: false, error: "Enter a valid model id." });
+    const billingRaw = (body.get("billing") ?? "").trim();
+    if (billingRaw !== "" && billingRaw !== "subscription" && billingRaw !== "plan" && billingRaw !== "metered") {
+      return json(response, 400, { ok: false, error: "Choose subscription or metered billing." });
+    }
+    const runners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
+    const runnerGiven = (body.get("runner") ?? "").trim();
+    const runner = runnerGiven !== "" ? runnerGiven : (runtime.options.localRunner ?? (runners.length === 1 ? runners[0]! : ""));
+    if (runner === "" || !runners.includes(runner)) return json(response, 400, { ok: false, error: "Choose an active runner." });
+    const repoGiven = (body.get("repo") ?? "").trim();
+    let repo: string | null = null;
+    if (repoGiven !== "") {
+      const matched = runtime.managedRepos().find(one => runtime.visible(one) && store.accountCanAccess(current.name, one) && (one === repoGiven || projectName(one).toLowerCase() === repoGiven.toLowerCase())) ?? null;
+      if (matched === null) return json(response, 403, { ok: false, error: "Choose a project available to your account." });
+      const runnerRow = store.getRunner(runner);
+      if (runnerRow !== null && runnerRow.runner.repos.length > 0 && !runnerRow.runner.repos.includes(matched)) {
+        return json(response, 409, { ok: false, error: `${runner} is not bound to ${projectName(matched)}.` });
+      }
+      repo = matched;
+    }
+    const checkRepo = repo ?? runtime.managedRepos().find(one => runtime.visible(one) && store.accountCanAccess(current.name, one)) ?? null;
+    const password = body.get("password") ?? "";
+    const fastPrincipal = runtime.fastPrincipalOf(current, ctx.request);
+    const done = store.transact((): { ok: true; id: number; billing: "subscription" | "metered" } | { ok: false; status: number; error: string; recovery?: { switchBilling?: "subscription"; spendHref: string } } => {
+      if (!store.isInstanceOperator(current.name)) return { ok: false, status: 403, error: "Only an installation operator can check an agent." };
+      const fastOk = fastOwnerMay("check-agent", fastPrincipal, now);
+      if (!fastOk) {
+        if (current.authority !== "full" || !runtime.authenticateCredential(current, password).ok) {
+          return { ok: false, status: 403, error: "Enter your Toolroll password to check an agent." };
+        }
+      }
+      if (billingRaw !== "") {
+        store.declareAcpBilling({ provider, runner, model, kind: billingRaw === "metered" ? "metered" : "plan", by: current.name }, now);
+      }
+      const agent = store.agentFor(provider, model, runner);
+      if (agent.billing === "api-key") {
+        if (store.getSpendDefaults()?.buildPerRunMicrousd != null) {
+          return {
+            ok: false,
+            status: 409,
+            error: `A per-run dollar cap is set, and ${ACP_AGENTS[provider].name} on ${model} is metered here. Switch this model to Subscription (no dollar cap needed) or remove the per-run cap in Spend.`,
+            recovery: { switchBilling: "subscription", spendHref: "/spend" },
+          };
+        }
+        if (store.budgetGate(now)({ project: checkRepo, person: null, subagent: null, agents: [agent] }).over !== null) {
+          return {
+            ok: false,
+            status: 409,
+            error: `A monthly budget holds metered work, and ${ACP_AGENTS[provider].name} on ${model} is metered here. Switch this model to Subscription or raise the monthly budget in Spend.`,
+            recovery: { switchBilling: "subscription", spendHref: "/spend" },
+          };
+        }
+      }
+      const id = store.requestAcpCheck({ provider, runner, model, repo, by: current.name }, now);
+      return { ok: true, id, billing: agent.billing === "subscription" ? "subscription" : "metered" };
+    });
+    if (!done.ok) return json(response, done.status, done);
+    return json(response, 200, { ok: true, id: done.id, provider, runner, model, repo, billing: done.billing });
+  }
+
   return {
     /** The console's upkeep tick (serve.ts, every five seconds): a thread's answers past their deadlines are settled, and
      * every stop not yet verified is tried again (settleFlexibleStops): with interactive agent threads turned off (read
@@ -934,7 +1017,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       try { if (host !== null) await closeFlexibleSessions(store, host); } finally { await made?.close(); }
     },
     registrations: [
-      ...handlersOf("pages", { "engine.hello": hello, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
+      ...handlersOf("pages", { "engine.hello": hello, "engine.agents": agents, "engine.agents-check": agentsCheck, "engine.agents-attest": agentsAttest, "engine.chat": leadChat, "agents.live.run": liveRun, "agents.live.run.diff": liveRunDiff, "agents.live.thread": liveThread, "agents.live.thread.diff": liveThreadDiff, "agents.live.threads": liveThreads,
         "agents.live.thread.answer": threadAnswer, "agents.live.thread.start": threadStart, "agents.live.thread.turn": threadTurn, "agents.live.thread.stop": threadClose("stop"), "agents.live.thread.end": threadClose("end"), "agents.live.thread.ship": threadShip, "agents.live.thread.ship-cancel": threadShipCancel, "agents.live.thread.ship-send-back": threadShipSendBack, "agents.live.thread.save": threadSave }),
       ...handlersOf("tasks", { "task.steps": taskSteps, "task.approval": taskApproval, "task.diff": taskDiff, "task.result": taskResult }),
       ...handlersOf("people", {}, { "edge.login-link-json": redeemLink }),

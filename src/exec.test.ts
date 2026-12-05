@@ -2,14 +2,24 @@ import { describe, test, expect, vi } from "vitest";
 import { fakePid } from "../test/fake-pid.js";
 import { createHash } from "node:crypto";
 import {
-  cumulativeLiveResult, runAcpSession,
+  cumulativeLiveResult, runAcpSession, resolveChildEnv, withSandboxEnv,
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
   JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
   agentNamed,
 } from "./exec.js";
 import * as processTree from "./process-tree.js";
-import { adapterFor } from "./provider.js";
+import { adapterFor, PROVIDER_IDS } from "./provider.js";
+import { childAuthEnv } from "./invoke.js";
+import { serverEnv } from "./tool-broker.js";
+import { stdioToolEnv } from "./project-tools.js";
+import { buildSanitizedChildEnv, codingEnvironment } from "./agent-thread/providers.js";
+import { PI_INHERITED_ENV, runPiStreamJsonl } from "./pi-build.js";
+import { ACP_PROVIDER_IDS } from "./acp-agents.js";
+import { agentFence } from "./agent-fence.js";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /** node itself is the one binary guaranteed to exist wherever these tests run. */
 const NODE = process.execPath;
@@ -777,4 +787,137 @@ test.each([
     console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:"s-1",result:"done",total_cost_usd:0.01,num_turns:1}));
   `], { timeoutMs: 15_000 });
   expect(adapterFor("claude").parse(result.stdout).modelReported ?? null).toBe(expected);
+});
+
+describe("lead-token isolation across child env builders and spawned processes", () => {
+  const POISON: Record<string, string> = {
+    TOOLROLL_LEAD_TOKEN: "lt_secret_toolroll",
+    STANDING_ORDERS_LEAD_TOKEN: "lt_secret_legacy",
+    CUSTOM_LEAD_TOKEN: "lt_secret_custom",
+    TOOLROLL_LEAD_TOKEN_FILE: "/tmp/lead.token",
+    STANDING_ORDERS_LEAD_TOKEN_FILE: "/tmp/legacy-lead.token",
+    MY_LEAD_TOKEN_FILE: "/tmp/custom-lead.token",
+    LEAD_TOKEN_FILE: "/tmp/bare-lead.token",
+    lead_token: "lt_lower",
+  };
+  const POISON_KEYS = Object.keys(POISON);
+
+  test("resolveChildEnv, withSandboxEnv, childAuthEnv, tool-broker serverEnv, stdioToolEnv, codingEnvironment and buildSanitizedChildEnv all strip lead tokens", () => {
+    for (const [k, v] of Object.entries(POISON)) vi.stubEnv(k, v);
+    try {
+      const resolvedDefault = resolveChildEnv({ env: { ...POISON, SAFE_KEEP: "yes" } })!;
+      const resolvedAllow = resolveChildEnv({ envAllowlist: ["PATH", ...POISON_KEYS], env: { ...POISON, SAFE_KEEP: "yes" } })!;
+      const sandboxed = withSandboxEnv({ ...POISON, SAFE_KEEP: "yes" }, { EXTRA: "1" }, false)!;
+      const sandboxedFenced = withSandboxEnv({ ...POISON, SAFE_KEEP: "yes" }, { EXTRA: "1" }, true)!;
+      const auth = childAuthEnv({ provider: "claude", phase: "build", authMode: "subscription", keyEnvName: null, ownKeyEnv: [], extraOmitEnv: adapterFor("claude").extraOmitEnv, runEnv: { ...POISON, SAFE_KEEP: "yes" }, runOmitEnv: [] });
+      const brokered = serverEnv({ ...process.env, ...POISON, PATH: "/usr/bin" }, [], { ...POISON }, { ...POISON, TOOL_OK: "1" });
+      const stdioUnfenced = stdioToolEnv({ ...process.env, ...POISON }, [], { TOOL_OK: "1" }, false);
+      const stdioFenced = stdioToolEnv({ ...process.env, ...POISON }, [], { TOOL_OK: "1" }, true);
+      const coding = codingEnvironment();
+      const directChat = buildSanitizedChildEnv("claude", { ...process.env, ...POISON });
+      const piChild = resolveChildEnv({ envAllowlist: PI_INHERITED_ENV, env: { ...POISON }, omitEnv: adapterFor("pi").extraOmitEnv })!;
+
+      for (const [label, env] of [
+        ["resolveChildEnv(default)", resolvedDefault],
+        ["resolveChildEnv(allowlist)", resolvedAllow],
+        ["withSandboxEnv(unfenced)", sandboxed],
+        ["withSandboxEnv(fenced)", sandboxedFenced],
+        ["childAuthEnv", auth.env],
+        ["serverEnv", brokered],
+        ["stdioToolEnv(unfenced)", stdioUnfenced],
+        ["stdioToolEnv(fenced)", stdioFenced],
+        ["codingEnvironment", coding],
+        ["buildSanitizedChildEnv", directChat],
+        ["piChild", piChild],
+      ] as const) {
+        for (const key of POISON_KEYS) {
+          expect((env as Record<string, string | undefined>)[key], `${label} must not contain ${key}`).toBeUndefined();
+        }
+      }
+      expect(resolvedDefault["SAFE_KEEP"]).toBe("yes");
+      expect(auth.omitEnv).toEqual(expect.arrayContaining(POISON_KEYS));
+      // Every provider adapter (native, pi, ACP) declares TOOLROLL_LEAD_TOKEN and STANDING_ORDERS_LEAD_TOKEN in extraOmitEnv.
+      for (const id of [...PROVIDER_IDS, ...ACP_PROVIDER_IDS]) {
+        expect(adapterFor(id).extraOmitEnv, id).toEqual(expect.arrayContaining(["TOOLROLL_LEAD_TOKEN", "STANDING_ORDERS_LEAD_TOKEN"]));
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("actual spawned children (run, runStreamJsonl, runPiStreamJsonl, runAcpSession) never observe any lead-token env", async () => {
+    for (const [k, v] of Object.entries(POISON)) vi.stubEnv(k, v);
+    try {
+      const dump = "const seen=Object.keys(process.env).filter(k=>/lead_token/i.test(k));process.stdout.write(JSON.stringify({seen,keep:process.env.SAFE_KEEP??null})+'\\n');";
+      const plain = await run(NODE, ["-e", dump], { env: { ...POISON, SAFE_KEEP: "ok" }, timeoutMs: 10_000 });
+      expect(plain.code).toBe(0);
+      expect(JSON.parse(plain.stdout.trim())).toEqual({ seen: [], keep: "ok" });
+
+      const grouped = await run(NODE, ["-e", dump], { processGroup: true, env: { ...POISON, SAFE_KEEP: "ok" }, timeoutMs: 10_000 });
+      expect(grouped.code).toBe(0);
+      expect(JSON.parse(grouped.stdout.trim())).toEqual({ seen: [], keep: "ok" });
+
+      const streamDump = "const seen=Object.keys(process.env).filter(k=>/lead_token/i.test(k));console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({seen,keep:process.env.SAFE_KEEP??null})}}));";
+      const stream = await runStreamJsonl(NODE, ["-e", streamDump], { processGroup: true, env: { ...POISON, SAFE_KEEP: "ok" }, timeoutMs: 10_000 });
+      expect(stream.code).toBe(0);
+      expect(JSON.parse(adapterFor("codex").parse(stream.stdout).finalMessage ?? "null")).toEqual({ seen: [], keep: "ok" });
+
+      const piScript = `
+        const seen = Object.keys(process.env).filter(k => /lead_token/i.test(k));
+        console.log(JSON.stringify({ type: "session", id: "s1" }));
+        console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: JSON.stringify(seen) }], usage: { input: 1, output: 1 } } }));
+      `;
+      const piRes = await runPiStreamJsonl(NODE, ["-e", piScript], { processGroup: true, envAllowlist: PI_INHERITED_ENV, env: { ...POISON }, omitEnv: adapterFor("pi").extraOmitEnv, timeoutMs: 10_000 });
+      expect(piRes.code).toBe(0);
+      expect(JSON.parse(piRes.stdout.trim())).toMatchObject({ finalText: "[]" });
+
+      const acpScript = `
+        const readline = require("node:readline");
+        const rl = readline.createInterface({ input: process.stdin });
+        const seen = Object.keys(process.env).filter(k => /lead_token/i.test(k));
+        const send = o => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...o }) + "\\n");
+        rl.on("line", line => {
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") send({ id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "t", version: "1" }, agentCapabilities: {} } });
+          else if (msg.method === "session/new") send({ id: msg.id, result: { sessionId: "s1", configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "m1" }] }] } });
+          else if (msg.method === "session/set_config_option") send({ id: msg.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "m1", options: [{ value: "m1", name: "m1" }] }] } });
+          else if (msg.method === "session/prompt") {
+            send({ method: "session/update", params: { sessionId: "s1", update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(seen) } } } });
+            send({ id: msg.id, result: { stopReason: "end_turn" } });
+          }
+        });
+      `;
+      const acpRes = await runAcpSession(NODE, ["-e", acpScript], {
+        processGroup: true, env: { ...POISON }, omitEnv: adapterFor("antigravity").extraOmitEnv, timeoutMs: 10_000,
+        acp: { prompt: "hi", model: "m1", expect: null },
+      });
+      expect(acpRes.code).toBe(0);
+      expect(adapterFor("antigravity").parse(acpRes.stdout).finalMessage).toBe("[]");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  test("agentFence denies ~/.config/standing-orders and lead.token whether the database lives there or elsewhere", () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "so-lead-fence-")));
+    try {
+      const home = join(root, "home");
+      const legacy = join(home, ".config", "standing-orders");
+      const modern = join(home, ".config", "toolroll");
+      const wt = join(root, "worktree");
+      mkdirSync(legacy, { recursive: true });
+      mkdirSync(modern, { recursive: true });
+      mkdirSync(wt, { recursive: true });
+      writeFileSync(join(legacy, "lead.token"), "lt_canary");
+      writeFileSync(join(modern, "orders.db"), "db");
+      // DB lives in ~/.config/toolroll: ~/.config/standing-orders must still be denied whole.
+      const fenceOther = agentFence({ databaseFile: join(modern, "orders.db"), worktree: wt, home });
+      expect(fenceOther).toContain(legacy);
+      // DB lives in ~/.config/standing-orders: lead.token inside it is denied.
+      const fenceSame = agentFence({ databaseFile: join(legacy, "orders.db"), worktree: wt, home });
+      expect(fenceSame).toContain(join(legacy, "lead.token"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

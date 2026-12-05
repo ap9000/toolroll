@@ -24,6 +24,7 @@ import type { AddressInfo } from "node:net";
 import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { delimiter, isAbsolute, resolve, sep } from "node:path";
 import type { ToolSpec } from "./contracts/integration-metadata.js";
+import { withoutLeadTokenEnv } from "./names.js";
 
 /** One tool a launch may use: its values (never leaving this process) and, for research, the only actions it offers. */
 export type BrokeredTool = { spec: ToolSpec; values: Record<string, string>; actions?: readonly string[] };
@@ -97,7 +98,7 @@ export function serverEnv(base: NodeJS.ProcessEnv, omit: readonly string[], pass
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(base)) if (value !== undefined && (SERVER_ENV.includes(name) || name.startsWith("LC_"))) env[name] = value;
   for (const name of omit) delete env[name];
-  return Object.assign(env, pass, values);
+  return withoutLeadTokenEnv(Object.assign(env, pass, values));
 }
 
 /**
@@ -155,7 +156,7 @@ class LocalServer {
       if (why !== null) { this.refusal = why; return null; }
     }
     const { file, args, env: sandboxEnv } = wrap === null ? { file: this.tool.spec.command!, args: [...this.tool.spec.args], env: undefined } : wrap(this.tool.spec.command!, this.tool.spec.args, this.options.cwd);
-    const child = spawn(file, args, { env: { ...env, ...sandboxEnv }, ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
+    const child = spawn(file, args, { env: withoutLeadTokenEnv({ ...env, ...sandboxEnv }), ...(this.options.cwd === undefined ? {} : { cwd: this.options.cwd }), stdio: ["pipe", "pipe", "ignore"], detached: process.platform !== "win32" });
     this.child = child;
     this.initialized = false;
     child.stdout?.setEncoding("utf8");

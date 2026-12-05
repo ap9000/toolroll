@@ -30,7 +30,7 @@ import { spawn } from "node:child_process";
 import { closeSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { ENV_PREFIX } from "./names.js";
+import { ENV_PREFIX, withoutLeadTokenEnv } from "./names.js";
 import { outstandingReleaseOperations, releaseAuthority } from "./release-authority.js";
 import { readJournal, writeJournal, type ReleaseJournal } from "./release.js";
 import { mainRunKey } from "./release-main.js";
@@ -197,7 +197,7 @@ function startDetached(plan: { args: string[]; cwd: string; log: string }, datab
   if (cli === null) throw new Error("This build's own toolroll entry (cli.js) isn't beside it; nothing was started.");
   const out = openSync(plan.log, "a", 0o600);
   try {
-    const child = spawn(process.execPath, [cli, ...plan.args], { cwd: plan.cwd, env: { ...process.env, [`${ENV_PREFIX}DB`]: database }, detached: true, stdio: ["ignore", out, out] });
+    const child = spawn(process.execPath, [cli, ...plan.args], { cwd: plan.cwd, env: withoutLeadTokenEnv({ ...process.env, [`${ENV_PREFIX}DB`]: database }), detached: true, stdio: ["ignore", out, out] });
     child.on("error", () => { /* the journal still says where it stopped; the next sweep looks again */ });
     child.unref();
   } finally { closeSync(out); }

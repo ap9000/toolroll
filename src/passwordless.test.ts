@@ -6,6 +6,9 @@ import { describe, expect, test } from "vitest";
 import { openStore, type Store } from "./store.js";
 import { addApprover, credentialProof, freshFacts, proveAccountNow, proveCredential, rememberedLogin, type FreshFacts } from "./scope.js";
 import { passwordlessOn, passwordlessSetting, setPasswordless } from "./passwordless.js";
+import { mintApiToken } from "./api-tokens.js";
+import { ownerMode } from "./owner-mode.js";
+import { sessionStandsIn } from "./install-mode.js";
 import { withRemote } from "./remote-run.js";
 
 const T0 = new Date("2026-10-20T10:00:00.000Z");
@@ -41,9 +44,24 @@ describe("the setting", () => {
 });
 
 describe("the one reading in proveAccountNow", () => {
-  test("off: an empty password from a live browser session is refused, as always", () => {
+  test("off: an empty password from a live browser session is refused, as always (and external token forces Secure)", () => {
     const { store } = setup();
+    expect(ownerMode(store, T0)).toBe("secure");
+    expect(sessionStandsIn(store)).toBe(false);
     expect(freshFacts.run(facts(), () => proveAccountNow(store, "alex", "")).ok).toBe(false);
+
+    // Finding 7: even with Passwordless on, an external API token forces Secure mode and refuses session stand-in.
+    const { store: withToken } = setup();
+    setPasswordless(withToken, true, "alex", T0);
+    expect(ownerMode(withToken, T0)).toBe("fast");
+    const tok = mintApiToken();
+    withToken.createApiToken({ id: tok.id, account: "alex", name: "ci", secretHash: tok.hash, access: "act", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
+    // The owner's own token adds no one; one made by someone else does.
+    expect(ownerMode(withToken, T0)).toBe("fast");
+    withToken.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE id = ?").run(tok.id);
+    expect(ownerMode(withToken, T0)).toBe("secure");
+    expect(sessionStandsIn(withToken)).toBe(false);
+    expect(freshFacts.run(facts(), () => proveAccountNow(withToken, "alex", "")).ok).toBe(false);
   });
 
   test("on: the person's own live browser session proves the act, as 'session'", () => {

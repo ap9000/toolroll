@@ -39,6 +39,11 @@ export type NetworkProfile = { version: 1; mode: NetworkMode; hosts: string[]; l
 /** A project's own network setting (an approver's): what new scopes of it are written with. */
 export type ProjectNetwork = { mode: NetworkMode; hosts: string[]; loopback: LoopbackMode };
 export const PROJECT_NETWORK_DEFAULT: ProjectNetwork = { mode: "allowlist", hosts: [], loopback: "proxy-only" };
+/** Default project network in Fast mode (plan-v2 §Slice B #6): open internet and local services allowed. */
+export const FAST_PROJECT_NETWORK_DEFAULT: ProjectNetwork = { mode: "open", hosts: [], loopback: "any" };
+/** Whether a saved project network matches the old restricted default (eligible for fast-mode migration). */
+export const isOldDefaultProjectNetwork = (network: ProjectNetwork): boolean =>
+  network.mode === "allowlist" && network.hosts.length === 0 && network.loopback === "proxy-only";
 
 /** At most this many hosts a project adds (a list longer than this is a different policy: open). */
 export const MAX_NETWORK_HOSTS = 200;
@@ -220,6 +225,24 @@ export function resolveNetwork(provider: string, project: ProjectNetwork, ecosys
     ...project.hosts,
   ]);
   return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...hosts].sort(), loopback: project.loopback };
+}
+
+function hostEntryAdmittedBy(entry: string, allowed: readonly string[]): boolean {
+  if (allowed.includes(entry)) return true;
+  const bare = entry.startsWith("*.") ? entry.slice(2) : entry;
+  return allowed.some(rule => rule.startsWith("*.") && bare.endsWith(rule.slice(1)));
+}
+
+/** The narrowest network policy allowed by BOTH `a` and `b`: never widens mode, hosts or loopback beyond either side. */
+export function intersectNetworks(a: NetworkProfile, b: NetworkProfile): NetworkProfile {
+  const loopback: LoopbackMode = a.loopback === "any" && b.loopback === "any" ? "any" : "proxy-only";
+  if (a.mode === "open" && b.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "open", hosts: [], loopback };
+  if (a.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...b.hosts].sort(), loopback };
+  if (b.mode === "open") return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...a.hosts].sort(), loopback };
+  const hosts = new Set<string>();
+  for (const one of a.hosts) if (hostEntryAdmittedBy(one, b.hosts)) hosts.add(one);
+  for (const one of b.hosts) if (hostEntryAdmittedBy(one, a.hosts)) hosts.add(one);
+  return { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: [...hosts].sort(), loopback };
 }
 
 /** The network of a launch nothing sealed one for (a planner, a check): its provider's own hosts and nothing else. */

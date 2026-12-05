@@ -90,7 +90,8 @@ describe("Pi through the gateway", () => {
     if (result.kind !== "ran") throw new Error(JSON.stringify(result));
     expect(calls).toHaveLength(1);
     expect(calls[0]!.file).toBe("pi");
-    expect(calls[0]!.args).toEqual(expect.arrayContaining(["--mode", "json", "--no-session", "--no-extensions", "--model", MODEL, "-p", "Write done.txt."]));
+    expect(calls[0]!.args).toEqual(expect.arrayContaining(["--mode", "json", "--no-extensions", "--no-mcp", "--no-approve", "--no-skills", "--no-prompt-templates", "--model", MODEL, "-p", "Write done.txt."]));
+    expect(calls[0]!.args).not.toContain("--no-session");
     const options = calls[0]!.options;
     expect(options.envAllowlist).toEqual(expect.arrayContaining(["PATH", "HOME"]));
     expect(options.envAllowlist).not.toContain("ANTHROPIC_API_KEY");
