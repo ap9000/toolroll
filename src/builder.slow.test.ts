@@ -427,6 +427,12 @@ describe("the builder's gates", () => {
     if (receipt.ok) expect(JSON.parse(receipt.bytes!)).toMatchObject({ run: second.runId, head: savedHead, command: { command: "final-check" }, result: { configured: true, ran: true, exitCode: 0 } });
     expect(store.artifactsFor(second.runId).filter(isVerificationReceipt)).toHaveLength(1);
     expect(store.handle.prepare("SELECT note FROM run_note WHERE run = ?").all(second.runId as number).some(row => String(row["note"]).includes("no agent ran"))).toBe(true);
+    // Its check passed on the prepared candidate: settled as disposal does, it gets the one automatic review a fresh build would.
+    const { maybeRequestAutoReview } = await import("./dispose.js");
+    store.setReviewSwitch(REPO, true, "alex", T0);
+    store.finishRun(second.runId as number, { outcome: result.ok && result.noChange === true ? "no-change" : "built", committed: result.ok && result.committed, now: T0 });
+    for (let i = 0; i < 2; i++) maybeRequestAutoReview(store, REPO, second.runId as number, result.ok && result.committed, result.ok && result.noChange === true, T0, join2(wt, ".evidence"));
+    expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").all(second.runId as number)).toEqual([{ state: "pending" }]);
   });
 
   test("a prepared candidate that is not a commit here, or does not descend from the base, refuses before anything moves (v69)", async () => {

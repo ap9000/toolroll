@@ -4736,7 +4736,9 @@ async function requeueTask(
 /**
  * `toolroll task regate <id>` — the approved check again on the last
  * attempt's exact commit (v70). A new attempt whose prepared candidate is
- * that commit: no agent, a fresh receipt and proof, the ordinary review.
+ * that commit: no agent, a fresh receipt and proof, and, when the check passes
+ * and the project's review switch is on, the one automatic review. The reply
+ * says which.
  * The operator's yes seals the rerun scope; who asked is recorded. A task
  * that already names a prepared candidate keeps its approved scope as it is.
  */
@@ -4753,8 +4755,10 @@ async function regateTaskCommand(
   if (acting === null || !verified?.ok) return refuseApprover(context, "task regate", verified, "rerunning the check takes `--as <you> --token <t>` — the rerun scope is approved in your name", id);
   const result = regateTask(store, id, clock(), { kind: "operator", name: acting.name, token: acting.token });
   if (!result.ok) return fail(write, json, "task regate", result.reason, result.message, EXIT.refused);
-  return succeed(write, json, "task regate", { id, run: result.run, head: result.head }, () => [
-    `${id} is queued again: the approved check runs on commit ${result.head.slice(0, 7)}, the same files attempt #${result.run} checked, with no agent. A fresh review follows.`,
+  const repo = store.lookupRef(id)?.repo ?? null;
+  const review = repo !== null && store.reviewSwitch(repo, clock()).on ? "on" : "off";
+  return succeed(write, json, "task regate", { id, run: result.run, head: result.head, review }, () => [
+    `${id} is queued again: the approved check runs on commit ${result.head.slice(0, 7)}, the same files attempt #${result.run} checked, with no agent. ${review === "on" ? "If it passes, the automatic review follows." : "Automatic review is off for this project, so no review follows."}`,
   ]);
 }
 

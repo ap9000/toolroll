@@ -25,7 +25,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import type { Store } from "./store.js";
+import { nightlyTaskRef, releaseTaskRef, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { resolvePhaseAgent } from "./agentconfig.js";
 import { legOf } from "./phase-routing.js";
@@ -41,7 +41,7 @@ import { parseBuildFindings, REVIEW_PATCH_NAME } from "./reviewer.js";
 import { FINDINGS_VERSION, type BuildFinding, type BuildFindings } from "./contracts/review-findings.js";
 import { heartbeat as runnerHeartbeat } from "./runner.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
-import { CLAUDE_LIMITS } from "./scope.js";
+import { CLAUDE_LIMITS, releaseCheckScope } from "./scope.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 
 import { REVIEW_FOLLOW_UP_ACTION, reviewFollowUpOf } from "./review-switch.js";
@@ -66,6 +66,18 @@ function checkPassed(store: Store, root: string, runId: number): boolean {
   }
 }
 
+/** The approved check ran and passed on exactly `head`, by the run's sealed receipt. Checks Off never counts here. */
+function checkPassedOn(store: Store, root: string, runId: number, head: string): boolean {
+  try {
+    const gate = verificationEvidence(store, root, runId);
+    if (!gate.ok || gate.bytes === null) return false;
+    const receipt = JSON.parse(gate.bytes) as { head?: unknown; result?: { ran?: unknown; exitCode?: unknown } };
+    return receipt.head === head && receipt.result?.ran === true && receipt.result.exitCode === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Called when a build is accepted as done, inside its disposition. Queues the
  * one review when the switch is on and the approved check passed; a request
@@ -80,16 +92,40 @@ export function queueBuildReview(store: Store, repo: string, runId: number, root
   } catch { /* nothing queued */ }
 }
 
+/**
+ * A regate (dispose.ts regateTask): a finished builder attempt that re-checked the prepared candidate an earlier
+ * attempt of the same task already ended at — the rule the rerun stop uses. The run must end on the exact candidate
+ * AND carry the current approved scope's digest; either alone is not enough. It gets the review its fresh build would
+ * have had. Release and nightly checks only verify an existing commit, so they never count.
+ */
+export function regateAttempt(store: Store, run: Run): boolean {
+  if (run.role !== "builder" || run.finishedAt === null || !run.headRevision) return false;
+  if (run.outcome !== "built" && run.outcome !== "no-change") return false;
+  const taskId = store.externalIdFor(run.taskRef);
+  if (taskId === null) return false;
+  const scope = store.getScope(taskId);
+  const candidate = scope?.candidate ?? null;
+  if (scope === null || candidate === null || releaseCheckScope(scope)) return false;
+  if (nightlyTaskRef(store, run.taskRef) || releaseTaskRef(store, run.taskRef)) return false;
+  if (run.headRevision !== candidate) return false;
+  if (run.scopeDigest !== scope.digest) return false;
+  return store.builderAttemptsAt(run.taskRef, run.headRevision) >= 2;
+}
+
 function queueLocked(store: Store, repo: string, runId: number, root: string, now: Date): void {
   const run = store.getRun(runId);
-  if (run === null || run.role !== "builder" || run.outcome !== "built") return;
+  if (run === null || run.role !== "builder") return;
+  const regate = regateAttempt(store, run);
+  if (run.outcome !== "built" && !regate) return;
   if (!store.reviewSwitch(repo, now).on) return;
   if (store.handle.prepare("SELECT 1 FROM build_review WHERE run = ?").get(runId) !== undefined) return;
-  if (!checkPassed(store, root, runId)) return;
+  // A regate counts only for a passing check on the exact prepared candidate (regateAttempt bound its head to it).
+  if (regate ? !checkPassedOn(store, root, runId, run.headRevision!) : !checkPassed(store, root, runId)) return;
   const taskId = store.externalIdFor(run.taskRef);
   if (taskId === null) return;
-  // A release candidate check only verifies an existing commit: no diff of its own to review.
-  if ((store.getScope(taskId)?.candidate ?? null) !== null) return;
+  // A release or nightly candidate check only verifies an existing commit: no diff of its own to review. A regate
+  // re-checks this task's own earlier attempt and is reviewed as that build would have been.
+  if ((store.getScope(taskId)?.candidate ?? null) !== null && !regate) return;
   const asked = store.requestReview(runId, AUTOMATIC_REVIEWER, now, undefined, "automatic");
   store.handle.prepare(`INSERT INTO build_review (run, task_id, repo, state, request, reason, queued_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(runId, taskId, repo, asked.ok ? "pending" : "not-reviewed", asked.ok ? asked.id : null,

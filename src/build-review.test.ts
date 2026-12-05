@@ -330,6 +330,106 @@ describe("one review per finished build (c1)", () => {
   });
 });
 
+/** A machine-only rerun of `taskId` on `head`, settled no-change as a regate's check of the same commit is; its receipt names `receiptHead`. */
+function rerunAtHead(taskId: string, exit = 0, head = HEAD, receiptHead = head): number {
+  const ref = store.lookupRef(taskId)!;
+  const authority = store.routeAuthorityFor(ref.id, "builder");
+  if (!authority?.ok) throw new Error("fixture route");
+  const at = now();
+  const run = store.startRun({ taskRef: ref.id, leaseId: `lease-${taskId}-rerun`, runner: "builder-1", branch: `so/${taskId}`, worktree: `/pool/${taskId}`, route: authority.stamp, now: at });
+  store.stampRun(run, { scopeDigest: store.getScope(taskId)!.digest, baseRevision: head });
+  storeEvidence(store, root, run, "terminal-diff", "terminal-diff.patch", Buffer.from(PATCH), "git diff (exit 0)", at, { captureStatus: "ok" });
+  storeEvidence(store, root, run, "check-log", "check.txt", Buffer.from(exit === 0 ? "1 passed" : "1 failed"), "npm test", at, { captureStatus: "ok" });
+  store.recordOutcomeFacts(run, { headRevision: head, handoff: "Prepared candidate checked out; no agent ran." });
+  store.finishRun(run, { outcome: "no-change", reason: "handoff", committed: false, now: at });
+  store.setTaskState(taskId, "done", at);
+  sealVerificationReceipt(store, root, run, receiptHead, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: exit }, at);
+  return run;
+}
+
+/** A built first attempt at HEAD, then `task regate`'s rerun scope naming HEAD as its prepared candidate, then its rerun. */
+function regated(taskId: string, exit = 0, receiptHead = HEAD): number {
+  fileTask(taskId);
+  finishedBuild(taskId);
+  const at = now();
+  const proposed = propose(store, { taskId, goal: "Reject payouts above the limit", acceptance: [{ id: "c1", statement: "Oversized payouts are rejected", how: null, evidence: ["check"] }], candidate: HEAD, now: at });
+  expect(approve(store, taskId, "alex", at, proposed.digest, token).ok).toBe(true);
+  return rerunAtHead(taskId, exit, HEAD, receiptHead);
+}
+
+describe("a regate's passing check gets the review a fresh build would", () => {
+  const rows = (run: number) => store.handle.prepare("SELECT state, request FROM build_review WHERE run = ?").all(run);
+
+  test("`task regate` promises the review only while the project's switch is on", async () => {
+    const regate = async (id: string, json: boolean) => {
+      fileTask(id);
+      const run = finishedBuild(id, 1);
+      store.saveProofVerdict(run, "refuted", ["the repository's approved verification command exited 1"], now(), []);
+      const lines: string[] = [];
+      const code = await runOperate("task", ["regate", id, "--as", "alex", "--token", token, ...(json ? ["--json"] : [])], line => lines.push(line), { databaseFile: db, now: now() });
+      expect(code).toBe(0);
+      return { run, out: lines.join("\n") };
+    };
+    for (const on of [true, false]) {
+      store.setReviewSwitch(REPO, on, "alex", now());
+      const { run, out } = await regate(`regate-json-${on}`, true);
+      expect(JSON.parse(out)).toMatchObject({ ok: true, run, head: HEAD, review: on ? "on" : "off" });
+      const words = (await regate(`regate-text-${on}`, false)).out;
+      expect(words.includes("Automatic review is off for this project, so no review follows.")).toBe(!on);
+      expect(words.includes("the automatic review follows")).toBe(on);
+    }
+  });
+
+  test("one pending review per regate run, and the reviewer pass runs it", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    const run = regated("regate");
+    maybeRequestAutoReview(store, REPO, run, false, true, now(), root);
+    maybeRequestAutoReview(store, REPO, run, false, true, now(), root);
+    expect(rows(run)).toHaveLength(1);
+    expect(rows(run)[0]).toMatchObject({ state: "pending", request: expect.any(Number) });
+    expect(store.openReviewRequests()).toHaveLength(1);
+
+    const reports = await pass(reviewer([]));
+    expect(reports).toEqual([{ run, outcome: "reviewed", detail: "0 findings, 0 high" }]);
+    expect(reviewers("regate")).toHaveLength(1);
+    expect(reviewers("regate")[0]).toMatchObject({ parentRun: run });
+  });
+
+  test.each([
+    ["review off", (id: string) => { store.setReviewSwitch(REPO, false, "alex", now()); return regated(id); }],
+    ["the rerun's check failed", (id: string) => regated(id, 1)],
+    ["a first prepared candidate, not a rerun", (id: string) => { fileCandidateTask(id); return rerunAtHead(id); }],
+    ["a rerun under the current scope that ends on another commit than the candidate", (id: string) => {
+      fileCandidateTask(id);
+      rerunAtHead(id, 0, BASE);
+      return rerunAtHead(id, 0, BASE);
+    }],
+    ["a regate whose passing receipt names another commit", (id: string) => regated(id, 0, BASE)],
+    ["a nightly check's rerun", (id: string) => {
+      fileCandidateTask(id);
+      finishedBuild(id);
+      store.handle.prepare("INSERT INTO nightly_check (repo, sha, task, at) VALUES (?, ?, ?, ?)").run(REPO, HEAD, id, now().toISOString());
+      return rerunAtHead(id);
+    }],
+    ["a release task's rerun", (id: string) => {
+      fileCandidateTask(id);
+      finishedBuild(id);
+      // Only the carry row's task matters to releaseTaskRef; its authority's own fixture is beside the point.
+      store.handle.exec("PRAGMA foreign_keys = OFF");
+      store.handle.prepare("INSERT INTO release_carry (authority, task_id, scope_digest, request_id, from_sha, to_sha, to_tree, artifact_digest, commits_json, changed_lines, files, churn, runtime, proved_at) VALUES (999, ?, '', '', ?, ?, '', '', '[]', 0, 0, 0, '', ?)")
+        .run(id, BASE, HEAD, now().toISOString());
+      store.handle.exec("PRAGMA foreign_keys = ON");
+      return rerunAtHead(id);
+    }],
+  ])("%s: no review is queued", (_name, setup) => {
+    if (!_name.startsWith("review off")) store.setReviewSwitch(REPO, true, "alex", now());
+    const run = setup("no-review");
+    maybeRequestAutoReview(store, REPO, run, false, true, now(), root);
+    expect(rows(run)).toEqual([]);
+    expect(store.openReviewRequests()).toEqual([]);
+  });
+});
+
 describe("HIGH findings (c2)", () => {
   const high: BuildFinding = { severity: "HIGH", file: "src/payouts.ts", line: 1, scenario: "A payout of 101 is accepted because the limit is never checked." };
 
