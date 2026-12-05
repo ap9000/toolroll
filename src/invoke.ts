@@ -307,7 +307,7 @@ export async function invokeAgent(
   const acpCheckRequest = isAcpProvider(spec.provider) && acpCheckAsk !== null ? store.acpCheckAdmitting(acpCheckAsk.requestId, acpCheckAsk.step, runId, clock()) : null;
   const acpCheckLaunch = acpCheckRequest?.launchJson == null ? null : launchFromJson(acpCheckRequest.launchJson);
   /** The plane's own isolation reading for a check's first step (below, before spawn); null when none was asked. */
-  let acpIsolation: { fileDenied: boolean; envClear: boolean } | null = null;
+  let acpIsolation: NonNullable<NonNullable<import("./provider.js").ParsedEnvelope["acp"]>["isolation"]> | null = null;
   /** What starts the agent, and who the handshake must say it is (unknown, for a check: the check learns it). */
   const acpLaunch = acpAttestation !== null ? acpAttestation.launch : acpCheckLaunch;
   if (!isAcpProvider(spec.provider) && acpCheckAsk !== null) throw new Error("only an ACP agent is checked");
@@ -800,6 +800,8 @@ export async function invokeAgent(
       acpIsolation = {
         fileDenied: read.code !== 0 && !read.stdout.includes(acpCheckAsk.isolation.fileCanary),
         envClear: env.code === 0 && !env.stdout.includes(acpCheckAsk.isolation.envValue),
+        envCode: env.code,
+        envStderr: env.stderr.trim().slice(0, 500),
       };
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
@@ -1265,6 +1267,14 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
  * Their network stays as it was. A machine without an OS fence runs them as before; a fence that can't be prepared
  * (a checkout whose binding no longer proves) runs nothing.
  */
+/** Temp folder prefix for a check command: fenced checks use `so-cmd-` (in RUN_FOLDER_PREFIXES, so other launches
+ * can't read or write them); unsandboxed checks hold no private launch files, only an isolated TMPDIR, and use a
+ * distinct prefix outside RUN_FOLDER_PREFIXES so inner fenced launches (such as ACP conformance checks) don't treat
+ * their own parent TMPDIR as another launch's private folder and fence themselves out of it. */
+export const UNSANDBOXED_CHECK_TEMP_PREFIX = "so-check-";
+export const checkTempPrefix = (access: CheckAccess, localMode: boolean): string =>
+  access === "unsandboxed" && !localMode ? UNSANDBOXED_CHECK_TEMP_PREFIX : "so-cmd-";
+
 export function fencedCommands(store: Store, runId: number, writes: WritesMode, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
   access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null): Runner {
   // An injected runner (tests) starts no real command, as an injected agent starts no real agent (invokeAgent).
@@ -1276,13 +1286,15 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       if (store.unfencedAgentsAllowed()) { store.stampRunCheckAccess(runId, "unsandboxed"); stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, options); }
       return { code: 1, stdout: "", stderr: `${noConfinementWords("the build's commands", "they didn't run")}\n`, timedOut: false, notFound: false };
     }
-    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
+    const localMode = localModeOn(store);
+    const unsandboxed = access === "unsandboxed" && !localMode;
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), checkTempPrefix(access, localMode))));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
-      if (access === "unsandboxed" && !localModeOn(store)) {
+      if (unsandboxed) {
         stampLaunch(store, [runId], unfencedStamp());
         return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
@@ -1348,13 +1360,15 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
     }
     const databaseFile = store.databaseFile();
     if (databaseFile === null) { stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
-    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
+    const localMode = localModeOn(store);
+    const unsandboxed = access === "unsandboxed" && !localMode;
+    const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), checkTempPrefix(access, localMode))));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
-      if (access === "unsandboxed" && !localModeOn(store)) {
+      if (unsandboxed) {
         stampLaunch(store, stampRuns, unfencedStamp());
         return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }

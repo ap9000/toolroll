@@ -371,3 +371,57 @@ test("acp-check re-reads the bound project's network before each spawn: tighteni
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("env isolation failure verdict includes /usr/bin/env exit code and bounded stderr, or notes canary output on code 0", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-verdict-")));
+  const repoA = join(dir, "my-app");
+  const bin = join(dir, "bin");
+  try {
+    mkdirSync(repoA, { recursive: true });
+    mkdirSync(bin, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd: repoA, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(repoA, "README.md"), "hi\n");
+    git("add", ".");
+    git("commit", "-q", "-m", "init");
+    copyFileSync(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs"), join(bin, "opencode"));
+    chmodSync(join(bin, "opencode"), 0o755);
+
+    const fileStore = openStore(join(dir, "state.db"));
+    try {
+      const now = new Date();
+      register(fileStore, { name: RUNNER, host: "test", capacity: 9, repos: [repoA], now, newToken: () => "tok" });
+      expect(fileStore.acquireWatchLease(RUNNER, repoA, "watch-a", 60 * 60_000, now).ok).toBe(true);
+      const pool = new WorktreePool(fileStore, { root: join(dir, "worktrees") });
+      const env = { ...process.env, PATH: `${bin}${delimiter}${process.env["PATH"] ?? ""}` };
+
+      const runWithIsolation = async (isolation: { fileDenied: boolean; envClear: boolean; envCode?: number; envStderr?: string }): Promise<string | null> => {
+        const id = fileStore.requestAcpCheck({ provider: "opencode", runner: RUNNER, model: "fake/model", repo: repoA, by: "alex" }, now);
+        await runAcpChecks({
+          store: fileStore, runner: RUNNER, token: "tok", watch: { repo: repoA, owner: "watch-a" }, pool, env,
+          invoke: async () => ({
+            kind: "ran",
+            outcome: {
+              code: 0, stderr: "", timedOut: false, notFound: false, sessionId: "s1", finalMessage: "ok",
+              usage: { tokensIn: 1, tokensOut: 1, costUsd: 0 }, initFailed: false,
+              acp: { agent: { name: "Fake", version: "1" }, offered: ["fake/model"], isolation, stop: "end_turn", exit: { how: "eof", leftover: false, timedOut: false }, protocolError: null },
+            },
+          }),
+        });
+        return fileStore.acpCheck(id)?.result ?? null;
+      };
+
+      const longErr = "x".repeat(600);
+      expect(await runWithIsolation({ fileDenied: true, envClear: false, envCode: 71, envStderr: `  ${longErr}  ` }))
+        .toBe(`session-ok: a key the launch should shed reached the agent's environment (/usr/bin/env exited 71: ${"x".repeat(500)})`);
+      expect(await runWithIsolation({ fileDenied: true, envClear: false, envCode: 1, envStderr: "" }))
+        .toBe("session-ok: a key the launch should shed reached the agent's environment (/usr/bin/env exited 1)");
+      expect(await runWithIsolation({ fileDenied: true, envClear: false, envCode: 0, envStderr: "" }))
+        .toBe("session-ok: a key the launch should shed reached the agent's environment (it printed the canary)");
+    } finally {
+      fileStore.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

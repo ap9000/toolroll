@@ -8,7 +8,9 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { agentFence, codexFenceArgv, macosFenceAvailable, NO_GRANTS, runFolders, sandboxedSpawn, srtTermsOf, type RunFolders } from "./agent-fence.js";
+import { agentFence, codexFenceArgv, macosFenceAvailable, NO_GRANTS, RUN_FOLDER_PREFIXES, runFolders, sandboxedSpawn, srtTermsOf, type RunFolders } from "./agent-fence.js";
+import { UNSANDBOXED_CHECK_TEMP_PREFIX } from "./invoke.js";
+import { srtMacosCommand, srtWords } from "./sandbox-runtime.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 let dir: string, root: string, shared: string, folders: RunFolders;
@@ -55,6 +57,36 @@ test("a link planted among a root's entries is never followed or listed; nothing
   // The system's own roots: on a Mac the short shared one comes with them; a root a caller names brings none.
   expect(runFolders(null, root).also).toBeUndefined();
   if (process.platform === "darwin") expect(runFolders(null).also).toEqual(["/private/tmp"]);
+});
+
+test("an unsandboxed check's temp folder stays outside RUN_FOLDER_PREFIXES while sibling so-cmd-* folders stay denied", () => {
+  expect(RUN_FOLDER_PREFIXES.some(prefix => UNSANDBOXED_CHECK_TEMP_PREFIX.startsWith(prefix))).toBe(false);
+  const checkOwn = join(shared, `${UNSANDBOXED_CHECK_TEMP_PREFIX}A`);
+  const checkTmp = join(checkOwn, "tmp");
+  const worktrees = join(checkTmp, "worktrees");
+  const wt1 = join(worktrees, "wt1");
+  const siblingCmd = join(shared, "so-cmd-B");
+  mkdirSync(wt1, { recursive: true });
+  mkdirSync(siblingCmd);
+  const inner: RunFolders = { root: checkTmp, own: null, also: [shared] };
+  const terms = srtTermsOf([], { ...NO_GRANTS, runFolders: inner, pool: { deny: [worktrees], own: wt1, lookup: [worktrees] } });
+  expect(terms.readConfig.denyOnly).not.toContain(checkOwn);
+  expect(terms.readConfig.denyOnly).toContain(siblingCmd);
+  expect(terms.readConfig.denyOnly).toContain(join(shared, "so-cmd-*"));
+  expect(terms.writeConfig.denyWithinAllow).not.toContain(checkOwn);
+  expect(terms.writeConfig.denyWithinAllow).toContain(siblingCmd);
+  expect(terms.readConfig.allowWithinDeny).toContain(wt1);
+  if (process.platform === "darwin") {
+    const cmd = srtMacosCommand("/usr/bin/env", [], terms, wt1);
+    const words = srtWords(cmd)!;
+    const profile = words[words.indexOf("-p") + 1]!;
+    // wt1 is allowed after worktrees is denied, and worktrees is never re-emitted in a later file-read* deny block.
+    const readSection = profile.slice(profile.indexOf("; File read"), profile.indexOf("; File write"));
+    const allowAt = readSection.indexOf(`(subpath "${wt1}")`);
+    expect(allowAt).toBeGreaterThan(-1);
+    const afterAllow = readSection.slice(allowAt, readSection.indexOf("(allow file-read-metadata"));
+    expect(afterAllow).not.toContain(`(subpath "${worktrees}")`);
+  }
 });
 
 test.skipIf(INSIDE_FENCE || !macosFenceAvailable())("the real sandbox: another launch's folder under the shared root is refused, read and write", () => {
