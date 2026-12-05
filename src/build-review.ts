@@ -309,21 +309,32 @@ async function runReviewer(store: Store, options: {
   }
 }
 
+export const REVIEW_SLOTS = 2;
+export const REVIEW_BEAT_MS = 2_000;
+
 export type BuildReviewReport = { run: number; outcome: "reviewed" | "sent-back" | "not-reviewed"; detail: string };
+type OpenReviewRequest = ReturnType<Store["openReviewRequests"]>[number];
+export type BuildReviewOptions = {
+  runner: string;
+  token: string;
+  repos: readonly string[];
+  root: string;
+  clock: () => Date;
+  watchIncarnation?: string;
+  agent?: Runner;
+  shouldStop?: () => boolean;
+  idleTimeoutMs?: number;
+  timeoutMs?: number;
+  maxTurns?: number;
+};
 
 /**
- * The worker's review pass, after its builds: every open automatic review in
- * this worker's projects gets its one reviewer run. Other open review asks are
- * closed unrun, as before. A review that cannot finish settles as not
- * reviewed; nothing waits on it.
+ * Settle any pending automatic review whose reviewer run already ended (or
+ * never started after the request was consumed) — a crash or a recovered dead
+ * worker. Never runs the review again.
  */
-export async function buildReviewPass(store: Store, options: {
-  runner: string; token: string; repos: readonly string[]; root: string; clock: () => Date;
-  watchIncarnation?: string; agent?: Runner; shouldStop?: () => boolean; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
-}): Promise<BuildReviewReport[]> {
-  const { clock } = options;
-  const reports: BuildReviewReport[] = [];
-  const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => Date): void {
+  const mine = (repo: string | null) => repo !== null && repos.includes(repo);
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
   store.transact(() => {
@@ -332,53 +343,86 @@ export async function buildReviewPass(store: Store, options: {
       WHERE b.state = 'pending' AND rr.consumed_at IS NOT NULL AND (b.reviewer_run IS NULL OR r.outcome IS NOT NULL)`).all();
     for (const row of stale) if (mine(String(row["repo"]))) settle(store, Number(row["run"]), "not-reviewed", { reason: "the review was interrupted" }, clock());
   });
-  const reviewOne = async (request: ReturnType<Store["openReviewRequests"]>[number]): Promise<"next" | "stop"> => {
-    const pending = store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
-    if (pending === undefined) {
-      store.consumeReviewRequest(request.id, "model-review-retired", clock());
-      return "next";
-    }
-    if (options.shouldStop?.() === true) return "stop";
-    const repo = request.repo!;
-    const notReviewed = (words: string): void => {
-      store.transact(() => {
-        store.consumeReviewRequest(request.id, "not-reviewed", clock());
-        settle(store, request.run, "not-reviewed", { reason: words }, clock());
-      });
-      reports.push({ run: request.run, outcome: "not-reviewed", detail: words });
-    };
-    // The task's sealed review leg when it has one; otherwise the project's
-    // review phase agent (`config show`). Never step down a review leg under low
-    // headroom: a sealed review leg must match admitReview exactly, and only an
-    // unsealed build may step down before sealing.
-    const sealed = store.sealedRouteOf(request.taskId);
-    let spec: { provider: string; model: string | null };
-    if (sealed.ok) {
-      const leg = legOf(sealed.route, "review");
-      if (leg.problem !== null) { notReviewed(`no reviewer could run (${leg.problem})`); return "next"; }
-      spec = { provider: leg.provider, model: leg.model };
-    } else {
-      const resolved = resolvePhaseAgent(store, "review", repo, {});
-      if (!resolved.ok) { notReviewed(`no reviewer could run (${resolved.problem})`); return "next"; }
-      spec = resolved.spec;
-    }
-    const admitted = store.transact(() => {
-      const outcome = store.admitReview(request.id, {
-        runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
-        ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
-      }, clock());
-      if (outcome.ok) store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
-      return outcome;
+}
+
+type AdmittedReview =
+  | { kind: "stop" }
+  | { kind: "done"; report: BuildReviewReport | null }
+  | { kind: "admitted"; reviewerRunId: number; repo: string; spec: { provider: string; model: string | null } };
+
+function admitBuildReviewRequest(store: Store, request: OpenReviewRequest, options: BuildReviewOptions): AdmittedReview {
+  const { clock } = options;
+  const pending = store.handle.prepare("SELECT run FROM build_review WHERE request = ? AND state = 'pending'").get(request.id);
+  if (pending === undefined) {
+    store.consumeReviewRequest(request.id, "model-review-retired", clock());
+    return { kind: "done", report: null };
+  }
+  if (options.shouldStop?.() === true) return { kind: "stop" };
+  const repo = request.repo!;
+  const notReviewed = (words: string): AdmittedReview => {
+    store.transact(() => {
+      store.consumeReviewRequest(request.id, "not-reviewed", clock());
+      settle(store, request.run, "not-reviewed", { reason: words }, clock());
     });
-    if (!admitted.ok) {
-      // Another worker's custody or credential problem is not this review's
-      // failure; everything else settles now rather than holding the result.
-      if (admitted.reason === "gone" || admitted.reason === "unauthenticated" || admitted.reason === "watch-custody") return "next";
-      notReviewed(`the review could not start (${admitted.detail ?? admitted.rail ?? admitted.reason})`);
-      return "next";
-    }
+    return { kind: "done", report: { run: request.run, outcome: "not-reviewed", detail: words } };
+  };
+  // The task's sealed review leg when it has one; otherwise the project's
+  // review phase agent (`config show`). Never step down a review leg under low
+  // headroom: a sealed review leg must match admitReview exactly, and only an
+  // unsealed build may step down before sealing.
+  const sealed = store.sealedRouteOf(request.taskId);
+  let spec: { provider: string; model: string | null };
+  if (sealed.ok) {
+    const leg = legOf(sealed.route, "review");
+    if (leg.problem !== null) return notReviewed(`no reviewer could run (${leg.problem})`);
+    spec = { provider: leg.provider, model: leg.model };
+  } else {
+    const resolved = resolvePhaseAgent(store, "review", repo, {});
+    if (!resolved.ok) return notReviewed(`no reviewer could run (${resolved.problem})`);
+    spec = resolved.spec;
+  }
+  const admitted = store.transact(() => {
+    const outcome = store.admitReview(request.id, {
+      runner: options.runner, token: options.token, provider: spec.provider, model: spec.model,
+      ...(options.watchIncarnation === undefined ? {} : { watchIncarnation: options.watchIncarnation }),
+    }, clock());
+    if (outcome.ok) store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(outcome.reviewerRunId, request.run);
+    return outcome;
+  });
+  if (!admitted.ok) {
+    // Another worker's custody or credential problem is not this review's
+    // failure; everything else settles now rather than holding the result.
+    if (admitted.reason === "gone" || admitted.reason === "unauthenticated" || admitted.reason === "watch-custody") return { kind: "done", report: null };
+    return notReviewed(`the review could not start (${admitted.detail ?? admitted.rail ?? admitted.reason})`);
+  }
+  return { kind: "admitted", reviewerRunId: admitted.reviewerRunId, repo, spec };
+}
+
+function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: () => Date, error: unknown): BuildReviewReport {
+  // Never a broken worker pass, never a held result: settle what is left.
+  const words = `the review failed (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})`;
+  store.transact(() => {
+    const row = store.handle.prepare("SELECT reviewer_run FROM build_review WHERE run = ? AND state = 'pending'").get(request.run);
+    if (row === undefined) return;
+    const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
+    if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
+    store.consumeReviewRequest(request.id, "not-reviewed", clock());
+    settle(store, request.run, "not-reviewed", { reason: words }, clock());
+  });
+  return { run: request.run, outcome: "not-reviewed", detail: words };
+}
+
+async function runAdmittedReview(
+  store: Store,
+  request: OpenReviewRequest,
+  admitted: Extract<AdmittedReview, { kind: "admitted" }>,
+  options: BuildReviewOptions,
+): Promise<BuildReviewReport> {
+  const { clock } = options;
+  try {
     const reviewed = await runReviewer(store, {
-      reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, taskId: request.taskId, provider: spec.provider, model: spec.model,
+      reviewerRunId: admitted.reviewerRunId, sourceRunId: request.run, taskId: request.taskId,
+      provider: admitted.spec.provider, model: admitted.spec.model,
       root: options.root, runner: options.runner, token: options.token, clock,
       ...(options.agent === undefined ? {} : { agent: options.agent }),
       ...(options.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: options.idleTimeoutMs }),
@@ -390,43 +434,144 @@ export async function buildReviewPass(store: Store, options: {
         store.finishRun(admitted.reviewerRunId, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, request.run, "not-reviewed", { reason: reviewed.words }, clock());
       });
-      reports.push({ run: request.run, outcome: "not-reviewed", detail: reviewed.words });
-      return "next";
+      return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
     }
     const high = reviewed.findings.filter(one => one.severity === "HIGH");
     const findings = reviewed.findings;
     // The reviewer's ending, the send-back and the settled row commit together.
     const settled = store.transact(() => {
       store.finishRun(admitted.reviewerRunId, { outcome: "no-change", reason: "reviewed", now: clock() });
-      const sent = high.length > 0 && mayResend(store, request.taskId) ? sendBack(store, options.root, request.run, request.taskId, repo, high, clock()) : null;
+      const sent = high.length > 0 && mayResend(store, request.taskId) ? sendBack(store, options.root, request.run, request.taskId, admitted.repo, high, clock()) : null;
       const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
       settle(store, request.run, "reviewed", { findings, sentBackAs: sent?.ok ? sent.id : null, ...(problem === null ? {} : { reason: problem }) }, clock());
       recordReviewFindings(store, { run: request.run, taskId: request.taskId, sentBackAs: sent?.ok ? sent.id : null, high }, clock());
       return { sentBackAs: sent?.ok ? sent.id : null, problem };
     });
     const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
-    reports.push(settled.sentBackAs === null
+    return settled.sentBackAs === null
       ? { run: request.run, outcome: "reviewed", detail: settled.problem === null ? counted : `${counted}; ${settled.problem}` }
-      : { run: request.run, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` });
-    return "next";
+      : { run: request.run, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
+  } catch (error) {
+    return settleUnexpectedError(store, request, clock, error);
+  }
+}
+
+/**
+ * Run one open review request to completion (or close a retired request unrun).
+ * Never throws; an unexpected error settles the review as not-reviewed so the
+ * result is not held back.
+ */
+async function reviewBuildRequest(
+  store: Store,
+  request: OpenReviewRequest,
+  options: BuildReviewOptions,
+): Promise<{ status: "next" | "stop"; report: BuildReviewReport | null }> {
+  try {
+    const admitted = admitBuildReviewRequest(store, request, options);
+    if (admitted.kind === "stop") return { status: "stop", report: null };
+    if (admitted.kind === "done") return { status: "next", report: admitted.report };
+    const report = await runAdmittedReview(store, request, admitted, options);
+    return { status: "next", report };
+  } catch (error) {
+    return { status: "next", report: settleUnexpectedError(store, request, options.clock, error) };
+  }
+}
+
+export type ReviewSlots = {
+  /** Start open reviews up to the free slots without awaiting them. Returns how many reviewer runs started. */
+  start: (options: BuildReviewOptions) => number;
+  /** Number of reviewer runs currently in flight in this slot budget. */
+  inFlight: () => number;
+  /** Reviews whose settlement failed and is retried at the start of the next beat. */
+  owed: () => number;
+  /** Wait for every currently in-flight review to finish settling. */
+  drain: () => Promise<void>;
+};
+
+/**
+ * Fixed-slot dispatcher for background automatic reviews. Each beat calls
+ * `start(...)` to admit open reviews up to the free slots without awaiting
+ * them, so the beat stays short and reviews never wait behind builds.
+ * `admitReview` remains the single-winner guard; `drain()` waits for every
+ * in-flight review on shutdown.
+ */
+export function startReviewSlots(store: Store, args: {
+  slots?: number;
+  onReport?: (report: BuildReviewReport) => void;
+  onSlotFree?: () => void;
+} = {}): ReviewSlots {
+  const limit = args.slots ?? REVIEW_SLOTS;
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("review slots must be a positive integer");
+  const active = new Map<number, Promise<void>>();
+  // Reviews whose outcome couldn't be written even by the fallback (e.g. sustained database contention): owed a
+  // settlement, retried at the start of every beat until it lands, so none is stranded with a consumed request.
+  const owed = new Map<number, { request: OpenReviewRequest; error: unknown }>();
+  const reportSafe = (report: BuildReviewReport): void => {
+    try { args.onReport?.(report); } catch { /* Reporting cannot leave a review unhandled. */ }
   };
+  return {
+    start: options => {
+      const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+      for (const [id, one] of [...owed]) {
+        try { reportSafe(settleUnexpectedError(store, one.request, options.clock, one.error)); owed.delete(id); } catch { /* still owed; next beat */ }
+      }
+      sweepStaleReviews(store, options.repos, options.clock);
+      let started = 0;
+      for (const request of store.openReviewRequests()) {
+        if (!mine(request.repo)) continue;
+        if (active.has(request.id)) continue;
+        if (active.size >= limit) break;
+        let admitted: AdmittedReview;
+        try {
+          admitted = admitBuildReviewRequest(store, request, options);
+        } catch (error) {
+          reportSafe(settleUnexpectedError(store, request, options.clock, error));
+          continue;
+        }
+        if (admitted.kind === "stop") break;
+        if (admitted.kind === "done") {
+          if (admitted.report !== null) reportSafe(admitted.report);
+          continue;
+        }
+        started++;
+        const work = runAdmittedReview(store, request, admitted, options)
+          .then(report => { reportSafe(report); })
+          // A background review never rejects unobserved (review of review-lane): its failure is settled as the
+          // request's error, and if even that fails the slot is still freed below.
+          .catch(error => {
+            try { reportSafe(settleUnexpectedError(store, request, options.clock, error)); } catch { owed.set(request.id, { request, error }); }
+          })
+          .finally(() => {
+            active.delete(request.id);
+            try { args.onSlotFree?.(); } catch { /* Callback cannot reject a drained slot. */ }
+          });
+        active.set(request.id, work);
+      }
+      return started;
+    },
+    inFlight: () => active.size,
+    owed: () => owed.size,
+    drain: async () => {
+      while (active.size > 0) await Promise.allSettled([...active.values()]);
+    },
+  };
+}
+
+/**
+ * The worker's review pass, after its builds: every open automatic review in
+ * this worker's projects gets its one reviewer run. Other open review asks are
+ * closed unrun, as before. A review that cannot finish settles as not
+ * reviewed; nothing waits on it.
+ */
+export async function buildReviewPass(store: Store, options: BuildReviewOptions): Promise<BuildReviewReport[]> {
+  const reports: BuildReviewReport[] = [];
+  const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+  sweepStaleReviews(store, options.repos, options.clock);
   for (const request of store.openReviewRequests()) {
     if (!mine(request.repo)) continue;
-    try {
-      if (await reviewOne(request) === "stop") break;
-    } catch (error) {
-      // Never a broken worker pass, never a held result: settle what is left.
-      const words = `the review failed (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})`;
-      store.transact(() => {
-        const row = store.handle.prepare("SELECT reviewer_run FROM build_review WHERE run = ? AND state = 'pending'").get(request.run);
-        if (row === undefined) return;
-        const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
-        if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
-        store.consumeReviewRequest(request.id, "not-reviewed", clock());
-        settle(store, request.run, "not-reviewed", { reason: words }, clock());
-      });
-      reports.push({ run: request.run, outcome: "not-reviewed", detail: words });
-    }
+    const one = await reviewBuildRequest(store, request, options);
+    if (one.report !== null) reports.push(one.report);
+    if (one.status === "stop") break;
   }
   return reports;
 }

@@ -9,7 +9,7 @@ import { validateNote } from "./decision.js";
 import { runWords } from "./needs-you.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -21,7 +21,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { storeEvidence } from "./evidence.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
-import { buildReviewOf, buildReviewPass, prepareReviewDiff, revisionNoteOf } from "./build-review.js";
+import { buildReviewOf, buildReviewPass, prepareReviewDiff, revisionNoteOf, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
 import { register } from "./runner.js";
@@ -529,6 +529,139 @@ describe("reviewer diff hygiene (#9)", () => {
     // Static review instructions appear before the per-task diff.
     expect(seenBrief.indexOf("Find real defects")).toBeLessThan(seenBrief.indexOf("Task:"));
     expect(seenEnv).toMatchObject({ CLAUDE_CODE_PROMPT_CACHE_TTL: "5m" });
+  });
+});
+
+describe("review slot budget (startReviewSlots)", () => {
+  test("with 2 slots and 3 pending requests, 2 start at once, the third starts only after one finishes, and no request is admitted twice", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    const runs: number[] = [];
+    for (const id of ["work-1", "work-2", "work-3"]) {
+      fileTask(id);
+      const run = finishedBuild(id);
+      maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+      runs.push(run);
+    }
+    expect(store.openReviewRequests()).toHaveLength(3);
+
+    const gates: { resolve: () => void }[] = [];
+    let waitingForCount = 0;
+    let notifyCount: (() => void) | null = null;
+    const waitForGates = (count: number): Promise<void> => {
+      if (gates.length >= count) return Promise.resolve();
+      waitingForCount = count;
+      return new Promise<void>(resolve => { notifyCount = resolve; });
+    };
+    const agent: Runner = async (_file, _args, options) => {
+      options?.onSpawn?.(fakePid(gates.length + 1));
+      await new Promise<void>(resolve => {
+        gates.push({ resolve });
+        if (notifyCount !== null && gates.length >= waitingForCount) {
+          const wake = notifyCount;
+          notifyCount = null;
+          wake();
+        }
+      });
+      return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: `slot-${gates.length}` }) };
+    };
+
+    const reports: BuildReviewReport[] = [];
+    let freed = 0;
+    let notifyFree: (() => void) | null = null;
+    const slots = startReviewSlots(store, {
+      slots: 2,
+      onReport: report => reports.push(report),
+      onSlotFree: () => {
+        freed++;
+        const wake = notifyFree;
+        notifyFree = null;
+        wake?.();
+      },
+    });
+    const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent };
+
+    // First start admits 2 of the 3 pending requests and leaves the 3rd queued.
+    expect(slots.start(opts)).toBe(2);
+    expect(slots.inFlight()).toBe(2);
+    expect(store.openReviewRequests()).toHaveLength(1);
+    await waitForGates(2);
+    expect(gates).toHaveLength(2);
+
+    // Repeating start while both slots are full admits nothing and never duplicates an in-flight request.
+    expect(slots.start(opts)).toBe(0);
+    expect(slots.inFlight()).toBe(2);
+    expect(gates).toHaveLength(2);
+    expect(store.openReviewRequests()).toHaveLength(1);
+
+    // Finish the first review: once its slot frees, the 3rd request can start.
+    const slotFreed = new Promise<void>(resolve => { notifyFree = resolve; });
+    gates[0]!.resolve();
+    await slotFreed;
+    expect(freed).toBe(1);
+    expect(slots.inFlight()).toBe(1);
+
+    expect(slots.start(opts)).toBe(1);
+    expect(slots.inFlight()).toBe(2);
+    expect(store.openReviewRequests()).toHaveLength(0);
+    await waitForGates(3);
+    expect(gates).toHaveLength(3);
+
+    // Release the remaining two and drain.
+    gates[1]!.resolve();
+    gates[2]!.resolve();
+    await slots.drain();
+    expect(slots.inFlight()).toBe(0);
+    expect(reports.map(one => one.run).sort((a, b) => a - b)).toEqual([...runs].sort((a, b) => a - b));
+    expect(reports.every(one => one.outcome === "reviewed")).toBe(true);
+    for (const id of ["work-1", "work-2", "work-3"]) {
+      expect(reviewers(id)).toHaveLength(1);
+      expect(reviewers(id)[0]!.outcome).toBe("no-change");
+    }
+  });
+});
+
+describe("a review whose outcome can't be written", () => {
+  test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-owed");
+    const run = finishedBuild("work-owed");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    process.on("unhandledRejection", onUnhandled);
+    const realTransact = store.transact.bind(store);
+    let failWrites = false;
+    const spy = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (failWrites) throw new Error("database is locked");
+      return realTransact(work as never);
+    }) as typeof store.transact);
+    try {
+      // The reviewer finishes, but every write after it (the finishing write and the fallback) fails.
+      const agent: Runner = async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        failWrites = true;
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "owed-1" }) };
+      };
+      let freed = 0;
+      const slots = startReviewSlots(store, { slots: 2, onSlotFree: () => { freed++; } });
+      const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent };
+      expect(slots.start(opts)).toBe(1);
+      await slots.drain();
+      await new Promise(resolve => setImmediate(resolve));
+      expect(freed).toBe(1);
+      expect(slots.owed()).toBe(1);
+      expect(unhandled).toEqual([]);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).toMatchObject({ state: "pending" });
+
+      // Writes work again: the next beat settles what was owed, and nothing stays pending.
+      failWrites = false;
+      slots.start(opts);
+      expect(slots.owed()).toBe(0);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).not.toMatchObject({ state: "pending" });
+    } finally {
+      spy.mockRestore();
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });
 

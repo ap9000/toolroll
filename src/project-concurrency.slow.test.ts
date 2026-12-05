@@ -15,6 +15,8 @@ import { openStore, Store } from "./store.js";
 import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
 import { maySlotTake, ProjectPasses, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency, saveProjectConcurrency, savedProjectConcurrency, type SlotFacts } from "./project-concurrency.js";
+import { buildReviewOf } from "./build-review.js";
+import { setProjectCheckLevel } from "./check-levels.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
 
@@ -79,10 +81,10 @@ describe("parallel builds from the service's builder", () => {
   let lines: string[] = [];
 
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
-  const run = (argv: string[], agent: Runner, shouldStop?: () => boolean) => {
+  const run = (argv: string[], agent: Runner, shouldStop?: () => boolean, extra: { reviewEveryMs?: number } = {}) => {
     const [command = "", ...rest] = argv;
     lines = [];
-    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, agentRunner: agent, ...(shouldStop === undefined ? {} : { shouldStop }) });
+    return runOperate(command, rest, line => lines.push(line), { databaseFile: db, agentRunner: agent, ...(shouldStop === undefined ? {} : { shouldStop }), ...extra });
   };
   const payload = () => {
     const opens = lines.map((line, index) => ({ line, index })).filter(one => one.line.startsWith("{"));
@@ -187,6 +189,108 @@ describe("parallel builds from the service's builder", () => {
     expect(await stateOf("t-1")).toBe("done");
     expect(await stateOf("t-2")).toBe("done");
   });
+
+  test("a review starts on its own beat while another lane is still blocked in a long build", async () => {
+    const { runnerToken } = await setup(2, ["t-long", "t-short"]);
+    const s = openStore(db);
+    try {
+      setProjectCheckLevel(s, repo, "off", "alex", new Date());
+      s.setReviewSwitch(repo, true, "alex", new Date());
+    } finally {
+      s.close();
+    }
+
+    let markLongStarted!: () => void;
+    const longStarted = new Promise<void>(resolve => { markLongStarted = resolve; });
+    let releaseLong!: () => void;
+    const longGate = new Promise<void>(resolve => { releaseLong = resolve; });
+    let longBlocked = false;
+    let sawReviewerWhileLongBlocked = false;
+    let reviewerRowWhileLongBlocked = false;
+    let reviewCalls = 0;
+
+    const safety = setTimeout(() => releaseLong(), 20_000); // guard: bound fail-safe ceiling if review never starts while lane 1 is blocked
+    safety.unref?.();
+
+    const agent: Runner = async (_file, args, options) => {
+      const cwd = options?.cwd ?? "";
+      const prompt = args[args.indexOf("-p") + 1] ?? "";
+      const permMode = args.includes("--permission-mode") ? args[args.indexOf("--permission-mode") + 1] : null;
+      if (permMode === "plan") {
+        reviewCalls++;
+        const check = openStore(db);
+        try {
+          const shortRef = check.lookupRef("t-short")!.id;
+          const longRef = check.lookupRef("t-long")!.id;
+          const shortReviewers = check.runsFor(shortRef).filter(one => one.role === "reviewer");
+          const longOpenBuilder = check.runsFor(longRef).some(one => one.role === "builder" && one.outcome === null);
+          if (longBlocked && longOpenBuilder && shortReviewers.length >= 1) {
+            sawReviewerWhileLongBlocked = true;
+            reviewerRowWhileLongBlocked = true;
+            releaseLong();
+          }
+        } finally {
+          check.close();
+        }
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: `rev-${reviewCalls}` }) };
+      }
+      if (prompt.includes("t-long")) {
+        longBlocked = true;
+        markLongStarted();
+        await longGate;
+        longBlocked = false;
+        await writeFile(join(cwd, "long.ts"), "export const long = true;\n");
+        await concludeDone(cwd, args);
+        return { ...OK, stdout: AGENT_SAID };
+      }
+      await longStarted;
+      await writeFile(join(cwd, "short.ts"), "export const short = true;\n");
+      await concludeDone(cwd, args);
+      return { ...OK, stdout: AGENT_SAID };
+    };
+
+    let observer: ReturnType<typeof openStore> | null = null;
+    const stopWhenBothReviewed = () => {
+      observer ??= openStore(db);
+      return ["t-long", "t-short"].every(id => {
+        if (observer!.getTask(id)?.state !== "done") return false;
+        const ref = observer!.lookupRef(id);
+        if (ref === null) return false;
+        const builtRun = observer!.runsFor(ref.id).find(one => one.role === "builder" && one.outcome === "built");
+        return builtRun !== undefined && buildReviewOf(observer!, builtRun.id)?.state === "reviewed";
+      });
+    };
+
+    try {
+      const code = await run(
+        ["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+          "--for", "60000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"],
+        agent,
+        stopWhenBothReviewed,
+        { reviewEveryMs: 200 },
+      );
+      expect(code, lines.join("\n")).toBe(EXIT.ok);
+    } finally {
+      clearTimeout(safety);
+      (observer as ReturnType<typeof openStore> | null)?.close();
+    }
+
+    expect(sawReviewerWhileLongBlocked).toBe(true);
+    expect(reviewerRowWhileLongBlocked).toBe(true);
+    expect(reviewCalls).toBe(2);
+    expect(await stateOf("t-long")).toBe("done");
+    expect(await stateOf("t-short")).toBe("done");
+    const after = openStore(db);
+    try {
+      for (const id of ["t-long", "t-short"]) {
+        const ref = after.lookupRef(id)!;
+        const builtRun = after.runsFor(ref.id).find(one => one.role === "builder" && one.outcome === "built")!;
+        expect(buildReviewOf(after, builtRun.id)).toMatchObject({ state: "reviewed" });
+      }
+    } finally {
+      after.close();
+    }
+  }, 40_000);
 
   test("the worker's capacity still caps the total, whatever the project's number", async () => {
     const { runnerToken, approverToken } = await setup(2, ["t-1", "t-2", "t-3"]);
