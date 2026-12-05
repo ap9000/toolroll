@@ -308,11 +308,11 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
     facts,
     submitForm: submitNative,
     // Belt and braces: a press that lands while the editor opened is refused in place, never sent.
-    beforeApprove: () => decide === null && planEditUnsaved() ? "Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed." : null,
+    beforeApprove: () => planEditUnsaved() ? "Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed." : null,
     ...(decide === null ? {} : { noteFor: () => decideNote.current }),
   });
   if (decide !== null) {
-    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} noteRef={decideNote} />;
+    return <DecisionCard decide={decide} controller={{ formRef, csrf, answered, changed, rememberedNow: facts.remembered === true, facts, terms, taskPage, approveNow }} editing={editing} onBackToEdit={() => backToEdit(onEdit)} noteRef={decideNote} />;
   }
   const live = !changed && !editing && answered === null;
   return <PostForm ref={formRef} action={approve.action} className="k-approve" data-approval-kind={approve.kind} data-task-approval data-approval-fresh={fresh ? "" : undefined} data-editing={editing ? "" : undefined}>
@@ -322,11 +322,7 @@ function ApprovalBox({ approve, latest, onEdit, reject = false, inRow = false, s
       {...(sheet == null ? {} : { body: <PlanSheet sheet={sheet} className="so-task-plan" /> })}
       acts={answered !== null ? (answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />)
         : changed ? <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
-        : editing ? <KButton label="Back to the edit" onClick={() => {
-          if (editorOpen()) { onEdit?.(); return; }
-          const text = document.getElementById("plan-edit");
-          if (text instanceof HTMLDetailsElement) { text.open = true; text.scrollIntoView({ block: "start" }); text.querySelector<HTMLElement>("textarea")?.focus(); }
-        }} />
+        : editing ? <KButton label="Back to the edit" onClick={() => backToEdit(onEdit)} />
         : <><KApprove kind={approve.kind} facts={facts} label={approve.label} docked terms={terms} text={approve.text} onApprove={approveNow} />
           {onEdit !== null && <KButton label="Request changes" onClick={onEdit} />}
           {reject && <KButton variant="ghost" label="Reject…" title="Opens Cancel task, where you confirm it" data-approval-reject="" onClick={openCancel} />}</>}
@@ -1115,3 +1111,17 @@ export const ResultStatusAct = createContext<HTMLElement | null>(null);
 export const ResultStatusWarnings = createContext<HTMLElement | null>(null);
 
 export { TaskDetails };
+
+/** Take the person back to the unsaved plan edit: the in-place editor (through the page's own opener when it has one), or
+ * the plan's text editor, opened and focused. Appended last to keep function ordinals in password-freshness.test.ts. */
+function backToEdit(onEdit: (() => void) | null): void {
+  if (editorOpen()) {
+    if (onEdit !== null) { onEdit(); return; }
+    const editor = document.getElementById("plan-editor");
+    editor?.scrollIntoView({ block: "start" });
+    editor?.querySelector<HTMLElement>("textarea, input:not([type=hidden])")?.focus();
+    return;
+  }
+  const text = document.getElementById("plan-edit");
+  if (text instanceof HTMLDetailsElement) { text.open = true; text.scrollIntoView({ block: "start" }); text.querySelector<HTMLElement>("textarea")?.focus(); }
+}

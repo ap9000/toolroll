@@ -496,3 +496,35 @@ test("decision card, one click: a refused approval keeps the note on the card to
   expect(postsOf(calls).map(one => new URLSearchParams(one.body).get("note"))).toEqual(["Keep the old route.", "Keep the old route, please."]);
   expect(card().textContent).toContain("Approved.");
 });
+
+test("decision card: an unsaved plan edit takes Approve and build off the card, with why, and a press that races the edit sends nothing", async () => {
+  const calls = stubPosts(() => inPlaceAnswer("approved", "Approved."));
+  const view = decideView();
+  show({ ...view, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Steps as drafted" } } });
+  const buttons = () => [...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent);
+  expect(buttons()).toContain("Approve and build");
+  const text = host.querySelector<HTMLTextAreaElement>('#plan-edit textarea[name="plan-document"]')!;
+  act(() => { text.value = "Steps as drafted, and one more"; text.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(buttons()).not.toContain("Approve and build");
+  expect(buttons()).toContain("Back to the edit");
+  expect(card().textContent).toContain("You have unsaved changes to the plan.");
+  // Undone: Approve and build is back.
+  act(() => { text.value = "Steps as drafted"; text.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(buttons()).toContain("Approve and build");
+  // The text changes and the press lands before the card hears of it: refused in place at press time, nothing posted.
+  text.value = "Steps as drafted, changed again";
+  pressCardApprove();
+  await settled(); await settled();
+  expect(postsOf(calls)).toEqual([]);
+  expect(card().textContent).toContain("Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed.");
+});
+
+test("decision card: Plan it differently sends the digest of the draft it showed, and a refusal offers Reload", async () => {
+  const calls = stubPosts(() => new Response("<html></html>", { status: 409, headers: { "content-type": "text/html" } }));
+  show(decideView());
+  typeNote("Split it.");
+  act(() => card().querySelector<HTMLButtonElement>("[data-decide-replan]")!.click());
+  await settled(); await settled();
+  expect(postsOf(calls).map(one => [...new URLSearchParams(one.body)])).toEqual([[["csrf", "csrf"], ["note", "Split it."], ["digest", D1]]]);
+  expect([...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent)).toEqual(["Reload"]);
+});

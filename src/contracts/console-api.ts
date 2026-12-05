@@ -331,8 +331,9 @@ export const CONSOLE_FORMS = {
   // Local-owner slice 3: the build and approved plan the page read (`run`, `digest`), read only for the laptop's local owner.
   taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest"]),
   // Local-owner slice 2: the planning source the page read (planner-source.ts), read only for the laptop's local owner.
-  // `note`: optional guidance from the decision card ("Plan it differently") to restart planning on an unapproved draft.
-  taskPlan: formContract("POST /t/<task>/plan", ["source", "incident", "note"]),
+  // `note`: optional guidance from the decision card ("Plan it differently") to restart planning on an unapproved draft;
+  // `digest`: the approval-form digest of the draft that card showed, refused when the current draft differs.
+  taskPlan: formContract("POST /t/<task>/plan", ["source", "incident", "note", "digest"]),
   taskFollowUp: formContract("POST /t/<task>/follow-up", ["index"]),
   taskPlanEdit: formContract("POST /t/<task>/plan-edit", ["saw-plan", "plan-document"]),
   taskRevision: formContract("POST /t/<task>/accept-revision|reject-revision", ["revision-id", "token"]),

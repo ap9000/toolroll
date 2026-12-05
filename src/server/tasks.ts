@@ -2250,7 +2250,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           if (who.via !== "cookie") return refuse(response, who, 403, "asking for a new plan with a note is a browser session's act");
           if (who.role !== "approver") return taskScreen(response, who, taskId, "your login can watch — asking for a new plan is an approver's act", 403);
           if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
-          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now);
+          // The draft the card showed (its approval-form digest), checked against the current draft inside the transaction.
+          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now, planForm.get("digest"), planViewOf);
           if (!replanned.ok) return taskScreen(response, who, taskId, replanned.message, replanned.status);
           return redirect(response, taskHref(taskId));
         }
@@ -4577,8 +4578,10 @@ function consoleWebAuthnTarget(request: IncomingMessage): { rpId: string; expect
   return { rpId, expectedOrigin: parsed.origin };
 }
 
+const STALE_REPLAN_WORDS = "This plan changed while the card was open. Nothing was sent back: reopen the card to read the current plan.";
+
 /** Plan it differently from the web decision card (appended last to preserve function ordinals in password-freshness.test.ts). */
-function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date): { ok: true } | { ok: false; status: number; message: string } {
+function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date, sawDigest: string | null, planViewOf: (taskRef: number) => { sha256: string } | null): { ok: true } | { ok: false; status: number; message: string } {
   const checked = validateNote(rawNote);
   if (!checked.ok) return { ok: false, status: 400, message: checked.problem };
   if (scanForSecrets(checked.note).length > 0) return { ok: false, status: 400, message: "That note looks like it contains a secret or token. Remove it and try again." };
@@ -4606,6 +4609,13 @@ function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: str
       }
       if (liveRef.plan !== "drafted" && liveRef.plan !== null) {
         return { ok: false, status: 409, message: "This plan changed. Refresh and try again." };
+      }
+      // The note answers the draft the card showed: a draft replaced since (new plan, scope edit, changed summary) gets
+      // nothing filed and nothing restarted. A post without the digest is refused the same way.
+      // Computed the same way as the approve route's form digest: the scope, the plan beside it and the approval summary.
+      const currentDigest = scope === null ? null : approvalFormDigest(scope.digest, planViewOf(liveRef.id)?.sha256 ?? null, approvalSummaryFor(store, taskId, now)?.key ?? null);
+      if (sawDigest === null || sawDigest === "" || currentDigest === null || sawDigest !== currentDigest) {
+        return { ok: false, status: 409, message: STALE_REPLAN_WORDS };
       }
       const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), checked.note, now), now, checked.note);
       if (!filed.ok) return { ok: false, status: 409, message: "Couldn't save the note for the planner." };

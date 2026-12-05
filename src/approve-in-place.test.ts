@@ -291,7 +291,7 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
 
   // Plan it differently (POST /t/<id>/plan with a note) restarts a drafted plan and files a steer note.
   const beforeGen = store.refForId(ref)!.planningGeneration;
-  const replan = await alex.post(`/t/${id}/plan`, { note: "Split into two smaller steps." });
+  const replan = await alex.post(`/t/${id}/plan`, { note: "Split into two smaller steps.", digest: expectedDigest });
   expect(replan.status).toBe(303);
   expect(store.refForId(ref)!.plan).toBe("requested");
   expect(store.refForId(ref)!.planningGeneration).toBe(beforeGen + 1);
@@ -409,4 +409,50 @@ test("decision card's note that can't be saved refuses the approval in plain wor
   expect(await again.json()).toEqual({ outcome: "approved", words: "Approved." });
   expect(store.getScope("t-unsaved")?.approvedBy).toBe("alex");
   expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Keep the old route, please."]);
+});
+
+test("decision card's Plan it differently answers the draft it showed: a draft replaced while the card was open, or no digest, sends nothing back; the current draft's digest restarts planning", async () => {
+  const alex = await signIn("alex", password);
+  const { storeEvidence } = await import("./evidence.js");
+  const id = "t-replan-stale";
+  store.createTask({ id, title: "Replan against the draft shown" }, new Date());
+  const ref = store.refFor("built-in", id).id;
+  store.placeTask(ref, "/repo/main", {}, new Date());
+  expect((await alex.post(`/t/${id}/scope`, { acceptance: "c1: works | check", sawDigest: "", goal: "Replan against the draft shown", not: "", touches: "src/a.ts" })).status).toBe(303);
+  const draft = (lease: string, doc: string) => {
+    const route = store.routeAuthorityFor(ref, "planner");
+    if (!route?.ok) throw new Error("plan route");
+    const run = store.startRun({ taskRef: ref, leaseId: lease, runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: route.stamp, now: new Date() });
+    storeEvidence(store, join(dir, "evidence"), run, "plan", "plan.md", Buffer.from(doc), "planner", new Date());
+    store.finishRun(run, { outcome: "built", reason: "plan-drafted", now: new Date() });
+    store.setPlanState(ref, "drafted");
+  };
+  const planDoc = (step: string) => `## Approach\nDo it.\n## Milestones\n- ${step}\n## Dependencies\n- None\n## Risks\n- None\n## Proof\n- c1: works`;
+  const cardDigest = async () => {
+    const json = await (await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } })).json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
+    return json.view.decide!.approve.fields["digest"]!;
+  };
+  draft("l-plan-a", planDoc("First version"));
+  const shown = await cardDigest();
+
+  // The planner replaces the draft while the card is open: the card's digest no longer matches.
+  draft("l-plan-b", planDoc("Second version"));
+  const current = await cardDigest();
+  expect(current).not.toBe(shown);
+  const generation = store.refForId(ref)!.planningGeneration;
+  for (const fields of [{ note: "Split it.", digest: shown }, { note: "Split it." }]) {
+    const refused = await alex.post(`/t/${id}/plan`, fields);
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("This plan changed while the card was open. Nothing was sent back: reopen the card to read the current plan.");
+    expect(store.listSteerNotes(ref)).toEqual([]);
+    expect(store.refForId(ref)!.plan).toBe("drafted");
+    expect(store.refForId(ref)!.planningGeneration).toBe(generation);
+  }
+
+  // Reopened, the card's digest is the current draft's: sent back, and planning restarts with the note.
+  const sent = await alex.post(`/t/${id}/plan`, { note: "Split it.", digest: current });
+  expect(sent.status).toBe(303);
+  expect(store.refForId(ref)!.plan).toBe("requested");
+  expect(store.refForId(ref)!.planningGeneration).toBe(generation + 1);
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Split it."]);
 });

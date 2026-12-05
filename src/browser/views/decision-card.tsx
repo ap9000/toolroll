@@ -83,7 +83,7 @@ function extractRefusal(html: string, fallback: string): string {
   return fallback;
 }
 
-type PostOutcome = { ok: true } | { ok: false; message: string };
+type PostOutcome = { ok: true } | { ok: false; message: string; stale: boolean };
 
 async function postCardForm(action: string, fields: Record<string, string>, csrf: string, fallbackError: string): Promise<PostOutcome> {
   const body = new URLSearchParams({ csrf, ...fields });
@@ -98,23 +98,28 @@ async function postCardForm(action: string, fields: Record<string, string>, csrf
       signal: AbortSignal.timeout(ACT_TIMEOUT_MS),
     });
   } catch {
-    return { ok: false, message: fallbackError };
+    return { ok: false, message: fallbackError, stale: false };
   }
   if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400) || response.ok) {
     return { ok: true };
   }
   let text = "";
   try { text = await response.text(); } catch { /* ignore */ }
-  return { ok: false, message: extractRefusal(text, fallbackError) };
+  return { ok: false, message: extractRefusal(text, fallbackError), stale: response.status === 409 };
 }
 
 export function DecisionCard({
   decide,
   controller,
+  editing,
+  onBackToEdit,
   noteRef,
 }: {
   decide: TaskDecideData;
   controller: ApprovalController;
+  /** A plan editor on this page holds unsaved text: the card doesn't show what a yes would sign, so it offers no approve. */
+  editing: boolean;
+  onBackToEdit: () => void;
   /** Where the one-click approve reads this card's note at press time: it rides the approve post itself, so the server
    * files it in the approval's own transaction, before any builder can claim. */
   noteRef: MutableRefObject<string>;
@@ -124,6 +129,8 @@ export function DecisionCard({
   const [note, setNote] = useState("");
   noteRef.current = note.trim();
   const [cardError, setCardError] = useState<string | null>(null);
+  // The server refused to take the plan back because the draft changed while the card was open: only a reload helps.
+  const [replanStale, setReplanStale] = useState(false);
   const [busyAct, setBusyAct] = useState<"replan" | "decline" | null>(null);
   const [confirmingDecline, setConfirmingDecline] = useState(false);
 
@@ -151,7 +158,8 @@ export function DecisionCard({
     const trimmed = note.trim();
     const sent = await postCardForm(
       planAction,
-      { note: trimmed === "" ? "Plan this differently." : trimmed },
+      // The draft this card showed: the server refuses when the current draft differs, so the note answers what was read.
+      { note: trimmed === "" ? "Plan this differently." : trimmed, digest: approve.fields["digest"] ?? "" },
       csrf,
       "Couldn’t send the plan back. Nothing changed.",
     );
@@ -160,6 +168,7 @@ export function DecisionCard({
       return;
     }
     setCardError(sent.message);
+    setReplanStale(sent.stale);
     setBusyAct(null);
   };
 
@@ -253,8 +262,10 @@ export function DecisionCard({
 
   const actsNode = answered !== null && !retry ? (
     answered.done ? null : <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
-  ) : changed ? (
+  ) : changed || replanStale ? (
     <KButton variant="primary" label="Reload" onClick={() => window.location.reload()} />
+  ) : editing ? (
+    <KButton label="Back to the edit" onClick={onBackToEdit} data-decide-back-to-edit="" />
   ) : (
     <div className="so-decide-acts" data-decide-acts="">
       <span className="so-decide-act" data-decide-act="approve" data-recommended={approveRec ? "true" : undefined}>
@@ -314,7 +325,9 @@ export function DecisionCard({
     ? answered.words
     : changed
       ? "The plan changed since this page loaded. Reload to see the version you would approve."
-      : terms;
+      : editing
+        ? "You have unsaved changes to the plan. Save them (it then asks for approval again) or cancel the edit to approve this version."
+        : terms;
 
   const errNode = cardError !== null ? cardError : retry ? answered.words : null;
 
