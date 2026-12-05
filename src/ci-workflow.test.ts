@@ -58,6 +58,7 @@ const LANE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.o
 const LANE_CI = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.areas == 'docs-only' && needs.scope.outputs.reuse != 'true') }}";
 const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true' }}";
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
+const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
 const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}";
 const UNPROVEN = "${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}";
 const CONDITIONS: Record<string, (event: Event) => boolean> = {
@@ -662,8 +663,10 @@ describe("the CI workflows", () => {
         for (const job of [shard, join]) {
           expect(job["continue-on-error"] ?? false).toBe(false);
           for (const step of job.steps ?? []) {
-            if (file === "ci.yml") expect([undefined, REUSE_STEP, NOT_REUSE_STEP], `${file} ${job.name}`).toContain(step.if);
-            else expect(step.if).toBeUndefined();
+            // Typecheck is the one shard-1-only step (pipeline speed): types are the same on every shard and platform.
+            const typecheckOnce = (step.run ?? "").endsWith("npm run typecheck'") || (step.run ?? "").endsWith("npm run typecheck");
+            if (file === "ci.yml") expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP], `${file} ${job.name}`).toContain(step.if);
+            else expect(step.if).toBe(typecheckOnce ? "${{ matrix.shard == 1 }}" : undefined);
             expect(step["continue-on-error"] ?? false).toBe(false);
           }
         }
@@ -671,7 +674,9 @@ describe("the CI workflows", () => {
         // checkout: no candidate script summarizes it (Codex review round 1, finding 1).
         const suiteRun = runsOf(shard).find(run => run.includes("npm run test:all"));
         expect(suiteRun).toContain(`--report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=\${{ matrix.shard }}/${count}`);
-        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run typecheck', '"$RUNNER_TEMP/candidate" run -- npm run build']));
+        expect(runsOf(shard)).toEqual(expect.arrayContaining(['"$RUNNER_TEMP/candidate" run -- npm ci --ignore-scripts', '"$RUNNER_TEMP/candidate" run -- npm run build']));
+        // Types are checked once per run, on Linux shard 1 (the step above is gated to it); the macOS shards don't repeat it.
+        expect(runsOf(shard).filter(run => run.endsWith("npm run typecheck")).length, `${file} ${shardId}`).toBe(os === "macos" ? 0 : 1);
         expect(runsOf(shard).filter(run => run.includes("ci-shards"))).toEqual([]);
         expect(shard.steps?.find(step => step.uses?.startsWith("actions/upload-artifact@"))?.with).toMatchObject({ name: `${artifact}-${nodeRef}-\${{ matrix.shard }}-a\${{ github.run_attempt }}`, path: "${{ runner.temp }}/shard-report.json", "if-no-files-found": "error" });
         expect(shard.steps?.find(step => step.uses?.startsWith("actions/checkout@"))?.with?.["fetch-depth"]).toBe(0);

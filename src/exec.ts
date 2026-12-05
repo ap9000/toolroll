@@ -46,6 +46,9 @@ export type ExecResult = {
   /** This process (the plane) ended it with its hard stop (terminateLiveProviders: a worker shutting down), not
    * anything the command or another process did. */
   stoppedByPlane?: boolean;
+  /** Its output was closed PIPES_AFTER_EXIT_MS after it exited, because something it started still held it: output
+   * written after that is missing (its stderr says so too). */
+  heldOutput?: boolean;
 };
 
 export type ContainmentOutcome =
@@ -593,6 +596,7 @@ function reapRejectedSpawn(child: ReturnType<typeof spawn> | undefined, group: b
   if (child === undefined) return Promise.resolve();
   return new Promise(resolve => {
     if (group) liveProviders.add(child);
+    drainPipesAfterExit(child);
     child.once("close", () => {
       liveProviders.delete(child);
       const container = containers.get(child);
@@ -759,6 +763,9 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         // execFile's timeout sends SIGTERM and nothing more: a process that survives it (one that ignores or blocks
         // it) never exits, and its caller would wait forever. SIGKILL follows a short grace later.
         let hardKill: ReturnType<typeof setTimeout> | undefined;
+        let heldOutput = false;
+        let settledRun = false;
+        let seenOut = "", seenErr = "";
         const child = execFile(
           wrapped.file,
           wrapped.args,
@@ -771,20 +778,48 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             windowsHide: true,
             env: withSandboxEnv(childEnv, wrapped.env, (options.fence?.length ?? 0) > 0),
           },
-          (error, stdout, stderr) => {
+          (error, stdout, rawStderr) => {
             if (hardKill !== undefined) clearTimeout(hardKill);
+            if (settledRun) return;
+            settledRun = true;
+            const stderr = heldOutput ? `${rawStderr}\n${PIPES_HELD_NOTE}`.trim() : rawStderr;
             if (error === null) {
-              resolve({ result: { code: 0, stdout, stderr, timedOut: false, notFound: false }, transient: false });
+              resolve({ result: { code: 0, stdout, stderr, timedOut: false, notFound: false, ...(heldOutput ? { heldOutput: true } : {}) }, transient: false });
               return;
             }
             resolve({
-              result: describeFailure(error as ExecError, stdout, stderr),
+              result: { ...describeFailure(error as ExecError, stdout, stderr), ...(heldOutput ? { heldOutput: true } : {}) },
               transient: isTransientSpawnFailure(error as ExecError),
             });
           },
         );
+        // execFile calls back on "close". A command that exited while something it started still holds its output
+        // (git's git-remote-https, a background job) would leave a call with no timeout pending forever, holding any
+        // lock its caller took: drainPipesAfterExit closes held pipes PIPES_AFTER_EXIT_MS after exit, and the result
+        // says so (heldOutput) instead of losing late output silently.
+        drainPipesAfterExit(child, () => { heldOutput = true; });
+        // A copy of what arrives, for the last-resort result only (execFile's own buffers reach just its callback).
+        const keep = (into: "out" | "err") => (chunk: string | Buffer) => {
+          const text = String(chunk);
+          if (into === "out") { if (seenOut.length < maxBuffer) seenOut += text.slice(0, maxBuffer - seenOut.length); }
+          else if (seenErr.length < maxBuffer) seenErr += text.slice(0, maxBuffer - seenErr.length);
+        };
+        child.stdout?.on("data", keep("out"));
+        child.stderr?.on("data", keep("err"));
         if (timeoutMs > 0) {
-          hardKill = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } }, timeoutMs + TERM_GRACE_MS);
+          hardKill = setTimeout(() => {
+            try { child.kill("SIGKILL"); } catch { /* gone */ }
+            // A child that doesn't exit even after SIGKILL (stuck in the kernel) never reaches "close": settle as timed
+            // out shortly after, so no caller (or lock it holds) waits on it forever.
+            const lastResort = setTimeout(() => {
+              if (settledRun) return;
+              settledRun = true;
+              // What it wrote is kept (bounded like maxBuffer); the reason is added, never substituted.
+              const note = `the command didn't exit after it was killed (${TERM_GRACE_MS} ms grace)`;
+              resolve({ result: { code: TIMEOUT_CODE, stdout: seenOut, stderr: seenErr === "" ? note : `${seenErr}\n${note}`, timedOut: true, notFound: false }, transient: false });
+            }, TERM_GRACE_MS);
+            lastResort.unref?.();
+          }, timeoutMs + TERM_GRACE_MS);
           hardKill.unref?.();
         }
       }),
@@ -793,6 +828,30 @@ export function run(file: string, args: readonly string[], options: RunOptions =
 
 /** How long a timed-out plain command has to exit after SIGTERM before it is killed outright. */
 export const TERM_GRACE_MS = 2_000;
+/** How long an exited command's output may stay open (held by something it started) before its pipes are closed. */
+export const PIPES_AFTER_EXIT_MS = 10_000;
+/** What a result's stderr says when its output was closed that way: late output may be missing, and why. */
+export const PIPES_HELD_NOTE = "Toolroll closed this command's output 10 s after it exited: something it started was still holding it, so later output is missing.";
+
+/**
+ * After `child` exits, its stdout/stderr/stdin get `ms` to close; if something the child started still holds them,
+ * they are destroyed so "close" (and whatever waits on it) can happen. `onForced` runs only when pipes were closed this
+ * way. A child that never exits isn't this function's business (its caller's timeout and kill are).
+ */
+export function drainPipesAfterExit(child: { once(event: "exit" | "close", listener: () => void): unknown; stdout?: { destroy(): unknown } | null; stderr?: { destroy(): unknown } | null; stdin?: { destroy(): unknown } | null }, onForced: () => void = () => {}, ms = PIPES_AFTER_EXIT_MS): void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let closed = false;
+  child.once("close", () => { closed = true; if (timer !== undefined) clearTimeout(timer); });
+  child.once("exit", () => {
+    if (closed || timer !== undefined) return;
+    timer = setTimeout(() => {
+      if (closed) return;
+      try { onForced(); } catch { /* a listener never blocks the close */ }
+      for (const pipe of [child.stdout, child.stderr, child.stdin]) { try { pipe?.destroy(); } catch { /* gone */ } }
+    }, ms);
+    timer.unref?.();
+  });
+}
 
 /**
  * The buffered transport for process-group providers (claude): spawn
@@ -906,6 +965,7 @@ function runBufferedGroup(
       finish(null);
     });
     child.on("close", (code, signal) => { endSignal = code === null ? signal ?? null : null; finish(code); });
+    drainPipesAfterExit(child, () => { stderr = `${stderr}\n${PIPES_HELD_NOTE}`.trim(); });
     if (bag.stdin !== undefined && child.stdin !== null) {
       child.stdin.on("error", () => {
         inputFailed = true;
@@ -1375,6 +1435,7 @@ export function runStreamJsonl(
       finish(null);
     });
     child.on("close", code => finish(code));
+    drainPipesAfterExit(child, () => { stderr = `${stderr}\n${PIPES_HELD_NOTE}`.trim(); });
     if (options.stdin !== undefined && child.stdin !== null) {
       // Even an exit-0 child cannot prove a review if prompt delivery failed.
       // Handle EPIPE without crashing the supervisor, then wait for close.
@@ -1566,6 +1627,7 @@ export function runGeminiStreamJsonl(
       finish(null);
     });
     child.on("close", code => finish(code));
+    drainPipesAfterExit(child, () => { stderr = `${stderr}\n${PIPES_HELD_NOTE}`.trim(); });
   });
 }
 
@@ -2243,6 +2305,7 @@ export function runClaudeStreamJsonl(
       finish(null);
     });
     child.on("close", code => finish(code));
+    drainPipesAfterExit(child, () => { stderr = `${stderr}\n${PIPES_HELD_NOTE}`.trim(); });
     if (live !== null && child.stdin !== null) {
       const input = child.stdin;
       // A pipe the child closed (it exited) ends live input; the run settles on the process, as always.
