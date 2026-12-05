@@ -4,6 +4,15 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.138 — 2026-12-05
+
+Reviews start the moment a build is saved.
+
+**Fixed**
+- Automatic reviews waited until the first build lane finished its own build, so results sat "review pending" for
+  half an hour. Reviews, handoffs and decisions now run on their own beat with two review slots, and publishing on
+  another, so a long build or a slow push holds none of them.
+
 ## 0.9.137 — 2026-12-05
 
 Gemini (Antigravity) passes its agent check, so it can build.
