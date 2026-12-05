@@ -482,6 +482,8 @@ export type ReviewSlots = {
   start: (options: BuildReviewOptions) => number;
   /** Number of reviewer runs currently in flight in this slot budget. */
   inFlight: () => number;
+  /** Reviews whose settlement failed and is retried at the start of the next beat. */
+  owed: () => number;
   /** Wait for every currently in-flight review to finish settling. */
   drain: () => Promise<void>;
 };
@@ -501,12 +503,18 @@ export function startReviewSlots(store: Store, args: {
   const limit = args.slots ?? REVIEW_SLOTS;
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("review slots must be a positive integer");
   const active = new Map<number, Promise<void>>();
+  // Reviews whose outcome couldn't be written even by the fallback (e.g. sustained database contention): owed a
+  // settlement, retried at the start of every beat until it lands, so none is stranded with a consumed request.
+  const owed = new Map<number, { request: OpenReviewRequest; error: unknown }>();
   const reportSafe = (report: BuildReviewReport): void => {
     try { args.onReport?.(report); } catch { /* Reporting cannot leave a review unhandled. */ }
   };
   return {
     start: options => {
       const mine = (repo: string | null) => repo !== null && options.repos.includes(repo);
+      for (const [id, one] of [...owed]) {
+        try { reportSafe(settleUnexpectedError(store, one.request, options.clock, one.error)); owed.delete(id); } catch { /* still owed; next beat */ }
+      }
       sweepStaleReviews(store, options.repos, options.clock);
       let started = 0;
       for (const request of store.openReviewRequests()) {
@@ -531,7 +539,7 @@ export function startReviewSlots(store: Store, args: {
           // A background review never rejects unobserved (review of review-lane): its failure is settled as the
           // request's error, and if even that fails the slot is still freed below.
           .catch(error => {
-            try { reportSafe(settleUnexpectedError(store, request, options.clock, error)); } catch { /* settled on its next sweep */ }
+            try { reportSafe(settleUnexpectedError(store, request, options.clock, error)); } catch { owed.set(request.id, { request, error }); }
           })
           .finally(() => {
             active.delete(request.id);
@@ -542,6 +550,7 @@ export function startReviewSlots(store: Store, args: {
       return started;
     },
     inFlight: () => active.size,
+    owed: () => owed.size,
     drain: async () => {
       while (active.size > 0) await Promise.allSettled([...active.values()]);
     },

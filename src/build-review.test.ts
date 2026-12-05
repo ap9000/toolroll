@@ -9,7 +9,7 @@ import { validateNote } from "./decision.js";
 import { runWords } from "./needs-you.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -620,26 +620,46 @@ describe("review slot budget (startReviewSlots)", () => {
   });
 });
 
-describe("a review that fails in the background", () => {
-  test("never leaves an unobserved rejection, and its slot is freed", async () => {
+describe("a review whose outcome can't be written", () => {
+  test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
-    fileTask("work-fail");
-    const run = finishedBuild("work-fail");
+    fileTask("work-owed");
+    const run = finishedBuild("work-owed");
     maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
     process.on("unhandledRejection", onUnhandled);
+    const realTransact = store.transact.bind(store);
+    let failWrites = false;
+    const spy = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (failWrites) throw new Error("database is locked");
+      return realTransact(work as never);
+    }) as typeof store.transact);
     try {
-      const agent: Runner = async () => { throw new Error("the reviewer process vanished"); };
+      // The reviewer finishes, but every write after it (the finishing write and the fallback) fails.
+      const agent: Runner = async (_file, _args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        failWrites = true;
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [] }, session_id: "owed-1" }) };
+      };
       let freed = 0;
       const slots = startReviewSlots(store, { slots: 2, onSlotFree: () => { freed++; } });
-      expect(slots.start({ runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent })).toBe(1);
+      const opts = { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now, agent };
+      expect(slots.start(opts)).toBe(1);
       await slots.drain();
       await new Promise(resolve => setImmediate(resolve));
-      expect(slots.inFlight()).toBe(0);
       expect(freed).toBe(1);
+      expect(slots.owed()).toBe(1);
       expect(unhandled).toEqual([]);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).toMatchObject({ state: "pending" });
+
+      // Writes work again: the next beat settles what was owed, and nothing stays pending.
+      failWrites = false;
+      slots.start(opts);
+      expect(slots.owed()).toBe(0);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).not.toMatchObject({ state: "pending" });
     } finally {
+      spy.mockRestore();
       process.off("unhandledRejection", onUnhandled);
     }
   });
