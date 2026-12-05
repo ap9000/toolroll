@@ -6,7 +6,7 @@ import {
   run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, terminateLiveProviders, NOT_FOUND_CODE,
   JSONL_EVENT_HARD_CAP,
   retryTransientSpawn, isTransientSpawnFailure, type SpawnAttempt,
-  agentNamed, execTargetOf,
+  agentNamed, execTargetOf, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE,
 } from "./exec.js";
 import * as processTree from "./process-tree.js";
 import { adapterFor, PROVIDER_IDS } from "./provider.js";
@@ -753,20 +753,41 @@ describe("a live Claude session's account across several results", () => {
 });
 
 describe("a plain command whose output something it started still holds", () => {
-  test.skipIf(process.platform === "win32")("finishes soon after the command exits, with what it wrote, instead of waiting for the holder", async () => {
+  const killHolder = (stdout: string) => {
+    const holder = Number(/pid=(\d+)/.exec(stdout)?.[1]);
+    if (Number.isSafeInteger(holder) && holder > 1) { try { process.kill(holder, "SIGKILL"); } catch { /* gone */ } }
+  };
+
+  test.skipIf(process.platform === "win32")("finishes after the drain instead of waiting for the holder, and says its output was closed", async () => {
     const started = Date.now();
-    // The shell exits at once; its background job keeps the shell's stdout open for 30 s (and prints its pid first).
-    const result = await run("/bin/sh", ["-c", "sleep 30 & echo pid=$!; echo hi"], { timeoutMs: 60_000 });
-    const elapsed = Date.now() - started;
-    const holder = Number(/pid=(\d+)/.exec(result.stdout)?.[1]);
+    // The shell exits at once; its background job keeps the shell's stdout open for 60 s (and prints its pid first).
+    const result = await run("/bin/sh", ["-c", "sleep 60 & echo pid=$!; echo hi"], { timeoutMs: 120_000 });
     try {
+      // The holder is still alive: the call returned because of the drain, not because the holder let go.
+      const holder = Number(/pid=(\d+)/.exec(result.stdout)?.[1]);
+      expect(() => process.kill(holder, 0)).not.toThrow();
+      expect(result.timedOut).toBe(false);
       expect(result.code).toBe(0);
       expect(result.stdout).toContain("hi");
-      // Well under the holder's 30 s: the exit-drain backstop (EXIT_DRAIN_MS) closed the pipes.
-      expect(elapsed).toBeLessThan(15_000);
-    } finally {
-      if (Number.isSafeInteger(holder) && holder > 1) { try { process.kill(holder, "SIGKILL"); } catch { /* gone */ } }
-    }
+      expect(result.heldOutput).toBe(true);
+      expect(result.stderr).toContain(PIPES_HELD_NOTE);
+      expect(Date.now() - started).toBeLessThan(PIPES_AFTER_EXIT_MS + 8_000);
+    } finally { killHolder(result.stdout); }
+  });
+
+  test.skipIf(process.platform === "win32")("keeps output a background job writes within the drain window, and isn't marked", async () => {
+    const result = await run("/bin/sh", ["-c", "(sleep 2; printf late) & printf early"], { timeoutMs: 60_000 });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toBe("earlylate");
+    expect(result.heldOutput).toBeUndefined();
+  });
+
+  test.skipIf(process.platform === "win32")("a failing command's exit code survives a held pipe", async () => {
+    const result = await run("/bin/sh", ["-c", "sleep 60 & echo pid=$!; exit 7"], { timeoutMs: 120_000 });
+    try {
+      expect(result.code).toBe(7);
+      expect(result.heldOutput).toBe(true);
+    } finally { killHolder(result.stdout); }
   });
 });
 

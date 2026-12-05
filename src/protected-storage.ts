@@ -391,21 +391,29 @@ export type SpawnedLook = { stdout: string; outcome: "done" | "timed-out" | "fai
 export function spawnLook(command: string, args: readonly string[], limitMs: number): Promise<SpawnedLook> {
   return new Promise(settle => {
     let stdout = "", over = false, timedOut = false, settled = false;
-    const finish = (outcome: SpawnedLook["outcome"], detail: string) => { if (settled) return; settled = true; clearTimeout(timer); settle({ stdout, outcome, detail }); };
+    let backstop: ReturnType<typeof setTimeout> | undefined;
+    const finish = (outcome: SpawnedLook["outcome"], detail: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (backstop !== undefined) clearTimeout(backstop);
+      settle({ stdout, outcome, detail });
+    };
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }) });
     } catch (error) { settle({ stdout: "", outcome: "failed", detail: error instanceof Error ? error.message : String(error) }); return; }
-    // Killed at the limit; and settled as timed out shortly after even if "close" never comes (every launch joins this
-    // one check, so a check that never settles would hold all of them).
-    const timer = setTimeout(() => {
-      timedOut = true;
+    // Killed (at the limit, or for saying too much) and settled shortly after even if "close" never comes: every launch
+    // joins this one check, so a check that never settled would hold all of them. Its pipe is closed too.
+    const killAndSettle = (outcome: SpawnedLook["outcome"], detail: string) => {
       try { child.kill("SIGKILL"); } catch { /* gone */ }
-      const backstop = setTimeout(() => finish("timed-out", ""), 2_000);
+      if (backstop !== undefined) return;
+      backstop = setTimeout(() => { try { child.stdout?.destroy(); } catch { /* gone */ } finish(outcome, detail); }, 2_000);
       backstop.unref?.();
-    }, limitMs);
+    };
+    const timer = setTimeout(() => { timedOut = true; killAndSettle("timed-out", ""); }, limitMs);
     child.stdout?.setEncoding("utf8");
-    child.stdout?.on("data", (chunk: string) => { if (stdout.length + chunk.length > LOOK_OUTPUT_MAX) { over = true; child.kill("SIGKILL"); } else stdout += chunk; });
+    child.stdout?.on("data", (chunk: string) => { if (stdout.length + chunk.length > LOOK_OUTPUT_MAX) { over = true; killAndSettle("failed", "the check said too much"); } else stdout += chunk; });
     child.on("error", error => finish("failed", error.message));
     child.on("close", (code, signal) => {
       if (timedOut) finish("timed-out", "");
