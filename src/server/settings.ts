@@ -2795,6 +2795,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const hiddenAgents = makers.filter(one => one.on).length - shortList.length;
     const allAgents = query.get("agents") === "all" || hiddenAgents === 0;
     const offered = new Set((allAgents ? makers : shortList).map(one => one.provider));
+    // The page draws each role's menu with its current choice only (the page goes out uncompressed, and every option is
+    // drawn twice: for the app and for no script); the page's script fetches the full menus (GET /settings/models/menus)
+    // when they are opened. ?agents=all and ?menus=1 draw them in full, for a browser without the script.
+    const lazyMenus = query.get("agents") !== "all" && query.get("menus") !== "1";
+    const currentOnly = (groups: RoleView["groups"], current: string): RoleView["groups"] => groups.flatMap(group => {
+      const options = group.options.filter(option => `${group.provider}|${option.value}` === current);
+      return options.length === 0 ? [] : [{ ...group, options }];
+    });
     // One provider's options, read once for every role that offers it (and the agent check below).
     const optionsRead = new Map<ProviderId, ReturnType<typeof modelOptions>>();
     const optionsOf = (provider: ProviderId) => {
@@ -2817,7 +2825,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         && !((slot.phase === "plan" || slot.phase === "review") && buildsOnly(one.provider))
         && !(slot.phase === "repair" && build.ok && one.provider !== build.spec.provider))
         .map(one => ({ label: one.label, provider: one.provider, options: optionsOf(one.provider) }));
-      return { key: slotKey(slot), label: slotWords(slot), current: own === null ? "" : `${own.provider}|${own.model ?? ""}`, words, unset, groups, tier: slot.tier !== "routine" };
+      const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
+      return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups: lazyMenus ? currentOnly(groups, current) : groups, tier: slot.tier !== "routine" };
     });
     const inUse = presetInUse(store, scope);
     const unchosen = repo === null && ALL_SLOTS.every(slot => rowAt(store, INSTALLATION_SCOPE, slot) === null);
@@ -2863,7 +2872,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }
       : undefined;
     return {
-      runtimes, watch: watchState(store), roles, agents: { all: allAgents, hidden: hiddenAgents }, csrf, canManage, said, problem,
+      runtimes, watch: watchState(store), roles, agents: { all: allAgents, hidden: hiddenAgents }, ...(lazyMenus ? { menusLater: true as const } : {}), csrf, canManage, said, problem,
       chat: chat === null ? null : { words: `Leads and chat use ${chatName} · ${modelWords(store, chat.provider, chat.model)}` },
       fresh: (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(store, source)).filter(model => isNewModel(model, now)).slice(0, 12),
       scope: { value: scope, label: repo === null ? "All projects" : projectName(repo), digest: stateDigest(store, scope),
@@ -3097,6 +3106,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.models-update": modelsAct("update"),
     "settings.models-agent": modelsSave,
     "engine.models": modelsRead,
+    "settings.models-menus": modelsMenus,
     "settings.models-apply": modelsApply,
     "settings.models-act": modelsAct("other"),
     "settings.models-accept": modelsRuleAct("accept"),
@@ -4256,6 +4266,28 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return done("said", wanted === "fast" ? "Fast mode is on." : "Secure mode is on. Setup and approvals ask for your password.");
   }
 
+  /** GET /settings/models/menus?scope=…&agents=all|short: Settings → Models' role menus in full, fetched by the page when
+   * they are opened (its first paint carries each role's current choice only). Each agent's options once, and per role
+   * the agents its menu offers, in order: the same menus ?agents=all (or ?menus=1) draws. */
+  async function modelsMenus(ctx: HandlerContext): Promise<void> {
+    const { who, response, now, url } = ctx;
+    if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
+    const query = new URLSearchParams({ menus: "1" });
+    const scope = url.searchParams.get("scope");
+    if (scope !== null) query.set("scope", scope);
+    if (url.searchParams.get("agents") === "all") query.set("agents", "all");
+    const view = modelsView(store.isInstanceOperator(who.name), who.session.csrf, now, null, null, query);
+    const providers: Record<string, { label: string; options: RoleView["groups"][number]["options"] }> = {};
+    const roles: Record<string, string[]> = {};
+    for (const role of view.roles) {
+      roles[role.key] = role.groups.map(group => {
+        providers[group.provider] ??= { label: group.label, options: group.options };
+        return group.provider;
+      });
+    }
+    response.setHeader("cache-control", "no-store");
+    return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope.value, agents: view.agents, providers, roles }));
+  }
   return { registrations, modelsView };
 }
 

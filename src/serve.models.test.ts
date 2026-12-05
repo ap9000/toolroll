@@ -151,20 +151,48 @@ test("a fresh installation: the page opens on Sized by job, ready to apply, with
 test("nothing detected and nothing chosen: the menus list the recommended preset's agents, the rest behind More agents; a hidden one still saves", async () => {
   const cookie = await login("alex", password);
   const short = await page(cookie);
-  // Sized by job runs on Claude: its menus are listed, every other agent waits behind "More agents".
-  expect(short).toContain(`value="claude|${SONNET}"`);
+  // The page draws each role's current choice only (nothing is chosen yet): no agent's option list rides along.
+  expect(short).not.toContain(`value="claude|${SONNET}"`);
   expect(short).not.toContain('value="codex|');
   expect(short).not.toContain('value="antigravity|__custom__"');
   expect(short).toContain("agents=all#models-roles");
+  // The menus, read when opened: Sized by job runs on Claude, so the short menus list Claude; every agent with
+  // agents=all. Each agent's options come once, however many roles offer it.
+  type Menus = { agents: { all: boolean; hidden: number }; providers: Record<string, { label: string; options: { value: string }[] }>; roles: Record<string, string[]> };
+  const menus = async (query: string, headers: Record<string, string> = { cookie }) => fetch(`${base}/settings/models/menus${query}`, { headers: { accept: "application/json", ...headers }, redirect: "manual" });
+  const shortMenus = await (await menus("?agents=short")).json() as Menus;
+  expect(shortMenus.agents).toMatchObject({ all: false });
+  expect(shortMenus.agents.hidden).toBeGreaterThan(0);
+  expect(Object.keys(shortMenus.providers)).toContain("claude");
+  expect(Object.keys(shortMenus.providers)).not.toContain("codex");
+  expect(shortMenus.roles["build"]).toEqual(["claude"]);
+  expect(shortMenus.providers["claude"]!.options.map(one => one.value)).toContain(SONNET);
+  const allText = await (await menus(`?agents=all&scope=${INSTALLATION_SCOPE}`)).text();
+  const allMenus = JSON.parse(allText) as Menus;
+  expect(allMenus.agents.all).toBe(true);
+  expect(Object.keys(allMenus.providers)).toEqual(expect.arrayContaining(["claude", "codex", "antigravity"]));
+  expect(allMenus.roles["build"]).toEqual(expect.arrayContaining(["claude", "codex", "antigravity"]));
+  expect(allText.split(`"value":"${SONNET}"`).length - 1).toBe(1);
+  // The menus are the page's own read: a bearer (an API token) and no session are refused.
+  const minted = mintApiToken();
+  store.createApiToken({ id: minted.id, account: "alex", name: "read", secretHash: minted.hash, access: "act", projects: null, expiresAt: new Date(Date.now() + 86_400_000).toISOString(), by: "alex" }, new Date());
+  expect([401, 403]).toContain((await menus("", { authorization: `Bearer ${minted.token}` })).status);
+  expect((await menus("", {})).status).not.toBe(200);
+  // Without the page's script, More agents and ?menus=1 draw the full menus.
   const all = await page(cookie, "/settings/models?agents=all");
   expect(all).toContain('value="codex|');
   expect(all).toContain('value="antigravity|__custom__"');
   expect(all).toContain("Fewer agents");
+  expect(await page(cookie, "/settings/models?menus=1")).toContain(`value="claude|${SONNET}"`);
   expect(Buffer.byteLength(short)).toBeLessThan(Buffer.byteLength(all));
-  // Saving an agent the short menus leave out still works.
+  // Saving an agent the short menus leave out still works, and the page then draws that choice (and only it).
   const save = new URLSearchParams({ csrf: field(short, "csrf"), digest: field(short, "digest"), scope: INSTALLATION_SCOPE, build: "antigravity|gemini-4-neon", password });
   expect((await post({ cookie }, "/settings/models/agent", save)).location).toMatch(/said=/);
   expect(store.phaseConfig(INSTALLATION_SCOPE, "build")).toMatchObject({ provider: "antigravity", model: "gemini-4-neon" });
+  store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", SONNET, "alex", new Date());
+  const after = await page(cookie);
+  expect(after).toContain(`value="claude|${SONNET}"`);
+  expect(after).not.toContain(`value="claude|${OPUS}"`);
 });
 
 test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports free-text model fallback, and moves repair-strong with build", async () => {
