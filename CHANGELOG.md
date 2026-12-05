@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.142 — 2026-12-06
+
+Updates finish on their own, finished builds are never thrown away, and Work and Settings load lighter.
+
+**Fixed**
+- `toolroll update` no longer refuses in a loop when the console didn't release the coding workspace: the update now
+  records every process under the service, the console included.
+- A finished build is no longer failed as "moved to another branch" when one branch read comes back empty.
+- The Mac app files a "Just code" task instead of silently doing nothing.
+- `toolroll task regate` queues the review it promises, and only for the exact commit it checked.
+
+**Changed**
+- Work and its board load their own code only, and Settings → Models shows each role's current choice first with the
+  rest of the menus on "More agents": all three pages are back under their speed budgets.
+- The automatic reviewer files its non-blocking findings on a revision as one follow-up task instead of another round.
+- Gemini CLI 0.60 is refused with the exact downgrade command (0.57.x stays the attested range).
+- Small fixes: the phone budget-alert link, code-map admission, task help and stale records.
+
 ## 0.9.141 — 2026-12-06
 
 The Result tab and the engine views read each fact once per request again.
