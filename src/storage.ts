@@ -9,6 +9,7 @@
  */
 import { execFile, spawnSync } from "node:child_process";
 import { lstatSync, readdirSync } from "node:fs";
+import { lstat, readdir } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DEPS_FOLDER, sharedCopies } from "./shared-deps.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -165,8 +166,42 @@ export async function diskBytesAsync(paths: readonly string[], run: typeof duOnc
       }
     }
   }
-  for (const path of paths) if (!sizes.has(path)) sizes.set(path, treeBytes(path));
+  for (const path of paths) if (!sizes.has(path)) sizes.set(path, await treeBytesAsync(path));
   return sizes;
+}
+
+/** Names a size walk never enters: private Git copies of a remote's main (remote-main.ts), never evidence of a run. */
+export function walkSkips(name: string): boolean {
+  return name.startsWith(".remote-main-") || name === REMOTE_MAINS_FOLDER;
+}
+/** The folder under the evidence root that holds each project's private copy of its remote's main (remote-main.ts). */
+export const REMOTE_MAINS_FOLDER = ".remote-mains";
+/** How many entries one async walk looks at before answering what it has counted. */
+export const TREE_WALK_ENTRIES = 200_000;
+/** How many entries between yields to the event loop. */
+const TREE_WALK_YIELD = 256;
+
+/** treeBytes without holding the event loop: async lstat and readdir, links never followed, `.remote-main-*` and
+ * `.remote-mains` never entered, a yield every few hundred entries, and at most `maxEntries` looked at (a partial
+ * count past that: sizes are for display, never a decision). */
+export async function treeBytesAsync(path: string, options: { maxEntries?: number } = {}): Promise<number> {
+  const maxEntries = options.maxEntries ?? TREE_WALK_ENTRIES;
+  let total = 0;
+  let seen = 0;
+  const pending = [path];
+  while (pending.length > 0 && seen < maxEntries) {
+    const at = pending.pop()!;
+    seen++;
+    if (seen % TREE_WALK_YIELD === 0) await new Promise<void>(done => setImmediate(done));
+    let stat;
+    try { stat = await lstat(at); } catch { continue; }
+    total += typeof stat.blocks === "number" ? stat.blocks * 512 : stat.size;
+    if (!stat.isDirectory()) continue;
+    let names: string[] = [];
+    try { names = await readdir(at); } catch { names = []; }
+    for (const name of names) if (!walkSkips(name)) pending.push(join(at, name));
+  }
+  return total;
 }
 
 /** `du -sk` over a batch, its output whatever it managed (a slow disk or a failure answers what it has, or nothing). */

@@ -78,19 +78,19 @@ test("periods: evidence 28 days and the rest forever by default; a day count, we
   expect(changes.every(one => one.source === "policy" && one.actor === "alex")).toBe(true);
 });
 
-test("with every period forever the sweep deletes nothing and writes nothing", () => {
+test("with every period forever the sweep deletes nothing and writes nothing", async () => {
   // Ready, not completed: its progress updates are still needed, so the fixed rule (notification-retention.ts) has
   // nothing either.
   const done = work("ready");
   store.setRetentionPeriod("evidence", null, "alex", NOW);
   const before = ledgerCount();
-  const swept = sweepRetention(store, root, NOW);
+  const swept = (await sweepRetention(store, root, NOW));
   expect(swept).toMatchObject({ counts: [], freed: 0, ledgerId: null });
   expect(ledgerCount()).toBe(before);
   expect(readVerifiedArtifact(root, store.artifactsFor(done.run)[0]!).ok).toBe(true);
 });
 
-test("the sweep removes only evidence older than its period, and never what a task still needs; one ledger entry says what and how much", () => {
+test("the sweep removes only evidence older than its period, and never what a task still needs; one ledger entry says what and how much", async () => {
   const completed = work("completed");
   const cancelled = work("cancelled");
   const recent = work("completed", new Date(NOW.getTime() - 5 * DAY));
@@ -101,11 +101,11 @@ test("the sweep removes only evidence older than its period, and never what a ta
   store.setRetentionPeriod("evidence", 30, "alex", NOW);
   const before = ledgerCount();
 
-  const preview = retentionPlan(store, root, NOW);
+  const preview = (await retentionPlan(store, root, NOW));
   expect(preview.items.evidence.map(one => one.run).sort()).toEqual([completed.run, cancelled.run].sort());
   expect(existsSync(join(root, String(completed.run), "check.log"))).toBe(true);
 
-  const swept = sweepRetention(store, root, NOW);
+  const swept = (await sweepRetention(store, root, NOW));
   const evidence = swept.counts.find(one => one.kind === "evidence")!;
   expect(evidence.count).toBe(2);
   expect(swept.freed).toBeGreaterThanOrEqual(80_000);
@@ -125,12 +125,12 @@ test("the sweep removes only evidence older than its period, and never what a ta
   expect(entry.detail).toMatch(/^2 runs' evidence; \d+ progress updates; about \d+ KB freed$/);
 
   // Nothing left to remove: the next sweep says so and frees nothing.
-  const again = sweepRetention(store, root, new Date(NOW.getTime() + DAY));
+  const again = (await sweepRetention(store, root, new Date(NOW.getTime() + DAY)));
   expect(again.freed).toBe(0);
   expect(store.actionLedger({ repos: null }).find(one => one.id === again.ledgerId)!.detail).toBe("nothing was due");
 });
 
-test("chat messages, notifications and finished checkout records older than their periods go; newer ones and those a task needs stay", () => {
+test("chat messages, notifications and finished checkout records older than their periods go; newer ones and those a task needs stay", async () => {
   const open = work("queued");
   const finished = work("completed");
   const thread = (scope: "lead" | "task", key: string | null) => Number(store.handle.prepare("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES ('alex', 'd', ?, ?, ?)").run(OLD.toISOString(), scope, key).lastInsertRowid);
@@ -158,7 +158,7 @@ test("chat messages, notifications and finished checkout records older than thei
   checkout(onDisk, finished.ref, OLD);
 
   everything(30);
-  const swept = sweepRetention(store, root, NOW);
+  const swept = (await sweepRetention(store, root, NOW));
   const count = (kind: string) => swept.counts.find(one => one.kind === kind)!.count;
   expect([count("chat"), count("notifications"), count("checkouts")]).toEqual([1, 1, 1]);
 
@@ -175,47 +175,47 @@ test("chat messages, notifications and finished checkout records older than thei
   expect(detail).toMatch(/about \d+ KB freed$/);
 });
 
-test("the action ledger is never removed, whatever the periods", () => {
+test("the action ledger is never removed, whatever the periods", async () => {
   work("completed");
   everything(7);
   const before = store.handle.prepare("SELECT id FROM action_ledger ORDER BY id").all().map(row => Number(row["id"]));
   expect(before.length).toBeGreaterThan(0);
-  sweepRetention(store, root, new Date("2030-01-01T00:00:00.000Z"));
+  (await sweepRetention(store, root, new Date("2030-01-01T00:00:00.000Z")));
   const after = store.handle.prepare("SELECT id FROM action_ledger ORDER BY id").all().map(row => Number(row["id"]));
   expect(after.slice(0, before.length)).toEqual(before);
   expect(after).toHaveLength(before.length + 1);
   expect(store.ledgerChain({ full: true }).ok).toBe(true);
 });
 
-test("the sweep runs once a day", () => {
+test("the sweep runs once a day", async () => {
   const first = work("completed");
   everything(30);
-  expect(dailyRetention(store, root, NOW)).not.toBeNull();
+  expect((await dailyRetention(store, root, NOW))).not.toBeNull();
   const second = work("completed");
-  expect(dailyRetention(store, root, new Date(NOW.getTime() + DAY - 1))).toBeNull();
+  expect((await dailyRetention(store, root, new Date(NOW.getTime() + DAY - 1)))).toBeNull();
   expect(readVerifiedArtifact(root, store.artifactsFor(second.run)[0]!).ok).toBe(true);
-  expect(dailyRetention(store, root, new Date(NOW.getTime() + DAY))).not.toBeNull();
+  expect((await dailyRetention(store, root, new Date(NOW.getTime() + DAY)))).not.toBeNull();
   expect(readVerifiedArtifact(root, store.artifactsFor(second.run)[0]!).ok).toBe(false);
   expect(readVerifiedArtifact(root, store.artifactsFor(first.run)[0]!).ok).toBe(false);
 });
 
-test("evidence keeps 28 days only while nobody chose: a saved choice, forever included, replaces it", () => {
+test("evidence keeps 28 days only while nobody chose: a saved choice, forever included, replaces it", async () => {
   const old = work("completed", new Date(NOW.getTime() - 40 * DAY));
   const young = work("completed", new Date(NOW.getTime() - 20 * DAY));
   expect(store.retentionChosen()).toEqual({});
-  expect(retentionPlan(store, root, NOW).items.evidence.map(one => one.run)).toEqual([old.run]);
+  expect((await retentionPlan(store, root, NOW)).items.evidence.map(one => one.run)).toEqual([old.run]);
   store.setRetentionPeriod("evidence", null, "alex", NOW);
   expect(store.retentionPeriods().evidence).toBeNull();
   expect(store.retentionChosen()).toEqual({ evidence: null });
-  expect(retentionPlan(store, root, NOW).items.evidence).toEqual([]);
+  expect((await retentionPlan(store, root, NOW)).items.evidence).toEqual([]);
   store.setRetentionPeriod("evidence", 1, "alex", NOW);
   expect(store.retentionPeriods().evidence).toBe(1);
-  expect(retentionPlan(store, root, NOW).items.evidence.map(one => one.run).sort((a, b) => a - b)).toEqual([old.run, young.run].sort((a, b) => a - b));
+  expect((await retentionPlan(store, root, NOW)).items.evidence.map(one => one.run).sort((a, b) => a - b)).toEqual([old.run, young.run].sort((a, b) => a - b));
   expect(store.actionLedger({ repos: null }).filter(one => one.action === "retention changed: evidence").map(one => one.detail).sort())
     .toEqual(["28 days → forever", "forever → 1 day"]);
 });
 
-test("a 1-day sweep never removes what a task still needs: Ready, unfinished, failed, on hold, live or a release candidate", () => {
+test("a 1-day sweep never removes what a task still needs: Ready, unfinished, failed, on hold, live or a release candidate", async () => {
   const twoDaysAgo = new Date(NOW.getTime() - 2 * DAY);
   const completed = work("completed", twoDaysAgo);
   const ready = work("ready", twoDaysAgo);
@@ -228,7 +228,7 @@ test("a 1-day sweep never removes what a task still needs: Ready, unfinished, fa
   store.handle.prepare("INSERT INTO task_scope (task_id, goal, proposed_at, digest, candidate) VALUES (?, 'g', ?, 'd', 'abc')").run(candidate.id, NOW.toISOString());
   store.setRetentionPeriod("evidence", 1, "alex", NOW);
 
-  const swept = sweepRetention(store, root, NOW);
+  const swept = (await sweepRetention(store, root, NOW));
   expect(swept.counts.find(one => one.kind === "evidence")!.count).toBe(1);
   expect(readVerifiedArtifact(root, store.artifactsFor(completed.run)[0]!)).toEqual({ ok: false, problem: "the file was removed by the retention setting" });
   for (const kept of [ready, queued, failed, held, live, candidate]) expect(readVerifiedArtifact(root, store.artifactsFor(kept.run)[0]!).ok).toBe(true);
@@ -296,7 +296,7 @@ test("Settings → Retention is an instance operator's; saving takes the passwor
   }
 });
 
-test("a completed task's evidence stays while any revision below it is unfinished (Ready included), at any depth", () => {
+test("a completed task's evidence stays while any revision below it is unfinished (Ready included), at any depth", async () => {
   const parent = work("completed");
   const child = work("completed");
   const grandchild = work("ready");
@@ -305,14 +305,14 @@ test("a completed task's evidence stays while any revision below it is unfinishe
   const lone = work("completed");
   store.setRetentionPeriod("evidence", 30, "alex", NOW);
   // The Ready grandchild's review still reads its ancestors' evidence: neither ancestor's goes, nor its own.
-  expect(retentionPlan(store, root, NOW).items.evidence.map(one => one.run)).toEqual([lone.run]);
+  expect((await retentionPlan(store, root, NOW)).items.evidence.map(one => one.run)).toEqual([lone.run]);
   // Once it's completed too, the whole family's can go.
   store.recordAction({ at: NOW.toISOString(), actor: "operator:alex", repo: REPO, taskId: grandchild.id, runId: grandchild.run, action: COMPLETION_ACTION, outcome: "b".repeat(64), source: "work" });
-  expect(retentionPlan(store, root, NOW).items.evidence.map(one => one.run).sort((a, b) => a - b)).toEqual([parent.run, child.run, grandchild.run, lone.run].sort((a, b) => a - b));
+  expect((await retentionPlan(store, root, NOW)).items.evidence.map(one => one.run).sort((a, b) => a - b)).toEqual([parent.run, child.run, grandchild.run, lone.run].sort((a, b) => a - b));
 });
 
 
-test("a retention sweep reclaims a file over 25% free without changing kept history or summaries", () => {
+test("a retention sweep reclaims a file over 25% free without changing kept history or summaries", async () => {
   const kept = work("ready");
   store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at, exited_at) VALUES(?, 1234, 'fixture', 1, ?, ?)").run(kept.run, OLD.toISOString(), OLD.toISOString());
   store.compactRunProcesses(NOW);
@@ -321,7 +321,7 @@ test("a retention sweep reclaims a file over 25% free without changing kept hist
   store.handle.exec("DELETE FROM reclaim_fixture");
   const summaries = store.handle.prepare("SELECT * FROM run_process_summary").all();
   expect(summaries).toHaveLength(1);
-  const sweep = dailyRetention(store, root, NOW)!;
+  const sweep = (await dailyRetention(store, root, NOW))!;
   expect(sweep.ledgerId).toBeGreaterThan(0);
   expect(statSync(file).size).toBeLessThan(bytes / 2);
   expect(store.handle.prepare("PRAGMA freelist_count").get()?.["freelist_count"]).toBe(0);

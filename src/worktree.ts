@@ -26,6 +26,7 @@
 import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
@@ -34,7 +35,7 @@ import { currentMachineId, isThisMachine } from "./machine-identity.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
-import { diskBytes } from "./storage.js";
+import { diskBytesAsync } from "./storage.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
@@ -994,9 +995,12 @@ export class WorktreePool {
       if (!idle(now) || !wanted(now!)) return { ok: false, message: `${row.path} is in use` };
       // Held while it slims: another process's lease sees this process in it.
       try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
-      const sizes = diskBytes(drop.map(one => join(row.path, one)));
+      // Measured without holding the event loop; it is asked again after, right before anything goes.
+      const sizes = await diskBytesAsync(drop.map(one => join(row.path, one)));
+      const again = this.store.getWorktree(row.path);
+      if (!idle(again) || !wanted(again!)) return { ok: false, message: `${row.path} is in use` };
       this.store.forgetWorktreeSetup(row.path);
-      for (const one of drop) rmSync(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
+      for (const one of drop) await rm(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
       return { ok: true, dropped: drop, bytes: [...sizes.values()].reduce((sum, one) => sum + one, 0) };
     } finally {
       if (held) rmSync(note, { force: true });

@@ -19,6 +19,7 @@ import { run as exec } from "./exec.js";
 import { openStore } from "./store.js";
 import { acquire } from "./claim.js";
 import { WorktreePool } from "./worktree.js";
+import { RemoteMains, type RemoteMainRead } from "./remote-main.js";
 import type { Runner } from "./builder.js";
 import { createSweepSupervisor, storageSweepSupervisor } from "./storage-sweep-process.js";
 import { hangingSweep } from "../test/sweep-process.js";
@@ -272,6 +273,70 @@ describe("watch — the loop, zero tokens idle", () => {
       const report = JSON.parse(lines.join("\n"));
       if (!recover) expect(report).toMatchObject({ reason: "reconciliation-failed", ticks: 0 });
     } finally { adoption.mockRestore(); }
+  });
+
+  test("a recorded remote whose fetch never returns does not hold back the first dispatch; recovery and adoption still come first", async () => {
+    const { runnerToken, approverToken } = await setup();
+    // A finished result whose branch is still there: the landed-work look reads the recorded remote's main for it.
+    await approved("t-landed", approverToken);
+    expect(await run(["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"])).toBe(EXIT.ok);
+    const recording = openStore(db);
+    recording.upsertProject(repo, "repo", new Date(), { remoteUrl: "https://trusted.example/repo.git" });
+    recording.close();
+    await approved("t-next", approverToken);
+    let release: (read: RemoteMainRead) => void = () => {};
+    let fetchStarted: () => void = () => {};
+    const started = new Promise<void>(done => { fetchStarted = done; });
+    let pending = false;
+    const read = vi.spyOn(RemoteMains.prototype, "read").mockImplementation(() => {
+      pending = true;
+      fetchStarted();
+      return new Promise<RemoteMainRead>(done => { release = one => { pending = false; done(one); }; });
+    });
+    let adopted = false;
+    const adopt = WorktreePool.prototype.adopt;
+    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
+      const result = await adopt.apply(this, args);
+      adopted = true;
+      return result;
+    });
+    let dispatchedWhilePending: boolean | null = null;
+    let adoptedFirst = false;
+    try {
+      const built = untilDone("t-next");
+      const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+        "--for", "60000", "--max", "1", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"], async (...args) => {
+        // The fact waited on is the remote fetch having started; the ceiling only turns a look that never reaches it into a failed assertion.
+        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a fetch that never starts; the fetch starting is the fact waited on
+        dispatchedWhilePending ??= pending;
+        adoptedFirst = adopted;
+        return agent(...args);
+      }, () => {
+        const done = built.stop();
+        // The fetch is let go only once the build is done, so stopping the watch can finish its pass.
+        if (done) release({ ok: false, why: "released by the test" });
+        return done;
+      }).finally(built.close);
+      expect(code, lines.join("\n")).toBe(EXIT.ok);
+      expect(read).toHaveBeenCalled();
+      expect(dispatchedWhilePending).toBe(true);
+      expect(adoptedFirst).toBe(true);
+    } finally { release({ ok: false, why: "released by the test" }); read.mockRestore(); adoption.mockRestore(); }
+  });
+
+  test("a failure after recovery and adoption is reported but never pauses admission", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await approved("t-after", approverToken);
+    let failures = 0;
+    const prune = vi.spyOn(WorktreePool.prototype, "prune").mockImplementation(async () => { failures++; throw new Error("simulated cleanup failure"); });
+    try {
+      const built = untilDone("t-after");
+      const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+        "--for", "60000", "--max", "1", "--reconcile-every", "25", "--json"], agent, built.stop).finally(built.close);
+      expect(code, lines.join("\n")).toBe(EXIT.ok);
+      expect(failures).toBeGreaterThan(0);
+      expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true });
+    } finally { prune.mockRestore(); }
   });
 
   test("legacy queued reviews retire without agent calls, verdict changes or retry loops", async () => {

@@ -159,21 +159,21 @@ test("each step is bounded: whole families up to the batch, the rest on the next
   expect(keys()).toEqual([]);
 });
 
-test("the daily sweep runs the fixed rule whatever the periods and says what it did in one ledger entry", () => {
+test("the daily sweep runs the fixed rule whatever the periods and says what it did in one ledger entry", async () => {
   const done = task(true);
   delivered(ping(done.ref, "run-finished", "r1", 1));
   store.setRetentionPeriod("evidence", null, "alex", NOW);
-  const swept = sweepRetention(store, join(dir, "evidence"), NOW);
+  const swept = (await sweepRetention(store, join(dir, "evidence"), NOW));
   expect(swept.lifecycle?.pings).toBeGreaterThanOrEqual(1);
   const entry = store.actionLedger({ repos: null }).find(one => one.id === swept.ledgerId)!;
   expect(entry).toMatchObject({ action: "retention sweep", outcome: "removed", source: "policy" });
   expect(entry.detail).toMatch(/progress update/);
   // Nothing left: the next day's sweep writes nothing, as before.
-  const again = sweepRetention(store, join(dir, "evidence"), new Date(NOW.getTime() + 86_400_000));
+  const again = (await sweepRetention(store, join(dir, "evidence"), new Date(NOW.getTime() + 86_400_000)));
   expect(again).toMatchObject({ ledgerId: null, freed: 0 });
 });
 
-test("resolved-notification retention never splits a lifecycle family: the producer's next ping isn't dropped (Codex review)", () => {
+test("resolved-notification retention never splits a lifecycle family: the producer's next ping isn't dropped (Codex review)", async () => {
   const placed = task(false);
   const held = () => keys().filter(key => key.startsWith(`life:task-held:t${placed.ref}:`));
   // Held and released a month ago (ordinal 1), and again this week (ordinal 2).
@@ -183,7 +183,7 @@ test("resolved-notification retention never splits a lifecycle family: the produ
   // Putting the task away resolves its updates (store.ts archive); here the old one is resolved the same way.
   store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE dedupe_key = ?").run(OLD.toISOString(), `life:task-held:t${placed.ref}:1`);
   store.setRetentionPeriod("notifications", 30, "alex", NOW);
-  sweepRetention(store, join(dir, "evidence"), NOW);
+  (await sweepRetention(store, join(dir, "evidence"), NOW));
   // Ordinal 1 stays: deleting it would make the producer count one, number the next ping 2, and collide.
   expect(held()).toHaveLength(2);
   store.hold(placed.ref, "waiting", null, NOW);

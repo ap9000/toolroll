@@ -257,14 +257,17 @@ describe("completion trusts nothing a build can write", () => {
     expect(fetches.length).toBeGreaterThan(0);
     for (const args of fetches) {
       expect(args[0]).toBe("--git-dir");
-      expect(args[1]!.startsWith(join(root, ".remote-main-"))).toBe(true);
+      expect(args[1]!.startsWith(join(root, ".remote-mains") + "/")).toBe(true);
       expect(args).toEqual(expect.arrayContaining(["core.hooksPath=/dev/null", "protocol.ext.allow=never", "credential.helper="]));
       expect([trustedUrl, repo]).toContain(args[args.indexOf("--") + 1]);
       expect(args).toContain(args.includes(trustedUrl) ? "protocol.file.allow=never" : "protocol.file.allow=always");
     }
     expect(fetches.filter(args => args.includes(repo)).map(args => args.at(-1))).toEqual([`+${picked.head}:refs/toolroll/results/${picked.head}`]);
-    // The private directories are gone after the pass.
-    expect(existsSync(root) ? readdirSync(root).filter(name => name.startsWith(".remote-main-")) : []).toEqual([]);
+    // No per-pass folders: the project's one private directory is kept for the next pass, holding only remote main.
+    expect(readdirSync(root).filter(name => name.startsWith(".remote-main"))).toEqual([".remote-mains"]);
+    const kept = readdirSync(join(root, ".remote-mains")).map(name => join(root, ".remote-mains", name));
+    expect(kept).toHaveLength(1);
+    expect(sh(dir, ["--git-dir", kept[0]!, "for-each-ref", "--format=%(refname)"])).toBe("refs/toolroll/remote-main");
   });
 
   test("a failed re-fetch before teardown keeps every item pending", async () => {
