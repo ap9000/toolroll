@@ -4,6 +4,19 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.140 — 2026-12-06
+
+No spawned helper can hold a chat thread or flow hostage, and reviews send work back only for what matters.
+
+**Fixed**
+- Chat threads, flows, onboarding, evals, the iOS canvas capture, the Linux sandbox launch and the controller no
+  longer wait forever on output that something a finished command started still holds; the controller's last log
+  line is kept.
+
+**Changed**
+- The automatic reviewer sends work back only for a security hole, a skipped approval or check, data loss, a crash,
+  or a broken normal path; rare races and weak tests are follow-ups, not send-backs.
+
 ## 0.9.139 — 2026-12-06
 
 Toolroll's worker never stalls behind a command that already finished.
