@@ -538,8 +538,9 @@ export async function laptopStatus(store: Store, databaseFile: string, seams: La
 
 /** Whether Toolroll's own login item is installed here (its unit file exists). Reads one path; asks no supervisor. */
 export function backgroundInstalled(seams: LaptopSeams = {}): boolean {
-  const s = resolveSeams(seams);
-  return (s.platform === "darwin" || s.platform === "linux") && existsSync(unitPath(s.platform, s.home));
+  // A status read needs only the unit's path, never the command-only agent/terminal checks (which may spawn ps).
+  const platform = seams.platform ?? process.platform;
+  return (platform === "darwin" || platform === "linux") && existsSync(unitPath(platform, seams.home ?? homedir()));
 }
 
 /**

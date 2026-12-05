@@ -5,7 +5,7 @@
  * queued.
  */
 import { request as httpRequest } from "node:http";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 const effects = vi.hoisted(() => ({ list: [] as string[], on: false }));
 const note = (what: string) => { if (effects.on) effects.list.push(what); };
@@ -27,9 +27,20 @@ vi.mock("node:https", async original => {
 });
 
 import { ROUTES } from "./route-table.js";
+import { backgroundInstalled } from "../laptop-background.js";
+import * as prompt from "../prompt.js";
 import { inReadOnlyRequest } from "../read-only-request.js";
 import { openQuietWorld, type QuietWorld } from "../../test/quiet-world.js";
 
+test("background installation status never runs the command-only agent ancestry probe", () => {
+  const probe = vi.spyOn(prompt, "underAgent").mockImplementation(() => { throw Error("status read probed process ancestry"); });
+  try {
+    expect(backgroundInstalled({ platform: "linux", home: import.meta.dirname })).toBe(false);
+    expect(probe).not.toHaveBeenCalled();
+  } finally { probe.mockRestore(); }
+});
+
+describe("console reads", () => {
 let world: QuietWorld;
 beforeEach(async () => {
   effects.list.length = 0; effects.on = false;
@@ -142,4 +153,5 @@ test("a probe of a real open stream (GET /live/ping, fluid pages 1b) only reads:
   expect(world.changed(before, world.snapshot())).toEqual([]);
   expect(world.changed(files, world.files())).toEqual([]);
   expect(effects.list).toEqual([]);
+});
 });

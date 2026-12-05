@@ -602,9 +602,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/chat.ts#createChatHandlers@1>pushSubscribe@13": 1,
     // Starting a Flexible thread (pre-enable): the person's yes to its terms card, proved as an approval's is.
     "src/server/engine-api.ts#<module>": 2,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@16": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@24": 1,
-    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@28": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadStart@17": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadTurn@25": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>threadShipSendBack@29": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     // The widening step-ups (chat-management.md §0a.3): a subagent's suggested looser rule, a gallery flow from anyone,
     // a trigger from anyone, the kit's GitHub issues, a tool grant and a looser rule; ordinary step-ups, never fresh.
@@ -1077,7 +1077,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@2": 4,
     // Fast/Secure owner mode: Check agent from console requires operator credential proof in secure mode.
-    "src/server/engine-api.ts#createEngineHandlers@6>agentsAttest@36>done:store.transact(_)@6": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>agentsAttest@37>done:store.transact(_)@6": 1,
     "src/server/flows.ts#createFlowsHandlers@1": 2,
     "src/server/flows.ts#createFlowsHandlers@1>triggerAct@33><anonymous>@1": 2,
     "src/server/guards.ts#createSharedGuards@1>authenticateCredential@1": 1,
@@ -1188,7 +1188,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/lead-tools.ts#<module>": 2,
     "src/lead-tools.ts#LEAD_TOOL_HANDLERS.propose_review.handle@63": 1,
     "src/server/engine-api.ts#<module>": 2,
-    "src/server/engine-api.ts#createEngineHandlers@6>taskSteps@18": 1,
+    "src/server/engine-api.ts#createEngineHandlers@6>taskSteps@19": 1,
     "src/server/send-back-build.ts#revisionApproval@2": 1,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
     "src/server/task-views.ts#<module>": 2,
