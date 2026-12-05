@@ -101,7 +101,7 @@ const CARD_KIND: Record<string, [string, KitIcon]> = {
   unhold: ["Hold", "send"], answer: ["Decision", "check"], agents: ["Agents", "file"], control: ["Control", "file"], action: ["Action", "file"],
 };
 /** A card's state as one chip: a proposal that waits on this person's confirmation is the solid ink Needs you. */
-export function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissable">): { word: string; tone: ChipTone } {
+function cardChip(card: Pick<BrowserActionCard, "state" | "primary" | "dismissable">): { word: string; tone: ChipTone } {
   switch (card.state) {
     case "pending":
       if (card.primary?.kind === "link" && !card.dismissable) return { word: "Shortcut", tone: "" };

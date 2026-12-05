@@ -20,12 +20,11 @@ import { freshDraft, loadDraft, saveDraft, type SteerDraft } from "./steer-compo
 import { markAgentSeen, watchAgent } from "../mutation-key.js";
 import { pageHeld } from "../navigate.js";
 
-export { elapsedWords } from "./elapsed-words.js";
 import { elapsedWords } from "./elapsed-words.js";
 import { clockWords, HydrationMark, sameDay, useBrowserState, weekdayClockWords } from "../render-env.js";
 
 /** "Running 4 min", or "Ran 25 min · finished 45 min ago": how long it ran, and when it ended, each labelled. */
-export function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, now: number): string {
+function timeWords(row: Pick<BrowserAgentRow, "startedAt" | "endedAt">, now: number): string {
   if (row.endedAt === null) return `Running ${elapsedWords(row.startedAt, now)}`;
   const since = now - Date.parse(row.endedAt);
   return `Ran ${elapsedWords(row.startedAt, Date.parse(row.endedAt))} · finished ${since < 60_000 ? "just now" : `${elapsedWords(row.endedAt, now)} ago`}`;

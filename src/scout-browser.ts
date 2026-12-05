@@ -332,7 +332,7 @@ export function ownNpm(execPath: string = process.execPath): string | null {
  * before ready.json is written. The npm cache and Chrome for Testing stay in the folder, never in the user's caches.
  * Residual: Chrome for Testing comes from Playwright's own download over HTTPS, without a pinned hash.
  */
-export async function ensureScoutBrowserHelper(helpers: string, timeoutMs = 600_000): Promise<{ ok: true } | { ok: false; reason: string }> {
+async function ensureScoutBrowserHelper(helpers: string, timeoutMs = 600_000): Promise<{ ok: true } | { ok: false; reason: string }> {
   const helper = scoutBrowserHelper(helpers);
   if (helperReady(helper.folder)) return { ok: true };
   const npm = ownNpm();

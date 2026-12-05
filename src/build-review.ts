@@ -41,7 +41,7 @@ import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 
-export { buildReviewOf, buildReviewLines, findingWords, type BuildReviewView } from "./review-switch.js";
+export { buildReviewOf } from "./review-switch.js";
 
 const AUTOMATIC_REVIEWER = "automatic review";
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60_000;

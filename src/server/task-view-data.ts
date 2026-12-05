@@ -59,7 +59,6 @@ import { parseExecutionPlanDocument } from "../plan.js";
 import { projectName } from "../project.js";
 import { sandboxTermsWords } from "../project-sandbox.js";
 import { coverageStateWords, dispatchStatusToken, manualReviewOnly, plainReasonWords, reviewConflict, semanticCoverage, type CriterionMatrixRow, type ProofVerdict } from "../proof.js";
-import { providerName } from "../provider-auth.js";
 import { providerCaptures } from "../provider-capture.js";
 import { qualityModeTitle, type QualityMode } from "../quality.js";
 import { RELEASE_CI_RUNNING_WORDS } from "../release-ci-hold.js";
@@ -103,7 +102,6 @@ import { linkWords, originNote, requestName, requestWords, type TaskOrigin } fro
 import { assignmentStageOf, demoChecksOf, requirementWordOf, stageOfCode, STATUS_MORE } from "../task-status.js";
 import { archivedWords } from "../tidy.js";
 import { buildProgressOf, dispatchActionLabel, earlierAttemptsWords, receiptPublicationWords, resultStatusOf, REVIEW_TOKENS, stepRowsOf, workStatusOf, type DisplayStatus, type ReviewFacts, type WorkStatus } from "../workspace-projection.js";
-import { writesWords } from "../writes-mode.js";
 import { isOverdue } from "./chrome-helpers.js";
 import { reviewHref, taskChatHref, taskHref } from "./http.js";
 import { sentenceCase } from "./screen.js";
@@ -1708,4 +1706,4 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   };
 }
 
-export { approvalSummaryOf, checkAccessWords, codexCommandsOffline, gateWords, networkWords, providerName, sandboxTermsWords, stepRowsOf, writesWords };
+export { approvalSummaryOf, checkAccessWords, codexCommandsOffline, gateWords, networkWords, sandboxTermsWords, stepRowsOf };

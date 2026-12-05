@@ -44,7 +44,10 @@ const qAll = (s: Store, q: string, ...a: unknown[]) => s.handle.prepare(q).all(.
 const qRun = (s: Store, q: string, ...a: unknown[]) => s.handle.prepare(q).run(...a);
 
 // 1. Conversation History, Secrets Redaction & Turn Records (`flexible-conversation.ts`)
-export const FLEXIBLE_REPLY_KEPT = 20_000, FLEXIBLE_HISTORY_CHARS = 24_000, CONVERSATION_BEGIN = "--- BEGIN CONVERSATION SO FAR ---", CONVERSATION_END = "--- END CONVERSATION SO FAR ---", TURN_RECORDS_DIR = "turns", TURN_RECORDS_BYTES = 512 * 1024;
+const FLEXIBLE_REPLY_KEPT = 20_000, FLEXIBLE_HISTORY_CHARS = 24_000;
+export const CONVERSATION_BEGIN = "--- BEGIN CONVERSATION SO FAR ---", CONVERSATION_END = "--- END CONVERSATION SO FAR ---";
+const TURN_RECORDS_DIR = "turns";
+export const TURN_RECORDS_BYTES = 512 * 1024;
 const FILES_NAMED = 12, FILE_NAME_CHARS = 200, LINE_CHARS = 2_000, TURN_KINDS: ReadonlySet<string> = new Set(["say", "step", "done", "cut", "cap"]);
 const LINE_PREFIX = /^(?:[\s>|*+#-]|\d+[.)]\s|\/\/)+/, KEY_BEGIN = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/, KEY_END = /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/;
 export const keyShaped = (text: string): boolean => liveSecretHit(text) || liveSecretHit(cleanLiveText(text));
@@ -383,7 +386,8 @@ function canonical(value: unknown): string {
 const flexibleInputDigest = (tool: string, input: Record<string, unknown>) => createHash("sha256").update(canonical({ tool, input }), "utf8").digest("hex");
 
 const TAB_MARK = "→", TAB_SHOWN = `${TAB_MARK}   `, FLEXIBLE_DETAIL_CHARS = 30_000, FILE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
-export const FLEXIBLE_SCOPE_LINES = 200, FLEXIBLE_SCOPE_CHARS = 16_000;
+export const FLEXIBLE_SCOPE_LINES = 200;
+const FLEXIBLE_SCOPE_CHARS = 16_000;
 
 function scopeOf(tool: string, input: Record<string, unknown>): { lines: string[]; complete: boolean; why: string | null } {
   const unshown = (raw: string[], why: string) => ({ lines: [...raw.slice(0, 10).map(l => cardText(l, 300)), ...(raw.length > 10 ? [`… and ${raw.length - 10} more lines`] : []), `This can't be allowed from here: ${why}. You can deny it.`], complete: false, why });

@@ -21,7 +21,7 @@ const asOfWords = (card: ChatCard): string => `${marked(card) ? "Parts not marke
 const footWords = (card: ChatCard): string[] => sourced(card) ? [asOfWords(card)] : [];
 const reportWords = "Reported by the agent, not Toolroll's records";
 /** A Text part is the lead's (a model's) words: always labelled as such, on every app, never as a record. */
-export const LEAD_NOTE_WORDS = "The lead's note, not Toolroll's records";
+const LEAD_NOTE_WORDS = "The lead's note, not Toolroll's records";
 const moreWords = (more: number): string => `and ${more} more`;
 /** A part's heading, unless it only repeats the card's title. */
 const headOf = (card: ChatCard, heading: string): string[] => heading === card.title ? [] : [heading];

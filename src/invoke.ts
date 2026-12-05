@@ -1649,7 +1649,7 @@ function stampLaunch(store: Store, runs: readonly number[], stamp: CheckStamp): 
 }
 
 /** The digest of a launch's whole fence (its denied paths and grants, canonical), as stamped on its run (C11). */
-export function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
+function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
   return createHash("sha256").update(`toolroll:fence:${canonicalJson({ fence: [...fence], grants: grants as unknown as Record<string, unknown> })}`).digest("hex").slice(0, 32);
 }
 

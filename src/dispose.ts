@@ -469,7 +469,6 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
 /** How long a task waits after the storage check couldn't finish before it tries again on its own. */
 const STORAGE_RETRY_MS = 10 * 60_000;
-export { STORAGE_HOLD_PREFIX };
 
 /**
  * The storage HOLD: the check couldn't finish, so no launch can be fenced
@@ -477,7 +476,7 @@ export { STORAGE_HOLD_PREFIX };
  * who allowed access in Privacy & Security needn't do more), and "Try again"
  * (unhold) lifts it at once. One message per task an hour, with the words.
  */
-export function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
+function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
   store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + STORAGE_RETRY_MS) }, now);
   store.enqueueNotification(
     {

@@ -33,7 +33,7 @@ import { projectFile } from "./project-file.js";
 
 
 import { LANGUAGE_WORDS, type ScriptLanguage } from "./flows.js";
-export { LANGUAGE_WORDS, SCRIPT_LANGUAGES } from "./flows.js";
+export { SCRIPT_LANGUAGES } from "./flows.js";
 const EXTENSION: Record<ScriptLanguage, string> = { shell: "sh", python: "py", node: "mjs" };
 const LOG_CHARS = 64_000;
 

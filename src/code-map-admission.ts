@@ -156,7 +156,7 @@ export function codeMapAdmission(store: Store, input: { run: number; taskRef: nu
 // ---- the full map file ---------------------------------------------------------------------------------------------
 
 type DeliveryReason = "no-confinement" | "write-failed" | "sha-mismatch" | "version-pruned" | "not-selected";
-export const deliveryRoot = (databaseFile: string): string => join(dirname(realpathSync(databaseFile)), "code-map-delivery");
+const deliveryRoot = (databaseFile: string): string => join(dirname(realpathSync(databaseFile)), "code-map-delivery");
 const FILE_NAME = "code-map.json";
 const fileOf = (root: string, run: number, attempt: number): string => join(root, `${run}-${attempt}`, FILE_NAME);
 

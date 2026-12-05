@@ -14,7 +14,6 @@ import { CHECKS_OUT_OF_DATE } from "./task-status.js";
 import { firstRunAgentLines, firstTaskOf, withNext, type DetectedAgent } from "./agent-detect.js";
 
 const SIGN_IN_COMMAND = "claude auth login";
-export const SANDBOX_COMMAND = "npx toolroll demo";
 /** How a person starts on a real project (the demo hands off to this). */
 export const START_COMMAND = "npx toolroll";
 /** How it works, once, above the composer until the first request. */
