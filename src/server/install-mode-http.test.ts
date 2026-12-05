@@ -128,9 +128,9 @@ describe("an existing install, then It's just me", () => {
     const page = await (await get("/settings/general")).text();
     expect(page).toContain("Just you.");
     expect(page).not.toContain('href="/settings/change/just-me"');
-    // Fast mode with an explicit planner configured (beforeAll sets plan) defaults to plan-first;
-    // Secure mode stays plan-first (one mode derivation, Finding 7); Fast without an explicit planner defaults to just-code.
-    expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));
+    // Installation presets don't select a planner for this project. Fast mode defaults to just-code;
+    // Secure mode stays plan-first even without a project planner.
+    expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "just-code" }));
     try {
       setOwnerMode(store, "secure", "alex", new Date());
       expect(await hello()).toEqual(expect.objectContaining({ mode: "solo", defaultChain: "plan-first" }));

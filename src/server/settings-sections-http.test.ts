@@ -60,9 +60,9 @@ describe("General, per persona", () => {
   test("each reads what it reads today, and an API token reads without the controls", async () => {
     const read = async (headers: Record<string, string>) => { const answer = await get("/settings/general", headers); expect(answer.status).toBe(200); return nativePage(await answer.text()); };
     const operator = await read({ cookie: sessions.operator.cookie });
-    expect(sectionsOf(operator)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "task-sizing", "flexible", "flexible-sign-in", "advanced"]);
+    expect(sectionsOf(operator)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "flexible-sign-in", "advanced"]);
     const viewer = await read({ cookie: sessions.viewer.cookie });
-    expect(sectionsOf(viewer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "task-sizing", "flexible", "advanced"]);
+    expect(sectionsOf(viewer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
     expect(viewer).toContain("Forget now");
     expect(viewer).toContain('action="/settings/advanced"');
     // Task sizing: everyone with installation access reads it; only an instance operator is offered the change.
@@ -72,10 +72,10 @@ describe("General, per persona", () => {
     expect(operator).toContain('href="/settings/change/flexible"');
     expect(viewer).not.toContain('href="/settings/change/flexible"');
     const limited = await read({ cookie: sessions.limited.cookie });
-    expect(sectionsOf(limited)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "flexible-sign-in", "advanced"]);
+    expect(sectionsOf(limited)).toEqual(["appearance", "this-browser", "your-password", "install-mode", "owner-mode", "flexible-sign-in", "advanced"]);
     expect(limited).not.toContain("/settings/passwordless");
     const bearer = await read({ authorization: `Bearer ${token}` });
-    expect(sectionsOf(bearer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "task-sizing", "flexible", "advanced"]);
+    expect(sectionsOf(bearer)).toEqual(["appearance", "this-browser", "your-password", "version", "install-mode", "owner-mode", "task-sizing", "flexible", "advanced"]);
     expect(bearer).not.toContain("Forget now");
     expect(bearer).not.toContain('action="/settings/advanced"');
   });

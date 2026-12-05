@@ -2,10 +2,9 @@
  * The terminal workbench's Agents screen, through the real console routes (stand-in binaries and a stand-in pty that
  * emits output: no real sign-in, install or model call):
  *
- * - an agent's own sign-in or install starts only for the terminal workbench's own session (its terminal key epoch,
- *   a local owner's, solo, over direct loopback): a browser session, a full password session with the password typed
- *   (only that rule refuses it), a request through a proxy, a team install and a valid API token are each refused, and
- *   nothing runs;
+ * - an agent's own sign-in or install starts for the local terminal workbench or the Fast owner's full browser session.
+ *   A local browser session without the terminal epoch, a Secure full session even with its password typed, a request
+ *   through a proxy, a team install and a valid API token are each refused, and nothing runs;
  * - it runs exactly the trusted install with Toolroll's own arguments, from a fresh empty folder, with an environment
  *   built from nothing; an untrusted binary earlier on PATH runs nothing; a launcher's interpreter is pinned (its real
  *   path runs with the script's), and a `node` linked into a project checkout never runs;
@@ -25,6 +24,7 @@ import { MAX_LIVE_TERMINALS, TerminalHost, type Pty, type TerminalViewer } from 
 import { agentsReadSchema, linkRedemptionSchema, modelsReadSchema, termStartedSchema } from "../contracts/engine-api.js";
 import { mintApiToken } from "../api-tokens.js";
 import { hashPassword } from "../scope.js";
+import { setOwnerMode } from "../owner-mode.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
 
 type Spawned = { file: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv; exit: (code: number) => void; emit: (text: string) => void };
@@ -347,7 +347,7 @@ test("models: the workbench adds a second builder for small tasks through the sa
   expect(light).toMatchObject({ label: "Builder for small tasks", current: "" });
   expect(before.roles.find(one => one.key === "build-strong")!.label).toBe("Builder for large or risky tasks");
   const labels = light.choices.map(one => one.label);
-  expect(labels).toContain("Gemini (not installed)");
+  expect(labels).toContain("Gemini CLI (not installed)");
   expect(labels).toContain("Codex");
   const saved = await post("/settings/models/agent", who, { password: "", scope: "installation", digest: before.digest, "build-light": "claude|claude-haiku-5-5" });
   expect(saved.headers.location).toMatch(/said=/);
@@ -393,14 +393,15 @@ test("models: a solo local owner changes them through Settings → Models' write
   expect(spawned).toEqual([]);
 });
 
-// A full password session of the only operator, on this computer, solo, with the password typed now: everything a
-// browser terminal start needs. Only the workbench rule refuses it.
-test("a full browser session, password typed, starts no pane: only the terminal workbench's own session does", async () => {
+// Secure keeps the workbench denial even with the password typed; Fast admits the same owner's full browser session
+// without a password, using the same trusted command and credential-free environment.
+test("a full browser session starts no agent pane in Secure mode; the Fast owner needs no password", async () => {
   const { openStore } = await import("../store.js");
   const { createDecisionServer } = await import("../serve.js");
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-agent-full-")));
   const store = openStore(":memory:");
   expect(store.bootstrapApproverIfNone("alex", hashPassword("alex-password-1"), new Date())).toEqual({ ok: true });
+  setOwnerMode(store, "secure", "alex", new Date());
   path = trusted;
   const server = createDecisionServer({ store, evidenceRoot: dir, repos: [dir], terminalHost: host, agentCommandEnv: () => ({ PATH: path, HOME: bins }) } as Parameters<typeof createDecisionServer>[0]);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -413,6 +414,16 @@ test("a full browser session, password typed, starts no pane: only the terminal 
       body: new URLSearchParams({ csrf, agent: "codex", password: "alex-password-1" }), redirect: "manual" });
     expect({ status: answer.status, body: await answer.json() }).toEqual({ status: 403, body: { ok: false, error: WORKBENCH_ONLY } });
     expect(spawned).toEqual([]);
+    expect((await fetch(`${base}/session/forget-password`, { method: "POST", headers: { cookie, origin: base },
+      body: new URLSearchParams({ csrf, return: "/term" }), redirect: "manual" })).status).toBe(303);
+    setOwnerMode(store, "fast", "alex", new Date());
+    const fast = await fetch(`${base}/term/agent/sign-in`, { method: "POST", headers: { cookie, origin: base, accept: "application/json" },
+      body: new URLSearchParams({ csrf, agent: "codex", password: "" }), redirect: "manual" });
+    expect({ status: fast.status, body: await fast.json() }).toEqual({ status: 200, body: { ok: true, id: expect.stringMatching(/^[0-9a-f]{32}$/) } });
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.file).toBe(realpathSync("/bin/sh"));
+    expect(spawned[0]!.args).toEqual([realpathSync(join(trusted, "codex")), "login"]);
+    expect(JSON.stringify(spawned[0]!.env)).not.toContain("never-handed-on");
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();
