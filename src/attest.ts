@@ -37,6 +37,10 @@ export type AttestationRange = {
 /** Tier-1 providers deliberately have NO entry: no probe, no new refusal —
  * their spawn road stays byte-identical (spec A2). */
 const ATTESTATIONS: Partial<Record<ProviderId, AttestationRange>> = {
+  // 0.60.0 was run through the 0.57.0 steps on 2026-12-05 and is NOT attested.
+  // No sign-in was reachable, so S1, S3 and S4 could not run, and an untrusted
+  // folder now lowers the approval mode instead of refusing. See
+  // docs/CERTIFICATION.md, "Gemini CLI 0.60.0 attestation (2026-12-05)".
   gemini: { floor: "0.57.0", ceiling: "0.58.0", fixturesAt: "0.57.0" },
 };
 
