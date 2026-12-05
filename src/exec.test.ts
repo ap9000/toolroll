@@ -752,6 +752,24 @@ describe("a live Claude session's account across several results", () => {
   });
 });
 
+describe("a plain command whose output something it started still holds", () => {
+  test.skipIf(process.platform === "win32")("finishes soon after the command exits, with what it wrote, instead of waiting for the holder", async () => {
+    const started = Date.now();
+    // The shell exits at once; its background job keeps the shell's stdout open for 30 s (and prints its pid first).
+    const result = await run("/bin/sh", ["-c", "sleep 30 & echo pid=$!; echo hi"], { timeoutMs: 60_000 });
+    const elapsed = Date.now() - started;
+    const holder = Number(/pid=(\d+)/.exec(result.stdout)?.[1]);
+    try {
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain("hi");
+      // Well under the holder's 30 s: the exit-drain backstop (EXIT_DRAIN_MS) closed the pipes.
+      expect(elapsed).toBeLessThan(15_000);
+    } finally {
+      if (Number.isSafeInteger(holder) && holder > 1) { try { process.kill(holder, "SIGKILL"); } catch { /* gone */ } }
+    }
+  });
+});
+
 describe("finding the agent's own process in a listing", () => {
   test("by its listed name, or on Linux by its program when the listing shows Node 24's \"MainThread\"", () => {
     const programs: Record<number, string> = { [fakePid(2)]: "node", [fakePid(3)]: "bwrap" };

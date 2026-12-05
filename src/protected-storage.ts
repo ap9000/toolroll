@@ -396,7 +396,14 @@ export function spawnLook(command: string, args: readonly string[], limitMs: num
     try {
       child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], env: withoutLeadTokenEnv({ ...process.env, ELECTRON_RUN_AS_NODE: "1" }) });
     } catch (error) { settle({ stdout: "", outcome: "failed", detail: error instanceof Error ? error.message : String(error) }); return; }
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, limitMs);
+    // Killed at the limit; and settled as timed out shortly after even if "close" never comes (every launch joins this
+    // one check, so a check that never settles would hold all of them).
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { child.kill("SIGKILL"); } catch { /* gone */ }
+      const backstop = setTimeout(() => finish("timed-out", ""), 2_000);
+      backstop.unref?.();
+    }, limitMs);
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => { if (stdout.length + chunk.length > LOOK_OUTPUT_MAX) { over = true; child.kill("SIGKILL"); } else stdout += chunk; });
     child.on("error", error => finish("failed", error.message));

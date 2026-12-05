@@ -783,8 +783,21 @@ export function run(file: string, args: readonly string[], options: RunOptions =
             });
           },
         );
+        // execFile calls back on "close", when every holder of the child's stdout and stderr has let go. A process
+        // that exited while something it started still holds them (git's git-remote-https, a shell's background job)
+        // would leave this pending forever, its caller holding whatever lock it took. Once the child itself has
+        // exited, its output gets EXIT_DRAIN_MS to close; then the pipes are destroyed and the callback runs with what
+        // arrived. The same backstop follows the hard kill.
+        let drain: ReturnType<typeof setTimeout> | undefined;
+        const unblock = () => {
+          if (drain !== undefined) return;
+          drain = setTimeout(() => { try { child.stdout?.destroy(); child.stderr?.destroy(); } catch { /* closed */ } }, EXIT_DRAIN_MS);
+          drain.unref?.();
+        };
+        child.once("exit", unblock);
+        child.once("close", () => { if (drain !== undefined) clearTimeout(drain); });
         if (timeoutMs > 0) {
-          hardKill = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } }, timeoutMs + TERM_GRACE_MS);
+          hardKill = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } unblock(); }, timeoutMs + TERM_GRACE_MS);
           hardKill.unref?.();
         }
       }),
@@ -793,6 +806,8 @@ export function run(file: string, args: readonly string[], options: RunOptions =
 
 /** How long a timed-out plain command has to exit after SIGTERM before it is killed outright. */
 export const TERM_GRACE_MS = 2_000;
+/** How long an exited command's output may stay open (held by something it started) before its pipes are closed. */
+export const EXIT_DRAIN_MS = 3_000;
 
 /**
  * The buffered transport for process-group providers (claude): spawn
