@@ -22,6 +22,7 @@ import { type FailureExplanation } from '../needs-you.js';
 import { type OidcClaims,type OidcProvider,type OidcVisit } from "../oidc.js";
 import { type Principal } from "../operate-remote.js";
 import { type VerifiedApprover } from "../principal.js";
+import type { LeadFollowStart } from "../lead-follow.js";
 import { type ProjectSettingsView, type ToolsView } from "../settings-data.js";
 import { type ProviderConnection } from "../provider-connection.js";
 import { type ProviderId } from "../provider.js";
@@ -121,7 +122,7 @@ export interface ServerRuntime {
   teamChatProvider: TeamChatProviderResolver;
   pullRequestTargetOf: (runId: number) => string | null;
   chatEnablement: () => ChatEnablement;
-  startLeadConversation: (who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: boolean | "explicit-on", now: Date, scope?: LeadThreadScope, request?: string) => number;
+  startLeadConversation: (who: Who, principal: VerifiedApprover, enabled: Extract<ChatEnablement, { ok: true; }>, ceilingUsd: number, follow: LeadFollowStart, now: Date, scope?: LeadThreadScope, request?: string) => number;
   projectFamilyPeek: (repo: string, now: Date) => ProjectPeek;
   needsYouBadge: (project: string | null) => { count: number; saturated: boolean; };
   liveRefreshSeconds: () => number;

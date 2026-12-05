@@ -424,6 +424,26 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(asked[0]!.thread).toBe(thread2.id);
   });
 
+  test("an explicit off at conversation start turns an enabled grant off, and later starts inherit off", async () => {
+    follow(t0);
+    store.endLeadSessionsFor(who.name, who.name, at(1));
+    store.closeLeadThreadsFor(who.name, at(1));
+    const session2 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(1));
+    const thread2 = store.openLeadThread(who.name, who.ceilingDigest, at(1)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, "explicit-off", at(1))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    file("off-1", at(2));
+    store.setTaskState("off-1", "cancelled", at(3));
+    await pass(at(4));
+    expect(asked).toHaveLength(0);
+    store.endLeadSessionsFor(who.name, who.name, at(5));
+    store.closeLeadThreadsFor(who.name, at(5));
+    const session3 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(5));
+    const thread3 = store.openLeadThread(who.name, who.ceilingDigest, at(5)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session3)!, thread3, true, at(5))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+  });
+
   test("a met commitment starts exactly one follow turn with the met line as untrusted context", async () => {
     // A commitment already met before follow was enabled does not wake the lead.
     recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Old reminder", condition: { kind: "time", at: at(-5).toISOString() } }, at(-10));

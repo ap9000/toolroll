@@ -57,7 +57,7 @@ import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
-import { configureLeadFollow,leadFollowStatus } from '../lead-follow.js';
+import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { leadActivity } from "../lead-voice.js";
 import { limitsView } from "../settings-data.js";
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
@@ -403,6 +403,7 @@ export function createChatHandlers(
       coordinatorDecisions: decisionsFor(store, coordinatorRows),
       now,
       returnTo: focusTask === null ? "/chat" : taskChatHref(focusTask.id),
+      followDefault: leadFollowStartDefault(store, who.name),
     });
     const fallbackSensitive = enabled.ok && ((!isSubscriptionChatProvider(enabled.config.provider) && who.role === "approver") || fallbackView.candidates.length > 0);
     return sendScreen(
@@ -806,8 +807,12 @@ export function createChatHandlers(
     const token = body.get("token") ?? "";
     const verified = token === "" ? verifyApproverStanding(store, who.name, who.session.generation, managedRepos()) : verifyApproverByPassword(store, who.name, token, managedRepos());
     if (!verified.ok) return redirect(response, chatReturnWithSaid(back, token === "" ? "Your access changed. Sign in again to start chat." : "That password did not match."));
-    // A ticked box is the person's explicit choice and wins over an earlier off; an unticked box posts nothing.
-    startLeadConversation(who, verified.who, enabled, ceilingUsd, body.get("follow") === "yes" ? "explicit-on" : false, now);
+    // The start form always posts follow=no and, when the box is ticked, also follow=yes. Any yes is an explicit on
+    // that wins over an earlier off; only no is an explicit off; no field at all keeps the default (on for a
+    // first-time owner, otherwise the owner's carried choice).
+    const follows = body.getAll("follow");
+    const follow = follows.includes("yes") ? "explicit-on" : follows.includes("no") ? "explicit-off" : true;
+    startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now);
     return redirect(response, back);
   }
   async function leadFollow(ctx: HandlerContext): Promise<void> {
@@ -2030,6 +2035,7 @@ function chatFallbackViewData(data: {
   coordinatorDecisions: Map<number, Decision>;
   now: Date;
   returnTo: string;
+  followDefault: boolean;
 }): BrowserChatFallbackView {
   const heading = data.focusTask === null ? "Chat" : data.focusTask.title;
   if (!data.enabled.ok) {
@@ -2086,6 +2092,7 @@ function chatFallbackViewData(data: {
       providerLabel: providerName(config.provider),
       weeklyCeilingWords: chatMoney(config.weeklyCeilingMicrousd),
       returnTo: data.returnTo,
+      follow: data.followDefault,
     },
     coordinatorProposals: data.canManage
       ? data.coordinatorRows.map(one => coordinatorProposalData(one, data.now, data.coordinatorDecisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, data.returnTo))

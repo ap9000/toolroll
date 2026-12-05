@@ -52,14 +52,22 @@ export function configureLeadFollow(store: Store, who: VerifiedApprover, session
 /** Carry the owner's follow preference onto a new conversation: if their latest grant is enabled,
  * or there is none and `start` is true, record a fresh grant bound to the new session and thread.
  * An earlier explicit off (`enabled: false`) stays off unless `start` is 'explicit-on': the person's
- * choice made while starting this conversation wins over the inherited preference. */
-export function carryLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, start: boolean | 'explicit-on', now: Date): boolean {
+ * choice made while starting this conversation wins over the inherited preference. 'explicit-off'
+ * records a disabled grant bound to the new conversation, so later starts inherit off. */
+export function carryLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, start: LeadFollowStart, now: Date): boolean {
   if (!isVerifiedApprover(who)) return false;
   return store.transact(() => {
+    if (start === 'explicit-off') { configureLeadFollow(store, who, session, thread, false, now); return false; }
     const latest = grantFor(store, who.name);
     if (start !== 'explicit-on' && (latest !== null ? !latest.enabled : !start)) return false;
     return configureLeadFollow(store, who, session, thread, true, now);
   });
+}
+export type LeadFollowStart = boolean | 'explicit-on' | 'explicit-off';
+
+/** The start form's initial follow choice: the owner's latest grant, or on when they have none. */
+export function leadFollowStartDefault(store: Store, actor: string): boolean {
+  return grantFor(store, actor)?.enabled ?? true;
 }
 
 /** Surface snapshots never establish session/thread ownership. */
