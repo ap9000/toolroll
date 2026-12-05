@@ -2839,15 +2839,17 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       script.updates.push([textUpdate(2, "how do things stand?")]);
       const lines: string[] = [];
       const port = await freePort();
+      // An `up` that ends before the turn starts (one that refused to start) ends the wait at once, not at the deadline.
+      let ended = false;
       const running = runOperate("up", ["--repo", repo, "--port", String(port), "--for", "600000"], line => lines.push(line),
-        { databaseFile: file, telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {} } });
+        { databaseFile: file, telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {} } }).finally(() => { ended = true; });
       const owner = () => {
         const catalog = new DatabaseSync(`${file}.coding.sqlite`, { readOnly: true });
         try { return catalog.prepare("SELECT token, pid, native_pid, clean FROM coding_owner").get(); } finally { catalog.close(); }
       };
       try {
         const deadline = Date.now() + 30_000;
-        while (requests.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+        while (!ended && requests.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
         expect(requests, lines.join("\n")).toHaveLength(1);
         expect(owner()).toMatchObject({ token: expect.stringMatching(/^.{36}$/), pid: process.pid });
         const stoppedAt = Date.now();

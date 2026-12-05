@@ -4,7 +4,9 @@
 // - A stdin user frame that arrives while nothing runs starts a turn. A turn
 //   is FAKE_STEPS assistant messages (default 1), each with its own id; each
 //   step works for FAKE_TURN_MS, then runs its "tool" (one line appended to
-//   FAKE_TOOLS). Then the turn ends with one result carrying its own usage
+//   FAKE_TOOLS). FAKE_TURN_MS may list one duration per step across the
+//   whole process ("8000,100": the first step 8 s, every later one 0.1 s;
+//   the last value repeats). Then the turn ends with one result carrying its own usage
 //   and num_turns (per message, as Claude reports them; total_cost_usd is
 //   the session's running total). One process, a result per turn.
 // - A user frame that arrives mid-turn is folded into the running turn, as
@@ -33,7 +35,9 @@ import { appendFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const stepMs = Number(process.env.FAKE_TURN_MS ?? "100");
+const stepTimes = String(process.env.FAKE_TURN_MS ?? "100").split(",").map(Number);
+/** The nth step overall (1-based) works for the nth listed duration; the last one repeats. */
+const stepMs = n => stepTimes[Math.min(n, stepTimes.length) - 1];
 const steps = Math.max(1, Number(process.env.FAKE_STEPS ?? "1"));
 const doneAfter = Number(process.env.FAKE_DONE_AFTER ?? "1");
 const framesLog = process.env.FAKE_FRAMES ?? null;
@@ -114,7 +118,7 @@ function step(turn) {
     lastCode = 0;
     result(turn, "success");
     startNext();
-  }, stepMs);
+  }, stepMs(messageCount));
 }
 
 function startNext() {
