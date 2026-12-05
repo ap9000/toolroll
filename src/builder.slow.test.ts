@@ -11,7 +11,7 @@ import { quickVerifyKey, runCheckLevel, setProjectCheckLevel } from "./check-lev
 import { setProjectBatchChecks } from "./batch-policy.js";
 import { followUpChecksOf, fullCheckGate } from "./result-follow-ups.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { agentExitWords, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
+import { agentExitWords, BRANCH_REREAD_DELAYS_MS, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
 import { routeDigestOf } from "./phase-routing.js";
 import { openStore, verifiedAuthor, type Store } from "./store.js";
 import { register, retireRunnerIfCurrent } from "./runner.js";
@@ -23,7 +23,7 @@ import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
 import { agentTurnHistory, openAgentQuestions } from "./agent-board.js";
 import { createHash as sha } from "node:crypto";
 import { fakePid } from "../test/fake-pid.js";
-import { runClaudeStreamJsonl, STREAM_INPUT, type RunOptions } from "./exec.js";
+import { PIPES_HELD_NOTE, runClaudeStreamJsonl, STREAM_INPUT, type ExecResult, type RunOptions } from "./exec.js";
 import { fileURLToPath } from "node:url";
 
 const FAKE_CLAUDE = fileURLToPath(new URL("../test/fake-claude-stream.mjs", import.meta.url));
@@ -561,6 +561,74 @@ describe("the builder's gates", () => {
     const result = await build(store, request());
 
     expect(result).toMatchObject({ ok: true, committed: true });
+  });
+
+  // Runs 3636 and admission-rule-v2 build 7: `rev-parse --abbrev-ref HEAD` exited 0 with nothing on stdout (git does
+  // that when HEAD is ambiguous, or its second ref lookup races a ref rewrite) and a finished build ended "moved-branch
+  // … now on ". An unreadable branch is a git failure in git's words; only a branch actually read, and different, moved.
+  describe("an empty or unreadable branch read is a git failure, never moved-branch", () => {
+    const AMBIGUOUS = "error: refname 'HEAD' is ambiguous";
+    /** The gates' happy git, but the n-th branch read (1: before the agent) answers as `nth` says. */
+    const branchReads = (nth: (n: number) => ExecResult | null) => {
+      const asked = { count: 0 };
+      const runner: Runner = async (file, args, options) => {
+        if (args.includes("--abbrev-ref")) { asked.count++; const odd = nth(asked.count); if (odd !== null) return odd; }
+        return git(file, args, options);
+      };
+      return { runner, asked };
+    };
+    const emptyAmbiguous: ExecResult = { ...OK, stdout: "", stderr: `${AMBIGUOUS}\n` };
+
+    test("after the agent: every read empty (exit 0) ends 'git' with git's stderr, asked again before giving up", async () => {
+      claimIt(); approveScope();
+      const { runner, asked } = branchReads(n => n === 1 ? null : emptyAmbiguous);
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining(AMBIGUOUS) });
+      expect(result).not.toMatchObject({ reason: "moved-branch" });
+      expect(asked.count).toBe(1 + 1 + BRANCH_REREAD_DELAYS_MS.length);
+    });
+
+    test("before the agent: an empty read with no stderr ends 'git', never wrong-branch, and nothing runs", async () => {
+      claimIt(); approveScope();
+      agentCalls.length = 0;
+      const { runner } = branchReads(() => ({ ...OK, stdout: "\n" }));
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining("git printed no branch (exit 0)") });
+      expect(agentCalls).toHaveLength(0);
+    });
+
+    test("one empty read, then the right branch: the build commits", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 2 ? emptyAmbiguous : null);
+      expect(await build(store, request({ git: runner }))).toMatchObject({ ok: true, committed: true });
+    });
+
+    test("a branch actually read and different still ends moved-branch", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 1 ? null : { ...OK, stdout: "feat/b\n" });
+      expect(await build(store, request({ git: runner }))).toMatchObject({ ok: false, reason: "moved-branch", message: expect.stringContaining("is now on feat/b") });
+    });
+
+    test("a read whose output was closed early (heldOutput) is unreadable, whatever it printed", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 1 ? null : { ...OK, stdout: "feat/b\n", stderr: PIPES_HELD_NOTE, heldOutput: true });
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining(PIPES_HELD_NOTE.slice(0, 40)) });
+    });
+
+    test("an empty HEAD re-read (exit 0) ends 'git', never moved-head", async () => {
+      claimIt(); approveScope();
+      let heads = 0;
+      const runner: Runner = async (file, args, options) => {
+        if (args.includes("rev-parse") && !args.includes("--abbrev-ref") && args.at(-1) === "HEAD") {
+          heads++;
+          return { ...OK, stdout: heads === 1 ? `${"a".repeat(40)}\n` : "" };
+        }
+        return git(file, args, options);
+      };
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining("git printed no commit (exit 0)") });
+    });
   });
 
   test("the dispatch stamps the run's check level and its checks' own network, before any command runs (check-access.ts)", async () => {
@@ -1415,7 +1483,7 @@ describe("what the builder does afterwards", () => {
       if (args.includes("rev-parse")) {
         // Base reads one sha; the post-agent recheck reads another.
         asked++;
-        return { ...OK, stdout: asked > 1 ? "def456\n" : "abc123\n" };
+        return { ...OK, stdout: asked > 1 ? `${"def456".padEnd(40, "0")}\n` : "abc123\n" };
       }
       return { ...OK, stdout: "" };
     });
