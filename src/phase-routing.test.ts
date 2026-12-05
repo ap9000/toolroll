@@ -506,6 +506,29 @@ describe("routing never recommends an agent that cannot run the phase", () => {
     }
   });
 
+  test("configured through the store: an unreadable strong reviewer row keeps the runnable routine reviewer over a gemini planner", () => {
+    const store = openStore(":memory:");
+    try {
+      store.setPhaseConfig("installation", "plan", "gemini", "gemini-3-pro", "ops", T0);
+      store.setPhaseConfig("installation", "build", "claude", "sonnet", "ops", T0);
+      store.setPhaseConfig("installation", "review", "claude", "sonnet", "ops", T0);
+      // The strong reviewer row is unreadable (no exact model), so strongOf fails; the routine reviewer still resolves.
+      store.setPhaseTierConfig("installation", "review", "strong", "claude", null, "ops", T0);
+      const resolved = resolveRouteCandidates(store, "/repo/shop");
+      expect(resolved.ok).toBe(true);
+      const candidates = (resolved as { ok: true; candidates: RouteCandidates }).candidates;
+      expect(candidates.review.routine).toMatchObject({ provider: "claude", model: "sonnet" });
+      expect(candidates.review.strong).toBeNull();
+      for (const evidence of [["check"], ["manual-review"]] as const) {
+        const review = legOf(recommendRoute(input({ evidence: [...evidence], candidates })), "review");
+        expect(review).toMatchObject({ provider: "claude", model: "sonnet", problem: null });
+        expect(resolvePhaseAgent(store, "review", "/repo/shop", { provider: review.provider, model: review.model }).ok).toBe(true);
+      }
+    } finally {
+      store.close();
+    }
+  });
+
   test("every recommended plan and review leg passes the dispatcher's check, for every size and demand", () => {
     const store = openStore(":memory:");
     try {
@@ -574,5 +597,22 @@ describe("Antigravity headroom counts the windows that bind its model", () => {
     const geminiFull = headroomFrom(limits.map(one => (one.provider !== "antigravity" ? one : { ...one, usedPercent: one.window.endsWith("_partner") ? 1 : 95, resetsAt: null })), T0);
     expect(legOf(recommendRoute(input({ candidates: buildOn("gemini-3-pro"), headroom: geminiFull })), "build").provider).toBe("codex");
     expect(legOf(recommendRoute(input({ candidates: buildOn("claude-opus-5-5"), headroom: geminiFull })), "build").provider).toBe("antigravity");
+  });
+
+  test("an exhausted Antigravity Gemini build moves to the stronger Antigravity Claude model on partner quota", () => {
+    const candidates: RouteCandidates = {
+      ...buildOn("gemini-3-pro"),
+      build: { routine: { provider: "antigravity", model: "gemini-3-pro", source: "installation" }, strong: { provider: "antigravity", model: "claude-opus-5-5", source: "installation (strong)" } },
+    };
+    const room = (main: number, partner: number) => [{ provider: "antigravity" as const, fiveHour: main, weekly: 10, partner: { fiveHour: partner, weekly: 10 } }];
+    const moved = legOf(recommendRoute(input({ candidates, headroom: room(95, 5) })), "build");
+    expect(moved).toMatchObject({ provider: "antigravity", model: "claude-opus-5-5", tier: "strong" });
+    expect(moved.reasons.at(-1)).toBe("plan headroom: antigravity's Gemini-model quota has used 95% of its 5-hour window — antigravity's partner-model quota has more room (10% used), so its strong builder from installation (strong) runs it");
+    // Within limits nothing moves.
+    expect(legOf(recommendRoute(input({ candidates, headroom: room(20, 5) })), "build")).toMatchObject({ provider: "antigravity", model: "gemini-3-pro", tier: "routine" });
+    // Partner quota also tight: the Gemini build is kept, with the usual reason.
+    const kept = legOf(recommendRoute(input({ candidates, headroom: room(95, 95) })), "build");
+    expect(kept).toMatchObject({ provider: "antigravity", model: "gemini-3-pro" });
+    expect(kept.reasons.at(-1)).toBe("plan headroom: antigravity has used 95% of its 5-hour window, and no other configured builder has room — kept");
   });
 });

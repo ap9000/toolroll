@@ -244,6 +244,18 @@ export function roomFor(rooms: readonly ProviderRoom[], spec: { provider: string
 function drawsPartnerQuota(spec: { provider: string; model: string }): boolean {
   return spec.provider === "antigravity" && !spec.model.trim().toLowerCase().startsWith("gemini");
 }
+/** The quota pool an exact agent draws on: its provider, plus `:partner` for an Antigravity non-Gemini model. Every
+ * Claude, Codex, Gemini CLI and Antigravity Gemini agent keys as its bare provider, so only the two Antigravity pools
+ * (main windows, partner windows) ever differ within one provider. */
+function quotaKey(spec: { provider: string; model: string }): string {
+  return drawsPartnerQuota(spec) ? `${spec.provider}:partner` : spec.provider;
+}
+/** The words for that quota pool in a headroom reason: the bare provider, or its partner-model quota. Beside the other
+ * Antigravity pool (sharedProvider), its main windows read as its Gemini-model quota. */
+function quotaLabel(spec: { provider: string; model: string }, sharedProvider = false): string {
+  if (drawsPartnerQuota(spec)) return `${spec.provider}'s partner-model quota`;
+  return sharedProvider && spec.provider === "antigravity" ? `${spec.provider}'s Gemini-model quota` : spec.provider;
+}
 /** Above these a provider has no headroom: even a candidate one tier
  * stronger on another provider takes the phase. Below them, a tier's
  * candidates on different providers still go to the one with more room. */
@@ -290,8 +302,8 @@ export function headroomFrom(
   return [...out.values()].sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider) - PROVIDER_ID_LIST.indexOf(b.provider));
 }
 
-function tightWords(room: RoomReading): string | null {
-  const who = room.partnerModels === true ? `${room.provider}'s partner-model quota has` : `${room.provider} has`;
+function tightWords(room: RoomReading, label?: string): string | null {
+  const who = label !== undefined ? `${label} has` : room.partnerModels === true ? `${room.provider}'s partner-model quota has` : `${room.provider} has`;
   if (room.fiveHour !== null && room.fiveHour > HEADROOM_FIVE_HOUR_LIMIT) return `${who} used ${room.fiveHour}% of its 5-hour window`;
   if (room.weekly !== null && room.weekly > HEADROOM_WEEKLY_LIMIT) return `${who} used ${room.weekly}% of its weekly window`;
   return null;
@@ -782,7 +794,9 @@ function withHeadroom(
   for (const tier of ["light", "routine", "strong"] as const) {
     const own = tier === "light" ? candidates.light ?? null : tier === "routine" ? candidates.routine : candidates.strong;
     for (const spec of [own, ...(candidates.alternates?.[tier] ?? [])]) {
-      if (spec === null || spec.provider === chosen.spec.provider || pool.some(one => one.spec.provider === spec.provider && one.tier === tier)) continue;
+      // Compared by quota pool, not provider: an Antigravity Gemini model and an Antigravity Claude or GPT model draw on
+      // different windows (roomFor), so one may take the other's place when its own pool is full.
+      if (spec === null || quotaKey(spec) === quotaKey(chosen.spec) || pool.some(one => quotaKey(one.spec) === quotaKey(spec) && one.tier === tier)) continue;
       // A headroom move never lands on an agent that may not run the phase (an ACP agent never plans).
       if (phaseBar(phase, spec.provider) !== null) continue;
       // Not tight: only the same tier competes on room. Tight: one tier stronger may take it too.
@@ -800,11 +814,13 @@ function withHeadroom(
   if (best === undefined) {
     return tight === null ? { ...chosen, moved: false } : { ...chosen, reasons: [...chosen.reasons, `plan headroom: ${tight}, and no other configured ${PHASE_NOUN[phase]} has room — kept`], moved: false };
   }
-  const why = tight ?? `${chosen.spec.provider} has used ${usedOf(current)}% of its plan`;
+  // A move within one provider names both pools, so the reason never reads as the provider having room it lacks.
+  const label = best.spec.provider === chosen.spec.provider ? quotaLabel(chosen.spec, true) : undefined;
+  const why = (label === undefined ? tight : tightWords(current, label)) ?? `${label ?? quotaLabel(chosen.spec)} has used ${usedOf(current)}% of its plan`;
   return {
     spec: best.spec,
     tier: best.tier,
-    reasons: [...chosen.reasons.slice(0, -1), `plan headroom: ${why} — ${best.spec.provider} has more room (${usedOf(best.room)}% used), so its ${best.tier} ${PHASE_NOUN[phase]} from ${best.spec.source} runs it`],
+    reasons: [...chosen.reasons.slice(0, -1), `plan headroom: ${why} — ${quotaLabel(best.spec)} has more room (${usedOf(best.room)}% used), so its ${best.tier} ${PHASE_NOUN[phase]} from ${best.spec.source} runs it`],
     moved: true,
   };
 }

@@ -373,13 +373,15 @@ export function resolveRouteCandidates(store: Store, repo: string | null, pins: 
     // Retain the historical four-leg encoding, but retired reviewer settings
     // cannot prevent a new task from planning or building. This leg never runs.
     if (phase === "review" && (!routine.ok || !strong.ok)) {
-      // The planner's candidates stand in, but the reviewer's own readable strong row still wins, and an inherited
-      // strong planner that may not review is dropped: the route then picks a candidate that may review
+      // Only the unreadable half is replaced. A resolved routine reviewer (resolvePhaseAgent already checked that it
+      // may review) stays; the planner's routine stands in only when the review routine itself failed. The reviewer's
+      // own readable strong row still wins, and an inherited strong planner that may not review is dropped. The
+      // planner's alternates are carried, and the route picks among them only a candidate that may review
       // (phase-routing.ts eligibleFor) rather than a leg the dispatcher would refuse.
       const plan = out.plan!;
       const ownStrong = strong.ok ? strong.strong : null;
       const inheritedStrong = plan.strong !== null && phaseBar("review", plan.strong.provider) === null ? plan.strong : null;
-      out.review = { ...plan, strong: ownStrong ?? inheritedStrong };
+      out.review = { ...plan, routine: routine.ok ? routine.routine : plan.routine, strong: ownStrong ?? inheritedStrong };
       continue;
     }
     if (!routine.ok) return { ok: false, phase, problem: routine.problem };
