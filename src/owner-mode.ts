@@ -17,6 +17,7 @@ import { PASSWORDLESS_ACTION } from "./passwordless.js";
 import { currentLocalOwner, localBindingStands, localModeOn, localOwnerInFlight, localOwnerStandsNow, type Authority } from "./local-owner.js";
 import { isTailnetAddress, type FastOwnerTransport } from "./public-access.js";
 import type { Store } from "./store.js";
+import { baseStoreOf, countsWritesOf, dataVersionThisTurn, writesSoFar } from "./sqlite-telemetry.js";
 
 /** Same idle (12h) and absolute (7d) bounds as server/session.ts (kept local to avoid circular server imports). */
 const SESSION_IDLE_MS = 12 * 60 * 60_000;
@@ -170,22 +171,34 @@ function hasSoloDeclaration(store: Pick<Store, "handle">): boolean {
  */
 /**
  * The owner-mode reading is asked on many checks per request, and deriving it reads several tables. It is kept per
- * database connection and reused while nothing changed: any write on this connection (total_changes) or a commit by
- * another connection (data_version) makes it read again, and so does a new minute (time-bound facts such as an invite
- * or pairing expiring). One cheap statement per check instead of the whole derivation; never a stale answer after a write.
+ * database connection and reused while nothing changed: any write (on a Store connection, this process's write count,
+ * which costs no statement; otherwise this connection's total_changes) or a commit by another connection (data_version)
+ * makes it read again, and so does a new minute (time-bound facts such as an invite or pairing expiring). Never a stale
+ * answer after a write.
  */
 const ownerModeCache = new WeakMap<object, { key: string; read: OwnerModeRead }>();
 
 export function ownerModeSetting(store: Pick<Store, "handle">, now = new Date()): OwnerModeRead {
-  const handle = store.handle as unknown as object;
+  // Keyed by the connection itself: a request's saving store wraps it anew each request.
+  const handle = baseStoreOf(store).handle as unknown as object;
   // Inside a transaction a write can still roll back without moving the change counters back: never read or fill the
   // cache there (a rolled-back revocation must not leave Fast cached).
   if ((store.handle as unknown as { isTransaction?: boolean } | undefined)?.isTransaction !== false) return readOwnerModeSetting(store, now);
+  const minute = Math.floor(now.getTime() / 60_000);
   let key: string | null = null;
-  try {
-    const row = store.handle.prepare("SELECT total_changes() AS t, (SELECT data_version FROM pragma_data_version) AS d").get();
-    key = `${String(row?.["t"])}|${String(row?.["d"])}|${Math.floor(now.getTime() / 60_000)}`;
-  } catch { key = null; }
+  const base = handle;
+  if (countsWritesOf(base)) {
+    // A Store connection: this process's write count moves on every statement that may write, on this connection or
+    // any other Store connection (no statement to read it), and the data version (once per turn) shows another
+    // process's commit. The same proof work-reads.ts makes before every reuse.
+    const version = dataVersionThisTurn(base as Parameters<typeof dataVersionThisTurn>[0]);
+    key = version === null ? null : `w${writesSoFar()}|${version}|${minute}`;
+  } else {
+    try {
+      const row = store.handle.prepare("SELECT total_changes() AS t, (SELECT data_version FROM pragma_data_version) AS d").get();
+      key = `${String(row?.["t"])}|${String(row?.["d"])}|${minute}`;
+    } catch { key = null; }
+  }
   const cached = ownerModeCache.get(handle);
   if (cached !== undefined && key !== null && cached.key === key) return cached.read;
   const read = readOwnerModeSetting(store, now);
