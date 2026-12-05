@@ -126,13 +126,16 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** The contract's digest, computed once per start (it changes only with the code). */
   let contract: string | null = null;
+  /** The project a client's new tasks start in (the console's current one for this person), for its default chain: a
+   * planner chosen for that project makes it Plan first. */
+  const helloProject = (ctx: HandlerContext): string | null => ctx.project ?? ctx.chosenProject ?? null;
   /** GET /engine/hello: the handshake a client makes first: this build, the API version and the contract's digest. */
   async function hello(ctx: HandlerContext): Promise<void> {
     const { url, response } = ctx;
     if ([...url.searchParams.keys()].length > 0) return refusal(response, 400, "request");
     contract ??= engineContractDigest();
     const mode = installModeNow(store).mode;
-    return sendChecked(response, 200, "hello", { version: ENGINE_API_VERSION, toolroll: packageVersion(), contract, responses: Object.keys(ENGINE_RESPONSES), mode, defaultChain: defaultChainFor(store, null, clock()) });
+    return sendChecked(response, 200, "hello", { version: ENGINE_API_VERSION, toolroll: packageVersion(), contract, responses: Object.keys(ENGINE_RESPONSES), mode, defaultChain: defaultChainFor(store, helloProject(ctx), clock()) });
   }
 
   /** GET /engine/agents: the coding agents on this computer, as the console's last detection saw them (its background

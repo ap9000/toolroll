@@ -221,8 +221,9 @@ describe("plans that take the ordinary road", () => {
   });
   test("Plan first excludes the small-task shortcut (explicit planFirst: true and Fast-mode explicit-planner default) (Finding 11)", async () => {
     await refused("plan", "Fix the typo in the footer", { planFirst: true });
-    // In Fast mode with an explicitly configured planner, omitted planFirst defaults to Plan first — even for a small task.
+    // In Fast mode with a planner chosen for this project, omitted planFirst defaults to Plan first — even for a small task.
     setOwnerMode(store, "fast", "owner", NOW);
+    store.setPhaseConfig(REPO, "plan", "claude", "sonnet", "owner", NOW);
     await refused("plan", "Fix the typo in the footer", { planFirst: true });
     expect(await prepareFastStart(store, { actor: "owner", repo: REPO, title: "Fix the typo in the footer", via: "console", password: FACTS }, NOW)).toEqual({ eligible: false, reason: "plan" });
     // Explicit Just code (planFirst: false) keeps the shortcut eligible.

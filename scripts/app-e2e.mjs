@@ -2773,7 +2773,7 @@ await journey("pages", SCRIPTED, "The demo lead: type a request, approve, see it
   } finally { await stopGroups([demo.pid]); }
 });
 
-await journey("pages", SCRIPTED, "One-tap release approval: the push's locator opens one sheet with GitHub CI, what approving does, what changed and every term; a card that changed refuses and shows the new one; an expired sign-in comes back to it; on a phone the password keyboard keeps Approve release in view, and it approves", [], async () => {
+await journey("pages", SCRIPTED, "One-tap release approval: the push's locator opens one sheet with GitHub CI, what approving does, what changed and every term; it approves on your iPhone, never with a password; a card that changed refuses and shows the new one; an expired sign-in comes back to it; on a phone the iPhone button stays in view", [], async () => {
   // A release of the shop, filed as `toolroll release` files one (task add, then task scope --release): its branch has
   // many commits with long subjects (synthetic, labelled), and its checks run outside the sandbox, so it seals a release
   // check's purpose, as Toolroll's own releases do.
@@ -2832,19 +2832,24 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     for (const words of ["Ready for your approval", "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
       if (!text.includes(words)) problems.push(`the sheet doesn't say "${words}"`);
     }
-    if ((await page.locator('form[data-release-approve] button[type="submit"]').count()) !== 1) problems.push("the sheet doesn't have exactly one Approve release button");
+    if ((await page.locator('form[data-release-approve] [data-release-phone-push]').count()) !== 1) problems.push("the sheet doesn't have exactly one Approve on your iPhone button");
+    if ((await page.locator('form[data-release-approve] input[name="token"]').count()) !== 0) problems.push("the release sheet still asks for a password");
+    // A typed password never approves a release (only a live passkey tap on the iPhone does).
+    const typed = await post(`/t/${id}/approve`, { sheet: "release", token: w.passwords.alex });
+    if (typed.status < 400) problems.push(`a typed password on the release answered ${typed.status}`);
+    if (rows(`SELECT approved_at FROM task_scope WHERE task_id = '${id}'`)[0].approved_at !== null) problems.push("a typed password approved the release");
     await page.locator("summary", { hasText: "What changed" }).click();
     await shot("release-sheet-desktop");
     // The card changes while it is open (the coordinator's CI reading lands): Approve refuses and shows the new card.
     sql(`INSERT INTO action_ledger (at, actor, repo, task_id, run_id, action, outcome, source, detail) VALUES ('${new Date().toISOString()}', 'toolroll', '${repo}', '${id}', NULL, 'release CI observed', 'running', 'work',
       '${JSON.stringify({ v: 1, candidate, state: "running", failed: [], runs: [{ id: 1, name: "Unit tests", status: "queued", conclusion: null }] })}')`);
-    // Signed in moments ago, the desktop may stand on its remembered password (one click); otherwise it is typed.
-    if (await page.locator('form[data-release-approve] input[name="token"]').count() > 0) await page.fill('form[data-release-approve] input[name="token"]', w.passwords.alex);
-    await Promise.all([page.waitForLoadState("load"), page.click('form[data-release-approve] button[type="submit"]')]);
+    // Sending the changed card to the iPhone refuses in words; reloading shows the new card.
+    await page.click('form[data-release-approve] [data-release-phone-push]');
+    await page.waitForFunction(() => /changed since the page loaded/.test(document.body.innerText), null, { timeout: 15_000 }).catch(() => problems.push("a changed card didn't refuse in words"));
+    await page.reload();
     await settle(page);
     const stale = await page.locator("main, body").first().innerText();
-    if (!stale.includes("This release changed while you were reading it")) problems.push("a changed card didn't refuse in words");
-    if (!stale.includes("0 of 1 checks finished")) problems.push("the refused sheet doesn't show the new CI reading");
+    if (!stale.includes("0 of 1 checks finished")) problems.push("the reloaded sheet doesn't show the new CI reading");
     if (rows(`SELECT approved_at FROM task_scope WHERE task_id = '${id}'`)[0].approved_at !== null) problems.push("a changed card was approved");
     await shot("release-sheet-stale-desktop");
     // An expired sign-in: the sheet asks to sign in again, and comes back to the sheet.
@@ -2857,37 +2862,25 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     if (!guest.url().includes(`/t/${id}/release`)) await guest.goto(`${base}/t/${id}/release`);
     if (!(await guest.locator("body").innerText()).includes("Ready for your approval")) problems.push("signing in again didn't come back to the sheet");
     await later.close();
-    // A phone: no sideways scroll with the long subjects, and with the keyboard up the password and Approve release are in view.
+    // A phone: no sideways scroll with the long subjects, no password field, and the iPhone button in view.
     const phone = await alexPhone();
     await phone.goto(`${base}/approve/${ref}`);
     await phone.waitForURL(url => url.pathname === `/t/${id}/release`, { timeout: 15_000 });
-    // Forget the password this phone just signed in with, so the sheet asks for it (the keyboard case).
-    const forgot = await post("/session/forget-password", {}, phone);
-    if (forgot.status >= 400) problems.push(`forgetting the remembered password answered ${forgot.status}`);
-    await phone.reload();
     await settle(phone);
     await phone.locator("summary", { hasText: "What changed" }).click();
     const wide = await phone.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     if (wide > 2) problems.push(`the sheet scrolls sideways on a phone by ${wide}px`);
     await settle(phone);
     await phone.screenshot({ path: join(w.out, "release-sheet-phone.png"), fullPage: true });
-    const password = phone.locator('form[data-release-approve] input[name="token"]');
-    if (await password.getAttribute("autocomplete") !== "current-password") problems.push("the phone's password field isn't a current-password field");
+    if ((await phone.locator('form[data-release-approve] input[name="token"]').count()) !== 0) problems.push("the phone's release sheet asks for a password");
     await phone.setViewportSize({ width: 390, height: 480 });
-    await password.tap().catch(() => password.click());
-    await password.fill(w.passwords.alex);
-    await settle(phone);
-    const button = phone.locator('form[data-release-approve] button[type="submit"]');
+    const button = phone.locator('form[data-release-approve] [data-release-phone-push]');
     await button.scrollIntoViewIfNeeded();
-    const [field, press] = [await password.boundingBox(), await button.boundingBox()];
-    if (field === null || press === null || press.y + press.height > 480 || press.y - (field.y + field.height) > 160) problems.push(`with the keyboard up, Approve release isn't beside the password (${JSON.stringify({ field, press })})`);
-    await phone.screenshot({ path: join(w.out, "release-sheet-phone-keyboard.png") });
-    await Promise.all([phone.waitForLoadState("load"), button.click()]);
-    await settle(phone);
-    if (!(await phone.locator("body").innerText()).includes("Release approved")) problems.push("approving on the phone didn't show Release approved");
-    const proof = rows(`SELECT outcome FROM action_ledger WHERE task_id = '${id}' AND action = 'approval proved' ORDER BY id DESC LIMIT 1`)[0]?.outcome;
-    if (proof !== "password-now") problems.push(`the approval's proof is ${proof}`);
-    await phone.screenshot({ path: join(w.out, "release-sheet-phone-approved.png") });
+    const press = await button.boundingBox();
+    if (press === null || press.y + press.height > 480) problems.push(`on a phone, Approve on your iPhone isn't in view (${JSON.stringify(press)})`);
+    await phone.screenshot({ path: join(w.out, "release-sheet-phone-button.png") });
+    // Nothing approves the release but the passkey tap on the iPhone itself (covered by the companion's own tests).
+    if (rows(`SELECT approved_at FROM task_scope WHERE task_id = '${id}'`)[0].approved_at !== null) problems.push("the release was approved without a passkey");
     await phone.setViewportSize({ width: 390, height: 844 });
     await putPhoneDown();
   } finally {

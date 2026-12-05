@@ -224,10 +224,9 @@ export function hasExplicitPlanner(
   store: Pick<Store, "phaseConfig" | "phaseTierConfig">,
   repo: string | null = null,
 ): boolean {
-  if (repo !== null && (store.phaseConfig(repo, "plan") !== null || store.phaseTierConfig(repo, "plan", "strong") !== null)) {
-    return true;
-  }
-  return store.phaseConfig("installation", "plan") !== null || store.phaseTierConfig("installation", "plan", "strong") !== null;
+  // Only a planner chosen for THIS project counts: installation rows come from setup presets every install has, and
+  // would turn every starter and sample task into a planned one.
+  return repo !== null && (store.phaseConfig(repo, "plan") !== null || store.phaseTierConfig(repo, "plan", "strong") !== null);
 }
 
 /**

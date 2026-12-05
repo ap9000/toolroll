@@ -137,6 +137,7 @@ describe("what keeps today's approval", () => {
 
   test("fast mode with an explicit planner defaults omitted planFirst to plan-first (no Just code or small-task shortcut) (Finding 11)", async () => {
     store = world("solo");
+    store.setPhaseConfig(REPO, "plan", "claude", "sonnet", "owner", NOW);
     expect(await freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title: BIG, via: "console", password: FACTS }, NOW))).toEqual({ eligible: false, reason: "plan" });
     expect(await freshFacts.run(liveSession(), () => prepareFastStart(store, { actor: "owner", repo: REPO, title: "Fix the typo in footer.txt", via: "console", password: FACTS }, NOW))).toEqual({ eligible: false, reason: "plan" });
   });

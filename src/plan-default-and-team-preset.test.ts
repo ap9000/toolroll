@@ -107,8 +107,11 @@ describe("plan-first default in fast mode (B7)", () => {
     const noPlanFiled = fileTaskProposal(store, { title: "Fix typo", repo, filedVia: "console" }, NOW);
     expect(noPlanFiled).toMatchObject({ ok: true, planning: false });
 
-    // Configure an explicit planner (Claude Opus) + routine builder.
+    // An installation planner (a setup preset) never turns on the plan-first default...
     store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", NOW);
+    expect(hasExplicitPlanner(store, repo)).toBe(false);
+    // ...a planner chosen for this project does. Configure it (Claude Opus) + routine builder.
+    store.setPhaseConfig(repo, "plan", "claude", OPUS, "alex", NOW);
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "claude", SONNET, "alex", NOW);
     expect(hasExplicitPlanner(store, repo)).toBe(true);
     expect(defaultChainFor(store, repo, NOW)).toBe("plan-first");
@@ -136,7 +139,7 @@ describe("plan-first default in fast mode (B7)", () => {
   });
 
   test("console /tasks/new and /engine/hello reflect plan-first default when planner is set", async () => {
-    store.setPhaseConfig(INSTALLATION_SCOPE, "plan", "claude", OPUS, "alex", NOW);
+    store.setPhaseConfig(repo, "plan", "claude", OPUS, "alex", NOW);
     store.setPhaseConfig(INSTALLATION_SCOPE, "build", "antigravity", GEMINI_NEON, "alex", NOW);
     const server = createDecisionServer({
       store,
