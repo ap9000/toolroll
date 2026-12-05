@@ -202,7 +202,7 @@ export function readKnowledgeSnapshot(store:Store,runId:number): KnowledgeSelect
   return selection;
 }
 /** Freeze at provider admission. Reviewers see the builder's exact project context. */
-export function knowledgeContext(store:Store,runId:number,cacheRoot?:string,validatedBuilderBase?:string,now:Date=new Date()):string {
+export function knowledgeContext(store:Store,runId:number,cacheRoot?:string,validatedBuilderBase?:string):string {
   if (!store.schemaCurrent()) throw Error('Project knowledge needs the current database version.');
   return store.transact(()=>{
     const run = store.getRun(runId), ref = run && store.refForId(run.taskRef), repo = ref?.repo;
@@ -247,7 +247,7 @@ export function knowledgeContext(store:Store,runId:number,cacheRoot?:string,vali
     // The code map's selection, fixed in this same transaction. A map problem is a recorded state, never a refused build.
     const scoped = store.getScope(ref.externalId);
     const reviewer = run.role==='reviewer' ? run.parentRun : null;
-    const map = codeMapAdmission(store,{run:runId,taskRef:run.taskRef,repo,parent:reviewer,firstAdmission,touches:scoped?.touches??[],words:`${store.getTask(ref.externalId)?.title ?? ''} ${scoped?.goal ?? ''}`,base:contextBase||null},now);
+    const map = codeMapAdmission(store,{run:runId,repo,parent:reviewer,firstAdmission,touches:scoped?.touches??[],words:`${store.getTask(ref.externalId)?.title ?? ''} ${scoped?.goal ?? ''}`,base:contextBase||null});
     const hasContext = selection.instructions.trim() !== '' || selection.references.length > 0 || (selection.decisions?.length ?? 0) > 0 || selection.omitted.length > 0 || (Array.isArray(selection.repository?.['excerpts']) && selection.repository['excerpts'].length > 0);
     return (!hasContext ? '' : KNOWLEDGE_GUIDANCE + JSON.stringify(selection).replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029') + '\n') + map;
   });

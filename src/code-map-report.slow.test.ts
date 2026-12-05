@@ -1,12 +1,12 @@
 /** The measurement: by assigned arm, on the completed-run convention (docs/plans/code-map.md §7). */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { seedMap } from "../test/code-map-seed.js";
-import { armOf, readSnapshot } from "./code-map-admission.js";
-import { endHoldout } from "./code-map-acts.js";
+import { readSnapshot } from "./code-map-admission.js";
 import { codeMapReport, NOT_ENOUGH, reportRows, type Arm } from "./code-map-report.js";
 import { knowledgeContext } from "./project-knowledge.js";
 import { register } from "./runner.js";
@@ -30,8 +30,15 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
-const idFor = (arm: Arm): string => { for (;;) { const id = `family-${serial++}`; if (armOf(id) === arm) return id; } };
-function admit(id: string, at: Date, role: "builder" = "builder"): number {
+/** A family enrolled while the holdout ran (admission no longer enrolls any): its arm and 21-day window, as recorded then. */
+const idFor = (arm: Arm): string => {
+  const id = `family-${serial++}`;
+  store.handle.prepare("INSERT INTO code_map_family (root_task, repo, arm, enrolled_at, observe_until) VALUES (?,?,?,?,?)").run(id, repo, arm, T0.toISOString(), day(21).toISOString());
+  return id;
+};
+/** `held`: the run was admitted while its family was held out, so its snapshot says so (as admission recorded then). */
+function admit(id: string, at: Date, held = false): number {
+  const role = "builder";
   if (store.getTask(id) === null) {
     store.createTask({ id, title: "Work" }, at);
     store.placeTask(store.refFor("built-in", id).id, repo);
@@ -41,7 +48,8 @@ function admit(id: string, at: Date, role: "builder" = "builder"): number {
   const route = store.routeAuthorityFor(ref, role, { provider: "claude", model: "sonnet" }); if (!route?.ok) throw new Error("route");
   const run = store.startRun({ taskRef: ref, leaseId: `lease-${id}-${serial++}`, runner: "runner", role, branch: `standing-orders/${id}`, worktree: repo, provider: "claude", model: "sonnet", now: at, route: route.stamp });
   store.stampRun(run, { baseRevision: head, scopeDigest: store.getScope(id)!.digest });
-  knowledgeContext(store, run, undefined, undefined, at);
+  if (held) store.handle.prepare("INSERT INTO code_map_snapshot (run, state, version, excerpt, excerpt_sha, file_selected) VALUES (?, 'holdout', NULL, '', ?, 0)").run(run, createHash("sha256").update("").digest("hex"));
+  knowledgeContext(store, run);
   store.handle.prepare("UPDATE run_cohort SET ineligible = NULL, cohort_size = 'small' WHERE run = ?").run(run);
   store.handle.prepare("UPDATE run SET provider_started_at = ? WHERE id = ?").run(at.toISOString(), run);
   return run;
@@ -58,7 +66,7 @@ const report = (at: Date) => codeMapReport(store, repo, at);
 
 describe("arms", () => {
   test("families are reported by assigned arm; one delivered differently is shown, never dropped", () => {
-    const a = admit(idFor("map"), T0), b = admit(idFor("holdout"), T0);
+    const a = admit(idFor("map"), T0), b = admit(idFor("holdout"), T0, true);
     finish(a, day(1)); finish(b, day(1));
     store.handle.prepare("UPDATE project SET code_map = 0").run();
     const late = idFor("map");
@@ -68,17 +76,13 @@ describe("arms", () => {
     expect(read.arms.map).toMatchObject({ families: 2, complete: 2, deliveredDifferently: 1 });
     expect(read.arms.holdout).toMatchObject({ families: 1, complete: 1, deliveredDifferently: 0 });
   });
-  test("ending the holdout early keeps existing families' arms and enrolls no more", () => {
+  test("a family held out before keeps its arm; its build admitted now gets the map and shows as delivered differently", () => {
     const held = idFor("holdout");
-    finish(admit(held, T0), day(1));
-    const done = endHoldout(store, { kind: "person", person: { actor: "alex", generation: store.accountOf("alex")!.generation, method: "session" } }, repo, day(2));
-    expect(done).toEqual({ ok: true });
-    finish(admit(held, day(3)), day(4));
-    const fresh = idFor("holdout");
-    const run = admit(fresh, day(3));
+    finish(admit(held, T0, true), day(1));
+    const run = admit(held, day(3));
+    finish(run, day(4));
     expect(readSnapshot(store, run)!.state).toBe("map");
-    expect(store.handle.prepare("SELECT 1 FROM code_map_family WHERE root_task = ?").get(fresh)).toBeUndefined();
-    expect(report(day(40)).arms.holdout.families).toBe(1);
+    expect(report(day(40)).arms.holdout).toMatchObject({ families: 1, deliveredDifferently: 1 });
   });
 });
 
@@ -122,7 +126,7 @@ describe("what it shows", () => {
     expect(NOT_ENOUGH).toBe("Not enough results yet.");
   });
   test("ten complete families in each arm compare, kept apart by kind", () => {
-    for (let n = 0; n < 10; n++) { finish(admit(idFor("map"), T0), day(1), 1, 4); finish(admit(idFor("holdout"), T0), day(1), 3, 8); }
+    for (let n = 0; n < 10; n++) { finish(admit(idFor("map"), T0), day(1), 1, 4); finish(admit(idFor("holdout"), T0, true), day(1), 3, 8); }
     const read = report(day(40));
     expect(read.enough).toBe(true);
     const rows = Object.fromEntries(reportRows(read).map(row => [row.label, [row.map, row.holdout]]));

@@ -1,10 +1,10 @@
 /**
  * `toolroll map` (docs/plans/code-map.md §5-7): the same reader and acts as the page. A read needs project access;
- * `refresh` any approver, the lead included; `on`/`off` and `holdout end` a person, re-proved inside the write.
+ * `refresh` any approver, the lead included; `on`/`off` a person (or this computer's owner), re-proved inside the write.
  */
 import { resolve } from "node:path";
 import { answerMap, areaRows, codeMapStatus, openMap, type MapAnswer, type MapView } from "./code-map-read.js";
-import { endHoldout, setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
+import { setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
 import { codeMapReport, NOT_ENOUGH, reportRows } from "./code-map-report.js";
 import { requestRefresh } from "./code-map-store.js";
 import { canonicalProject } from "./project.js";
@@ -25,7 +25,6 @@ export const MAP_DESCRIPTORS = [
   { action: "report", synopsis: "builds with and without the map, by assigned arm", mutation: "none", positional: null, flags: [jsonFlag, repoFlag] },
   { action: "on", synopsis: "turn a project's code map on (a person, or this computer's owner)", mutation: "unkeyed", positional: null, flags: [jsonFlag, repoFlag], audience: "operator" },
   { action: "off", synopsis: "turn a project's code map off (a person, or this computer's owner)", mutation: "unkeyed", positional: null, flags: [jsonFlag, repoFlag], audience: "operator" },
-  { action: "holdout end", synopsis: "stop enrolling new builds in the holdout; existing ones keep their arm (a person)", mutation: "unkeyed", positional: null, flags: [jsonFlag, repoFlag], audience: "operator" },
 ] as const;
 
 export type MapCliContext = { store: Store; write: (line: string) => void; json: boolean; now: Date; actor: string | null; repos: readonly string[];
@@ -51,7 +50,7 @@ export async function runMapCommand(positional: readonly string[], options: Map<
   const command = action === "" ? "map" : `map ${action}`;
   const fail = (reason: "usage" | "unauthenticated" | "refused" | "not-found", message: string) => { context.write(context.json ? envelopeJson({ ok: false, command, reason, message }) : printable(message)); return reason === "usage" ? 2 : 1; };
   const ok = (result: Record<string, unknown>, lines: readonly string[]) => { context.write(context.json ? envelopeJson({ ok: true, command, ...result }) : lines.join("\n")); return 0; };
-  if (!["", "area", "file", "search", "refresh", "report", "on", "off", "holdout"].includes(action)) return fail("usage", "Use map [<project>] | area <id> | file <path> | search <words> | refresh | report | on | off | holdout end.");
+  if (!["", "area", "file", "search", "refresh", "report", "on", "off"].includes(action)) return fail("usage", "Use map [<project>] | area <id> | file <path> | search <words> | refresh | report | on | off.");
   const open = context.repos;
   const asked = options.get("repo") ?? named;
   if (asked === true) return fail("usage", "--repo takes a project path.");
@@ -64,13 +63,12 @@ export async function runMapCommand(positional: readonly string[], options: Map<
     const said = requestRefresh(store, wanted, context.actor, now);
     return ok({ repo: wanted, request: said }, [said === "queued" ? "Queued: main is checked on the next pass." : "Already queued."]);
   }
-  if (action === "on" || action === "off" || action === "holdout") {
-    if (action === "holdout" && (positional[1] !== "end" || positional.length !== 2)) return fail("usage", "Use map holdout end.");
+  if (action === "on" || action === "off") {
     const door = context.door(wanted);
     if (door === null) return fail("unauthenticated", "This takes your own sign-in: --as <you> --token <password>.");
-    const done = action === "holdout" ? endHoldout(store, door, wanted, now) : setCodeMapSwitch(store, door, wanted, action === "on", now);
+    const done = setCodeMapSwitch(store, door, wanted, action === "on", now);
     if (!done.ok) return fail("refused", done.problem);
-    return ok({ repo: wanted, ...(action === "holdout" ? { holdout: "ended" } : { codeMap: action }) }, [action === "holdout" ? "The holdout has ended: no new builds are enrolled, and existing ones keep their arm." : `The code map is ${action} for this project.`]);
+    return ok({ repo: wanted, codeMap: action }, [`The code map is ${action} for this project.`]);
   }
   if (action === "report") {
     const report = codeMapReport(store, wanted, now);

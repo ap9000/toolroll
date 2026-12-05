@@ -541,25 +541,34 @@ Filing does not approve the scope.`;
 /** Focused help for `toolroll task --help` (and bare `toolroll task`), keeping the task loop scannable. */
 export const TASK_HELP = `toolroll task: create, inspect, hand off, and ship tasks
 
-  toolroll task add "<change>" --repo .     queue a task (--plan to review plan first; --checks quick|full|off)
-  toolroll task list [--view <v>]           list tasks (needs-you, ready, running, queued, completed, archived)
+  toolroll task new "<change>" --repo .     at a terminal: shows the exact terms, then Build now? approves it
+                                            (--from <issue or pull request link> files one of this project's)
+  toolroll task add "<change>" --repo .     queue a task (--plan to review the plan first; --checks quick|full|off;
+                                            every option: task add --help)
+  toolroll task list [--view <v>] [--repo <p>] [--limit <n>] [--cursor <c>]
+                                            list tasks (all, needs-you, running, queued, completed, archived)
   toolroll task show <id>                   current state, diff summary, checks, and next action
   toolroll task log <id> [-f] [--sub] [--lines <n>]
-                                            tail live or finished agent output (--sub: subagent stream)
+                                            tail live or finished agent output (-f follows; --sub: subagent stream)
   toolroll task send <id> "<note>"          send a live message or steering note to the task's agent
   toolroll task handoff <id> --to <agent> [--model <m>] [--note "<text>"]
                                             hand off a task's worktree to another coding agent
-  toolroll task attach <id>                 attach to a task's active run, worktree, and live output
+  toolroll task attach <id> [--lines <n>]   attach to a task's active run, worktree, and live output
   toolroll task wait <id> [--timeout <s>]   wait until this attempt finishes or needs you
-  toolroll task accept <id>                 accept a Ready result
-  toolroll task revise <id> --note "<text>" send a result back with feedback (catches up with main automatically)
-  toolroll task land <id>                   fast-forward or merge an accepted result onto your local branch
-  toolroll task stop <id>                   stop a running build
-  toolroll task retry <id>                  retry a failed or stopped task
-  toolroll task archive <id...>             put tasks away (history kept; restore with \`task restore\`)
-  toolroll task evidence <id> [--html]      export a task's evidence pack
+  toolroll task accept <id> --finish        accept a Ready result and finish the task
+                                            (--despite "<why>" accepts it with a reason, without finishing)
+  toolroll task revise <id> --feedback "<text>"
+                                            send a result back with feedback (catches up with main automatically)
+  toolroll task land <id>                   show what landing an accepted result on your local branch does;
+                                            --yes --key <key> then lands it
+  toolroll task stop <id> --run <run>       stop one running attempt
+  toolroll task retry <id>                  queue a stalled or stopped task again
+  toolroll task archive <id...> [--reason <why>]
+                                            put tasks away (history kept; restore with \`task restore\`)
+  toolroll task evidence <id> [--html] [--out <file>]
+                                            export a task's evidence pack
 
-Every command supports --json. Everything else: \`toolroll internals\`.`;
+Add --json for one machine envelope (task new asks a person, so it has none). Everything else: \`toolroll internals\`.`;
 
 export const OPERATE_HELP = `toolroll — operating the queue
 

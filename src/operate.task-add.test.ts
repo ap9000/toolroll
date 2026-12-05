@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { createCliWorld } from "../test/cli-world.js";
-import { EXIT, TASK_ADD_HELP } from "./operate.js";
+import { EXIT, OPERATE_BOOLEAN_FLAGS, OPERATE_VALUE_FLAGS, TASK_ADD_HELP, TASK_HELP } from "./operate.js";
 import { openStore } from "./store.js";
 
 describe("task add filing contract", () => {
@@ -86,5 +86,23 @@ describe("task add filing contract", () => {
     expect(TASK_ADD_HELP).toContain("--plan");
     expect(TASK_ADD_HELP).toContain("--just-code");
     expect(existsSync(cli.db)).toBe(false);
+  });
+
+  test("task help names task new, and only verbs that dispatch and flags the commands read", async () => {
+    for (const argv of [["task", "--help"], ["task"]]) {
+      expect(await cli.run(argv)).toBe(EXIT.ok);
+      expect(cli.out(), argv.join(" ")).toBe(TASK_HELP);
+    }
+    const verbs = [...new Set([...TASK_HELP.matchAll(/toolroll task ([a-z-]+)/g)].map(match => match[1]!))];
+    expect(verbs).toContain("new");
+    const unknown = "unknown `task";
+    expect(await cli.run(["task", "no-such-verb", "x", "--json"])).toBe(EXIT.usage);
+    expect(cli.out()).toContain(unknown);
+    for (const verb of verbs) {
+      await cli.run(["task", verb, "no-such-task", "--json"]);
+      expect(cli.out(), verb).not.toContain(unknown);
+    }
+    const flags = [...TASK_HELP.matchAll(/--([a-z][a-z-]*)/g)].map(match => match[1]!);
+    for (const flag of flags) expect(OPERATE_VALUE_FLAGS.has(flag) || OPERATE_BOOLEAN_FLAGS.has(flag), `--${flag}`).toBe(true);
   });
 });

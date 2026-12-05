@@ -506,7 +506,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/agent-thread/ship.ts#<module>": 2,
     "src/agent-thread/ship.ts#shipProofNow@12": 1,
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@177": 1,
+    "src/chat-actions.ts#executeSharedAction@175": 1,
     "src/control-setup.ts#<module>": 2,
     "src/control-setup.ts#approveSetup@2>store.transact(_)@1": 1,
     "src/evals.ts#<module>": 2,
@@ -970,7 +970,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#revisionApproval@2><anonymous>@1>seal@1>store.savepoint(_)@1": 1,
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@177": 1,
+    "src/chat-actions.ts#executeSharedAction@175": 1,
     "src/scope.ts#spendingOnlyOnSuccess@33": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>chatProposalAct@25><anonymous>@1": 1,
@@ -1053,7 +1053,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   "withFreshness": {
     "src/server/send-back-build.ts#revisionApproval@2><anonymous>@1>seal@1>store.savepoint(_)@1>yes:spendingOnlyOnSuccess(_,_)@1": 1,
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#ACTION_HANDLERS.scope_approve.run@149": 1,
+    "src/chat-actions.ts#ACTION_HANDLERS.scope_approve.run@147": 1,
     "src/scope.ts#withFreshness@34": 1,
     "src/server/chat.ts#<module>": 2,
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@30>opened:spendingOnlyOnSuccess(_,_)@10": 1,
@@ -1067,7 +1067,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42": 1,
     "src/server/tasks.ts#createTasksHandlers@2>taskMutation@42>approved:spendingOnlyOnSuccess(_,_)@16": 1,
     // Lead sweeps (docs/plans/lead-fan-out.md): reviewed new sites — one approval per child, as the ordinary approval.
-    "src/chat-actions.ts#fileSweep@185": 1,
+    "src/chat-actions.ts#fileSweep@183": 1,
     // Everyday 9 A6, Codex round 1 finding 3 (reviewed): Send back and build tries the Approve button's empty-field proofs.
     "src/server/send-back-build.ts#<module>": 2,
     "src/server/send-back-build.ts#sessionYesPossible@1": 1,
@@ -1157,7 +1157,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   proveCredential: {
     // Solo or team (Codex round 2): a credential-class shared action's secure screen takes a credential proof.
     "src/chat-actions.ts#<module>": 2,
-    "src/chat-actions.ts#executeSharedAction@177": 1,
+    "src/chat-actions.ts#executeSharedAction@175": 1,
     // Your own Claude sign-in for threads (flexible-sign-in.ts): a credential proof in transaction A, and again in B.
     "src/agent-thread/sign-in.ts#<module>": 2,
     "src/agent-thread/sign-in.ts#activateSignIn@14>store.transact(_)@1": 1,

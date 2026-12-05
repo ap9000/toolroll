@@ -442,7 +442,7 @@ export type ToolsView = {
 
 export type ProjectSettingsView = {
   remoteUrl?: string | null;
-  codeMap?: { on: boolean; enrollUntil: string | null; canEndHoldout: boolean; href: string };
+  codeMap?: { on: boolean; href: string };
   repo: string;
   name: string;
   holdings: ProjectHoldings;

@@ -10,10 +10,11 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
-import type { Notification, Store } from "../store.js";
+import type { Store } from "../store.js";
 import { ACTIVITY_ONLY_KINDS } from "../needs-you.js";
 import { readNotification } from "../notification-rows.js";
 import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
+import { alertLineOf } from "../push-line.js";
 import {
   ApnsSender,
   isTimeSensitiveNotification,
@@ -295,11 +296,6 @@ export interface ApnsPassReport {
   failed: number;
 }
 
-export type AlertLineFormatter = (
-  notification: Notification,
-  release: { link: string } | null,
-) => { body: string; url: string };
-
 interface PendingApnsAlert {
   notificationId: number;
   deviceId: string;
@@ -322,7 +318,6 @@ export interface ApnsPushCoordinatorOptions {
   idleThresholdMs?: number;
   holdWindowMs?: number;
   clock?: () => number;
-  formatLine?: AlertLineFormatter;
 }
 
 export class ApnsPushCoordinator {
@@ -330,7 +325,6 @@ export class ApnsPushCoordinator {
   readonly presenceHold: PresenceHold<PendingApnsAlert>;
   private readonly store: Store;
   private readonly clock: () => number;
-  private readonly formatLine: AlertLineFormatter;
   private readonly seenPairs = new Set<string>();
   /** notificationId -> Map<tokenHex, { sandbox }> for alerts actually sent to APNs (eligible for withdrawal). */
   private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean }>>();
@@ -342,7 +336,6 @@ export class ApnsPushCoordinator {
   constructor(opts: ApnsPushCoordinatorOptions) {
     this.store = opts.store;
     this.clock = opts.clock ?? (() => Date.now());
-    this.formatLine = opts.formatLine ?? defaultAlertLine;
 
     if (opts.sender !== undefined) {
       this.sender = opts.sender;
@@ -532,7 +525,7 @@ export class ApnsPushCoordinator {
         if (/^lead-promise:(telegram|slack|discord|teams):/.test(notif.dedupeKey)) continue;
         if (releaseReadyObsolete(this.store, notif)) continue;
         const release = releasePushOf(this.store, notif);
-        const line = this.formatLine(notif, release);
+        const line = alertLineOf(notif, release);
         const timeSensitive = isTimeSensitiveNotification({
           pushClass: release !== null ? "release" : notif.pushClass,
           kind: notif.kind,
@@ -639,29 +632,6 @@ export class ApnsPushCoordinator {
   }
 }
 
-function defaultAlertLine(notification: Notification, release: { link: string } | null): { body: string; url: string } {
-  if (release !== null) {
-    return { body: "a release is ready for your approval", url: release.link };
-  }
-  const num = notification.taskRef;
-  if (typeof num === "number" && Number.isSafeInteger(num) && num > 0) {
-    if (notification.kind === "plan-ready") return { body: `#${num}: plan ready`, url: `/n/${num}` };
-    if (notification.pushClass === "decision" || notification.kind === "task-ask" || notification.kind === "decision") {
-      return { body: `#${num} has a question`, url: `/n/${num}` };
-    }
-    if (
-      notification.pushClass === "merge" ||
-      notification.pushClass === "pick" ||
-      notification.kind === "pull-request-ready" ||
-      notification.kind === "acceptance-ready"
-    ) {
-      return { body: `#${num} is ready to review`, url: `/n/${num}` };
-    }
-    return { body: `#${num} needs you`, url: `/n/${num}` };
-  }
-  return { body: "Toolroll needs your attention", url: "/" };
-}
-
 // ---- Per-store coordinator registry for pushPass & immediate withdrawals ----
 
 const storeCoordinators = new WeakMap<Store, ApnsPushCoordinator>();
@@ -678,7 +648,7 @@ export function setStoreApnsCoordinator(store: Store, coordinator: ApnsPushCoord
 /** Retrieve the active APNs coordinator for a store, auto-creating one if APNs config is available. */
 export function getOrCreateStoreApnsCoordinator(
   store: Store,
-  opts: { configDir?: string; clock?: () => number; formatLine?: AlertLineFormatter } = {},
+  opts: { configDir?: string; clock?: () => number } = {},
 ): ApnsPushCoordinator | null {
   const existing = storeCoordinators.get(store);
   if (existing !== undefined) return existing;
@@ -690,7 +660,6 @@ export function getOrCreateStoreApnsCoordinator(
     store,
     config,
     ...(opts.clock === undefined ? {} : { clock: opts.clock }),
-    ...(opts.formatLine === undefined ? {} : { formatLine: opts.formatLine }),
   });
   storeCoordinators.set(store, coordinator);
   return coordinator;
