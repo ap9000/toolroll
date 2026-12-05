@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Store } from "./store.js";
 import type { AssignmentOwner } from "./assignment.js";
-import { ASSIGNMENT_STATUS_ACTION, followActor, parseAssignmentStatusEvent, type AssignmentStatusEvent } from "./assignment-status.js";
+import { ASSIGNMENT_STATUS_ACTION, followActor, LEAD_STALL_STATES, parseAssignmentStatusEvent, type AssignmentStatusEvent } from "./assignment-status.js";
 
 type SavedDeliveryEvent = {
   id: number; createdAt: string; rootId: string; project: string;
@@ -43,7 +43,7 @@ function coordinatorReader(store: Store, owner: AssignmentOwner): Reader {
   const actor = `coordinator:${owner.id}`;
   return { actor, key: consumer => createHash("sha256").update(JSON.stringify([owner.id, consumer])).digest("hex"),
     repos: () => admittedRepos(store, owner), admits: { sql: `${ownerSql} = ?`, params: [actor] },
-    receives: event => event.assignment.owner?.id === owner.id, gone: "The coordinator is no longer active." };
+    receives: event => event.assignment.owner?.id === owner.id && !(LEAD_STALL_STATES as readonly string[]).includes(event.assignment.state), gone: "The coordinator is no longer active." };
 }
 /** The built-in lead's follow grant (lead-follow.ts), which its caller has already proved, with the projects it covers. */
 function followReader(grant: { id: number; repos: readonly string[] }): Reader {

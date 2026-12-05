@@ -8,7 +8,7 @@ Use Chat, Tasks and Projects as the everyday UI. One state, concise outcome and 
 
 The lead gets a bounded DB catch-up, curated project knowledge, and relevant source excerpts. A task retains its selected context. Static import impact is advisory; stale or missing indexing falls back to search. Explicit user decisions can become proposed knowledge updates; agent assertions are not approved instructions.
 
-Automatic crew updates are opt-in. Deterministic idle scans use no model; meaningful updates use the same authorized conversation and budget. Persisted request identities allow acknowledgment recovery without generating a second response. Failed responses do not rerun crew work.
+Automatic crew updates are on by default for new conversations and carry across new conversations of the same owner (an explicit off stays off). Deterministic idle scans use no model; meaningful updates — including dispatch stalls/skips and met commitments — use the same authorized conversation and budget. Persisted request identities allow acknowledgment recovery without generating a second response; a failed wake turn that showed no text is retried once, and failed responses do not rerun crew work.
 
 Use the latest verified installed tool for live work. A source merge or package build is not deployment: UI, worker and resolved CLI must agree. Follow normal drain, backup, database compatibility, process-exit and health checks. No Mac restart is required for an ordinary update. Never replace a runtime underneath active work.
 

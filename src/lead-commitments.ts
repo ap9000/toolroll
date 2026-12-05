@@ -114,6 +114,10 @@ export function getCommitment(store: Store, id: number): Commitment | null {
  * before it failed. A turn still running has shown nothing yet, whatever it has written so far. */
 const SHOWN = (turn: string) => `EXISTS (SELECT 1 FROM mate_turn t WHERE t.id = ${turn} AND (t.state = 'answered'
   OR t.state = 'failed' AND EXISTS (SELECT 1 FROM lead_message m WHERE m.turn = t.id AND m.role = 'assistant')))`;
+/** Whether a turn's reply was shown (answered, or failed after writing assistant text to the conversation). */
+export function leadTurnShown(store: Store, turnId: number): boolean {
+  return store.handle.prepare(`SELECT 1 AS hit WHERE ${SHOWN('?')}`).get(turnId) !== undefined;
+}
 /** A promise only counts once the reply that made it was shown: one from a reply still being written, or one that
  * failed without reaching the owner, was never heard. */
 const HEARD = `(c.turn IS NULL OR ${SHOWN('c.turn')})`;
@@ -121,6 +125,14 @@ const HEARD = `(c.turn IS NULL OR ${SHOWN('c.turn')})`;
 /** The owner's open promises that they heard, oldest first. */
 export function openCommitments(store: Store, owner: string, limit = 20): Commitment[] {
   return store.handle.prepare(`SELECT c.* FROM lead_commitment c WHERE c.owner = ? AND c.state = 'open' AND ${HEARD} ORDER BY c.id LIMIT ?`).all(owner, limit)
+    .map(readCommitment).filter((one): one is Commitment => one !== null);
+}
+
+/** Recently met commitments on one thread, closed at or after `since` (oldest first). */
+export function metCommitmentsOnThread(store: Store, owner: string, thread: number, since: string, limit = 50): Commitment[] {
+  return store.handle.prepare(`SELECT * FROM lead_commitment
+    WHERE owner = ? AND thread = ? AND state = 'done' AND closed_at IS NOT NULL AND closed_at >= ?
+    ORDER BY closed_at, id LIMIT ?`).all(owner, thread, since, limit)
     .map(readCommitment).filter((one): one is Commitment => one !== null);
 }
 
@@ -176,6 +188,11 @@ function promised(what: string): string {
   return /^[A-Z][a-z]/.test(bare) ? bare.charAt(0).toLowerCase() + bare.slice(1) : bare;
 }
 
+/** The one-line summary written when a promise is met. */
+export function commitmentMetLine(one: Pick<Commitment, 'what' | 'outcome'>): string {
+  return `${one.outcome ?? 'Condition met.'} (I said I would ${promised(one.what)}.)`;
+}
+
 /** One deterministic pass over due promises (no model): expire, drop what can no longer be delivered or seen,
  * and report a met condition once — the state change and the message share one transaction. Returns how many reported. */
 export function checkLeadCommitments(store: Store, now: Date, root?: string): number {
@@ -208,7 +225,7 @@ export function checkLeadCommitments(store: Store, now: Date, root?: string): nu
       store.handle.prepare("UPDATE lead_commitment SET checked_at = ?, check_at = ? WHERE id = ? AND state = 'open'").run(at, new Date(now.getTime() + RECHECK_MS).toISOString(), id);
       continue;
     }
-    const line = `${seen} (I said I would ${promised(one.what)}.)`;
+    const line = commitmentMetLine({ what: one.what, outcome: seen });
     store.transact(() => {
       if (!close('done', seen!)) return;
       // The shared conversation always keeps the line; a promise made on a phone or team chat is also said there, as

@@ -247,7 +247,9 @@ export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
-export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work.";
+export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
+/** Earlier automatic crew-update prompt text, kept so older rows are still excluded as owner answers (leadAskState). */
+const PREVIOUS_LEAD_FOLLOW_MESSAGE = "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work.";
 
 export type BackupSettings = { enabled: boolean; everyHours: number; keep: number; folder: string | null };
 export const DEFAULT_BACKUP_SETTINGS: BackupSettings = { enabled: true, everyHours: 24, keep: 7, folder: null };
@@ -11970,7 +11972,7 @@ export class Store {
     const asking = this.getOne("SELECT MAX(id) AS id FROM lead_message WHERE thread = ? AND turn = ? AND role = 'assistant'", ask.thread, turn);
     if (asking === undefined || asking["id"] === null) return { state: "expired" };
     const owner = String(this.getLeadTurn(turn)!.approver);
-    const later = this.getOne(`SELECT 1 AS hit FROM lead_message m LEFT JOIN mate_turn t ON t.id = m.turn LEFT JOIN team_message tm ON tm.message = m.id WHERE m.thread = ? AND m.role = 'operator' AND m.id > ? AND m.text <> ? AND COALESCE(tm.author, t.approver, ?) = ? LIMIT 1`, ask.thread, Number(asking["id"]), LEAD_FOLLOW_MESSAGE, owner, owner);
+    const later = this.getOne(`SELECT 1 AS hit FROM lead_message m LEFT JOIN mate_turn t ON t.id = m.turn LEFT JOIN team_message tm ON tm.message = m.id WHERE m.thread = ? AND m.role = 'operator' AND m.id > ? AND m.text NOT IN (?, ?) AND COALESCE(tm.author, t.approver, ?) = ? LIMIT 1`, ask.thread, Number(asking["id"]), LEAD_FOLLOW_MESSAGE, PREVIOUS_LEAD_FOLLOW_MESSAGE, owner, owner);
     if (later !== undefined) return { state: "answered" };
     if (new Date(ask.createdAt).getTime() + LEAD_ASK_TTL_MS <= now.getTime()) return { state: "expired" };
     return { state: "open", ask };

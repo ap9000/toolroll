@@ -45,7 +45,7 @@ import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contrac
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
 import { type GoogleVisit } from "./google-mail.js";
-import { configureLeadFollow,recordLeadFollowFailure,runLeadFollowPass } from './lead-follow.js';
+import { carryLeadFollow,recordLeadFollowFailure,runLeadFollowPass } from './lead-follow.js';
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
 import { startMaintenance } from './maintenance.js';
@@ -1630,7 +1630,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     );
     // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
     const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
-    if (follow) configureLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, true, now);
+    carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
     if (who.via === "cookie") leadSaid.delete(who.session.csrf);
     return sessionId;
   }

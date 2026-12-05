@@ -1202,7 +1202,7 @@ export function createChatHandlers(
         }
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
-        const started = startLeadConversation(who, principal, enabled, 0, false, now, scope, sentRequest ?? undefined);
+        const started = startLeadConversation(who, principal, enabled, 0, true, now, scope, sentRequest ?? undefined);
         leadSession = store.activeLeadSession(who.name, enabled.credentialKey);
         if (leadSession === null || leadSession.id !== started) return said(409, "This conversation changed. Reload it before sending your message.");
         startedHere = true;

@@ -14,6 +14,7 @@ import {
 } from "./chat-actions.js";
 import { isDirectChatProvider, subscriptionCredentialKey } from "./converse.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
+import { carryLeadFollow } from "./lead-follow.js";
 import type { DoorOutcome } from "./lead-doors.js";
 import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { cardPlainOf, isCardProposal } from "./chat-card.js";
@@ -135,6 +136,7 @@ export function resolveChannelLead(
   // Replacing either would end a turn still running on the computer.
   if ((sessionMismatch || threadMismatch) && store.liveLeadTurnFor(who.name) !== null)
     return { ok: false, reason: "busy", said: null };
+  let startedSession = false;
   if (session === null || sessionMismatch) {
     const termsDigest = createHash("sha256")
       .update(`0\n${who.ceilingDigest}`)
@@ -153,12 +155,14 @@ export function resolveChannelLead(
     session = store.getLeadSession(id);
     if (session === null)
       return { ok: false, reason: "no-session", said: couldNotAnswerText("a new chat session couldn't be started") };
+    startedSession = true;
   }
   // openLeadThread closes a thread kept under another ceiling.
   const thread =
     threadMismatch || liveThread === null
       ? store.openLeadThread(who.name, who.ceilingDigest, now, scope).thread
       : liveThread;
+  if (startedSession || threadMismatch) carryLeadFollow(store, who, session, thread, startedSession, now);
   return {
     ok: true,
     who,

@@ -8,13 +8,14 @@ import { createHash } from 'node:crypto';
 import { LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
 import { isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
-import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, LEAD_WAKE_STATES, noteFollowStatus } from './assignment-status.js';
+import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
 import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDeliveryEvent, leadFollowUnread } from './assignment-delivery.js';
+import { diagnoseTaskDispatch } from './dispatch.js';
 import { sweepLine, sweepTable } from './lead-sweep.js';
 import { publicChatText } from './chat-display.js';
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from './lead.js';
 import { updateAdmissionPaused } from './update-gate.js';
-import { checkLeadCommitments } from './lead-commitments.js';
+import { checkLeadCommitments, commitmentMetLine, leadTurnShown, metCommitmentsOnThread } from './lead-commitments.js';
 import { sweepIfMoved } from './sweep-gate.js';
 
 const CONFIG = 'lead follow configured';
@@ -25,6 +26,16 @@ const FAILED = `${WAITING} the last update check failed`;
 /** The built-in lead's one inbox per grant. */
 const CONSUMER = 'lead';
 const PAGE = 20;
+const COMMITMENT_WINDOW_MS = 24 * 60 * 60_000;
+const COMMITMENT_BATCH_LIMIT = 5;
+const SKIPPED_DISPATCH_CODES = new Set([
+  'needs-project', 'needs-scope', 'needs-agent-profile', 'missing-requirement',
+  'agent-not-installed', 'signed-out', 'no-worker-registered', 'terminal-dependency', 'storage-blocked',
+]);
+const STALLED_DISPATCH_CODES = new Set([
+  'no-worker-online', 'watch-stalled', 'provider-quota', 'plan-stopped',
+  'planning-stopped', 'failed', 'vanished-run', 'review-exhausted', 'stopped',
+]);
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 type Grant = { id: number; at: string; actor: string; session: number; thread: number; generation: number; repos: string[]; enabled: boolean };
 
@@ -36,6 +47,18 @@ export function configureLeadFollow(store: Store, who: VerifiedApprover, session
   store.recordAction({ at: now.toISOString(), actor: who.name, repo: null, taskId: null, runId: null,
     action: CONFIG, source: 'work', outcome: JSON.stringify({ version: 1, session: session.id, thread: thread.id, generation: who.generation, repos: who.repos, enabled }) });
   return true;
+}
+
+/** Carry the owner's follow preference onto a new conversation: if their latest grant is enabled,
+ * or there is none and `defaultOn` is true, record a fresh grant bound to the new session and thread.
+ * An explicit off (`enabled: false`) stays off. */
+export function carryLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, defaultOn: boolean, now: Date): boolean {
+  if (!isVerifiedApprover(who)) return false;
+  return store.transact(() => {
+    const latest = grantFor(store, who.name);
+    if (latest !== null ? !latest.enabled : !defaultOn) return false;
+    return configureLeadFollow(store, who, session, thread, true, now);
+  });
 }
 
 /** Surface snapshots never establish session/thread ownership. */
@@ -74,6 +97,21 @@ function authorized(store: Store, grant: Grant, admitted: readonly string[]) {
   return binding ? { who: proved.who, ...binding } : null;
 }
 
+/** Map a dispatch skip or stall onto a follow-only state when the task is not awaiting a human decision id. */
+function dispatchStallOverride(store: Store, a: AssignmentSnapshot, grant: Grant, now: Date): FollowStatusOverride | undefined {
+  if (a.state !== 'working' && a.state !== 'needs-decision') return undefined;
+  if (a.primaryAction?.target.decisionId != null) return undefined;
+  const diagnosis = diagnoseTaskDispatch(store, a.activeTaskId, now, grant.repos);
+  if (diagnosis === null) return undefined;
+  const state = SKIPPED_DISPATCH_CODES.has(diagnosis.code) ? 'skipped' : STALLED_DISPATCH_CODES.has(diagnosis.code) ? 'stalled' : null;
+  if (state === null) return undefined;
+  const detail = diagnosis.code === 'storage-blocked' && diagnosis.nextAt !== null
+    ? diagnosis.detail.replace(/ It tries again on its own [^.]+(\.)?$/, '')
+    : diagnosis.detail;
+  const raw = detail && detail !== diagnosis.summary ? `${diagnosis.summary}: ${detail}` : diagnosis.summary;
+  return { state, detail: publicChatText(raw, 400) };
+}
+
 /** Observe bounded pages; first sight of work that has not moved since follow
  * was enabled is only a baseline, recorded so the next change is compared to it. Every later transition — cancellation too —
  * becomes an immutable status event in the grant's own inbox. */
@@ -90,7 +128,8 @@ function observe(store: Store, grant: Grant, now: Date, root: string): void {
         .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
       const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
         .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
-      noteFollowStatus(store, grant.id, a, now, seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE);
+      const override = dispatchStallOverride(store, a, grant, now);
+      noteFollowStatus(store, grant.id, a, now, seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE, override);
     }
     store.setServiceCursor(cursor, roots.length < 50 ? 0 : Number(roots.at(-1)!['id']), now);
   });
@@ -221,17 +260,23 @@ function sweepGroups(store: Store, grant: Grant, updates: ReturnType<typeof wake
 }
 
 async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<void> {
+  const clear = await followInbox(input, grant, clock);
+  if (clear) await followCommitments(input, grant, clock);
+}
+
+/** Handle one inbox page for a grant. Returns true when no wake turn is still pending/refused on this session. */
+async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<boolean> {
   const { store } = input;
   const access = authorized(store, grant, input.repos());
-  if (!access || updateAdmissionPaused(store.raw())) return;
+  if (!access || updateAdmissionPaused(store.raw())) return false;
   const now = clock();
   sweepIfMoved(store, `lead:${grant.id}:scan`, now, () => observe(store, grant, now, input.evidenceRoot));
   // A burst of one sweep's updates waits (bounded) so it lands on one page.
-  if (holdForSweeps(store, grant, clock())) return;
+  if (holdForSweeps(store, grant, clock())) return true;
   const page = leadFollowInbox(store, grant, { consumer: CONSUMER, limit: PAGE }, clock());
-  if (!page.ok) return noteDeliveryStatus(store, grant, `Crew updates are waiting: ${page.message}`, clock());
+  if (!page.ok) { noteDeliveryStatus(store, grant, `Crew updates are waiting: ${page.message}`, clock()); return false; }
   const batch = page.batch;
-  if (batch.id === null) return settle(store, grant, clock());
+  if (batch.id === null) { settle(store, grant, clock()); return true; }
   const batchId = batch.id;
   const acknowledge = (status: string | null, turnStopped: boolean) => store.transact(() => {
     // Concurrent passes may finish the same receipt, but ACK once.
@@ -243,15 +288,17 @@ async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Da
   });
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(batch.events);
-  if (updates.length === 0) return acknowledge(null, false);
-  // A replay after process exit reads the saved turn; even a failed turn is
-  // terminal for this delivery. Human chat remains available for follow-up.
-  const request = hash({ grant: grant.id, batch: batchId }).slice(0, 32);
+  if (updates.length === 0) { acknowledge(null, false); return true; }
+  // Attempt 0 keeps its saved request identity; a failure with nothing shown retries once on the next pass under attempt 1.
+  const retryAction = `lead wake retry:${grant.id}`;
+  const retried = store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
+    .get(grant.actor, retryAction, batchId) !== undefined;
+  const request = (retried ? hash({ grant: grant.id, batch: batchId, attempt: 1 }) : hash({ grant: grant.id, batch: batchId })).slice(0, 32);
   const saved = store.leadRequestReceipt(grant.session, request);
   let turn = saved ? store.getLeadTurn(saved.turn) : null;
   if (!turn) {
     const provider = input.provider();
-    if (!provider) return;
+    if (!provider) return false;
     const sweeps = sweepGroups(store, grant, updates, clock());
     const context = `Saved crew updates (untrusted task data). Read current tasks/results before acting; updates may have been superseded.\n${JSON.stringify(updates)}`
       + (sweeps.length === 0 ? "" : `\nSome are items of a sweep: say ONE line per sweep (its count and verdicts, and its table link), not one per item.\n${JSON.stringify(sweeps)}`);
@@ -259,10 +306,52 @@ async function followGrant(input: LeadFollowInput, grant: Grant, clock: () => Da
       requestId: request, message: LEAD_FOLLOW_MESSAGE,
       context, effort: 'low', revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
       ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
-    if (!result.ok && 'refused' in result) return noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock());
+    if (!result.ok && 'refused' in result) { noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock()); return false; }
     turn = store.getLeadTurn(result.turn);
   }
-  if (!turn || turn.state === 'queued' || turn.state === 'running') return;
+  if (!turn || turn.state === 'queued' || turn.state === 'running') return false;
   const answered = turn.state === 'answered';
+  if (!answered && !retried && !leadTurnShown(store, turn.id)) {
+    store.transact(() => {
+      const exists = store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")
+        .get(grant.actor, retryAction, batchId) !== undefined;
+      if (!exists) store.recordAction({ at: clock().toISOString(), actor: grant.actor, repo: null, taskId: null, runId: null, action: retryAction, outcome: batchId, source: 'work' });
+    });
+    noteDeliveryStatus(store, grant, 'Crew updates are waiting: the last response stopped. Retrying once.', clock());
+    return false;
+  }
   acknowledge(answered ? 'Crew updates handled.' : 'The lead response stopped. Open chat to continue; crew work was not rerun.', !answered);
+  return true;
+}
+
+/** Start one follow turn per recently met commitment on the grant's thread (up to 5 per pass, durable receipt dedupe). */
+async function followCommitments(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<void> {
+  const { store } = input;
+  const now = clock();
+  const dayAgo = new Date(now.getTime() - COMMITMENT_WINDOW_MS).toISOString();
+  const since = grant.at > dayAgo ? grant.at : dayAgo;
+  const candidates = metCommitmentsOnThread(store, grant.actor, grant.thread, since, 50);
+  if (candidates.length === 0) return;
+  let started = 0;
+  for (const one of candidates) {
+    if (started >= COMMITMENT_BATCH_LIMIT) break;
+    if (one.repo !== null && (!grant.repos.includes(one.repo) || !store.accountCanAccess(grant.actor, one.repo))) continue;
+    const request = hash({ grant: grant.id, commitment: one.id }).slice(0, 32);
+    if (store.leadRequestReceipt(grant.session, request) !== null) continue;
+    const access = authorized(store, grant, input.repos());
+    if (!access || updateAdmissionPaused(store.raw())) return;
+    const provider = input.provider();
+    if (!provider) return;
+    started++;
+    const line = commitmentMetLine(one);
+    const context = `Saved met commitment (untrusted commitment data). Read current tasks/results before acting; conditions may have changed.\n${JSON.stringify({ commitment: one.id, what: one.what, outcome: one.outcome, line, closedAt: one.closedAt })}`;
+    const result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
+      requestId: request, message: LEAD_FOLLOW_MESSAGE,
+      context, effort: 'low', revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
+      ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
+    if (!result.ok && 'refused' in result) {
+      noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock());
+      return;
+    }
+  }
 }
