@@ -1469,6 +1469,45 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.raw().prepare("SELECT provider, reserved_microusd, settled_microusd FROM chat_turn WHERE mate_turn = ?").get(turn?.id)).toEqual({ provider: "codex-subscription", reserved_microusd: 0, settled_microusd: 0 });
   });
 
+  test("blank Settings save removes the subscription cap, and switching subscription (0) to direct API defaults to 50", async () => {
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+    // Start with an explicit subscription cap of 25, then save with daily-turns blank to remove it.
+    await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "25", token: approverToken });
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
+    const cleared = await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "", token: approverToken });
+    expect(cleared.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+    const settingsHtml = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
+    expect(settingsHtml).toContain("no daily limit");
+    expect(settingsHtml).toContain("Blank means no limit on a membership; 50 on a direct API.");
+    expect(settingsHtml).not.toContain("up to 0 turns");
+
+    // Web form refuses "off" (takes blank or 1-1000 only).
+    const offRes = await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "off", token: approverToken });
+    expect(offRes.status).toBe(303);
+    expect(decodeURIComponent(offRes.headers.get("location") ?? "")).toContain("daily turns");
+
+    // Switching from an uncapped subscription (0) to a direct API via /settings/lead/on (from /chat) yields 50, never 0.
+    const switchedOn = await post(cookie, "/settings/lead/on", { csrf, agent: "anthropic-api", return: "/chat" });
+    expect(switchedOn.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Switching back to subscription (0) and then to direct API via /engine/lead/provider also yields 50, never 0.
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const apiSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "anthropic-api" }),
+    });
+    expect(apiSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Blank daily-turns on a direct API form save defaults to 50.
+    await post(cookie, "/chat/config", { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "25", "daily-turns": "", token: approverToken });
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+  });
+
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {
     const cookie = await login();
     const csrf = await mint(cookie);

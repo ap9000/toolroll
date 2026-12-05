@@ -7814,6 +7814,13 @@ export class Store {
   }
 
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
+    const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
+    if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
+      throw new Error(`chat_config.daily_turns must be a non-negative integer (got ${config.dailyTurns})`);
+    }
+    if (direct && config.dailyTurns === 0) {
+      throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
+    }
     this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
                 (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
                 excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
@@ -7860,7 +7867,7 @@ export class Store {
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
@@ -12095,7 +12102,7 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
@@ -17178,4 +17185,18 @@ export function runAcpCapabilities(store: Store, run: number): { loadSession: bo
     const parsed = JSON.parse(String(row["acp"])) as Record<string, unknown>;
     return typeof parsed?.["loadSession"] === "boolean" ? { loadSession: parsed["loadSession"] } : null;
   } catch { return null; }
+}
+
+/** Whether a daily chat turn cap has been reached: 0 means no daily limit. Appended to keep ordinals stable. */
+export function chatDailyCapReached(used: number, cap: number): boolean {
+  return cap > 0 && used >= cap;
+}
+
+/** Resolve the daily turn cap for a chat provider: subscription providers default to 0 (no limit) when unset; direct
+ * API providers never inherit 0 and default to 50. Appended to keep ordinals stable. */
+export function resolveChatDailyTurns(provider: ChatProviderId, current?: number | null): number {
+  if (provider === "anthropic-api" || provider === "openrouter-api") {
+    return typeof current === "number" && Number.isInteger(current) && current > 0 ? current : 50;
+  }
+  return typeof current === "number" && Number.isInteger(current) && current >= 0 ? current : 0;
 }

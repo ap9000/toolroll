@@ -3086,7 +3086,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         ) : data.words !== null ? (
           <KSettingsSection id="lead-runs" title="What runs the lead" lead={`The lead uses ${data.words}.`}>
             <KNote>
-              {`${cur.model === "default" ? "Its default model" : `Model ${cur.model}`} · up to ${cur.dailyTurns} turns a day · no dollar spend. Every action it proposes waits for you to confirm it.`}
+              {`${cur.model === "default" ? "Its default model" : `Model ${cur.model}`} · ${cur.dailyTurns > 0 ? `up to ${cur.dailyTurns} turns a day` : "no daily limit"} · no dollar spend. Every action it proposes waits for you to confirm it.`}
             </KNote>
           </KSettingsSection>
         ) : (
@@ -3095,7 +3095,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
             title="What runs the lead"
             lead={`The lead uses the ${cur.provider === "anthropic-api" ? "Anthropic" : "OpenRouter"} API with ${cur.model}.`}
           >
-            <KNote>{`Up to ${money(cur.weeklyCeilingMicrousd)} a week · up to ${cur.dailyTurns} turns a day.`}</KNote>
+            <KNote>{`Up to ${money(cur.weeklyCeilingMicrousd)} a week · ${cur.dailyTurns > 0 ? `up to ${cur.dailyTurns} turns a day` : "no daily limit"}.`}</KNote>
           </KSettingsSection>
         )
       ) : null}
@@ -3225,8 +3225,8 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
                 id: "lead-turns",
                 name: "daily-turns",
                 label: "Daily turns",
-                hint: "50 when left blank.",
-                value: cur === null ? "" : String(cur.dailyTurns),
+                hint: "Blank means no limit on a membership; 50 on a direct API.",
+                value: cur === null || cur.dailyTurns === 0 ? "" : String(cur.dailyTurns),
               },
               {
                 kind: "secret",

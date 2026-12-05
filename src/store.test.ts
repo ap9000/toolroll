@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { databasePath, isLifecycleNotification, openStore, BUILT_IN, type Capability, type Store } from "./store.js";
+import { chatDailyCapReached, databasePath, isLifecycleNotification, openStore, resolveChatDailyTurns, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { bareLegacy } from "../test/route-fixture.js";
@@ -1823,6 +1823,57 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
       expect(store.getRun(fresh)?.planningGeneration).toBe(1);
       expect(store.getRun(run)?.planningGeneration).toBe(0);
       expect(store.ledgerChain({ full: true })).toMatchObject({ ok: true });
+    } finally { store.close(); }
+  });
+
+  test("chat daily turn cap: 0 means no limit for subscriptions, API refuses 0 and never inherits it, and openChatTurn/openLeadTurn admit past 50 when cap is 0", () => {
+    expect(chatDailyCapReached(0, 0)).toBe(false);
+    expect(chatDailyCapReached(55, 0)).toBe(false);
+    expect(chatDailyCapReached(49, 50)).toBe(false);
+    expect(chatDailyCapReached(50, 50)).toBe(true);
+    expect(resolveChatDailyTurns("claude-subscription")).toBe(0);
+    expect(resolveChatDailyTurns("gemini-subscription", null)).toBe(0);
+    expect(resolveChatDailyTurns("codex-subscription", 20)).toBe(20);
+    expect(resolveChatDailyTurns("anthropic-api")).toBe(50);
+    expect(resolveChatDailyTurns("anthropic-api", 0)).toBe(50);
+    expect(resolveChatDailyTurns("openrouter-api", 0)).toBe(50);
+    expect(resolveChatDailyTurns("anthropic-api", 25)).toBe(25);
+
+    const store = openStore(":memory:");
+    try {
+      store.saveApprover("alex", "h".repeat(64), T0);
+      expect(() => store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: -1, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0)).toThrow(/non-negative/);
+      expect(() => store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 0, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0)).toThrow(/direct API/);
+      expect(() => store.setChatConfig({ provider: "openrouter-api", model: "anthropic/claude-sonnet-5", dailyTurns: 0, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0)).toThrow(/direct API/);
+      store.setChatConfig({ provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      expect(store.getChatConfig()).toMatchObject({ provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 0 });
+
+      // Seed 51 completed turns today.
+      for (let i = 0; i < 51; i++) {
+        const opened = store.openChatTurn({ approver: "alex", credentialKey: "sub-key", provider: "gemini-subscription", model: "gemini-4-neon", reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, T0);
+        expect(opened).toMatchObject({ ok: true });
+        if (!opened.ok) throw new Error("unreachable");
+        const started = store.startChatTurn(opened.id, T0);
+        if (!started.ok) throw new Error("unreachable");
+        store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, T0);
+      }
+      expect(store.chatTurnsToday("alex", T0)).toBe(51);
+
+      // openChatTurn: cap 0 admits turn 52; positive cap 51 refuses with daily-cap.
+      const chatUncapped = store.openChatTurn({ approver: "alex", credentialKey: "sub-key", provider: "gemini-subscription", model: "gemini-4-neon", reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, T0);
+      expect(chatUncapped).toMatchObject({ ok: true });
+      if (!chatUncapped.ok) throw new Error("unreachable");
+      const startedChat = store.startChatTurn(chatUncapped.id, T0);
+      if (!startedChat.ok) throw new Error("unreachable");
+      store.finalizeChatTurn(chatUncapped.id, startedChat.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, T0);
+      expect(store.openChatTurn({ approver: "alex", credentialKey: "sub-key", provider: "gemini-subscription", model: "gemini-4-neon", reservedMicrousd: 0, dailyTurns: 52, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, T0)).toEqual({ ok: false, reason: "daily-cap" });
+
+      // openLeadTurn: cap 0 admits past 50; positive cap refuses with daily-cap.
+      const sessionId = store.mintLeadSession({ approver: "alex", approverGeneration: store.accountOf("alex")!.generation, credentialKey: "sub-key", ceilingMicrousd: 0, ceilingDigest: "all", termsDigest: "t" }, T0);
+      const threadId = store.openLeadThread("alex", "all", T0).thread.id;
+      expect(store.openLeadTurn({ approver: "alex", session: sessionId, thread: threadId, credentialKey: "sub-key", reservedMicrousd: 0, dailyTurns: 52, weeklyCeilingMicrousd: 0, deadlineMs: 60_000, provider: "gemini-subscription" }, T0)).toEqual({ ok: false, reason: "daily-cap" });
+      const leadUncapped = store.openLeadTurn({ approver: "alex", session: sessionId, thread: threadId, credentialKey: "sub-key", reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: 0, deadlineMs: 60_000, provider: "gemini-subscription" }, T0);
+      expect(leadUncapped).toMatchObject({ ok: true });
     } finally { store.close(); }
   });
 });

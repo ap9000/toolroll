@@ -79,6 +79,7 @@ parseResultTab
 } from "../result-review.js";
 import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession } from "../store.js";
 import {
+resolveChatDailyTurns,
 type Store
 } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
@@ -726,7 +727,7 @@ export function createChatHandlers(
     const requestedModel = (body.get("model") ?? "").trim();
     const weeklyText = (body.get("weekly-usd") ?? "").trim();
     const weekly = Number(weeklyText);
-    const daily = (body.get("daily-turns") ?? "").trim() === "" ? 50 : Number(body.get("daily-turns"));
+    const dailyText = (body.get("daily-turns") ?? "").trim();
     if (
       provider !== "anthropic-api" &&
       provider !== "openrouter-api" &&
@@ -738,6 +739,7 @@ export function createChatHandlers(
       return redirect(response, chatRefusal(back, "pick a chat provider"));
     }
     const subscription = isSubscriptionChatProvider(provider);
+    const daily = dailyText === "" ? resolveChatDailyTurns(provider) : (/^\d+$/.test(dailyText) ? Number(dailyText) : NaN);
     const model = requestedModel === "" && subscription ? "default" : requestedModel;
     if (!validModelId(model)) {
       return redirect(response, chatRefusal(back, "the model id must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes"));
@@ -768,8 +770,10 @@ export function createChatHandlers(
     if (!subscription && (!Number.isFinite(weekly) || weekly <= 0)) {
       return redirect(response, chatRefusal(back, "the weekly ceiling is a positive dollar amount — chat without one is unbounded, not configured"));
     }
-    if (!Number.isInteger(daily) || daily <= 0 || daily > 1_000) {
-      return redirect(response, chatRefusal(back, "daily turns is a whole number between 1 and 1000"));
+    if (dailyText !== "" && (!Number.isInteger(daily) || daily <= 0 || daily > 1_000)) {
+      return redirect(response, chatRefusal(back, subscription
+        ? "daily turns is a whole number between 1 and 1000, or leave blank for no limit"
+        : "daily turns is a whole number between 1 and 1000"));
     }
     store.setChatConfig(
       {
@@ -1384,7 +1388,7 @@ export function createChatHandlers(
           provider: enabled.config.provider,
           model: enabled.config.model,
           reservedMicrousd: reserved,
-          dailyTurns: enabled.config.dailyTurns,
+          dailyTurns: resolveChatDailyTurns(enabled.config.provider, enabled.config.dailyTurns),
           weeklyCeilingMicrousd: enabled.config.weeklyCeilingMicrousd,
           deadlineMs: TURN_WALL_CLOCK_MS + 10_000,
         },

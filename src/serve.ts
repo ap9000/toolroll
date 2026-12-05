@@ -248,6 +248,7 @@ LEAD_THREAD,
 latestLeadTurnOfThread,
 localOwnerBinding,
 projectRowKnown,
+resolveChatDailyTurns,
 type Decision,
 type LeadAsk,type LeadThreadScope
 } from "./store.js";
@@ -1456,8 +1457,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   /**
    * The lead on by default (onboarding): with no lead set up yet, the agent CLI signed in on this computer runs it
-   * (Claude Code first, else Codex) on its membership with today's safe defaults: the CLI's own default model, 50 turns
-   * a day, no dollar spend, and every action it proposes still a card a person confirms. Once only, ever: a lead
+   * (Claude Code first, else Codex) on its membership with today's safe defaults: the CLI's own default model, no daily
+   * turn limit, no dollar spend, and every action it proposes still a card a person confirms. Once only, ever: a lead
    * someone turned off stays off, and Settings → Lead changes it.
    */
   function leadByDefault(): void {
@@ -1466,7 +1467,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (provider === null) return;
     const now = clock();
     store.transact(() => {
-      store.setChatConfig({ provider, model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "toolroll", now);
+      store.setChatConfig({ provider, model: "default", dailyTurns: resolveChatDailyTurns(provider), weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "toolroll", now);
       store.recordInstallationFact(LEAD_BY_DEFAULT_FACT, provider, now);
       // A laptop install (local mode on): the agent chosen here also starts the models, on its default preset, while
       // nothing is chosen yet, so the owner's first task plans without a password (model-choices.ts fillDefaultRouting).

@@ -59,7 +59,7 @@ import { buildExport, exportSummary, exportZip, writeExportFolder } from "./expo
 import { startBudgetAlerts } from "./budget-alerts.js";
 import { runTokensCommand } from "./tokens-cli.js";
 import { startTokenNotices } from "./token-notices.js";
-import { liftAuthPause, openAuthPauses, signInGate, signInWords, startSignInProbes, type SignInGate } from "./provider-auth.js";
+import { liftAuthPause, messageCommand, openAuthPauses, providerName, signInGate, signInWords, startSignInProbes, type SignInGate } from "./provider-auth.js";
 import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
@@ -149,7 +149,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -862,10 +862,11 @@ Agents — which provider and model each phase runs on
                                         provider under its runner name
   toolroll providers resume <provider> after signing in again, start its
                                         paused tasks now
-  toolroll config set chat --provider claude-subscription|codex-subscription|anthropic-api|openrouter-api
-      [--model <m>] [--weekly-usd <n>] [--daily-turns <n>] --as <you> --token <t>
+  toolroll config set chat --provider claude-subscription|codex-subscription|gemini-subscription|grok-subscription|anthropic-api|openrouter-api
+      [--model <m>] [--weekly-usd <n>] [--daily-turns <n>|off] --as <you> --token <t>
       membership providers reuse a logged-in local harness with no dollar
-      maximum; direct API providers require a key and weekly dollar ceiling
+      maximum and no daily turn limit by default; direct API providers require
+      a key and weekly dollar ceiling
   toolroll config set|clear|show quick-answers --as <you> --token <t>
       quick answers on (set) or off (clear): plain status questions go to a
       faster model on the Claude membership; changes stay on the main model
@@ -5667,8 +5668,24 @@ async function configCommand(
     if (isDirectChatProvider(provider) && priced === null) return fail(write, json, "config set", "unpriced-model", `chat reserves worst-case spend up front, so the model needs a price — run "toolroll models check" to load live prices, or pick one priced today: ${PRICED_MODELS.join(", ")}`, EXIT.refused);
     const weekly = Number(weeklyUsd);
     if (isDirectChatProvider(provider) && (weeklyUsd === undefined || !Number.isFinite(weekly) || weekly <= 0)) return fail(write, json, "config set", "usage", "--weekly-usd <dollars> is required — chat without a ceiling is not configured, it is unbounded", EXIT.usage);
-    const daily = dailyGiven === undefined ? 50 : Number(dailyGiven);
-    if (!Number.isInteger(daily) || daily <= 0 || daily > 1_000) return fail(write, json, "config set", "usage", "--daily-turns is a whole number between 1 and 1000", EXIT.usage);
+    const dailyTrimmed = dailyGiven?.trim();
+    let daily: number;
+    if (dailyTrimmed === undefined || dailyTrimmed === "") {
+      daily = resolveChatDailyTurns(provider);
+    } else if (dailyTrimmed.toLowerCase() === "off") {
+      if (isDirectChatProvider(provider)) {
+        return fail(write, json, "config set", "usage", "--daily-turns off is only allowed for membership providers — direct API providers require a whole number between 1 and 1000", EXIT.usage);
+      }
+      daily = 0;
+    } else {
+      const parsed = /^\d+$/.test(dailyTrimmed) ? Number(dailyTrimmed) : NaN;
+      if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
+        return fail(write, json, "config set", "usage", isSubscriptionChatProvider(provider)
+          ? "--daily-turns is a whole number between 1 and 1000, or `off`"
+          : "--daily-turns is a whole number between 1 and 1000", EXIT.usage);
+      }
+      daily = parsed;
+    }
     // The CLI pins from the compiled table (the console additionally offers
     // OpenRouter's live catalog — priced by the party that bills it).
     const pinned = isDirectChatProvider(provider) ? priced : { inMicrousd: 0, outMicrousd: 0 };
@@ -5685,17 +5702,31 @@ async function configCommand(
       acting.name,
       clock(),
     );
-    return succeed(write, json, "config set", { chat: store.getChatConfig() }, () => [
-      isDirectChatProvider(provider)
-        ? `Chat answers with ${provider} · ${model}, at most ${daily} turns/day, at most $${weekly.toFixed(2)} per rolling week.`
-        : `Chat answers through the logged-in ${provider === "codex-subscription" ? "Codex" : "Claude"} harness${model === "default" ? " using its default model" : ` · ${model}`}, at most ${daily} turns/day, with no dollar ceiling.`,
-      isDirectChatProvider(provider)
-        ? `The key rides the serve environment (${provider === "anthropic-api" ? "ANTHROPIC_API_KEY" : "OPENROUTER_API_KEY"}) — never this database.`
-        : `The harness reuses its cached membership login; authenticate first with ${provider === "codex-subscription" ? "`codex login`" : "the `claude` CLI"}.`,
-      ...(isSubscriptionChatProvider(provider) && weeklyUsd !== undefined
-        ? ["The supplied --weekly-usd value was ignored because membership usage has no dollar meter."]
-        : []),
-    ]);
+    const subscriptionAgent: Record<SubscriptionChatProviderId, ProviderId> = {
+      "claude-subscription": "claude",
+      "codex-subscription": "codex",
+      "gemini-subscription": "gemini",
+      "grok-subscription": "grok",
+    };
+    const turnClause = daily === 0 ? "no daily turn limit" : `at most ${daily} turns/day`;
+    return succeed(write, json, "config set", { chat: store.getChatConfig() }, () => {
+      if (isDirectChatProvider(provider)) {
+        return [
+          `Chat answers with ${provider} · ${model}, ${turnClause}, at most $${weekly.toFixed(2)} per rolling week.`,
+          `The key rides the serve environment (${provider === "anthropic-api" ? "ANTHROPIC_API_KEY" : "OPENROUTER_API_KEY"}) — never this database.`,
+        ];
+      }
+      const agent = subscriptionAgent[provider];
+      const harnessName = providerName(agent);
+      const signIn = messageCommand({ provider: agent, authMode: "subscription" });
+      return [
+        `Chat answers through the logged-in ${harnessName} harness${model === "default" ? " using its default model" : ` · ${model}`}, ${turnClause}, with no dollar ceiling.`,
+        `The harness reuses its cached membership login; authenticate first with \`${signIn}\`.`,
+        ...(weeklyUsd !== undefined
+          ? ["The supplied --weekly-usd value was ignored because membership usage has no dollar meter."]
+          : []),
+      ];
+    });
   }
 
   if (phase === undefined || !["plan", "build", "repair", "review"].includes(phase)) return fail(write, json, `config ${action}`, "usage", "which phase? plan, build, repair, review — or chat", EXIT.usage);

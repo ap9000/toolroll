@@ -199,7 +199,7 @@ import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
 import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
+import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,resolveChatDailyTurns,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
@@ -2734,13 +2734,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = store.getChatConfig();
       if (current?.provider !== provider) {
         if (isSubscriptionChatProvider(provider)) {
-          store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+          store.setChatConfig({ provider, model: "default", dailyTurns: resolveChatDailyTurns(provider, fromLeadChat ? current?.dailyTurns : undefined), weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
         } else {
           const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
           const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
           // A cap already set is kept (switching providers never raises it); a first paid lead starts at $25 a week.
           const ceiling = current !== null && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000;
-          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+          store.setChatConfig({ provider, model: defaultModel, dailyTurns: resolveChatDailyTurns(provider, fromLeadChat ? current?.dailyTurns : undefined), weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
           switched = leadSwitchWords(provider, defaultModel, ceiling, price);
         }
       }
@@ -4117,7 +4117,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         store.setChatConfig({
           provider,
           model,
-          dailyTurns: current?.dailyTurns ?? 50,
+          dailyTurns: resolveChatDailyTurns(provider, current?.dailyTurns),
           weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
           priceInMicrousd: price.inMicrousd,
           priceOutMicrousd: price.outMicrousd,
@@ -4129,7 +4129,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         store.setChatConfig({
           provider,
           model,
-          dailyTurns: current?.dailyTurns ?? 50,
+          dailyTurns: resolveChatDailyTurns(provider, current?.dailyTurns),
           weeklyCeilingMicrousd: 0,
           priceInMicrousd: 0,
           priceOutMicrousd: 0,
