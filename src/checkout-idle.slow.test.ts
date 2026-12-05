@@ -3,9 +3,9 @@
  * result waiting for review or its task unfinished, only when nothing is lost, and every act a person has left still
  * works afterwards. Real git; only the agent is a stub.
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -26,24 +26,39 @@ const DAY = 86_400_000;
 const T0 = new Date(Date.now() - 60_000);
 const at = (days: number) => new Date(T0.getTime() + days * DAY);
 const ROUTE = { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } as const;
+/** Copies a folder as it is: links stay as written, so a snapshot put back at the same path is the same tree. */
+const copyTree = (from: string, to: string) => cpSync(from, to, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true });
+
+/** Every case's project: a repository on main with one commit of README.md ("hello"), made once and copied into each
+ * case's own folder (a repository holds no path of its own until a worktree is added). */
+let seedDir: string;
+const seedRepo = () => join(seedDir, "repo");
+beforeAll(async () => {
+  seedDir = realpathSync(mkdtempSync(join(tmpdir(), "so-idle-seed-")));
+  const repo = seedRepo();
+  mkdirSync(repo);
+  const git = (args: string[]) => exec("git", args, { cwd: repo });
+  await git(["init", "-q", "-b", "main"]);
+  await git(["config", "user.email", "test@example.com"]);
+  await git(["config", "user.name", "Test"]);
+  writeFileSync(join(repo, "README.md"), "hello\n");
+  await git(["add", "."]);
+  await git(["commit", "-qm", "first"]);
+});
+afterAll(() => { rmSync(seedDir, { recursive: true, force: true }); });
 
 describe("what goes and what stays", () => {
   let dir: string, repo: string, store: Store, pool: WorktreePool;
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
-  const headOf = async (cwd = repo) => (await git(["rev-parse", "HEAD"], cwd)).stdout.trim();
+  /** A branch's commit, read from its ref as the commit just wrote it (a new branch's ref is always a loose file). */
+  const branchHead = (branch: string) => readFileSync(join(repo, ".git", "refs", "heads", ...branch.split("/")), "utf8").trim();
 
-  beforeEach(async () => {
+  beforeEach(() => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), "so-idle-")));
     repo = join(dir, "repo");
-    mkdirSync(repo);
+    copyTree(seedRepo(), repo);
     store = openStore(join(dir, "orders.db"));
     register(store, { name: "builder-1", host: "test", now: T0 });
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    writeFileSync(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
     pool = new WorktreePool(store, { root: join(dir, "worktrees") });
   });
   afterEach(() => { try { store.close(); } catch { /* closed */ } rmSync(dir, { recursive: true, force: true }); });
@@ -62,7 +77,7 @@ describe("what goes and what stays", () => {
     writeFileSync(join(path, `${id}.txt`), `${id}\n`);
     await git(["add", `${id}.txt`], path);
     await git(["-c", "user.email=t@e.com", "-c", "user.name=T", "commit", "-qm", id], path);
-    const head = await headOf(path);
+    const head = branchHead(branch);
     store.handle.prepare("UPDATE run SET head_revision = ? WHERE id = ?").run(head, run);
     store.finishRun(run, { outcome: "built", now: T0 });
     expect((await pool.release(path, T0)).ok).toBe(true);
@@ -314,21 +329,22 @@ describe("after an idle folder is removed, every act still works", () => {
   };
   const payload = () => JSON.parse(lines.join("\n"));
 
-  beforeEach(async () => {
+  // One folder for every case: each case's state is put back at exactly this path, so the paths its database and git
+  // recorded stay true.
+  beforeAll(() => {
     base = realpathSync(mkdtempSync(join(tmpdir(), "so-idle-acts-")));
     repo = join(base, "repo");
     db = join(base, "queue.db");
     pool = join(base, "worktrees");
+  });
+  beforeEach(() => {
     seen = [];
-    mkdirSync(repo);
-    await git(["init", "-q", "-b", "main"]);
-    await git(["config", "user.email", "test@example.com"]);
-    await git(["config", "user.name", "Test"]);
-    writeFileSync(join(repo, "README.md"), "hello\n");
-    await git(["add", "."]);
-    await git(["commit", "-qm", "first"]);
+    lines = [];
+    rmSync(base, { recursive: true, force: true });
+    copyTree(seedRepo(), repo);
   });
   afterEach(() => rmSync(base, { recursive: true, force: true }));
+  afterAll(() => { for (const one of starts.values()) rmSync(one.snapshot, { recursive: true, force: true }); });
 
   const approved = async (id: string) => {
     const runner = registerRunner(db, "builder-1", repo);
@@ -342,6 +358,28 @@ describe("after an idle folder is removed, every act still works", () => {
     return { runner, approver };
   };
   const tick = (token: string, now: Date, agent: Runner = building) => run(["tick", "--runner", "builder-1", "--token", token, "--repo", repo, "--pool", pool, "--json"], now, agent);
+  /**
+   * Where every case starts: task "t-1" approved, then its first tick at T0 with this agent. Made once per agent (by
+   * the first case that needs it) and copied aside with nothing open; a later case gets that exact state back at the
+   * same path, with the tick's output and the folders the agent saw.
+   */
+  const starts = new Map<Runner, { snapshot: string; runner: string; approver: string; lines: string[]; seen: string[] }>();
+  const approvedAndTicked = async (agent: Runner): Promise<{ runner: string; approver: string }> => {
+    const kept = starts.get(agent);
+    if (kept !== undefined) {
+      rmSync(base, { recursive: true, force: true });
+      copyTree(kept.snapshot, base);
+      lines = [...kept.lines];
+      seen = [...kept.seen];
+      return { runner: kept.runner, approver: kept.approver };
+    }
+    const { runner, approver } = await approved("t-1");
+    await tick(runner, T0, agent);
+    const snapshot = `${base}-start-${starts.size}`;
+    copyTree(base, snapshot);
+    starts.set(agent, { snapshot, runner, approver, lines: [...lines], seen: [...seen] });
+    return { runner, approver };
+  };
   /** The automatic pass, as the sweep runs it. */
   const sweepAt = async (now: Date): Promise<string[]> => {
     const store = openStore(db);
@@ -356,8 +394,7 @@ describe("after an idle folder is removed, every act still works", () => {
   };
 
   test("the result page, Run checks' commit and Accept, on a result waiting for review", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0);
+    const { runner, approver } = await approvedAndTicked(building);
     expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "built", committed: true }]);
     const folder = folderOf("t-1");
     const head = await git(["rev-parse", "toolroll/t-1"]);
@@ -394,8 +431,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("Send back: the revision starts from the result's commit, in its own new folder", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0);
+    const { runner, approver } = await approvedAndTicked(building);
     const folder = folderOf("t-1");
     const head = await git(["rev-parse", "toolroll/t-1"]);
     expect(await sweepAt(day(15))).toEqual([folder]);
@@ -412,8 +448,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("Retry: a failed task's next attempt makes the folder again from its branch", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0, broken);
+    const { runner, approver } = await approvedAndTicked(broken);
     expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "failed" }]);
     const folder = folderOf("t-1");
     expect(await sweepAt(day(15))).toEqual([folder]);
@@ -426,8 +461,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("Resume: a parked task's answer starts the next attempt in a new folder at the same place", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0, parking);
+    const { runner, approver } = await approvedAndTicked(parking);
     expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "parked" }]);
     const folder = folderOf("t-1");
     expect(await sweepAt(day(15))).toEqual([folder]);
@@ -440,8 +474,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("Hold: lifting a hold puts the task back, and its next attempt makes the folder", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0, broken);
+    const { runner, approver } = await approvedAndTicked(broken);
     const folder = folderOf("t-1");
     await run(["task", "hold", "t-1", "--reason", "waiting on legal", "--as", "alex", "--token", approver], day(1));
     expect(await sweepAt(day(16))).toEqual([folder]);
@@ -453,8 +486,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("toolroll storage says what idle cleanup would free, lists uncommitted work, and the setting takes an operator", async () => {
-    const { runner, approver } = await approved("t-1");
-    await tick(runner, T0);
+    const { runner, approver } = await approvedAndTicked(building);
     const folder = folderOf("t-1");
     await run(["storage", "--json"], day(15));
     expect(payload().checkouts).toMatchObject({ idle: "14d", idleCount: 1 });
