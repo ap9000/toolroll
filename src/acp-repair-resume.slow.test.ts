@@ -76,6 +76,9 @@ beforeEach(() => {
   repo = join(dir, "repo");
   mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
+  // CI has no global git identity: the repository names one, so the build's own commit can be made.
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Toolroll Test");
   writeFileSync(join(repo, "README.md"), "hi\n");
   git(repo, "add", ".");
   git(repo, "commit", "-q", "-m", "init");
