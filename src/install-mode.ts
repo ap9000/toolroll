@@ -155,9 +155,6 @@ export function sessionStandsIn(store: Store): boolean {
   return ownerMode(store) === "fast";
 }
 
-/** The chain a new task starts with by default: solo files straight to code; team plans first. */
-export const defaultChainOf = (mode: InstallMode): "just-code" | "plan-first" => mode === "solo" ? "just-code" : "plan-first";
-
 function declare(store: Store, by: string, why: DeclaredWhy, now: Date): void {
   const counts = countsNow(store);
   store.recordAction({ at: now.toISOString(), actor: by, repo: null, taskId: null, runId: null, action: INSTALL_MODE_ACTION, outcome: "solo", source: "access",

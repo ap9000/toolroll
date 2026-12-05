@@ -56,7 +56,7 @@ test("refuses only token-bearing requests that are neither HTTPS nor private; HS
 test("fastTransportOf proves loopback, Tailscale Serve identity, and Tailscale interface binding; rejects public HTTPS, proxies, LAN, and spoofed peers", () => {
   const req = (over: { remoteAddress?: string; localAddress?: string; headers?: Record<string, string> }) => ({
     socket: { remoteAddress: over.remoteAddress ?? "127.0.0.1", localAddress: over.localAddress ?? "127.0.0.1" },
-    headers: { host: "127.0.0.1:4180", ...(over.headers ?? {}) },
+    headers: { host: "127.0.0.1:4180", ...over.headers },
   }) as unknown as import("node:http").IncomingMessage;
   const tailnet = new Set(["100.64.0.1", "fd7a:115c:a1e0::1"]);
 

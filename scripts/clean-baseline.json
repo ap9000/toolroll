@@ -21,7 +21,7 @@
     "typescript(no-this-alias)": 13,
     "typescript(no-unsafe-unary-minus)": 2,
     "typescript(no-useless-default-assignment)": 5,
-    "typescript(only-throw-error)": 10,
+    "typescript(only-throw-error)": 8,
     "typescript(prefer-promise-reject-errors)": 11,
     "typescript(require-array-sort-compare)": 78,
     "typescript(switch-exhaustiveness-check)": 31,
@@ -39,7 +39,7 @@
     "types": 56
   },
   "tsc": {
-    "type errors in attack tests": 38,
+    "type errors in attack tests": 32,
     "unused locals and parameters in tests": 63
   }
 }

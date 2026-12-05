@@ -10,7 +10,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { approveReleaseWithPasskey, releaseFixture, sealedCheck, reportOf, RELEASE_NOW, EVIDENCE, type ReleaseFixture } from "../release-fixture.js";
 import { classifyCheckFailure, classifyRunCheck, recheckReleaseTask, releaseCheckStanding, RELEASE_RECHECK_ACTION, retriedInside } from "../../src/check-failure.js";
 import { regateTask } from "../../src/dispose.js";
-import { approve, propose } from "../../src/scope.js";
+import { propose } from "../../src/scope.js";
 import type { CheckReport } from "../../src/contracts/release-check.js";
 import { CHECK_LOAD_CAPTURE, checkLimitFor } from "../../src/check-load.js";
 import { sealJson } from "../../src/check-report.js";

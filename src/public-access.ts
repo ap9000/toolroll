@@ -57,7 +57,7 @@ export function isTailnetAddress(address: string): boolean {
 }
 
 /** Normalized IP address for set comparisons (strips brackets, IPv6 zone, and IPv4-mapped `::ffff:` prefix). */
-export function normalizeIpAddress(address: string): string {
+function normalizeIpAddress(address: string): string {
   const bare = bareAddress(address);
   return bare.startsWith("::ffff:") && ipv4Of(bare) !== null ? bare.slice("::ffff:".length) : bare;
 }
@@ -248,19 +248,3 @@ export function fastTransportOf(request: FastTransportRequest, options: FastTran
   return { kind: "other" };
 }
 
-/**
- * Whether a request arrived over verified Tailscale:
- * - Tailscale Serve (loopback peer with `Tailscale-User-Login` matching one of `registeredLogins`), OR
- * - Direct Tailscale peer in 100.64.0.0/10 or fd7a:115c:a1e0::/48 received on a Tailscale interface.
- */
-export function requestFromTailscale(
-  request: FastTransportRequest,
-  options: FastTransportOptions & { registeredLogins?: readonly string[] } = {},
-): boolean {
-  const t = fastTransportOf(request, options);
-  if (t.kind === "tailscale-direct") return true;
-  if (t.kind === "tailscale-serve") {
-    return (options.registeredLogins ?? []).some(one => one.trim().toLowerCase() === t.userLogin);
-  }
-  return false;
-}

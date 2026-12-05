@@ -704,8 +704,15 @@ async function reviewFromHome(id) {
   const row = page.locator(`[data-work] [data-row="${id}"] .k-row-t`).first();
   await row.waitFor({ timeout: 15_000 });
   await row.click();
+  // Fast mode (the owner's own session stands in for the password) offers Approve right in Work; Secure mode only offers
+  // Review the plan, which opens the task page where the password is asked.
   const review = page.locator("[data-work-panel] [data-home-review][data-full-load]");
-  await review.waitFor({ timeout: 15_000 });
+  const quick = page.locator("[data-work-panel] [data-home-approve]");
+  await review.or(quick).first().waitFor({ timeout: 15_000 });
+  if (await quick.count() > 0) {
+    if (rows("SELECT mode FROM owner_mode WHERE id = 1")[0]?.mode === "secure") throw new Error("Work offers Approve in Secure mode, where the plan needs a password");
+    return;
+  }
   if (await page.locator("[data-home-approve]").count() > 0) throw new Error("Work offers Approve for a plan that needs a password");
   if (await page.locator('[data-work] input[type="password"]').count() > 0) throw new Error("Work asks for a password");
   await page.evaluate(() => { window.__sameDocument = true; });

@@ -13,7 +13,7 @@ import { afterAll, afterEach, describe, expect, test } from "vitest";
 import { approveReleaseWithPasskey, keepFixture, releaseFixture, builtRun, countingRunner, RELEASE_NOW, VERSION, type ReleaseFixture } from "../release-fixture.js";
 import { proveCarry, preflightCarry, carriedTaskId, processesInside, setUnsandboxedCarry, type WriterScanIO } from "../../src/release-carry.js";
 import { UNSANDBOXED_CARRY_ACTION, carriesUnsandboxed } from "../../src/release-authority.js";
-import { addApprover, approve, liveReleaseOf, propose, releaseTermsSentence } from "../../src/scope.js";
+import { addApprover, liveReleaseOf, propose, releaseTermsSentence } from "../../src/scope.js";
 import {
   carryReleaseApproval, finishReleaseOperation, releaseAuthority, releaseAuthorityOfTask, releaseOperations, reserveRelease, revokeRelease, runReleaseOperation,
   takeReleaseLease, type Store,

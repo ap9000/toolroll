@@ -18,7 +18,7 @@ import { fastAcceptance, fastStartRules } from "./fast-start.js";
 import { verifiedDatabaseBackup } from "./update-primitives.js";
 import { approvalPasswordField } from "./approval-password.js";
 import { declareJustMe, declareSoloOnUpgrade, installModeNow, INSTALL_MODE_ACTION, justMeAllowed, sessionStandsIn, SOLO_ON_UPGRADE_WORDS, soloNow } from "./install-mode.js";
-import { ownerMode, setOwnerMode } from "./owner-mode.js";
+import { ownerMode } from "./owner-mode.js";
 import { setPasswordless } from "./passwordless.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
 import { applyDecideTap } from "./chat-decide.js";

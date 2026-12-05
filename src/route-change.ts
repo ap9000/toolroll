@@ -363,7 +363,7 @@ export function eligibleModelChangeTasks(
   return out;
 }
 
-export type ReroutedTask = {
+type ReroutedTask = {
   taskId: string;
   title: string;
   wasApproved: boolean;
@@ -446,7 +446,7 @@ export function rerouteWaitingTasks(
  * changes (plan-v2 §Slice B #6, Codex round-2 corrected). Running attempts (active claim or unfinished run) are never
  * touched and keep their sealed network.
  */
-export function refileEligibleNetworkScopes(
+function refileEligibleNetworkScopes(
   store: Store,
   repo: string,
   now: Date,

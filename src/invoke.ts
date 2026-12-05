@@ -1500,7 +1500,7 @@ export function readKeychainSecret(service: string, keychain?: string): string |
 }
 
 /** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */
-export const FAST_BUILD_GITHUB_ENV: readonly string[] = [
+const FAST_BUILD_GITHUB_ENV: readonly string[] = [
   "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "SSH_AUTH_SOCK", "GIT_ASKPASS", "GIT_SSH_COMMAND",
 ];
 
@@ -1741,7 +1741,7 @@ function familyRootRef(store: Store, taskRef: number): number {
  * draft task inherits its source build's saved Pi sessions, and pruned once every task in the family is closed with no
  * live runs.
  */
-export function keptPiSessions(store: Store, taskRef: number): string | null {
+function keptPiSessions(store: Store, taskRef: number): string | null {
   const databaseFile = store.databaseFile();
   let identity: { id: string; recoveryGeneration: string };
   try { identity = store.workspaceIdentity(); } catch { return null; }

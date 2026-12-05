@@ -289,7 +289,7 @@ export type ApplyInput = {
    * it already belongs to X. */
   followRepair?: boolean;
 };
-export type RepairFollow = { slot: Slot; to: Pair | null; effective: Pair };
+type RepairFollow = { slot: Slot; to: Pair | null; effective: Pair };
 export type ExtraWrite =
   | { kind: "also-set"; phase: "plan" | "build"; tier: SlotTier; provider: string; model: string }
   | { kind: "also-clear"; phase: "plan" | "build"; tier: SlotTier; provider: string | null }

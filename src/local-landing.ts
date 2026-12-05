@@ -67,8 +67,8 @@ export const LAND_SETTLED = "land settled";
  * then settled once its commit is kept at its ref. */
 export const LAND_HANDOFF = "land handoff";
 export const LAND_HANDOFF_SETTLED = "land handoff settled";
-export const LAND_WHEN_CLEAN_QUEUED = "land when clean queued";
-export const LAND_WHEN_CLEAN_CANCELLED = "land when clean cancelled";
+const LAND_WHEN_CLEAN_QUEUED = "land when clean queued";
+const LAND_WHEN_CLEAN_CANCELLED = "land when clean cancelled";
 
 /** Who lands: a person proved by password (or a browser session's approver), a paired phone's WebAuthn Passkey
  * (ADR 0005), or this computer's local owner acting as exactly `land-task` (the same authority as Accept on a solo install). */
@@ -421,7 +421,7 @@ function toUnresolved(intent: Intent, settled: { outcome: string; at: string; de
 }
 
 /** The newest unresolved landing intent in `repo`, or null when every intent settled cleanly. */
-export function unresolvedLandingForRepo(store: Store, repo: string): UnresolvedLanding | null {
+function unresolvedLandingForRepo(store: Store, repo: string): UnresolvedLanding | null {
   for (const intent of intents(store, "repo = ?", [repo])) {
     const settled = settledOf(store, intent.id);
     if (settled?.outcome === "unresolved") return toUnresolved(intent, settled);
@@ -1560,10 +1560,6 @@ function readPendingRow(raw: Record<string, unknown> | undefined): PendingLocalL
 
 export function pendingLocalLandOf(store: Store, taskId: string): PendingLocalLandRow | null {
   return readPendingRow(store.handle.prepare("SELECT * FROM pending_local_land WHERE task_id = ?").get(taskId));
-}
-
-export function cancelPendingLocalLand(store: Store, taskId: string): boolean {
-  return Number(store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(taskId).changes) > 0;
 }
 
 /**

@@ -26,16 +26,16 @@ const withinSessionLifetime = (session: { lastSeen: number; createdAt: number },
 
 export type OwnerMode = "fast" | "secure";
 
-export const OWNER_MODE_ACTION = "owner mode changed";
+const OWNER_MODE_ACTION = "owner mode changed";
 
-export const TAILSCALE_LOGIN_ACTION = "owner tailscale login changed";
+const TAILSCALE_LOGIN_ACTION = "owner tailscale login changed";
 
 export const OWNER_MODE_WARNING =
   "Agents run with your sign-ins. A task's checkout isn't a security sandbox. Choose Secure to restrict them.";
 
 export const OWNER_MODE_OTHER_ACCESS_WORDS = "Fast mode is off: another person has access";
 
-export type OwnerModeReason = "explicit" | "passwordless-off" | "passwordless-on" | "solo-now" | "not-solo" | "other-access" | "unreadable";
+type OwnerModeReason = "explicit" | "passwordless-off" | "passwordless-on" | "solo-now" | "not-solo" | "other-access" | "unreadable";
 
 export type OwnerModeRead = {
   readonly mode: OwnerMode;
@@ -59,7 +59,7 @@ function safeCount(store: Pick<Store, "handle">, sql: string, ...args: (string |
 }
 
 /** Tailscale Serve logins the install's owner registered (`Tailscale-User-Login`). Fail-closed empty array. */
-export function registeredTailscaleLogins(store: Pick<Store, "handle">): string[] {
+function registeredTailscaleLogins(store: Pick<Store, "handle">): string[] {
   try {
     const row = store.handle.prepare(
       "SELECT detail FROM action_ledger WHERE repo IS NULL AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1",
@@ -152,10 +152,6 @@ function hasSoloDeclaration(store: Pick<Store, "handle">): boolean {
   } catch {
     return false;
   }
-}
-
-export function soloNowForOwnerMode(store: Pick<Store, "handle">, now = new Date()): boolean {
-  return liveInstallOwner(store, now).ok && hasSoloDeclaration(store);
 }
 
 /**
@@ -337,7 +333,7 @@ export type FastOwnerAct = (typeof FAST_OWNER_ACTS)[number];
 
 const FAST_OWNER_ACT_SET: ReadonlySet<string> = new Set(FAST_OWNER_ACTS);
 
-export function isFastOwnerAct(value: unknown): value is FastOwnerAct {
+function isFastOwnerAct(value: unknown): value is FastOwnerAct {
   return typeof value === "string" && FAST_OWNER_ACT_SET.has(value);
 }
 
@@ -346,7 +342,7 @@ export type FastOwnerStore = Pick<Store, "handle" | "accountOf" | "webSession" |
 export type FastOwnerPrincipal = {
   readonly store: FastOwnerStore;
   readonly name: string;
-  readonly via: "cookie" | "bearer" | "cli" | "lead" | string;
+  readonly via: string;
   readonly authority?: Authority;
   readonly role?: "approver" | "viewer";
   readonly generation?: number;

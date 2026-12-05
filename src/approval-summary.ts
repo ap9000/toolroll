@@ -137,7 +137,7 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
   };
   const protectedWork = terms.rules !== null && isProtectedWork(terms.rules, [...scope.touches]);
   // A folder/glob or unrestricted scope does not establish a small file count.
-  const exactFiles = scope.touches.length > 0 && scope.touches.every(path => !/[*?\[{]/.test(path) && /\.[^/]+$/.test(path));
+  const exactFiles = scope.touches.length > 0 && scope.touches.every(path => !/[*?[{]/.test(path) && /\.[^/]+$/.test(path));
   const reach = protectedWork || scope.touches.length > 25 ? "high" : exactFiles && scope.touches.length <= 5 ? "low" : "medium";
   const migration = scope.touches.some(path => /(?:^|[/_.-])migrations?(?:[/_.-]|$)/i.test(path));
   const noEvidence = scope.acceptance.length === 0 || scope.acceptance.some(one => one.evidence.length === 0);

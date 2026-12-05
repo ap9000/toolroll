@@ -110,7 +110,7 @@ async function makeHarness(mode: "fast" | "secure", extra: { publicUrl?: string;
         host,
         origin,
         "content-type": "application/x-www-form-urlencoded",
-        ...(opts?.headers ?? {}),
+        ...opts?.headers,
       }, {
         method: "POST",
         body: new URLSearchParams({ csrf, ...fields }).toString(),
@@ -121,7 +121,7 @@ async function makeHarness(mode: "fast" | "secure", extra: { publicUrl?: string;
     },
     get: async (path, opts) => {
       const host = opts?.host ?? "127.0.0.1:4180";
-      const res = await serverRequest(server, path, { cookie, host, ...(opts?.headers ?? {}) }, {
+      const res = await serverRequest(server, path, { cookie, host, ...opts?.headers }, {
         method: "GET",
         ...(opts?.remoteAddress === undefined ? {} : { remoteAddress: opts.remoteAddress }),
         ...(opts?.localAddress === undefined ? {} : { localAddress: opts.localAddress }),

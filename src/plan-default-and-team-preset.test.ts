@@ -68,7 +68,7 @@ const liveSession = (name = "alex"): FreshFacts => ({
 let dir = "";
 let repo = "";
 let store: Store;
-let password = "owner-password-1";
+const password = "owner-password-1";
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-plan-team-")));

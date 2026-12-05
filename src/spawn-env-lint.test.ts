@@ -335,14 +335,13 @@ describe("real child processes never receive lead-token env variables", () => {
     );
     chmodSync(fakeBrowser, 0o755);
 
-    let manager!: CanvasCaptureManager;
     let settleDone!: () => void;
     let settleFail!: (err: Error) => void;
     const done = new Promise<void>((resolve, reject) => {
       settleDone = resolve;
       settleFail = reject;
     });
-    manager = new CanvasCaptureManager({
+    const manager = new CanvasCaptureManager({
       home: () => fakeHome,
       browser: () => fakeBrowser,
       // Fact-based readiness: false before transientServer spawns, true once the spawned dev server writes its env file.

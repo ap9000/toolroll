@@ -358,7 +358,7 @@ export type RoleView = {
 
 type DiffView = { role: string; before: string; after: string; notes: string[] };
 
-export type AcpCheckAgentOption = {
+type AcpCheckAgentOption = {
   id: string;
   name: string;
   defaultModel: string;
@@ -366,7 +366,7 @@ export type AcpCheckAgentOption = {
   billing: "subscription" | "metered";
 };
 
-export type AcpCheckRecordView = {
+type AcpCheckRecordView = {
   id: number;
   provider: string;
   name: string;
