@@ -132,6 +132,10 @@ function labelLines(stream: NodeJS.ReadableStream | null, label: string): void {
     if (pending.length > 64 * 1024) { lines.push(pending); pending = ""; }
     for (const line of lines) process.stderr.write(`${prefix}${line}\n`);
   });
-  stream.on("end", () => { if (pending !== "") process.stderr.write(`${prefix}${pending}\n`); pending = ""; });
+  // Flushed on "end", and on "close" too: a pipe closed early (drainPipesAfterExit) never emits "end", and its last
+  // unterminated line may be the controller's fatal message.
+  const flush = () => { if (pending !== "") process.stderr.write(`${prefix}${pending}\n`); pending = ""; };
+  stream.on("end", flush);
+  stream.on("close", flush);
   stream.on("error", () => {});
 }

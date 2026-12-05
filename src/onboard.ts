@@ -130,7 +130,11 @@ function runGhTree(
       notFound = (error as NodeJS.ErrnoException).code === "ENOENT";
       if (stderr === "") stderr = String(error);
     });
-    drainPipesAfterExit(child);
+    // Held pipes are closed after exit; whoever was holding them (something in the child's own group) is ended first, so
+    // closing them never cancels the group's termination (the kill timer stays this function's).
+    drainPipesAfterExit(child, () => {
+      if (pid !== undefined) { try { process.kill(-pid, "SIGKILL"); } catch { /* group already gone */ } }
+    });
     child.on("close", code => {
       clearTimeout(timer);
       // Tree death, proven by the group answering ESRCH — on every path.
