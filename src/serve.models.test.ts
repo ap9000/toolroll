@@ -171,8 +171,15 @@ test("Settings -> Models lists Gemini (antigravity), Pi and ACP agents, supports
   store.setPhaseTierConfig(INSTALLATION_SCOPE, "repair", "strong", "claude", OPUS, "alex", now);
   store.setPhaseConfig(INSTALLATION_SCOPE, "review", "codex", "gpt-5.4", "alex", now);
 
-  const html = await page(cookie);
+  // The page's menus list the agents in use (claude, codex) and leave the rest behind "More agents"; ?agents=all lists
+  // every one. Saving one the shorter menus leave out still works (below): only the menus are shorter.
+  const short = await page(cookie);
+  expect(short).toContain('value="codex|gpt-5.4"');
+  expect(short).not.toContain('value="antigravity|__custom__"');
+  expect(short).toContain("agents=all#models-roles");
+  const html = await page(cookie, "/settings/models?agents=all");
   expect(html).toContain('value="antigravity|__custom__"');
+  expect(html).toContain("Fewer agents");
   const csrf = field(html, "csrf"), digest = field(html, "digest");
 
   // Blank custom model is cleanly rejected.

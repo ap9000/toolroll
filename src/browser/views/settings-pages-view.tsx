@@ -446,6 +446,7 @@ export function ModelsPageView({
   const inUse = view.inUse === null ? "a custom set" : view.inUse;
   const mainRoles = view.roles.filter((r) => !r.tier);
   const tierRoles = view.roles.filter((r) => r.tier);
+  const agents = view.agents ?? { all: true, hidden: 0 };
 
   const CUSTOM_SENTINEL = "__custom__";
   const renderRoleSelect = (role: ModelsView["roles"][number]) => {
@@ -651,12 +652,21 @@ export function ModelsPageView({
             </>
           ) : null}
 
-          <KDisclose summary="Model for each role">
+          <div id="models-roles">
+          <KDisclose summary="Model for each role" open={agents.all && agents.hidden > 0}>
             <KField label="Filter models">
               {(ids) => (
                 <KInput id={ids.id} name="filter" placeholder="Filter by model name or provider…" value={query} onChange={(e) => setQuery(e.target.value)} />
               )}
             </KField>
+            {agents.hidden > 0 ? (
+              <KLinkButton
+                sm
+                variant="ghost"
+                href={agents.all ? `${backUrl}#models-roles` : `/settings/models?agents=all${scopeQuery}#models-roles`}
+                label={agents.all ? "Fewer agents" : "More agents"}
+              />
+            ) : null}
             {manage ? (
               <HiddenPostForm action="/settings/models/agent" className="models-editor" hiddenFields={{ scope: view.scope.value, digest: view.scope.digest }}>
                 {mainRoles.map(renderRoleSelect)}
@@ -688,6 +698,7 @@ export function ModelsPageView({
               </div>
             )}
           </KDisclose>
+          </div>
 
           <KDisclose summary="How tasks are sized">
             <div className="models-sizing">

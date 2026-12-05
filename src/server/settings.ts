@@ -2778,6 +2778,29 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const repo = scope === INSTALLATION_SCOPE ? null : scope;
     const said_ = (pair: { provider: string; model: string | null }) => `${ASSISTANTS[pair.provider as ProviderId]?.name ?? pair.provider} · ${modelWords(store, pair.provider, pair.model)}`;
     const build = resolvePhaseAgent(store, "build", repo, {});
+    // The menus offer the agents this computer has (the console's detection, else the CLI check), OpenRouter with a key,
+    // and every agent a role here already uses (its own row or the installation's, and the builder repair follows); the
+    // rest wait behind "More agents" (?agents=all). Saving still accepts every agent: only the menus are shorter.
+    const used = new Set<string>(SLOTS.flatMap(slot => [rowAt(store, scope, slot)?.provider, repo === null ? undefined : rowAt(store, INSTALLATION_SCOPE, slot)?.provider]
+      .filter((one): one is string => one !== undefined)));
+    if (build.ok) used.add(build.spec.provider);
+    const has = (id: ProviderId): boolean => detected !== null
+      ? detected.some(one => one.id === id && one.state !== "not-installed")
+      : (installed as ReadonlySet<string>).has(id);
+    const shortList = makers.filter(one => one.on && (one.provider === "openrouter" || has(one.provider) || used.has(one.provider)));
+    // Nothing known to go by (no detection, no check, nothing chosen): every agent, as before.
+    const hiddenAgents = shortList.length === 0 ? 0 : makers.filter(one => one.on).length - shortList.length;
+    const allAgents = query.get("agents") === "all" || hiddenAgents === 0;
+    const offered = new Set((allAgents ? makers : shortList).map(one => one.provider));
+    // One provider's options, read once for every role that offers it (and the agent check below).
+    const optionsRead = new Map<ProviderId, ReturnType<typeof modelOptions>>();
+    const optionsOf = (provider: ProviderId) => {
+      const known = optionsRead.get(provider);
+      if (known !== undefined) return known;
+      const read = modelOptions(store, provider, now, providerHome);
+      optionsRead.set(provider, read);
+      return read;
+    };
     const roles: RoleView[] = SLOTS.map(slot => {
       const own = rowAt(store, scope, slot);
       const inherited = repo === null ? null : rowAt(store, INSTALLATION_SCOPE, slot);
@@ -2786,11 +2809,11 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         : slot.tier === "light" ? "Not set: small tasks use the routine builder" : slot.tier === "strong" ? "Not set: uses the routine one" : "Not set";
       const words = own !== null ? said_(own) : inherited !== null ? `Inherits the installation's: ${said_(inherited)}`
         : slot.phase === "repair" ? "Follows the builder" : slot.phase === "review" ? "Follows the planner" : slot.tier !== "routine" ? "Uses the routine one" : "Not set";
-      const groups = makers.filter(one => one.on
+      const groups = makers.filter(one => one.on && offered.has(one.provider)
         && !(slot.phase === "review" && one.provider === "gemini")
         && !((slot.phase === "plan" || slot.phase === "review") && buildsOnly(one.provider))
         && !(slot.phase === "repair" && build.ok && one.provider !== build.spec.provider))
-        .map(one => ({ label: one.label, provider: one.provider, options: modelOptions(store, one.provider, now, providerHome) }));
+        .map(one => ({ label: one.label, provider: one.provider, options: optionsOf(one.provider) }));
       return { key: slotKey(slot), label: slotWords(slot), current: own === null ? "" : `${own.provider}|${own.model ?? ""}`, words, unset, groups, tier: slot.tier !== "routine" };
     });
     const inUse = presetInUse(store, scope);
@@ -2837,7 +2860,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         }
       : undefined;
     return {
-      runtimes, watch: watchState(store), roles, csrf, canManage, said, problem,
+      runtimes, watch: watchState(store), roles, agents: { all: allAgents, hidden: hiddenAgents }, csrf, canManage, said, problem,
       chat: chat === null ? null : { words: `Leads and chat use ${chatName} · ${modelWords(store, chat.provider, chat.model)}` },
       fresh: (["claude", "codex", "gemini"] as const).flatMap(source => seenModels(store, source)).filter(model => isNewModel(model, now)).slice(0, 12),
       scope: { value: scope, label: repo === null ? "All projects" : projectName(repo), digest: stateDigest(store, scope),
@@ -2859,7 +2882,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         const activeRunners = store.listRunners().filter(one => one.retiredAt === null).map(one => one.name);
         const defaultRunner = runtime.options.localRunner ?? activeRunners[0] ?? "";
         const agents = ACP_PROVIDER_IDS.map(id => {
-          const models = modelOptions(store, id, now, providerHome).map(o => o.value);
+          const models = optionsOf(id).map(o => o.value);
           const defaultModel = models[0] ?? (id === "antigravity" ? GEMINI_NEON : "");
           const billing: "subscription" | "metered" =
             defaultRunner !== "" && defaultModel !== "" && store.agentFor(id, defaultModel, defaultRunner).billing === "subscription"
@@ -3272,7 +3295,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || ownerMode(store, now) === "fast");
-    const view = modelsView(canChange, who.session.csrf, now, null, null);
+    // Every agent's choices, as before: the page's shorter menus are the page's own.
+    const view = modelsView(canChange, who.session.csrf, now, null, null, new URLSearchParams({ agents: "all" }));
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {

@@ -391,6 +391,8 @@ export type ModelsView = {
   runtimes: RuntimeState[];
   watch: WatchState;
   roles: RoleView[];
+  /** Whether the menus list every agent, and how many the shorter menus leave out (0: nothing to show or hide). */
+  agents?: { all: boolean; hidden: number };
   chat: { words: string } | null;
   fresh: SeenModel[];
   csrf: string;
