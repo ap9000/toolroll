@@ -513,6 +513,27 @@ function moveBack(moved: readonly { from: string; to: string }[]): void {
   for (const one of [...moved].reverse()) if (!existsSync(one.from) && existsSync(one.to)) durableRename(one.to, one.from);
 }
 
+/** Every process under `pid`, level by level (`pgrep -P`), bounded: the service's tree is controller -> `up` -> its
+ * role children, and the one that owns the coding catalog is a grandchild. Only its direct children were recorded once,
+ * so a console that didn't release its record read as "not one this update stopped" and every update refused. */
+export async function descendantsOf(pid: number, supervise: (file: string, args: readonly string[]) => Promise<{ code: number | null; stdout: string }>,
+  limits: { depth: number; count: number } = { depth: 6, count: 256 }): Promise<number[]> {
+  const found: number[] = [];
+  let level = [pid];
+  for (let depth = 0; depth < limits.depth && level.length > 0 && found.length < limits.count; depth++) {
+    const next: number[] = [];
+    for (const parent of level) {
+      const children = await supervise("pgrep", ["-P", String(parent)]);
+      if (children.code !== 0) continue;
+      for (const one of children.stdout.trim().split(/\s+/).map(Number)) {
+        if (Number.isSafeInteger(one) && one > 1 && one !== pid && !found.includes(one) && found.length < limits.count) { found.push(one); next.push(one); }
+      }
+    }
+    level = next;
+  }
+  return found;
+}
+
 // ---- the service: stop, and see it gone -------------------------------------
 
 /** The service and watch daemons this run stops, switches and restarts: once switched, the ones it switched. */
@@ -1260,9 +1281,9 @@ export function machineSystem(home = homedir(), env: Record<string, string | und
       const printed = await supervise("launchctl", ["print", `${domain}/${labelOf(unit)}`]);
       const pid = Number(printed.stdout.match(/\n\s*pid = (\d+)/)?.[1]);
       if (printed.code !== 0 || !(pid > 1)) return [];
-      // Its `up` child too: the process that owns the coding catalog, so its exit is proved as well.
-      const children = await supervise("pgrep", ["-P", String(pid)]);
-      return [pid, ...(children.code === 0 ? children.stdout.trim().split(/\s+/).map(Number).filter(one => Number.isSafeInteger(one) && one > 1) : [])];
+      // Every process under it too (controller -> `up` -> console and worker): the console owns the coding catalog, so
+      // its exit is proved as well.
+      return [pid, ...await descendantsOf(pid, supervise)];
     },
     stopService: async unit => {
       // As long as a watch's toolroll up takes to exit.
@@ -1417,8 +1438,7 @@ function systemdLaptopService(home: string, sh: Exec, supervise: SupervisorRunne
     servicePids: async () => {
       const pid = await mainPid();
       if (pid === null) return [];
-      const children = await supervise("pgrep", ["-P", String(pid)]);
-      return [pid, ...(children.code === 0 ? children.stdout.trim().split(/\s+/).map(Number).filter(one => Number.isSafeInteger(one) && one > 1) : [])];
+      return [pid, ...await descendantsOf(pid, supervise)];
     },
     stopService: async unit => {
       const pid = await mainPid();
