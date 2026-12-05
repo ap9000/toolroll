@@ -370,7 +370,8 @@ function reviewProblem(spec: { provider: string }): string | null {
     : null;
 }
 
-/** ACP agents run with full access inside the fence; a plan is read-only work, which they can't be held to. */
+/** ACP agents run with full access inside the fence and aren't admitted to planning sessions (they research as scouts only).
+ * The words are part of a sealed route's bytes (canonicalRouteJson), so they stay as they were. */
 function planProblem(spec: { provider: string }): string | null {
   return buildsOnly(spec.provider) ? `${ownSignInOf(spec.provider).name} builds and repairs only — configure or override the planner to claude, codex or gemini` : null;
 }

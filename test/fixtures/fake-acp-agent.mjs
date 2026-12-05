@@ -38,6 +38,8 @@ process.stdin.on("data", chunk => {
       if (mode === "silent-init") continue;
       const caps = mode === "no-load-session" ? { sessionCapabilities: { close: {} } } : { loadSession: true, sessionCapabilities: { close: {} } };
       send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: caps, authMethods: [] } });
+    } else if (message.method === "authenticate") {
+      send({ id: message.id, result: {} });
     } else if (message.method === "session/new") {
       cwd = message.params.cwd;
       loaded = false;
@@ -59,7 +61,19 @@ process.stdin.on("data", chunk => {
       prompt = message.id;
       log(`prompt:${message.params.prompt[0].text}`);
       const asked = message.params.prompt[0].text, lastLine = asked.split("\n").at(-1) ?? "";
-      if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : "ok";
+      if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : /STANDING-ORDERS-REPORT-[0-9a-f]{16}\.json/.test(asked) ? "report" : "ok";
+      if (mode === "report") {
+        const reportFile = /STANDING-ORDERS-REPORT-[0-9a-f]{16}\.json/.exec(asked)?.[0];
+        if (reportFile) writeFileSync(join(cwd, reportFile), JSON.stringify({
+          title: "Login flakes because the cookie races the assertion",
+          summary: "The login test reads the session cookie before the response sets it.",
+          report: "## Findings\nThe cookie is set asynchronously in src/session.ts.\n",
+          followUps: [{ title: "Await the session cookie", goal: "The login test waits for the cookie before asserting." }],
+        }));
+        update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reported." } });
+        send({ id: prompt, result: { stopReason: "end_turn" } });
+        continue;
+      }
       if (mode === "permission" || mode === "bad-permission") {
         const options = mode === "permission"
           ? [{ optionId: "yes-once", name: "Allow once", kind: "allow_once" }, { optionId: "yes-always", name: "Always", kind: "allow_always" }, { optionId: "no", name: "Reject", kind: "reject_once" }]
