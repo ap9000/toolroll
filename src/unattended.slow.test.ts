@@ -387,6 +387,8 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
     const store = allowWhereUnfenced(openStore(db)), who = addApprover(store, "alex", T0);
     if (!who.ok) throw Error("approver");
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
+    // An explicit reviewer now turns automatic review on by default; this test isolates proof/observation follow-up.
+    store.setReviewSwitch(repo, false, "alex", T0);
     register(store, { name: "builder-1", host: "test", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-builder-1" });
     // Its check counts its runs in a file outside the project: this project's builds write anywhere (writes-mode.ts).
     store.setProjectWrites(repo, "anywhere", "alex", T0);
@@ -565,6 +567,8 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
     const who = addApprover(store, "alex", T0);
     if (!who.ok) throw Error("approver");
     for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", T0);
+    // An explicit reviewer now turns automatic review on by default; this test isolates check-repair.
+    store.setReviewSwitch(repo, false, "alex", T0);
     register(store, { name: "builder-1", host: "test", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-builder-1" });
     store.createTask({ id: "t-check", title: "Repair saved state" }, T0);
     const ref = store.refFor("built-in", "t-check");
