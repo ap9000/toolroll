@@ -4,12 +4,13 @@ import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
 import { agentSaidTail } from "./agent-said.js";
 import { mintSecret } from "./secret-mint.js";
 import { WRITES_DEFAULT, type WritesMode } from "./writes-mode.js";
-import { checkAccessOf, widerThan, type CheckAccess } from "./check-access.js";
+import { checkAccessOf, isCheckAccess, widerThan, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./project-sandbox.js";
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
-import { ownerMode } from "./owner-mode.js";
+import { ownerMode, ownerModeSetting } from "./owner-mode.js";
+import { leadPlanApprovalSetting, leadPlanEvidenceMatches } from "./lead-plan-approval.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
@@ -3284,7 +3285,7 @@ export class Store {
    * approved profile — one UPDATE, no re-resolution, so what is sealed is
    * exactly what the signed digest was bound to. Returns false when the
    * scope vanished mid-ceremony. */
-  sealScopeApproval(taskId: string, by: string, now: Date, mutation: Mutation = {}, basis?: { kind: "mode" | "chat" | "grant" | "schedule" | "auto-check" | "auto-green"; modeDigest: string;
+  sealScopeApproval(taskId: string, by: string, now: Date, mutation: Mutation = {}, basis?: { kind: "mode" | "chat" | "grant" | "schedule" | "auto-check" | "auto-green" | "lead-for-owner"; modeDigest: string;
     /** A chat seal of a deploy gate: the release card it came from (chat-management.md §0a.5). A chat seal of a task
      * filed from outside text: `terms`, and the digest of every word the card showed (chat-terms.ts). */
     card?: "release" | "terms" | "shown"; cardDigest?: string;
@@ -3316,7 +3317,20 @@ export class Store {
         // this wall. The promise to the operator is a fresh password
         // ceremony that shows WHO asked; only `basis: password` seals it.
         let personReadTerms = false;
+        const leadForOwner = basis?.kind === "lead-for-owner";
         if (basis !== undefined) {
+          let leadRepo: string | null = null;
+          if (leadForOwner) {
+            // Delegated build-plan approval by the owner's lead: Fast mode with a live single owner, matching owner,
+            // project setting on, and a matching evidence row for this exact task, owner and digest.
+            const mode = ownerModeSetting(this, now);
+            if (mode.mode !== "fast" || mode.owner === null || mode.owner !== by) return false;
+            const refRow = this.getOne("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
+            leadRepo = refRow === undefined || refRow["repo"] == null ? null : String(refRow["repo"]);
+            if (leadRepo === null || !leadPlanApprovalSetting(this, leadRepo, now).enabled) return false;
+            const workingDigest = this.getOne("SELECT digest FROM task_scope WHERE task_id = ?", taskId)?.["digest"];
+            if (typeof workingDigest !== "string" || !leadPlanEvidenceMatches(this, taskId, basis.modeDigest, by, workingDigest)) return false;
+          }
           // A PERSON'S YES IN CHAT TO EVERY WORD (owner's decision, docs/plans/toolroll-cards.md): a chat seal carrying the
           // words its card showed, with the digest kept when the card was made, is a person who read them, as the
           // ceremony is. Nothing automatic (a mode, a grant, a schedule) ever gets through the walls below.
@@ -3327,8 +3341,12 @@ export class Store {
           // THE MATE QUARANTINE (mate arc, ruling 2): a scope a confirmed
           // lead proposal wrote is model-authored text; mode coverage never
           // seals it. Only the password ceremony — which shows the operator
-          // every word — approves it.
-          const writtenByLead = this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('mate','coordinator','scout')", taskId);
+          // every word — approves it. Exception: `lead-for-owner` in Fast mode
+          // with a single owner admits `proposed_via = 'mate'` (the owner's own
+          // lead's filings), while still refusing `coordinator` and `scout`.
+          const writtenByLead = leadForOwner
+            ? this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('coordinator','scout')", taskId)
+            : this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('mate','coordinator','scout')", taskId);
           if (writtenByLead !== undefined && !personReadTerms) return false;
           // THE OUTSIDE-REQUEST QUARANTINE (youiyoux-intake.ts): a task filed from a youiyoux change request is text
           // anyone who can write the project's folder wrote, so only a person who read every word of it approves it.
@@ -3343,18 +3361,29 @@ export class Store {
           if (basis.kind !== "chat" && issueImported(this, taskId)) return false;
           // CHECK ACCESS (v132, check-access.ts): a scope whose checks reach beyond the fence (sign-ins, or no sandbox at
           // all) seals only on a person's own yes to those terms: the ceremony, or a chat card that showed every word —
-          // never a mode, a grant, a plain chat tap or a carry.
+          // never a mode, a grant, a plain chat tap or a carry. Operator decision 41 ("match-project — within saved
+          // settings"): `lead-for-owner` passes only when no wider than the project's saved checkAccess and machLookup.
           const profileText = this.getOne("SELECT profile_json FROM task_scope WHERE task_id = ?", taskId)?.["profile_json"];
           let sealedAccess: unknown;
           // SANDBOX WIDENINGS (v133, project-sandbox.ts): extra macOS services seal, likewise,
-          // only on a person's own yes to exactly them.
+          // only on a person's own yes to exactly them (or `lead-for-owner` within saved projectSandbox).
+          let sealedMach: unknown;
           let sandboxWidened = false;
           try {
             const stored = typeof profileText === "string" ? JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null : null;
             sealedAccess = stored?.profile?.["checkAccess"];
-            sandboxWidened = stored?.profile?.["machLookup"] !== undefined;
+            sealedMach = stored?.profile?.["machLookup"];
+            sandboxWidened = sealedMach !== undefined;
           } catch { sealedAccess = "unreadable"; }
-          if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) return false;
+          if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) {
+            if (!leadForOwner || leadRepo === null) return false;
+            const savedAccess = this.projectCheckAccess(leadRepo);
+            if (sealedAccess !== undefined && (!isCheckAccess(sealedAccess) || widerThan(sealedAccess, savedAccess))) return false;
+            if (sandboxWidened) {
+              const allowedMach = new Set(this.projectSandbox(leadRepo).machLookup);
+              if (!Array.isArray(sealedMach) || !sealedMach.every(one => typeof one === "string" && allowedMach.has(one))) return false;
+            }
+          }
         }
         // SEPARATION OF DUTIES (v102), enforced in the primitive so no road
         // around it exists: a project's rules can refuse the requester, and
@@ -3398,6 +3427,7 @@ export class Store {
         // with the release card's evidence (its act and card digest), never through the plain plan card or a generic
         // one. Read from the raw row, so a terms column that doesn't parse is a deploy gate too.
         const deployGate = (typeof working["candidate"] === "string" && working["candidate"] !== "") || working["release_terms_json"] != null || working["release_check_json"] != null;
+        if (leadForOwner && deployGate) return false;
         // A RELEASE CHECK PURPOSE (v138) and RELEASE TERMS (release-once.md): shared release-authority boundary
         // (plan-v2 §Slice B #4, Codex review finding 1). Every person seal of a release scope requires a live,
         // exact-action passkey witness consumed inside this transaction — never a chat tap, password, session, CLI or
@@ -3500,6 +3530,8 @@ export class Store {
                             ? "Checking automatically: it approves itself once CI and the release check pass."
                           : basis.kind === "auto-green"
                             ? "Approved automatically: CI and the release check passed."
+                          : basis.kind === "lead-for-owner"
+                            ? `Approved by your lead for ${lifecycleWords(by, 40)}. A connected builder can take it next.`
                           : "Approved automatically under the operating mode. A connected builder can take it next.",
                   link: chatControlHref("task", taskId),
                 },
@@ -3539,7 +3571,13 @@ export class Store {
     // A release task (release-once.md): the whole live-release predicate, beyond what the SQL can say.
     const external = this.getOne("SELECT external_id FROM task_ref WHERE id = ? AND backend = 'built-in'", taskRef);
     if (external === undefined) return true;
-    const live = liveReleaseOf(this, String(external["external_id"]), "dispatch", now);
+    const taskId = String(external["external_id"]);
+    const scope = this.getScope(taskId);
+    if (scope !== null && scope.approvedAt !== null && scope.approvalBasis === "lead-for-owner") {
+      const mode = ownerModeSetting(this, now);
+      if (mode.mode !== "fast" || mode.owner === null || mode.owner !== scope.approvedBy) return false;
+    }
+    const live = liveReleaseOf(this, taskId, "dispatch", now);
     return !live.applies || live.ok;
   }
 

@@ -9,6 +9,7 @@
 
 import { STORAGE_HOLD_PREFIX } from "./needs-you.js";
 import { authorityStandsSql } from "./approval-authority.js";
+import { ownerModeSetting } from "./owner-mode.js";
 import { isAlive, type Runner } from "./runner.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
@@ -215,13 +216,18 @@ export function taskReadinessBlocker(store: Store, taskRef: number, now: Date): 
 export function scopeApprovedForDispatch(store: Store, taskRef: number, now: Date): boolean {
   const row = store.handle
     .prepare(
-      `SELECT 1 AS hit FROM task_scope
+      `SELECT task_scope.approval_basis AS basis, task_scope.approved_by AS approved_by FROM task_scope
        JOIN task_ref ON task_ref.id = ? AND task_scope.task_id = task_ref.external_id
        WHERE task_scope.approved_digest = task_scope.digest AND task_scope.approved_at IS NOT NULL
          AND ${authorityStandsSql("task_scope", "task_ref.repo", "?")}`,
     )
     .get(taskRef, now.toISOString(), now.toISOString(), now.toISOString(), now.toISOString());
-  return row !== undefined;
+  if (row === undefined) return false;
+  if (row["basis"] === "lead-for-owner") {
+    const mode = ownerModeSetting(store, now);
+    if (mode.mode !== "fast" || mode.owner === null || mode.owner !== row["approved_by"]) return false;
+  }
+  return true;
 }
 
 /** The phase the ordinary dispatch loop would choose before it resolves an

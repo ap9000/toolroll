@@ -109,6 +109,7 @@ import { buildsOnly } from "../acp-agents.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
+import { leadPlanApprovalSetting, setLeadPlanApproval } from "../lead-plan-approval.js";
 import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleSettingsView, flexibleTermsWords, isFlexibleLevel, lowerFlexible, setFlexibleSetting, turnFlexibleOff } from "../agent-thread/guards.js";
 import { entryMovesOnWords, entryWords } from "../fallback.js";
 import { sandboxRuntimeWords } from "../sandbox-runtime.js";
@@ -476,6 +477,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const asked = url.searchParams.get("repo");
     const chosen = asked ?? (project != null && projects.includes(project) ? project : projects[0] ?? "");
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
+    const leadPlanSetting = chosen === "" ? null : leadPlanApprovalSetting(store, chosen, ctx.now);
     const view = chosen === ""
       ? { repo: "", name: "Projects", holdings: { tasks: 0, runs: 0, chats: 0, artifacts: 0 } as unknown as ProjectSettingsView["holdings"], running: [], canDelete: false }
       : {
@@ -483,6 +485,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           remoteUrl: store.projectRemote(chosen),
           codeMap: codeMapView(chosen, who, ctx.now),
           flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }),
+          leadPlans: {
+            enabled: leadPlanSetting!.enabled,
+            fastMode: ownerMode(store, ctx.now) === "fast",
+            canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen),
+            changed: leadPlanSetting!.setBy !== null && leadPlanSetting!.at !== null ? { by: leadPlanSetting!.setBy, at: leadPlanSetting!.at } : null,
+          },
         };
     const net = "network" in view ? view.network : undefined;
     const networkRequest = net === undefined
@@ -3042,6 +3050,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.project-writes": projectWrites,
     "settings.project-check-access": projectCheckAccess,
     "settings.project-sandbox": projectSandbox,
+    "settings.project-lead-plans": projectLeadPlans,
     "settings.project-delete": projectDelete,
     "settings.policy-send": policySave,
     "settings.approval-send": approvalSave,
@@ -4227,6 +4236,44 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     });
     if (!saved.ok) return back("problem", saved.message);
     return done("said", wanted === "fast" ? "Fast mode is on." : "Secure mode is on. Setup and approvals ask for your password.");
+  }
+
+  // Settings → Project → Build plans (lead-plan-approval.ts): off takes one click and withdraws unstarted
+  // lead-for-owner seals; on takes fastOwnerMay("lead-config") or a typed credential proof. Kept last so existing
+  // handler positions stay pinned.
+  async function projectLeadPlans(ctx: HandlerContext): Promise<void> {
+    const { response, now, posted } = ctx;
+    const who = browserCaller(ctx.who);
+    const body = readForm(posted, CONSOLE_FORMS.projectLeadPlans);
+    const repo = body.get("repo") ?? "";
+    if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
+    const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`, "#lead-plans");
+    if (who.role !== "approver" || store.isDemo() || !store.accountCanAccess(who.name, repo)) {
+      return back("problem", "An approver for this project changes whether the lead approves build plans.");
+    }
+    const action = body.get("action");
+    if (action === "off") {
+      const changed = setLeadPlanApproval(store, repo, false, who.name, now);
+      return back(
+        "said",
+        !changed.changed
+          ? "Saved."
+          : `Build plans wait for your approval.${changed.withdrawn.length === 0 ? "" : ` ${changed.withdrawn.length} unstarted plan approval${changed.withdrawn.length === 1 ? " was" : "s were"} taken back.`}`,
+      );
+    }
+    if (action !== "on") return back("problem", "Choose on or off. Nothing changed.");
+    const fastOk = fastOwnerMay("lead-config", runtime.fastPrincipalOf(who, ctx.request), now);
+    if (!fastOk && !authenticateCredential(who, body.get("password") ?? "", repo).ok) {
+      return back("problem", "Enter your Toolroll password to let the lead approve build plans.");
+    }
+    const changed = setLeadPlanApproval(store, repo, true, who.name, now);
+    if (!changed.changed) return back("said", "Saved.");
+    return back(
+      "said",
+      ownerMode(store, now) === "fast"
+        ? "The lead approves routine build plans in this project."
+        : "Saved. Takes effect in Fast mode.",
+    );
   }
 
   return { registrations, modelsView };

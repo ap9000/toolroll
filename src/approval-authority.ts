@@ -13,6 +13,7 @@
  * it: an older proof for the same bytes never vouches for a later seal.
  */
 import { grantStandsSql } from "./flow-unattended.js";
+import { leadPlanSealSql } from "./lead-plan-approval.js";
 import { accountReachesSql } from "./project-access.js";
 import { autoSealSql } from "./release-authority.js";
 import { PERSON_PROOFS as PERSON_PROOF_NAMES } from "./person-proof.js";
@@ -33,6 +34,7 @@ export function authorityStandsSql(scope: string, repo: string, now: string): st
            AND signer.revoked_at IS NULL AND signer.role = 'approver' AND ${accountReachesSql("signer", repo)}))
     OR (${scope}.approval_basis = 'grant' AND ${grantStandsSql(`${scope}.mode_digest`, now, repo)})
     OR (${scope}.approval_basis = 'schedule' AND ${approverStandsSql(scope, repo)})
+    OR (${scope}.approval_basis = 'lead-for-owner' AND ${leadPlanSealSql(scope, repo)} AND ${approverStandsSql(scope, repo)})
     OR (${scope}.approval_basis IN ('auto-check', 'auto-green') AND ${autoSealSql(scope, repo)} AND ${approverStandsSql(scope, repo)}))
     AND ${releaseStandsSql(scope, now)} AND ${localSealStandsSql(scope, repo)} AND ${fastStartStandsSql(scope, now)}
     AND (instr(COALESCE(${scope}.approved_route_json, ''), '"trial"') = 0 OR ${trialSealStandsSql(scope)})), 0)`;

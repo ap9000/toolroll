@@ -413,9 +413,12 @@ export function taskOf(store: Store, decision: Decision): string {
 }
 
 /** How an approved plan was approved, for the status box's terms line: by whom and how, or the rule that approved it. */
-export function approvedKitOf(scope: Scope, approval: { approved: true; at: string; by: string } | { approved: false }, proof: { method: string; at: string } | null): { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string } | null {
+export function approvedKitOf(scope: Scope, approval: { approved: true; at: string; by: string } | { approved: false }, proof: { method: string; at: string } | null): { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string; viaLead?: boolean } | null {
   if (!approval.approved) return null;
   const basis = scope.approvalBasis ?? null;
+  if (basis === "lead-for-owner") {
+    return { by: approval.by, at: approval.at, automatic: false, rule: null, how: "", version: scope.digest.slice(0, 12), viaLead: true };
+  }
   const rule = basis === "mode" ? "your operating mode for this project" : basis === "grant" ? "its flow, which runs on its own" : basis === "schedule" ? "the schedule you approved"
     : basis === "auto-green" || basis === "auto-check" ? "this project’s release approval (CI and the release check passed)" : basis === "carried" ? "the release approval it came with" : null;
   const how = approvalProofWords(proof).replace(/^ \(|\)$/g, "");

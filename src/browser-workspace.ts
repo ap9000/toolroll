@@ -837,7 +837,7 @@ export type BrowserTaskView = {
     /** The step it is on now, and where that is in its steps. */
     at?: { step: string; name: string; index: number; of: number } | null } | null;
   /** How the plan was approved: by whom and how, or the rule that approved it automatically. */
-  approved?: { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string } | null;
+  approved?: { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string; viaLead?: boolean } | null;
   /** ⋯ More actions: the task's secondary acts, the same order on the task and agent pages, destructive last. */
   more?: BrowserTaskMore[];
   /** The task's full audit record (its link in the header); it moved out of More (docs/plans/plain-toolroll.md P1.3). */

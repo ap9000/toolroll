@@ -106,7 +106,7 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
 
   // Plan approved: the approval as dispatch reads it.
   if (scope === null) row("plan", "no", "There's no plan yet.");
-  else if (approvalOf(scope).approved) row("plan", "yes", scope.approvedBy == null ? "Approved." : `Approved by ${scope.approvedBy}.`);
+  else if (approvalOf(scope).approved) row("plan", "yes", scope.approvedBy == null ? "Approved." : scope.approvalBasis === "lead-for-owner" ? `Approved by your lead for ${scope.approvedBy}.` : `Approved by ${scope.approvedBy}.`);
   else row("plan", "no", "The plan waits for your approval.");
 
   // Build finished: a result is recorded; a failed task retries.
