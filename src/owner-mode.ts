@@ -184,7 +184,7 @@ export function ownerModeSetting(store: Pick<Store, "handle">, now = new Date())
   const handle = store.handle as unknown as object;
   // Inside a transaction a write can still roll back without moving the change counters back: never read or fill the
   // cache there (a rolled-back revocation must not leave Fast cached).
-  if ((store.handle as unknown as { isTransaction?: boolean }).isTransaction === true) return readOwnerModeSetting(store, now);
+  if ((store.handle as unknown as { isTransaction?: boolean } | undefined)?.isTransaction !== false) return readOwnerModeSetting(store, now);
   let key: string | null = null;
   try {
     const row = store.handle.prepare("SELECT total_changes() AS t, (SELECT data_version FROM pragma_data_version) AS d").get();
