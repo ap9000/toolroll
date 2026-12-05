@@ -313,7 +313,7 @@ export const REVIEW_SLOTS = 2;
 export const REVIEW_BEAT_MS = 2_000;
 
 export type BuildReviewReport = { run: number; outcome: "reviewed" | "sent-back" | "not-reviewed"; detail: string };
-export type OpenReviewRequest = ReturnType<Store["openReviewRequests"]>[number];
+type OpenReviewRequest = ReturnType<Store["openReviewRequests"]>[number];
 export type BuildReviewOptions = {
   runner: string;
   token: string;
@@ -333,7 +333,7 @@ export type BuildReviewOptions = {
  * never started after the request was consumed) — a crash or a recovered dead
  * worker. Never runs the review again.
  */
-export function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => Date): void {
+function sweepStaleReviews(store: Store, repos: readonly string[], clock: () => Date): void {
   const mine = (repo: string | null) => repo !== null && repos.includes(repo);
   // A pending review whose reviewer ended without settling it (a crash, a
   // recovered dead worker) is over: not reviewed, never run again.
@@ -461,7 +461,7 @@ async function runAdmittedReview(
  * Never throws; an unexpected error settles the review as not-reviewed so the
  * result is not held back.
  */
-export async function reviewBuildRequest(
+async function reviewBuildRequest(
   store: Store,
   request: OpenReviewRequest,
   options: BuildReviewOptions,

@@ -215,7 +215,7 @@ describe("parallel builds from the service's builder", () => {
     const agent: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
       const prompt = args[args.indexOf("-p") + 1] ?? "";
-      const permMode = args.indexOf("--permission-mode") >= 0 ? args[args.indexOf("--permission-mode") + 1] : null;
+      const permMode = args.includes("--permission-mode") ? args[args.indexOf("--permission-mode") + 1] : null;
       if (permMode === "plan") {
         reviewCalls++;
         const check = openStore(db);
@@ -272,7 +272,7 @@ describe("parallel builds from the service's builder", () => {
       expect(code, lines.join("\n")).toBe(EXIT.ok);
     } finally {
       clearTimeout(safety);
-      observer?.close();
+      (observer as ReturnType<typeof openStore> | null)?.close();
     }
 
     expect(sawReviewerWhileLongBlocked).toBe(true);
