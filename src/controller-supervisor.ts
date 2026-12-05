@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import { withoutLeadTokenEnv } from "./names.js";
 import { stopProcessTree } from "./process-tree.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 export type ControllerState = {
   phase: "starting" | "running" | "backoff" | "stopped";
@@ -92,6 +93,8 @@ export async function superviseController(args: {
         // `close` follows both a spawn error and ordinary exit; await it so
         // the next generation cannot overlap the previous controller handle.
         owned.once("error", () => {});
+        // A labelled controller's pipes, held by something it started, never postpone the next generation.
+        drainPipesAfterExit(owned);
         owned.once("close", (code, signal) => done({ code, signal }));
         if (args.signal.aborted) stop();
       });

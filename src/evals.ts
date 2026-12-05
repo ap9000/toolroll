@@ -43,6 +43,7 @@ import { combineReportedModels, type ReportedAmount } from "./reported-usage.js"
 import { authenticateApprover } from "./scope.js";
 import { deriveRunEfficiency } from "./run-efficiency.js";
 import { chatTurnAccounting, runAccounting, Store } from "./store.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 // Loaded on first use, like the store: a static import prints Node's SQLite warning and can't be bundled.
 const sqlite = (): typeof import("node:sqlite") => createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
@@ -517,7 +518,11 @@ async function runWorldProcess(spec: { file: string; args: string[]; env: Record
       timedOut = true;
       stopProcessTree(child);
       if (pgid > 0) { try { process.kill(-pgid, "SIGKILL"); } catch { /* gone */ } }
+      // Settled shortly after the kill even if "close" never comes.
+      const last = setTimeout(() => done(null), 5_000);
+      last.unref?.();
     }, timeoutMs);
+    drainPipesAfterExit(child);
     child.once("error", () => { clearTimeout(timer); done(null); });
     child.once("close", exit => { clearTimeout(timer); done(exit); });
   });

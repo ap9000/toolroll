@@ -20,6 +20,7 @@ import { mkdirSync, openSync, closeSync, writeSync, rmSync, constants as fsConst
 import { basename, dirname, join } from "node:path";
 import { spawn } from "node:child_process";
 import { withoutLeadTokenEnv } from "./names.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 /** Strict, onboarding-only (finding 5/18): exactly owner/name, bounded
  * ASCII, alnum-leading, no leading dash or dot, `.`/`..` refused. The two
@@ -129,6 +130,7 @@ function runGhTree(
       notFound = (error as NodeJS.ErrnoException).code === "ENOENT";
       if (stderr === "") stderr = String(error);
     });
+    drainPipesAfterExit(child);
     child.on("close", code => {
       clearTimeout(timer);
       // Tree death, proven by the group answering ESRCH — on every path.

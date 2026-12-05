@@ -13,6 +13,7 @@ import { checkLinuxDependencies, cleanupBwrapMountPoints, getLinuxDependencyStat
 import { SANDBOX_LAUNCH_SPEC, shellQuote, withRuntimeTemp, type SandboxLaunchSpec } from "./sandbox-runtime.js";
 import { isLinuxSandboxTools, sandboxToolExclusions, verifyLinuxSandboxTools, type LinuxSandboxTools, type ToolExclusions } from "./sandbox-tools.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 const REFUSED = 126;
 /** The status a launch stopped before it ran ends with (128 + SIGTERM). */
@@ -112,6 +113,8 @@ async function main(): Promise<number> {
       run.stdio[3]!.on("data", () => { if (!ran) { ran = true; for (const one of held.splice(0)) process.stderr.write(one); } });
       run.stdio[3]!.on("error", () => undefined);
       run.stderr!.on("data", (chunk: Buffer) => { if (ran) process.stderr.write(chunk); else held.push(chunk); });
+      // The extra status pipe (fd 3) closes with the others when something the shell started still holds them.
+      drainPipesAfterExit(run, () => { try { run.stdio[3]?.destroy(); } catch { /* gone */ } });
       const status = await new Promise<number>(done => {
         run.on("error", () => done(REFUSED));
         run.on("close", (code, signal) => done(code ?? (signal === null ? 1 : 128 + (({ SIGKILL: 9, SIGTERM: 15, SIGINT: 2, SIGHUP: 1 } as Record<string, number>)[signal] ?? 1))));

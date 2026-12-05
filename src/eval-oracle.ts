@@ -29,6 +29,7 @@ import { checkLaunchRoot, fenceFor, linuxFenceAvailable, macosFenceAvailable, ru
 import { startEgressProxy, proxyEnv } from "./egress.js";
 import { run, OVERFLOW_CODE } from "./exec.js";
 import { readNoFollow } from "./eval-gate.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 export type OracleVerdict = { outcome: "pass" | "fail" | "error"; why: string | null };
 /** A case's hidden check (`oracle.mjs`): the files it grades, inputs chosen from a seeded random source, and the
@@ -168,7 +169,13 @@ export async function runOracle(input: { caseDir: string; inputDir: string; time
   child.stdout.on("data", (chunk: Buffer) => { if (stdout.length < 16 * 1024) stdout += chunk.toString("utf8"); });
   child.stdin.end(`${JSON.stringify({ caseDir: input.caseDir, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
   const code = await new Promise<number | null>(done => {
-    const timer = setTimeout(() => { try { process.kill(-(child.pid ?? 0), "SIGKILL"); } catch { /* gone */ } }, input.timeoutMs + 60_000);
+    const timer = setTimeout(() => {
+      try { process.kill(-(child.pid ?? 0), "SIGKILL"); } catch { /* gone */ }
+      // Settled shortly after the kill even if "close" never comes.
+      const last = setTimeout(() => done(null), 5_000);
+      last.unref?.();
+    }, input.timeoutMs + 60_000);
+    drainPipesAfterExit(child);
     child.once("error", () => { clearTimeout(timer); done(null); });
     child.once("close", exit => { clearTimeout(timer); done(exit); });
   });

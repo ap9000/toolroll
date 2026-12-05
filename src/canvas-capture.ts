@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 import { canvasCacheRoot, imageMime, repoHash, webSlug } from "./canvas-reads.js";
 import { gitStateKey } from "./canvas-state-key.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 export type CanvasCaptureState = "idle" | "running" | "done" | "failed";
 
@@ -330,6 +331,7 @@ function runIosCaptureScript(scriptPath: string, repo: string, surface: string, 
     child.stdout?.on("data", handleChunk);
     child.stderr?.on("data", handleChunk);
     child.on("error", err => { clearTimeout(timer); rejectRun(err); });
+    drainPipesAfterExit(child);
     child.on("close", code => {
       clearTimeout(timer);
       if (code === 0) resolveRun(Math.max(1, captured));

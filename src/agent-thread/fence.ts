@@ -10,6 +10,7 @@ import { ACP_AGENTS, ACP_PROVIDER_IDS, type AcpProviderId } from "../acp-agents.
 import { buildCacheEnv, codexFenceConfig, ExactFileChanged, FENCE_POLICY_CURRENT, fenceFor, grantFolder, linuxFenceAvailable, macosFenceAvailable, plainAgentEnv, runFolders, srtTermsOf, taskBoundary, trustedWorktreeBinding, writeAllowlist, type FenceGrants, type LaunchFence, type TaskBoundary } from "../agent-fence.js";
 import { localServicesRefusal, NETWORK_POLICY_VERSION, proxyEnv, REGISTRY_HOSTS, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "../egress.js";
 import { confined, ContainmentRefusal } from "../exec.js";
+import { drainPipesAfterExit } from "../pipes-after-exit.js";
 import { withoutLeadTokenEnv } from "../names.js";
 import { identityEnv, projectGitIdentity, THREAD_IDENTITY, type GitIdentity } from "../git-identity.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -273,7 +274,10 @@ async function probeContainment(launch: LaunchFence, paths: FlexibleThreadPaths,
     if ("problem" in res) return res.problem;
     const ran = await new Promise<{ code: number | null; stdout: string }>(done => {
       const child = spawn(res.spawned.file, res.spawned.args, { cwd: paths.repo, env: withoutLeadTokenEnv({ ...outerEnv(env, platform), ...res.spawned.env }), stdio: ["ignore", "pipe", "ignore"] }); let stdout = "";
-      const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+      // Killed at 20 s; settled shortly after even if "close" never comes, and held pipes closed after exit: this runs
+      // under the thread's lock, so a probe that never settled would freeze the thread.
+      const timer = setTimeout(() => { child.kill("SIGKILL"); const last = setTimeout(() => done({ code: null, stdout }), 2_000); last.unref?.(); }, 20_000);
+      drainPipesAfterExit(child);
       child.stdout.on("data", c => { if (stdout.length < 4096) stdout += String(c); });
       child.on("error", () => { clearTimeout(timer); done({ code: null, stdout }); }); child.on("close", code => { clearTimeout(timer); done({ code, stdout }); });
     });

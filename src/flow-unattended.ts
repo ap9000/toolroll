@@ -39,6 +39,7 @@ import { accountReachesSql } from "./project-access.js";
 import type { FlowRow, FlowTriggerRow, Store } from "./store.js";
 import { canonicalJson } from "./canonical-json.js";
 import { withoutLeadTokenEnv } from "./names.js";
+import { drainPipesAfterExit } from "./pipes-after-exit.js";
 
 /** The fixed acceptance criteria a flow's work zones file with: the same for every card, so a grant can freeze them. */
 export const FLOW_ACCEPTANCE: { report: AcceptanceCriterion[]; task: AcceptanceCriterion[] } = {
@@ -296,6 +297,7 @@ async function resolveAsNode(pairs: readonly [string, string][]): Promise<{ esm:
     let output = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (part: string) => { output += part; if (output.length > 16 * 1024 * 1024) child.kill(); });
+    drainPipesAfterExit(child);
     child.on("error", () => resolve(null));
     child.stdin.on("error", () => {});
     child.on("close", code => {
