@@ -17200,3 +17200,12 @@ export function resolveChatDailyTurns(provider: ChatProviderId, current?: number
   }
   return typeof current === "number" && Number.isInteger(current) && current >= 0 ? current : 0;
 }
+
+/** Carry a prior chat daily turn cap across a provider switch without letting a direct API spend guard cap a subscription. Appended to keep ordinals stable. */
+export function carriedChatDailyTurns(target: ChatProviderId, current: { provider: ChatProviderId; dailyTurns: number } | null): number {
+  if (target === "anthropic-api" || target === "openrouter-api") {
+    return resolveChatDailyTurns(target, current?.dailyTurns);
+  }
+  const fromSubscription = current !== null && current.provider !== "anthropic-api" && current.provider !== "openrouter-api";
+  return resolveChatDailyTurns(target, fromSubscription ? current.dailyTurns : undefined);
+}

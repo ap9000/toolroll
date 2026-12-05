@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { chatDailyCapReached, databasePath, isLifecycleNotification, openStore, resolveChatDailyTurns, BUILT_IN, type Capability, type Store } from "./store.js";
+import { carriedChatDailyTurns, chatDailyCapReached, databasePath, isLifecycleNotification, openStore, resolveChatDailyTurns, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
 import { bareLegacy } from "../test/route-fixture.js";
@@ -1838,6 +1838,14 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
     expect(resolveChatDailyTurns("anthropic-api", 0)).toBe(50);
     expect(resolveChatDailyTurns("openrouter-api", 0)).toBe(50);
     expect(resolveChatDailyTurns("anthropic-api", 25)).toBe(25);
+    expect(carriedChatDailyTurns("claude-subscription", { provider: "anthropic-api", dailyTurns: 50 })).toBe(0);
+    expect(carriedChatDailyTurns("gemini-subscription", { provider: "openrouter-api", dailyTurns: 25 })).toBe(0);
+    expect(carriedChatDailyTurns("grok-subscription", { provider: "codex-subscription", dailyTurns: 20 })).toBe(20);
+    expect(carriedChatDailyTurns("anthropic-api", { provider: "claude-subscription", dailyTurns: 0 })).toBe(50);
+    expect(carriedChatDailyTurns("anthropic-api", { provider: "codex-subscription", dailyTurns: 30 })).toBe(30);
+    expect(carriedChatDailyTurns("openrouter-api", { provider: "anthropic-api", dailyTurns: 40 })).toBe(40);
+    expect(carriedChatDailyTurns("claude-subscription", null)).toBe(0);
+    expect(carriedChatDailyTurns("anthropic-api", null)).toBe(50);
 
     const store = openStore(":memory:");
     try {

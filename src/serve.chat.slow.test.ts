@@ -1508,6 +1508,59 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
   });
 
+  test("switching from direct API (50) to a subscription drops the API cap, while an opted-in subscription cap carries between subscriptions", async () => {
+    const notFound = { code: 127, stdout: "", stderr: "", timedOut: false, notFound: true };
+    await w.boot({
+      clock: () => clockNow,
+      repo: repoDir,
+      admittedRepos: () => admittedRepos,
+      chatEnv: { ANTHROPIC_API_KEY: "sk-test-key" },
+      connectionProbe: (async (file: string) =>
+        file === "codex"
+          ? { code: 0, stdout: "Logged in using ChatGPT\n", stderr: "", timedOut: false, notFound: false }
+          : file === "claude"
+            ? { code: 0, stdout: JSON.stringify({ loggedIn: true }), stderr: "", timedOut: false, notFound: false }
+            : notFound) as never,
+    });
+    base = w.base;
+    server = w.server;
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+
+    // Start from direct API with its default 50-turn spend guard.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+
+    // Switching to a subscription through /settings/lead/on (from /chat) drops the API cap to 0.
+    const onSwitch = await post(cookie, "/settings/lead/on", { csrf, agent: "codex-subscription", return: "/chat" });
+    expect(onSwitch.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+
+    // Reset to direct API with 50; switching through /engine/lead/provider also saves 0.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+    const engineSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "codex-subscription" }),
+    });
+    expect(engineSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+
+    // An opted-in subscription cap (25) carries when switching between subscriptions.
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 25, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const subEngineSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "claude-subscription" }),
+    });
+    expect(subEngineSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 25 });
+
+    // Same preservation through /settings/lead/on (from /chat).
+    const subOnSwitch = await post(cookie, "/settings/lead/on", { csrf, agent: "codex-subscription", return: "/chat" });
+    expect(subOnSwitch.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
+  });
+
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {
     const cookie = await login();
     const csrf = await mint(cookie);
