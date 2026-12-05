@@ -2,7 +2,7 @@ import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetch
 import { ignoredPluginLine } from "./plugin-bundle-source.js";
 /** Shared, exact-state actions. Models may prepare; only the existing human
  * confirmation door executes. Protected actions use a one-use review receipt. */
-import { endHoldout, setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
+import { setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
 import { codeMapOn } from "./code-map-store.js";
 import { dismissSuggestion, ruleById, stopTrial, suggestionsFor, suggestionWords, taskEvidenceWords, trialWords } from "./route-rules.js";
 import type { RuleDoor } from "./route-store.js";
@@ -187,9 +187,8 @@ export const CHAT_ACTIONS = {
   suggestion_not_now: { label: "Not now", protected: false, password: false },
   // Stopping a trial only lowers: new tasks build on the configured model; approved ones keep theirs.
   trial_stop: { label: "Stop trial", protected: false, password: false },
-  // The code map's switch and holdout (docs/plans/code-map.md §5): a person's yes on the card, re-proved in the write.
+  // The code map's switch (docs/plans/code-map.md §5): a person's yes on the card, re-proved in the write.
   code_map_switch: { label: "Change code map", protected: false, password: false },
-  code_map_holdout_end: { label: "End holdout", protected: false, password: false },
   // Chat and console parity (docs/plans/toolroll-cards.md): plain acts that lower authority or change no one's reach,
   // each the console's own write. Ending a mode and turning a flow off its own only ever lower authority.
   mode_revoke: { label: "End automatic approvals", protected: false, password: false },
@@ -1440,14 +1439,6 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const done = setCodeMapSwitch(store, actorDoor(who) as MapDoor, repo, req["on"] === true, now);
       if (!done.ok) throw Error(done.problem);
       return actionDone(`The code map is ${req["on"] === true ? "on" : "off"}.`, `/settings/project?repo=${encodeURIComponent(repo)}#code-map`);
-    },
-  },
-  code_map_holdout_end: {
-    prepare: () => ({ state: { holdout: true }, title: "End the code map holdout", terms: ["No new builds are enrolled. Builds already enrolled keep their arm, so the results stay comparable."] }),
-    run: ({ store, who, repo, now }) => {
-      const done = endHoldout(store, actorDoor(who) as MapDoor, repo, now);
-      if (!done.ok) throw Error(done.problem);
-      return actionDone("The holdout has ended.", `/settings/project?repo=${encodeURIComponent(repo)}#code-map`);
     },
   },
 

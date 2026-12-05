@@ -163,7 +163,7 @@ import { LOCAL_MODE_CONFINES, localModeOn } from "../local-owner.js";
 import { policyInForce, setAdvancedPreference, type AdvancedDoor } from "../advanced.js";
 import { advancedShownNow } from "../advanced-view.js";
 import { parseMachLookup, parseReadDeny } from "../project-sandbox.js";
-import { endHoldout,setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
+import { setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
 import { deleteProject,holdingsWords,PROJECT_RECOVERY_DELETE_MESSAGE } from "../project-delete.js";
 import { applySavedKnowledge,changeKnowledge,knowledgeVersion,knowledgeView, type KnowledgeDraft } from "../project-knowledge.js";
 import { changeLearning } from "../project-learning.js";
@@ -481,7 +481,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       : {
           ...projectViewOf(chosen, who),
           remoteUrl: store.projectRemote(chosen),
-          codeMap: codeMapView(chosen, who, ctx.now),
+          codeMap: codeMapView(chosen),
           flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }),
         };
     const net = "network" in view ? view.network : undefined;
@@ -530,14 +530,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       problem: url.searchParams.get("problem"),
     }, { chrome: chromeFor(chosen || null, "settings"), sensitive: true }));
   }
-  /** The project's code map section: the switch, and the holdout while new builds are still being enrolled. */
-  function codeMapView(repo: string, who: HandlerContext["who"], now: Date): NonNullable<ProjectSettingsView["codeMap"]> {
-    const row = store.handle.prepare("SELECT code_map, code_map_enroll_until FROM project WHERE path = ?").get(repo);
-    const until = typeof row?.["code_map_enroll_until"] === "string" ? row["code_map_enroll_until"] : null;
-    return { on: row === undefined || Number(row["code_map"]) === 1, enrollUntil: until !== null && Date.parse(until) > now.getTime() ? until : null,
-      canEndHoldout: who.via === "cookie" && who.authority !== "local-owner", href: `/projects/${encodeURIComponent(projectName(repo))}/map` };
+  /** The project's code map section: the switch and the link to the map. */
+  function codeMapView(repo: string): NonNullable<ProjectSettingsView["codeMap"]> {
+    const row = store.handle.prepare("SELECT code_map FROM project WHERE path = ?").get(repo);
+    return { on: row === undefined || Number(row["code_map"]) === 1, href: `/projects/${encodeURIComponent(projectName(repo))}/map` };
   }
-  function codeMapAct(kind: "switch" | "holdout") { return async (ctx: HandlerContext): Promise<void> => {
+  async function codeMapAct(ctx: HandlerContext): Promise<void> {
     const { response, now, posted } = ctx;
     const who = browserCaller(ctx.who);
     const repo = posted.get("repo") ?? "";
@@ -546,10 +544,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!consoleProjects().includes(repo) || !store.accountCanAccess(who.name, repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
     const door: MapDoor = who.authority === "local-owner" ? { kind: "local-owner", actor: who.name } : { kind: "person", person: modelsAuthority(who, "session") };
     const on = posted.get("on") === "1";
-    const done = kind === "switch" ? setCodeMapSwitch(store, door, repo, on, now) : endHoldout(store, door, repo, now);
+    const done = setCodeMapSwitch(store, door, repo, on, now);
     if (!done.ok) return back("problem", done.problem);
-    return back("said", kind === "holdout" ? "The holdout has ended. Builds already enrolled keep their arm." : on ? "The code map is on." : "The code map is off.");
-  }; }
+    return back("said", on ? "The code map is on." : "The code map is off.");
+  }
   // v102: Settings → Approvals and safety: the defaults for new tasks, a project's separation of duties and release
   // approval, and the way to its operating mode. Anyone who sees the project reads them; each form's own route decides
   // who may change it (an approver for the defaults and releases, an instance operator for the rules).
@@ -3141,8 +3139,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.lead-promise-cancel": leadPromiseCancel,
     "settings.lead-on": leadOn,
     "engine.lead.provider": leadProvider,
-    "settings.code-map": codeMapAct("switch"),
-    "settings.code-map-holdout": codeMapAct("holdout"),
+    "settings.code-map": codeMapAct,
     "settings.advanced": advancedAct,
   }, {
     "edge.google-callback": googleCallback,

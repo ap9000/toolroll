@@ -1,7 +1,6 @@
 /**
  * Who may change the code map (docs/plans/code-map.md §5). Turning it on or off is a person's, proved inside the write,
- * or this computer's local owner in exactly that act. Ending the holdout is a person's and never a local owner's:
- * `personProof("local-owner")` is true, so the write refuses that basis by name. Lead and remote tokens never act here.
+ * or this computer's local owner in exactly that act. Lead and remote tokens never act here.
  */
 import { currentLocalOwner, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
 import { personProof } from "./person-proof.js";
@@ -40,14 +39,3 @@ export function setCodeMapSwitch(store: Store, door: MapDoor, repo: string, on: 
   });
 }
 
-/** End the holdout early: enrollment stops; families keep their arms. */
-export function endHoldout(store: Store, door: MapDoor, repo: string, now: Date): MapActResult {
-  return store.transact(() => {
-    if (door.kind === "local-owner" || currentLocalOwner() !== null) return { ok: false, problem: "Ending the holdout takes a person's own sign-in." };
-    if (door.person.method === "local-owner" || !personStands(store, door.person, repo)) return { ok: false, problem: NOT_YOURS };
-    const changed = store.handle.prepare("UPDATE project SET code_map_enroll_until = ? WHERE path = ?").run(now.toISOString(), repo);
-    if (Number(changed.changes) !== 1) return { ok: false, problem: "That project isn't one Toolroll has." };
-    store.recordAction({ at: now.toISOString(), actor: door.person.actor, repo, taskId: null, runId: null, action: "code map holdout ended", outcome: "ended", source: "request", detail: door.person.method });
-    return { ok: true };
-  });
-}

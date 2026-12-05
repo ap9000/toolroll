@@ -2361,17 +2361,6 @@ export function ProjectSettingsPageView({
             </a>
           </p>
           <PostButton action="/settings/project/code-map" fields={{ repo: view.repo, on: view.codeMap.on ? "0" : "1" }} label={view.codeMap.on ? "Turn off" : "Turn on"} acts />
-          {view.codeMap.enrollUntil !== null ? (
-            <KFormRow
-              label="Holdout"
-              hint={`About half of new builds run without the map until ${view.codeMap.enrollUntil.slice(0, 10)}, to measure whether it helps.`}
-              variant="inline"
-            >
-              {view.codeMap.canEndHoldout ? (
-                <PostButton action="/settings/project/code-map/holdout" fields={{ repo: view.repo }} label="End holdout" />
-              ) : null}
-            </KFormRow>
-          ) : null}
         </KSettingsSection>
       ) : null}
 

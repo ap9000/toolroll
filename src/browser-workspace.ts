@@ -423,7 +423,6 @@ export type BrowserTaskAgentsCard = {
   view: import('./task-projection.js').RouteView;
   summary: string;
   canEdit: boolean;
-  signIn: { href: string; action: string } | null;
   phases: {
     phase: 'plan' | 'build' | 'repair';
     roleNoun: string;
