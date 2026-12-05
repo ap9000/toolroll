@@ -60,8 +60,9 @@ export function runCostWords(run: Pick<Run, "authMode" | "costUsd" | "tokensIn" 
   if (run.costUsd !== null) {
     return run.authMode === "api-key" ? `$${run.costUsd.toFixed(2)} API-key usage` : `$${run.costUsd.toFixed(2)}`;
   }
+  // An API-key run that reported tokens is measured; only its price is unknown.
   return run.tokensIn !== null || run.tokensOut !== null
-    ? "dollar cost unmeasured — this provider reports tokens, not prices"
+    ? run.authMode === "api-key" ? "price unknown — this provider reports tokens, not prices" : "dollar cost unmeasured — this provider reports tokens, not prices"
     : live
       ? "usage in progress"
       : "unmeasured";

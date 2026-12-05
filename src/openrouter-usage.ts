@@ -67,14 +67,17 @@ export function keyLimitWindowOf(data: Record<string, unknown> | null): LimitWin
 /** What one usage read found. `reading` is a partial reading (a window it can't read keeps its last reading), or null
  * when nothing could be read and nothing was cleared. `creditsNeedManagementKey`: true when /credits refused the
  * inference key and no management key was given (Settings says so in one line), false when that isn't the case, null
- * when /credits couldn't be asked or failed (the last answer stands). */
-export type OpenRouterUsage = { reading: LimitReading | null; creditsNeedManagementKey: boolean | null };
+ * when /credits couldn't be asked or failed (the last answer stands). `creditsFrom`: which key read the credits window
+ * (refreshSubscriptions keeps it, so removing that key clears the window without waiting), null when none did. */
+export type OpenRouterUsage = { reading: LimitReading | null; creditsNeedManagementKey: boolean | null; creditsFrom?: "management" | "key" | null };
 
 /**
  * OpenRouter's credits and key-limit windows. /key is asked with the inference key; /credits with the management key
  * when there is one (only a management key may read credits), else the inference key (which works when it is itself a
  * management key). A /key answer of HTTP 200 whose `limit` is null or absent clears `key_limit`: the key has no limit
- * now, so an earlier key's limit must not stay on show. A failed or malformed /key answer clears nothing.
+ * now, so an earlier key's limit must not stay on show. A window whose credential is gone clears too: no inference key
+ * clears `key_limit`, and no key that may ask /credits, or a refusal there (401/403), clears `credits`. With no key at
+ * all both clear and nothing is asked. A failed, timed-out or malformed answer clears nothing.
  */
 export async function readOpenRouterUsage(
   keys: { key: string | null; managementKey?: string | null },
@@ -90,11 +93,16 @@ export async function readOpenRouterUsage(
   const keyData = dataIn(keyAnswer);
   const windows = [creditsWindowOf(dataIn(creditAnswer)), keyLimitWindowOf(keyData)].filter((one): one is LimitWindow => one !== null);
   const uncapped = keyData !== null && (keyData["limit"] === null || keyData["limit"] === undefined);
+  const cleared = [
+    ...(creditsKey === null || creditAnswer.kind === "refused" ? ["credits"] : []),
+    ...(key === null || uncapped ? ["key_limit"] : []),
+  ];
   const creditsNeedManagementKey = creditsKey === null ? null
     : creditAnswer.kind === "refused" ? management === null
     : creditAnswer.kind === "data" ? false : null;
   // No `billing`: a usage read says nothing about how any run was billed (provider_account stays as the runs set it).
-  const reading: LimitReading | null = windows.length === 0 && !uncapped ? null
-    : { provider: "openrouter", plan: null, windows, partial: true, ...(uncapped ? { cleared: ["key_limit"] } : {}) };
-  return { reading, creditsNeedManagementKey };
+  const reading: LimitReading | null = windows.length === 0 && cleared.length === 0 ? null
+    : { provider: "openrouter", plan: null, windows, partial: true, ...(cleared.length > 0 ? { cleared } : {}) };
+  const creditsFrom = creditAnswer.kind === "data" && creditsWindowOf(creditAnswer.data) !== null ? (management !== null ? "management" : "key") : null;
+  return { reading, creditsNeedManagementKey, creditsFrom };
 }

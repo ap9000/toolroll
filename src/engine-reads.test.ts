@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { runFacts } from "./engine-reads.js";
-import { runSpendWords } from "./server/task-view-data.js";
+import { providerSpendRows, runSpendWords } from "./server/task-view-data.js";
+import { runCostWords } from "./summary.js";
 
 let dir: string, store: Store;
 const AT = new Date("2026-12-05T12:00:00.000Z");
@@ -57,4 +58,42 @@ test("an API-key build with nothing priced still says so, and a build with no sp
   const unsettled = store.runsFor(build({ authMode: "api-key", costUsd: 0.25, spend: null }));
   expect(unsettled[0]).toMatchObject({ spendBilling: null, spendMicrousd: null });
   expect(runFacts(unsettled).costUsd).toBe(0.25);
+  expect(providerSpendRows(unpriced)).toEqual([{ provider: "claude", summary: "1 attempt(s) · 0 in / 0 out · dollar cost unmeasured" }]);
+});
+
+const unpricedWithTokens = () => store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" }, tokens: [12_000, 3_000] }));
+
+test("an API-key build that reported tokens but has no price shows its tokens and 'price unknown', never 'unmeasured'", () => {
+  const runs = unpricedWithTokens();
+  expect(runSpendWords(runs, null)).toBe("price unknown — 15k tokens");
+  expect(providerSpendRows(runs)).toEqual([{ provider: "claude", summary: "1 attempt(s) · 12k in / 3k out · price unknown" }]);
+  expect(runCostWords({ ...runs[0]!, costUsd: null })).toBe("price unknown — this provider reports tokens, not prices");
+  for (const words of [runSpendWords(runs, null), providerSpendRows(runs)[0]!.summary, runCostWords({ ...runs[0]!, costUsd: null })]) expect(words).not.toContain("unmeasured");
+  // A build with no spend row at all, only its API-key auth mode and tokens, reads the same.
+  const unsettled = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: null, tokens: [1_000, 0] }));
+  expect(runSpendWords(unsettled, null)).toBe("price unknown — 1k tokens");
+});
+
+test("priced and unpriced API-key builds together: the dollars that are known, and the rest as 'price unknown'", () => {
+  const priced = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: 1_234_567, billing: "api-key" }, tokens: [12_000, 3_000] }));
+  const runs = [...priced, ...unpricedWithTokens()];
+  expect(runSpendWords(runs, null)).toBe("$1.23 measured across 1/2 attempts — 1 price unknown · 30k tokens");
+  expect(providerSpendRows(runs)).toEqual([{ provider: "claude", summary: "2 attempt(s) · 24k in / 6k out · $1.23 across 1/2 measured · 1 price unknown" }]);
+  // One with tokens and one that reported nothing: only the one with nothing is unmeasured.
+  const silent = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" } }));
+  const both = [...unpricedWithTokens(), ...silent];
+  expect(runSpendWords(both, null)).toBe("price unknown — 15k tokens from 1/2 attempts · 1 attempt(s) unmeasured");
+  expect(providerSpendRows(both)[0]!.summary).toBe("2 attempt(s) · 12k in / 3k out · 1 price unknown · 1 unmeasured");
+  expect(runSpendWords([...priced, ...silent], null)).toBe("$1.23 measured across 1/2 attempts — 1 unmeasured · 15k tokens from 1/2 attempts");
+});
+
+test("subscription wording is unchanged, and an unpriced API-key build beside it is 'price unknown'", () => {
+  const subscription = store.runsFor(build({ authMode: "subscription", costUsd: 0.5, spend: { microusd: 0, billing: "subscription" }, tokens: [1_000, 1_000] }));
+  expect(providerSpendRows(subscription)[0]!.summary).toBe("1 attempt(s) · 1k in / 1k out · $0.50 subscription API-price equivalent — not an API charge");
+  const runs = [...subscription, ...unpricedWithTokens()];
+  expect(runSpendWords(runs, null)).toBe("$0.50 API-price equivalent from subscription usage (not an API charge) · 17k tokens · 1 attempt(s) price unknown");
+  expect(providerSpendRows(runs)[0]!.summary).toBe("2 attempt(s) · 13k in / 4k out · $0.50 subscription API-price equivalent — not an API charge · 1 price unknown");
+  // A subscription run with tokens and no cost is not an API-key run: it keeps its own words.
+  const subTokens = store.runsFor(build({ authMode: "subscription", costUsd: null, spend: null, tokens: [2_000, 0] }));
+  expect(runSpendWords(subTokens, null)).toBe("unmeasured — 2k tokens, no dollar figure reported");
 });

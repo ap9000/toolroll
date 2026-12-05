@@ -41,29 +41,42 @@ export type SubscriptionReaders = {
   claude?: () => Promise<LimitReading | null>;
   codex?: () => Promise<LimitReading | null>;
   gemini?: (now: Date) => Promise<GeminiSubscriptionReading>;
-  /** OpenRouter's usage with the saved keys (openrouter-usage.ts); null when there is no key at all. */
+  /** OpenRouter's usage with the saved keys (openrouter-usage.ts); null when not read. */
   openrouter?: () => Promise<OpenRouterUsage | null>;
+  /** Which OpenRouter keys are saved now (savedOpenRouterKeys), for the refresh gate. */
+  openrouterKeys?: () => OpenRouterKeysPresent;
 };
 
 const CLAUDE_STALE_MS = 30 * 60_000;
 const GEMINI_STALE_MS = 15 * 60_000;
 const OPENROUTER_STALE_MS = 15 * 60_000;
 
-/** OpenRouter's usage with its keys, or null with none: the inference key by the one rule (stored, then environment)
- * for /key, and the optional management key for /credits (openrouter-key.ts). Both are read here and go only to
- * openrouter.ai. */
-export const readSavedOpenRouterUsage = async (input: { home?: string; env?: Record<string, string | undefined>; fetcher?: typeof fetch } = {}): Promise<OpenRouterUsage | null> => {
-  const where = { ...(input.home === undefined ? {} : { home: input.home }), ...(input.env === undefined ? {} : { env: input.env }) };
+type KeyPlace = { home?: string; env?: Record<string, string | undefined> };
+const keyPlaceOf = (input: KeyPlace): KeyPlace => ({ ...(input.home === undefined ? {} : { home: input.home }), ...(input.env === undefined ? {} : { env: input.env }) });
+
+/** OpenRouter's usage with its keys: the inference key by the one rule (stored, then environment) for /key, and the
+ * optional management key for /credits (openrouter-key.ts). Both are read here and go only to openrouter.ai. With no
+ * key at all nothing is asked, and the reading clears both windows (a removed key's tiles go). */
+export const readSavedOpenRouterUsage = async (input: KeyPlace & { fetcher?: typeof fetch } = {}): Promise<OpenRouterUsage> => {
+  const where = keyPlaceOf(input);
   const key = readOpenRouterKey(where)?.key ?? null, managementKey = readOpenRouterManagementKey(where);
-  return key === null && managementKey === null ? null : readOpenRouterUsage({ key, managementKey }, input.fetcher);
+  return readOpenRouterUsage({ key, managementKey }, input.fetcher);
+};
+
+/** Which OpenRouter keys are saved now (no key is returned, only whether each is there). */
+export type OpenRouterKeysPresent = { key: boolean; managementKey: boolean };
+export const savedOpenRouterKeys = (input: KeyPlace = {}): OpenRouterKeysPresent => {
+  const where = keyPlaceOf(input);
+  return { key: readOpenRouterKey(where) !== null, managementKey: readOpenRouterManagementKey(where) !== null };
 };
 
 function subscriptionStatusPath(databaseFile: string): string {
   return join(dirname(databaseFile), ".toolroll-run", "subscription-status.json");
 }
 
-/** What OpenRouter's last usage read said about credits: they need a management key (Settings shows one line). */
-export type OpenRouterStatus = { creditsNeedManagementKey: boolean; observedAt: string };
+/** What OpenRouter's last usage read said about credits: they need a management key (Settings shows one line), and
+ * which key read them (the refresh gate clears the Credits tile once that key is gone). */
+export type OpenRouterStatus = { creditsNeedManagementKey: boolean; observedAt: string; creditsFrom?: "management" | "key" };
 type StoredStatus = { gemini?: GeminiSubscriptionStatus; openrouter?: OpenRouterStatus };
 
 function readStoredStatus(databaseFile: string): StoredStatus {
@@ -223,11 +236,16 @@ function claudeNeedsRefresh(store: Store, now: Date): boolean {
   });
 }
 
-/** OpenRouter is read when it has no reading yet or its last one is over 15 minutes old (a read costs nothing, but the
- * limits loop runs every few minutes). */
-function openRouterNeedsRefresh(store: Store, now: Date): boolean {
+/** OpenRouter is read when it has no reading yet, its last one is over 15 minutes old (a read costs nothing, but the
+ * limits loop runs every few minutes), or a saved window has lost the key that supplied it: Key limit without an
+ * inference key, Credits without the key that read them (any key, when that isn't known). That read clears the window. */
+function openRouterNeedsRefresh(store: Store, databaseFile: string | null, keys: () => OpenRouterKeysPresent, now: Date): boolean {
   const rows = store.providerLimits().filter(one => one.provider === "openrouter");
-  return rows.length === 0 || rows.some(one => now.getTime() - Date.parse(one.observedAt) > OPENROUTER_STALE_MS);
+  if (rows.length === 0 || rows.some(one => now.getTime() - Date.parse(one.observedAt) > OPENROUTER_STALE_MS)) return true;
+  const saved = keys();
+  const creditsFrom = databaseFile === null ? undefined : readStoredStatus(databaseFile).openrouter?.creditsFrom;
+  const creditsBacked = creditsFrom === "management" ? saved.managementKey : creditsFrom === "key" ? saved.key : saved.key || saved.managementKey;
+  return rows.some(one => (one.window === "key_limit" && !saved.key) || (one.window === "credits" && !creditsBacked));
 }
 
 function geminiNeedsRefresh(databaseFile: string | null, now: Date): boolean {
@@ -251,7 +269,7 @@ export async function refreshSubscriptions(
   const shouldClaude = options.forceClaude === true || claudeNeedsRefresh(store, now);
   const shouldGemini = options.forceGemini === true || geminiNeedsRefresh(databaseFile, now);
   const readGemini = shouldGemini && options.stillWanted?.() !== false;
-  const shouldOpenRouter = openRouterNeedsRefresh(store, now);
+  const shouldOpenRouter = openRouterNeedsRefresh(store, databaseFile, readers.openrouterKeys ?? (() => savedOpenRouterKeys()), now);
 
   const [codex, claude, gemini, openrouter] = await Promise.all([
     shouldCodex ? gate(() => (readers.codex ?? (() => readCodexLimits()))(), () => Promise.resolve(null)) : Promise.resolve(null),
@@ -277,7 +295,8 @@ export async function refreshSubscriptions(
   // OpenRouter says has no limit clears the key-limit window (`cleared`). The credits hint changes only on an answer.
   if (openrouter?.reading) store.recordProviderLimits(openrouter.reading, now);
   if (openrouter !== null && openrouter.creditsNeedManagementKey !== null && databaseFile !== null) {
-    writeStoredStatus(databaseFile, { openrouter: { creditsNeedManagementKey: openrouter.creditsNeedManagementKey, observedAt: now.toISOString() } });
+    const creditsFrom = openrouter.creditsFrom ?? null;
+    writeStoredStatus(databaseFile, { openrouter: { creditsNeedManagementKey: openrouter.creditsNeedManagementKey, observedAt: now.toISOString(), ...(creditsFrom === null ? {} : { creditsFrom }) } });
   }
   if (readGemini) {
     // A failed or timed-out read keeps the last reading: forgetting a spent window would route work into it.
