@@ -124,8 +124,9 @@ export function liveInstallOwner(
     if (safeCount(store, "SELECT count(*) AS n FROM chat_binding WHERE revoked IS NULL AND approver <> ?", owner) > 0) return { ok: false, reason: "other-access" };
     if (safeCount(store, "SELECT count(*) AS n FROM chat_pair WHERE consumed IS NULL AND expires > ? AND approver <> ?", stamp, owner) > 0) return { ok: false, reason: "other-access" };
     if (safeCount(store, "SELECT count(*) AS n FROM chat_room WHERE revoked IS NULL AND kind = 'group'") > 0) return { ok: false, reason: "other-access" };
-    if (safeCount(store, "SELECT count(*) AS n FROM credential WHERE revoked_at IS NULL AND kind <> 'lead'") > 0) return { ok: false, reason: "other-access" };
-    if (safeCount(store, "SELECT count(*) AS n FROM credential WHERE revoked_at IS NULL AND kind = 'lead' AND (account <> ? OR created_by <> ?)", owner, owner) > 0) return { ok: false, reason: "other-access" };
+    // A token is another party's access unless it is the owner's own: on the owner's account and made by the owner
+    // (their lead, their coordinator, their API tokens). Any token for or by someone else turns Fast mode off.
+    if (safeCount(store, "SELECT count(*) AS n FROM credential WHERE revoked_at IS NULL AND (account IS NOT ? OR created_by IS NOT ?)", owner, owner) > 0) return { ok: false, reason: "other-access" };
     return { ok: true, owner };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -171,7 +172,29 @@ export function soloNowForOwnerMode(store: Pick<Store, "handle">, now = new Date
  *      (live facts only, never historical `person-added`/`invite-added`/`token-added`/`chat-person-added`).
  *    - Pre-Solo existing install with no declaration -> `secure` (never silently widens on upgrade).
  */
+/**
+ * The owner-mode reading is asked on many checks per request, and deriving it reads several tables. It is kept per
+ * database connection and reused while nothing changed: any write on this connection (total_changes) or a commit by
+ * another connection (data_version) makes it read again, and so does a new minute (time-bound facts such as an invite
+ * or pairing expiring). One cheap statement per check instead of the whole derivation; never a stale answer after a write.
+ */
+const ownerModeCache = new WeakMap<object, { key: string; read: OwnerModeRead }>();
+
 export function ownerModeSetting(store: Pick<Store, "handle">, now = new Date()): OwnerModeRead {
+  const handle = store.handle as unknown as object;
+  let key: string | null = null;
+  try {
+    const row = store.handle.prepare("SELECT total_changes() AS t, (SELECT data_version FROM pragma_data_version) AS d").get();
+    key = `${String(row?.["t"])}|${String(row?.["d"])}|${Math.floor(now.getTime() / 60_000)}`;
+  } catch { key = null; }
+  const cached = ownerModeCache.get(handle);
+  if (cached !== undefined && key !== null && cached.key === key) return cached.read;
+  const read = readOwnerModeSetting(store, now);
+  if (key !== null) ownerModeCache.set(handle, { key, read });
+  return read;
+}
+
+function readOwnerModeSetting(store: Pick<Store, "handle">, now: Date): OwnerModeRead {
   try {
     const live = liveInstallOwner(store, now);
     if (!live.ok && live.reason === "unreadable") {

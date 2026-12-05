@@ -96,14 +96,22 @@ describe("ownerMode(store) precedence rules", () => {
       const { store } = singleOwnerStore();
       const tok = mintApiToken();
       store.createApiToken({ id: tok.id, account: "alex", name: "ci-bot", secretHash: tok.hash, access: "act", expiresAt: LATER(86_400_000).toISOString(), by: "alex" }, NOW);
+      // The owner's own token (their account, made by them) is not another person's access: Fast stays on, and Fast-mode
+      // authority never comes from a token anyway (only the owner's own session on this computer or Tailscale).
+      expect(ownerMode(store, NOW)).toBe("fast");
+      expect(sessionStandsIn(store)).toBe(true);
+      // A token made by, or for, anyone else turns Fast off, and both readings agree.
+      store.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE id = ?").run(tok.id);
       expect(ownerMode(store, NOW)).toBe("secure");
       expect(sessionStandsIn(store)).toBe(false);
       store.close();
     }
-    // Coordinator token
+    // Coordinator token: the owner's own (their account, made by them) keeps Fast; one made by someone else doesn't.
     {
       const { store } = singleOwnerStore();
       expect(mintCoordinator(store, { name: "ci", repos: ["/repo/a"], by: "alex", now: NOW }).ok).toBe(true);
+      expect(ownerMode(store, NOW)).toBe("fast");
+      store.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE kind = 'coordinator'").run();
       expect(ownerMode(store, NOW)).toBe("secure");
       store.close();
     }
@@ -204,6 +212,8 @@ describe("ownerMode(store) precedence rules", () => {
       expect(ownerMode(restored, LATER(5_000))).toBe("fast");
       const tok = mintApiToken();
       restored.createApiToken({ id: tok.id, account: "alex", name: "ext", secretHash: tok.hash, access: "act", expiresAt: LATER(86_400_000).toISOString(), by: "alex" }, LATER(6_000));
+      expect(ownerMode(restored, LATER(6_000))).toBe("fast");
+      restored.handle.prepare("UPDATE credential SET created_by = 'someone-else' WHERE id = ?").run(tok.id);
       expect(ownerModeSetting(restored, LATER(6_000))).toMatchObject({ mode: "secure", reason: "other-access", otherAccess: true });
     } finally {
       restored.close();
