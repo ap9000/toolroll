@@ -394,7 +394,7 @@ describe("after an idle folder is removed, every act still works", () => {
   };
 
   test("the result page, Run checks' commit and Accept, on a result waiting for review", async () => {
-    const { runner, approver } = await approvedAndTicked(building);
+    const { approver } = await approvedAndTicked(building);
     expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "built", committed: true }]);
     const folder = folderOf("t-1");
     const head = await git(["rev-parse", "toolroll/t-1"]);
@@ -486,7 +486,7 @@ describe("after an idle folder is removed, every act still works", () => {
   });
 
   test("toolroll storage says what idle cleanup would free, lists uncommitted work, and the setting takes an operator", async () => {
-    const { runner, approver } = await approvedAndTicked(building);
+    const { approver } = await approvedAndTicked(building);
     const folder = folderOf("t-1");
     await run(["storage", "--json"], day(15));
     expect(payload().checkouts).toMatchObject({ idle: "14d", idleCount: 1 });

@@ -23,7 +23,7 @@ import { createCipheriv, createECDH, createPrivateKey, hkdfSync, randomBytes, cr
 import type { Notification, Store } from "./store.js";
 import { releasePushOf, releaseReadyObsolete } from "./release-approval.js";
 import { alertLineOf } from "./push-line.js";
-export { alertLineOf, LINK_SHAPES, privacySafeLine, PUSH_WORDS, pushLineOf, safePushLink, type PushClass } from "./push-line.js";
+export { LINK_SHAPES, privacySafeLine, PUSH_WORDS, pushLineOf, safePushLink } from "./push-line.js";
 import {
   getOrCreateStoreApnsCoordinator,
   type ApnsPassReport,

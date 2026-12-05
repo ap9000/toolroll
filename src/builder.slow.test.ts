@@ -430,8 +430,9 @@ describe("the builder's gates", () => {
     // Its check passed on the prepared candidate: settled as disposal does, it gets the one automatic review a fresh build would.
     const { maybeRequestAutoReview } = await import("./dispose.js");
     store.setReviewSwitch(REPO, true, "alex", T0);
-    store.finishRun(second.runId as number, { outcome: result.ok && result.noChange === true ? "no-change" : "built", committed: result.ok && result.committed, now: T0 });
-    for (let i = 0; i < 2; i++) maybeRequestAutoReview(store, REPO, second.runId as number, result.ok && result.committed, result.ok && result.noChange === true, T0, join2(wt, ".evidence"));
+    const finished = result.ok && result.parked === undefined ? result : null;
+    store.finishRun(second.runId as number, { outcome: finished?.noChange === true ? "no-change" : "built", committed: finished?.committed === true, now: T0 });
+    for (let i = 0; i < 2; i++) maybeRequestAutoReview(store, REPO, second.runId as number, finished?.committed === true, finished?.noChange === true, T0, join2(wt, ".evidence"));
     expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").all(second.runId as number)).toEqual([{ state: "pending" }]);
   });
 

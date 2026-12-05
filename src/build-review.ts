@@ -156,7 +156,7 @@ function mayResend(store: Store, taskId: string): boolean {
 }
 
 /** The follow-up goal: every MEDIUM/LOW finding on its own line, cut to the task text limit with a count of the rest. */
-export function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildFinding[]): string {
+function followUpGoalOf(taskId: string, runId: number, findings: readonly BuildFinding[]): string {
   const head = `The automatic review of ${taskId} (build #${runId}), after its one automatic send-back, left these findings to fix or answer:`;
   const fits = (text: string) => text.length <= TASK_TEXT_LIMITS.text && Buffer.byteLength(text, "utf8") <= TASK_TEXT_LIMITS.textBytes;
   const lines = findings.map(one => `- ${one.severity} ${one.file}:${one.line} — ${one.scenario}`);
