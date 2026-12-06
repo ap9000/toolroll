@@ -4,6 +4,11 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.144 — 2026-12-06
+
+### Fixed
+- Builds no longer sit "running" with no agent when a connected tool's sign-in renewal hangs. Each renewal now has a deadline; a build waits at most 20 seconds for a tool's sign-in, then starts without that tool and says why on the run. A build that stopped waiting gives up its place, an answer that arrives too late saves nothing over your sign-in, and a token minted too late is revoked at once. (#562)
+
 ## 0.9.143 — 2026-12-06
 
 The worker stops being killed mid-build, routing picks a runnable agent every time, and plan-ready notifications open a decision card.
