@@ -1,5 +1,5 @@
 import { readSnapshot, REFERENCE_LIMIT, referenceWords } from "./task-source.js";
-import { buildsOnly, ownSignInOf } from "./acp-agents.js";
+import { phaseRefusal } from "./acp-agents.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { TASK_TEXT_LIMITS } from "./task-text.js";
 import { skillsContext } from "./project-skills.js";
@@ -310,10 +310,11 @@ function connectedResearch(store: Store, taskRef: number, runId: number): Resear
 }
 
 export async function scout(store: Store, request: ScoutRequest): Promise<ScoutOutcome> {
-  // Research is read-only work; an ACP agent has only full access, so it doesn't do it.
-  if (request.provider !== undefined && buildsOnly(request.provider)) {
-    return { ok: false, kind: "failure", reason: "provider-unsupported", message: `${ownSignInOf(request.provider).name} builds and repairs only — research needs claude, codex or gemini` };
-  }
+  // Research is read-only work. An ACP agent has only full access, but it runs inside the OS fence and the clean-tree
+  // proof below discards any session that touched the checkout, so it researches too (admitted at invoke only when its
+  // check passed on this runner). An agent Toolroll admits for builds and repairs only (Pi) is refused here, in words.
+  const refusal = request.provider === undefined ? null : phaseRefusal(request.provider, "research");
+  if (refusal !== null) return { ok: false, kind: "failure", reason: "provider-unsupported", message: refusal };
   const made = request.outputDir === undefined ? mkdtempSync(join(tmpdir(), "toolroll-scout-")) : null;
   try {
     return await scoutWith(store, request, made ?? request.outputDir!);

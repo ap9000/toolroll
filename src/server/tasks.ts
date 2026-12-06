@@ -32,7 +32,7 @@ function returnedFlow(value: string | null): { flow: number; card: number } | nu
   const match = /^flow:([1-9][0-9]{0,9}):([1-9][0-9]{0,9})$/.exec(value ?? "");
   return match === null ? null : { flow: Number(match[1]), card: Number(match[2]) };
 }
-import { buildsOnly, ownSignInOf } from "../acp-agents.js";
+import { buildsOnly, phaseRefusal } from "../acp-agents.js";
 import { handlersOf } from './handler-registry.js';
 import { DEPRECATED_PAGE } from "../deprecations.js";
 /** tasks handlers, moved without changing their route bodies. */
@@ -2438,7 +2438,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           const valid = validateSpec({ provider: providerGiven, model: modelGiven });
           if (!valid.ok) return taskScreen(response, who, taskId, `agents not changed: ${valid.problem}`, 400);
           if (phaseGiven === "review" && providerGiven === "gemini") return taskScreen(response, who, taskId, "gemini cannot review yet — choose claude or codex", 400);
-          if ((phaseGiven === "plan" || phaseGiven === "review") && buildsOnly(providerGiven)) return taskScreen(response, who, taskId, `${ownSignInOf(providerGiven).name} builds and repairs only — choose another agent to ${phaseGiven}`, 400);
+          if ((phaseGiven === "plan" || phaseGiven === "review") && buildsOnly(providerGiven)) return taskScreen(response, who, taskId, phaseRefusal(providerGiven, phaseGiven) ?? `this agent can't ${phaseGiven}`, 400);
         }
         // The configured-choice proof lives INSIDE the edit transaction
         // (`configured`): the pair is held to the role's choices under the
@@ -4111,7 +4111,7 @@ function localOwnerRoute(store: Store, taskId: string, body: { get(name: string)
   if (!isProviderId(provider) || model === "") return { ok: false, status: 400, message: "Pick one of the models offered." };
   const valid = validateSpec({ provider, model });
   if (!valid.ok) return { ok: false, status: 400, message: `That model can't be used: ${valid.problem}` };
-  if (phase === "plan" && buildsOnly(provider)) return { ok: false, status: 400, message: `${ownSignInOf(provider).name} builds and repairs only. Choose another agent to plan.` };
+  if (phase === "plan" && buildsOnly(provider)) return { ok: false, status: 400, message: phaseRefusal(provider, "plan") ?? "This agent can't plan." };
   const sawDigest = body.get("sawDigest") ?? "";
   if (!/^[a-f0-9]{32}$/.test(sawDigest)) return { ok: false, status: 409, message: AGENTS_PICK_AGAIN };
   const whenGiven = body.get("when") ?? "";

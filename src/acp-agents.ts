@@ -163,10 +163,28 @@ const ACP = new Set<string>(ACP_PROVIDER_IDS);
  * own way, in its own folder (`~/.pi/agent`), so Toolroll keeps no key for it. */
 export const PI_AGENT = { name: "Pi", binary: "pi", signIn: "pi, then /login", home: [".pi"] } as const;
 
-/** Whether an agent builds and repairs only (an ACP agent, Pi): it runs with full access inside the fence and asks
- * nothing, so it can't be held to read-only work (planning, research) or a reviewer's isolation. */
+/** Whether an agent can't plan or review (an ACP agent, Pi): it runs with full access inside the fence and asks
+ * nothing, so a reviewer's isolation can't hold its own config (rules, MCP servers, hooks), and a planner's session
+ * isn't admitted for it. Research is separate (`researches`). */
 export function buildsOnly(provider: string): provider is AcpProviderId | "pi" {
   return ACP.has(provider) || provider === "pi";
+}
+
+/** Whether an agent may run a scout (research, a report task): Claude, Codex, Gemini and every ACP agent. An ACP
+ * scout runs inside the OS fence, and the scout's clean-tree proof discards anything a session wrote to the checkout,
+ * so full access still yields read-only research. It runs only when its agent's check passed on this runner
+ * (invoke.ts admission). Pi is admitted for builds and repairs only, so it doesn't research. */
+export function researches(provider: string): boolean {
+  return provider !== "pi";
+}
+
+/** Why an agent can't run a phase, in plain words, or null when it can. */
+export function phaseRefusal(provider: string, phase: "plan" | "review" | "research"): string | null {
+  if (!buildsOnly(provider)) return null;
+  const name = ownSignInOf(provider).name;
+  if (phase === "research") return researches(provider) ? null : `${name} can't research: Toolroll admits it for builds and repairs only — choose claude, codex, gemini or a checked ACP agent`;
+  if (phase === "review") return `${name} can't review: reviewer isolation can't hold its own config (rules, MCP servers, hooks) — choose claude or codex`;
+  return `${name} can't plan: Toolroll doesn't admit it for planning sessions (only builds, repairs${researches(provider) ? " and research" : ""}) — choose claude, codex or gemini`;
 }
 
 /** An agent that signs in its own way (an ACP agent, Pi): its name and what the operator runs to sign in. */
