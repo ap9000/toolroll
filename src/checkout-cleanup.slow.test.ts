@@ -181,11 +181,17 @@ test("every done version of a Complete family goes, superseded revisions too, an
   complete("land", "land-b", 9500);
   expect(resultOf("land-b")).toBe(landed);
   publish("land-b", landed, "intended", 9600);
+  // Ready again: result 1 was complete, then a rebuild on its branch made result 2, not complete yet.
+  const [again] = await family(["again"], 11_000);
+  complete("again", "again", 11_500);
+  const second = rebuild("again", 12_000);
+  expect(resultOf("again")).toBe(second);
 
   const plan = await checkoutPlan(store, pool, at(20_000), { manual: false });
   expect(plan.go.map(one => one.path).sort()).toEqual([...shipped].sort());
   expect(Object.fromEntries(plan.stay.map(one => [one.path, one.why]))).toEqual({
-    [reviewing[0]!]: "waiting for review", [reviewing[1]!]: "waiting for review", [landing[0]!]: "waiting to land", [landing[1]!]: "waiting to land" });
+    [reviewing[0]!]: "waiting for review", [reviewing[1]!]: "waiting for review", [landing[0]!]: "waiting to land", [landing[1]!]: "waiting to land",
+    [again!]: "waiting for review" });
   expect(whyWords({ why: "waiting to land" })).toBe("its completed result hasn't been published yet");
 
   // The worker's pass takes the root and the current version; a clean-up by hand (`storage clean --yes`) the same.
@@ -194,9 +200,16 @@ test("every done version of a Complete family goes, superseded revisions too, an
   const byHand = await cleanCheckouts(store, pool, () => at(20_000), { manual: true, actor: "alex", repo });
   expect(byHand.removed.map(one => one.path)).toEqual([shipped[1]!]);
   for (const path of shipped) { expect(existsSync(path)).toBe(false); expect(store.getWorktree(path)).toBeNull(); }
-  for (const path of [...reviewing, ...landing]) expect(existsSync(path)).toBe(true);
+  for (const path of [...reviewing, ...landing, again!]) expect(existsSync(path)).toBe(true);
   for (const id of ["fam", "fam-b", "fam-c"]) expect(await branchExists(`toolroll/${id}`)).toBe(true);
   expect(removals().map(one => one.taskId).sort()).toEqual(["fam", "fam-b", "fam-c"]);
+
+  // Once result 2 is complete, its checkout goes and its branch stays.
+  complete("again", "again", 21_000);
+  expect((await checkoutPlan(store, pool, at(30_000), { manual: false })).go.map(one => one.path)).toEqual([again]);
+  expect((await cleanCheckouts(store, pool, () => at(30_000), { manual: true, actor: "alex", repo })).removed.map(one => one.path)).toEqual([again]);
+  expect(existsSync(again!)).toBe(false);
+  expect(await branchExists("toolroll/again")).toBe(true);
 });
 
 test("a Complete family whose completed result is published goes, though an earlier result left its publication intended or pushed", async () => {

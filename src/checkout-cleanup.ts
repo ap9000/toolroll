@@ -7,7 +7,9 @@
  *     finished");
  *  c) its family's result is Ready and not Complete ("waiting for review"), or Complete with its completed result's
  *     publication still pending ("waiting to land"; an earlier, superseded result's publication doesn't count). Completion is recorded once per family, on its root against its current version's
- *     latest result (result-completion.ts `familyCompleted`), and every done version of that family reads it;
+ *     latest result (result-completion.ts `familyCompleted`), and every done version of that family reads it. A
+ *     completion counts only when it names the family's current result or the result the checkout holds (its version's
+ *     latest): a newer Ready result than the last completion keeps the checkout waiting for review;
  *  d) it has uncommitted changes (files Toolroll wrote itself aside) or commits on no branch.
  * Anything else goes: a done task of a Complete family and a cancelled one. Only the clean working copy goes: its
  * branch, and so every commit, stays, and a later lease of the branch makes a new one. Release gates have their own
@@ -190,13 +192,20 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
     const current = currentOf.get(root);
     return current === undefined ? undefined : latestResult.get(Number(current["ref"]));
   };
-  const familyCompletedAt = (root: string): string | undefined => {
-    const result = familyResult(root);
-    return result === undefined ? undefined : completedRun.get(result);
-  };
+  /** Release gates only: any completion naming the gate's task or one of its runs. */
   const completedAtOf = (row: Record<string, unknown>) => [completed.get(String(row["id"])), completedRef.get(Number(row["ref"]))].filter((one): one is string => one !== undefined).sort().at(-1) ?? null;
-  /** A done version is complete when its own completion or its family's names it (gates keep their own reading). */
-  const doneCompletedAt = (row: Record<string, unknown>) => [completedAtOf(row), familyCompletedAt(rootOf(String(row["id"])))].filter((one): one is string => one != null).sort().at(-1) ?? null;
+  /**
+   * A done version is complete only when a completion names the result it matters for: its family's current result,
+   * else the result this version's checkout holds (its own latest). A completion of an older result, or of a task id
+   * alone, doesn't count: a newer Ready result is still waiting for review. Returns that result and when.
+   */
+  const doneCompletion = (row: Record<string, unknown>): { run: number; at: string } | null => {
+    for (const result of [familyResult(rootOf(String(row["id"]))), latestResult.get(Number(row["ref"]))]) {
+      const at = result === undefined ? undefined : completedRun.get(result);
+      if (result !== undefined && at !== undefined) return { run: result, at };
+    }
+    return null;
+  };
   // Per project, the newest complete gate (by when it was complete): the one a deploy may still be about to install.
   // Once the project deployed after it was complete, it waits for nothing.
   const deployedRepo = deployedRef === undefined ? (live?.head == null ? undefined : gates.find(row => String(row["candidate"]) === live.head)?.["repo"]) : refs.find(row => Number(row["ref"]) === deployedRef)?.["repo"];
@@ -231,11 +240,11 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
         const waiting = newestDone.get(String(row["repo"]))?.ref === ref && !deployedSince && until > now.toISOString();
         status = waiting ? { keep: "release candidate", taskId: id, finishedAt: since, dueAt: until } : { keep: null, taskId: id, finishedAt: since, atOnce: true };
       } else {
-        const doneAt = doneCompletedAt(row);
-        status = doneAt === null ? { keep: "waiting for review", taskId: id, finishedAt: null }
+        const done = doneCompletion(row);
+        status = done === null ? { keep: "waiting for review", taskId: id, finishedAt: null }
           // Rule (c): the completed result's own publication hasn't gone out yet. An earlier result's abandoned one doesn't count.
-          : pendingPublication.has(familyResult(rootOf(id)) ?? -1) ? { keep: "waiting to land", taskId: id, finishedAt: null }
-          : { keep: null, taskId: id, finishedAt: doneAt };
+          : pendingPublication.has(done.run) ? { keep: "waiting to land", taskId: id, finishedAt: null }
+          : { keep: null, taskId: id, finishedAt: done.at };
       }
     }
     byRef.set(ref, status);
