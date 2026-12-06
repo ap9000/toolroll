@@ -808,7 +808,7 @@ export type BrowserChatFallbackView = {
   weeklyCeilingWords: string;
   latched: { id: number; reservedWords: string }[];
   pending: { id: number; details: string } | null;
-  mint: null | { subscription: boolean; providerLabel: string; weeklyCeilingWords: string; returnTo: string };
+  mint: null | { subscription: boolean; providerLabel: string; weeklyCeilingWords: string; returnTo: string; follow: boolean };
   coordinatorProposals: BrowserCoordinatorProposal[];
   lastTurn: { staticError: string | null; reply: string | null; proposalsDiscarded: boolean } | null;
   candidates: { key: string; title: string; kind: string; goal: string; outOfScope: string | null; touches: string[]; repoName: string }[];

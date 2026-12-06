@@ -15,8 +15,13 @@ export const ASSIGNMENT_STATUS_ACTION = "assignment status observed";
 /** A reader's first sight of a task that is not news: the state later events are compared to, never delivered. */
 export const ASSIGNMENT_STATUS_BASELINE = "assignment status baseline";
 const ASSIGNMENT_STATUS_SOURCE = "work" as const;
-/** The states that wake a lead: a result to check, a question, completion, or cancellation. */
-export const LEAD_WAKE_STATES: readonly AssignmentSnapshot["state"][] = ["ready-to-check", "needs-decision", "complete", "cancelled"];
+/** Follow-only states fed by dispatch diagnosis (lead-follow.ts): never carried on coordinator or team-lead events. */
+export const LEAD_STALL_STATES = ["stalled", "skipped"] as const;
+export type LeadStallState = typeof LEAD_STALL_STATES[number];
+export type AssignmentStatusState = AssignmentSnapshot["state"] | LeadStallState;
+export type FollowStatusOverride = { state: LeadStallState; detail: string };
+/** The states that wake a lead: a result to check, a question, completion, cancellation, or a dispatch stall/skip. */
+export const LEAD_WAKE_STATES: readonly AssignmentStatusState[] = ["ready-to-check", "needs-decision", "complete", "cancelled", ...LEAD_STALL_STATES];
 /** The built-in lead's events, one stream per follow grant. */
 export const followActor = (grant: number): string => `follow:${grant}`;
 const hash = (value: unknown): string => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -24,12 +29,14 @@ const text = publicChatText;
 
 /** No saved artifact contents, credential bytes, or polling timestamps. Exact
  * IDs and digests identify the full read; display text is deliberately bounded. */
-function assignmentStatusBrief(assignment: AssignmentSnapshot) {
+function assignmentStatusBrief(assignment: AssignmentSnapshot, override?: FollowStatusOverride) {
   const receipt = assignment.receipt;
   const action = assignment.primaryAction;
+  const state: AssignmentStatusState = override?.state ?? assignment.state;
+  const detail = override?.detail ?? assignment.detail;
   return {
     rootId: assignment.rootId, activeTaskId: assignment.activeTaskId,
-    title: text(assignment.title, 200), state: assignment.state, detail: text(assignment.detail, 1_000),
+    title: text(assignment.title, 200), state, detail: text(detail, 1_000),
     owner: assignment.owner === null ? null : { kind: assignment.owner.kind, id: assignment.owner.id, label: text(assignment.owner.label, 100) },
     runId: assignment.attempts.find(one => one.taskId === assignment.activeTaskId)?.runId ?? receipt?.runId ?? null,
     // The same state can be read by an operator or a coordinator. Permission
@@ -66,7 +73,7 @@ export function parseAssignmentStatusEvent(value: string): AssignmentStatusEvent
     const a = event["assignment"];
     if (!object(a) || !keys(a, ["rootId", "activeTaskId", "title", "state", "detail", "owner", "runId", "primaryAction", "attention", "result", "completion", "publication"]) ||
       !string(a["rootId"], 64) || !string(a["activeTaskId"], 64) || !string(a["title"], 200) || !string(a["detail"], 1_000) || !id(a["runId"]) ||
-      !["working", "checking", "needs-decision", "ready-to-check", "complete", "cancelled"].includes(String(a["state"])) ||
+      !["working", "checking", "needs-decision", "ready-to-check", "complete", "cancelled", ...LEAD_STALL_STATES].includes(String(a["state"])) ||
       !Array.isArray(a["attention"]) || a["attention"].length > 8 || !a["attention"].every(one => string(one, 500))) return null;
     const owner = a["owner"], action = a["primaryAction"], result = a["result"], completion = a["completion"], publication = a["publication"];
     if (owner !== null && (!object(owner) || !keys(owner, ["kind", "id", "label"]) || !["coordinator", "lead"].includes(String(owner["kind"])) || !string(owner["id"], 128) || !string(owner["label"], 100))) return null;
@@ -110,20 +117,20 @@ export function noteAssignmentStatus(store: Store, snapshot: AssignmentSnapshot,
 
 /** The built-in lead's crew update (lead-follow.ts): the same event, under its follow grant. The
  * caller has already proved the grant and its projects; the root must still be a placed task. */
-export function noteFollowStatus(store: Store, grant: number, snapshot: AssignmentSnapshot, now: Date, action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = ASSIGNMENT_STATUS_ACTION): number | null {
+export function noteFollowStatus(store: Store, grant: number, snapshot: AssignmentSnapshot, now: Date, action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = ASSIGNMENT_STATUS_ACTION, override?: FollowStatusOverride): number | null {
   if (snapshot.repo === null) return null;
   return store.transact(() => {
     const ref = store.lookupRef(snapshot.rootId);
     if (!ref || ref.repo !== snapshot.repo || ref.revisionOf !== null) return null;
-    return appendStatusEvent(store, followActor(grant), followActor(grant), ref.id, snapshot, now, action);
+    return appendStatusEvent(store, followActor(grant), followActor(grant), ref.id, snapshot, now, action, override);
   });
 }
 
 /** Each reader's latest event or baseline, not a permanent digest set, deduplicates its retries, so Working → Needs
  * decision → Working is retained. One reader's events never suppress or duplicate another's. */
 function appendStatusEvent(store: Store, actor: string, ownerId: string, rootRef: number, snapshot: AssignmentSnapshot, now: Date,
-  action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = ASSIGNMENT_STATUS_ACTION): number | null {
-  const assignment = assignmentStatusBrief(snapshot);
+  action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = ASSIGNMENT_STATUS_ACTION, override?: FollowStatusOverride): number | null {
+  const assignment = assignmentStatusBrief(snapshot, override);
   const stateDigest = hash(assignment);
   const previous = store.handle.prepare("SELECT id,outcome FROM action_ledger WHERE task_id=? AND action IN (?,?) AND source=? AND actor=? ORDER BY id DESC LIMIT 1")
     .get(snapshot.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, ASSIGNMENT_STATUS_SOURCE, actor);

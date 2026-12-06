@@ -2185,7 +2185,8 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
                 <label>Spend up to <span className="inline-field">$<input type="text" name="ceiling-usd" inputMode="decimal" defaultValue="5" style={{ width: "5rem" }} /></span> <span className="meta">(weekly chat ceiling {view.mint.weeklyCeilingWords} still applies)</span></label>
               )}
             </div>
-            <label className="arm"><input type="checkbox" name="follow" value="yes" /> Let the lead follow crew updates</label>
+            <input type="hidden" name="follow" value="no" />
+            <label className="arm"><input type="checkbox" name="follow" value="yes" defaultChecked={view.mint.follow} /> Let the lead follow crew updates</label>
             <KButton variant="primary" type="submit" label="Start chat" />
           </PostForm>
         </div>
