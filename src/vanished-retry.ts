@@ -6,10 +6,11 @@
  * or a later pass charges nothing, and restarting can no longer evade MAX_STRIKES.
  *
  * Toolroll retries by itself only inside an episode (`retry_episode`: the automatic retries and reserved spend since the
- * last person act), at most RETRY_LIMIT retries and RETRY_SPEND_TIMES the plan's budget, each claim reserving its whole
- * budget against that ceiling. A vanished attempt's spend is unknown, so its reservation is never given back. A plan
- * with no budget bounds nothing and gets no automatic retry. A prepared candidate runs a machine check and no agent, so
- * it spends nothing and needs no budget; it still counts its attempts.
+ * last person act), at most RETRY_LIMIT retries and (when the plan carries a budget) RETRY_SPEND_TIMES the plan's
+ * budget, each claim reserving its whole budget against that ceiling. A vanished attempt's spend is unknown, so its
+ * reservation is never given back. A plan with no budget reserves 0 and skips the spend check, still bounded by
+ * VANISHED_MAX_STRIKES and RETRY_LIMIT so a restart-interrupted task requeues without a run_stop row while a
+ * crash-looping task still stops at `attempts`.
  *
  * Stop, hold, archive and approval standing are re-read here, and each keeps the retry from dispatching: the task stays
  * in the queue where that gate holds it, as a person's stop always has, reserving nothing, until a person acts. A
@@ -127,10 +128,8 @@ export function settleVanished(store: Store, taskRef: number, now: Date): Vanish
     }
     const scope = store.getScope(taskId);
     const budget = scope?.budgetMicrousd ?? null;
-    const prepared = (scope?.candidate ?? null) !== null;
     const episode = episodeOf(store, taskRef) ?? { retries: 0, reservedMicrousd: budget ?? 0 };
     const stop = (why: RetryStop): "stopped" => { settled(); return stopFor(store, { taskRef, taskId, run: attempt.id, why, now, reservedMicrousd: episode.reservedMicrousd, retries: episode.retries }); };
-    if (budget === null && !prepared) return stop("no-budget");
     if (strikes >= VANISHED_MAX_STRIKES || episode.retries >= RETRY_LIMIT) return stop("attempts");
     const reserved = episode.reservedMicrousd + (budget ?? 0);
     if (budget !== null && reserved > budget * RETRY_SPEND_TIMES) return stop("spend");

@@ -382,9 +382,13 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
   // A stop no operator asked for is the SERVICE stopping (the fence above
   // already settled every task stop): hand the attempt back, never strike it.
-  if (result.reason === "stopped" && policy === "tick" && leaseId !== undefined && store.getRun(runId)?.role === "builder") {
-    const handed = finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: result.message, now: clock() });
-    return { kind: "handed-back", requeued: handed.requeued };
+  if (result.reason === "stopped" && policy === "tick" && leaseId !== undefined) {
+    const role = store.getRun(runId)?.role;
+    if (role === "builder" || role === "scout") {
+      const handed = finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: result.message, now: clock() });
+      if (!handed.ok) return { kind: "stopped", stopRun: handed.stopRun, requeued: handed.requeued };
+      return { kind: "handed-back", requeued: handed.requeued };
+    }
   }
 
   if (TICK_FAILURE_REASONS.has(result.reason)) {

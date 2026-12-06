@@ -10,15 +10,27 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { createHash } from "node:crypto";
 import { hostname } from "node:os";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openStore, SCHEMA_VERSION, type Store } from "./store.js";
-import { register } from "./runner.js";
+import { acquireWatchLeaseAuthed, register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { injectBootIdentity } from "./boot-identity.js";
 import { installedServiceDefinition, planDaemon, type DaemonPlan } from "./daemon.js";
 import { assertNoSecret, recordRestartBaseline as recordBaseline, RESTART_LIMITS, restartRuntimeDigest, verifyRestartRecovery as verifyRecovery, type BaselineInputs, type VerifyInputs } from "./restart-certification.js";
+import { runOperate, EXIT } from "./operate.js";
+import { run as exec } from "./exec.js";
+import type { Runner } from "./builder.js";
+import { diagnoseTaskDispatch } from "./dispatch.js";
+import { workIndexTask } from "./work-index.js";
+import { requestTaskStop } from "./task-control.js";
+import { vanishedStopOf } from "./vanished-retry.js";
+import { routeDigestOf } from "./phase-routing.js";
+import { cliApprover } from "../test/cli-world.js";
+import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
+import { AGENT_SAID, concludeDone, OK as TICK_OK, registerRunner } from "../test/tick-kit.js";
+import { termsArgs } from "../test/approval-terms.js";
 import { fakePid } from "../test/fake-pid.js";
 
 const BOOT_A = "4cdea6bb-1ac8-4e7c-bfcf-646f89b8a8a7";
@@ -234,4 +246,400 @@ describe("restart certification", () => {
     writeFileSync(linux.unitPath, linux.unitContent);
     expect(installedServiceDefinition({ label: linux.label, platform: "linux", home: dir })).toMatchObject({ bin: "/opt/node/bin/node", entry: "/opt/so/dist/bin.js", logPath: linux.logPath });
   });
+});
+
+describe("worker restart auto-resume on no-budget tasks", () => {
+  const BASE_TIME = new Date("2026-12-06T08:00:00.000Z");
+  let baseDir: string;
+  let repo: string;
+  let db: string;
+  let pool: string;
+  let lines: string[] = [];
+
+  const runCli = (argv: string[], opts: { now?: Date; agentRunner?: Runner; shouldStop?: () => boolean } = {}) => {
+    const [command = "", ...rest] = argv;
+    lines = [];
+    return runOperate(command, rest, line => lines.push(line), {
+      databaseFile: db,
+      now: opts.now ?? BASE_TIME,
+      ...(opts.agentRunner === undefined ? {} : { agentRunner: opts.agentRunner }),
+      ...(opts.shouldStop === undefined ? {} : { shouldStop: opts.shouldStop }),
+    });
+  };
+  const payload = () => JSON.parse(lines.join("\n"));
+
+  async function initWorld(): Promise<{ runnerToken: string; approverToken: string }> {
+    baseDir = realpathSync(mkdtempSync(join(tmpdir(), "so-restart-resume-")));
+    repo = join(baseDir, "repo");
+    db = join(baseDir, "queue.db");
+    pool = join(baseDir, "pool");
+    mkdirSync(repo, { recursive: true });
+    await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
+    await exec("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    await exec("git", ["config", "user.name", "Test"], { cwd: repo });
+    writeFileSync(join(repo, "README.md"), "hello\n");
+    await exec("git", ["add", "."], { cwd: repo });
+    await exec("git", ["commit", "-qm", "first"], { cwd: repo });
+
+    const runnerToken = registerRunner(db, "builder-1", repo, BASE_TIME);
+    const s = openStore(db);
+    try {
+      allowWhereUnfenced(s);
+    } finally {
+      s.close();
+    }
+    const approverToken = await cliApprover(argv => runCli(argv), payload);
+    const cfg = openStore(db);
+    try {
+      for (const phase of ["plan", "build", "review"] as const) {
+        cfg.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", BASE_TIME);
+      }
+    } finally {
+      cfg.close();
+    }
+    return { runnerToken, approverToken };
+  }
+
+  async function queueNoBudgetApproved(id: string, approverToken: string, deliverable: "branch" | "report" = "branch"): Promise<number> {
+    const s = openStore(db);
+    let ref: number;
+    try {
+      s.createTask({ id, title: `Work ${id}`, deliverable }, BASE_TIME);
+      ref = s.refFor("built-in", id).id;
+      s.placeTask(ref, repo, {}, BASE_TIME);
+    } finally {
+      s.close();
+    }
+    await runCli(["task", "scope", id, "--goal", `Complete ${id}`, "--acceptance", "Verified.|manual-review"]);
+    await runCli(["task", "approve", id, "--json"]);
+    const digest = payload().scope.digest as string;
+    await runCli(["task", "approve", id, "--yes", "--digest", digest, ...termsArgs(db, id), "--as", "alex", "--token", approverToken]);
+    const check = openStore(db);
+    try {
+      expect(check.getScope(id)?.budgetMicrousd).toBeNull();
+    } finally {
+      check.close();
+    }
+    return ref;
+  }
+
+  afterEach(() => {
+    if (baseDir !== undefined) rmSync(baseDir, { recursive: true, force: true });
+  });
+
+  test("mid-plan worker restart on a no-budget task requeues with zero run_stop rows and finishes on the next tick", async () => {
+    const { runnerToken } = await initWorld();
+    await runCli(["task", "add", "Plan me", "--id", "t-plan", "--repo", repo]);
+    const setupStore = openStore(db);
+    const ref = setupStore.refFor("built-in", "t-plan").id;
+    expect(setupStore.requestPlan(ref, BASE_TIME)).toEqual({ ok: true });
+    setupStore.close();
+
+    let stopping = false;
+    const midPlanStop: Runner = async () => {
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: midPlanStop, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-plan", outcome: "stopped", reason: "service-stop" })]),
+    );
+
+    const mid = openStore(db);
+    try {
+      expect(mid.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(mid.refForId(ref)).toMatchObject({ plan: "requested", planStrikes: 0, strikes: 0 });
+      expect(mid.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
+      expect(mid.getTask("t-plan")?.state).toBe("queued");
+      expect(diagnoseTaskDispatch(mid, "t-plan", new Date(BASE_TIME.getTime() + 5_000)).code).not.toBe("stopped");
+      const row = workIndexTask(mid, "t-plan", new Date(BASE_TIME.getTime() + 5_000), { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row).not.toBeNull();
+      expect(row?.status.label).not.toBe("Stopped");
+      expect(row?.status.detail).not.toContain("Paused by a person");
+    } finally {
+      mid.close();
+    }
+
+    const finishingPlanner: Runner = async (_file, args, options) => {
+      const prompt = args[args.indexOf("-p") + 1] ?? "";
+      const planFile = /STANDING-ORDERS-PLAN-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+      const planPayload = {
+        version: 1,
+        goal: "Plan me cleanly",
+        outOfScope: null,
+        touches: ["README.md"],
+        acceptance: [{ id: "c1", statement: "README updated.", evidence: ["manual-review"], how: null }],
+        plan: "## Approach\nEdit README.\n## Milestones\n1. Edit README.\n## Dependencies\n- None.\n## Risks\n- None.\n## Proof\n- c1 — manual review.",
+        amendment: null,
+      };
+      if (planFile && options?.cwd) writeFileSync(join(options.cwd, planFile), JSON.stringify(planPayload));
+      return { ...TICK_OK, stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Plan ready.", structured_output: planPayload, session_id: "plan-2" }) };
+    };
+
+    const second = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingPlanner, shouldStop: () => false },
+    );
+    expect(second, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-plan", outcome: "planned" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.refForId(ref)?.plan).toBe("drafted");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
+
+  test("mid-build worker restart on a no-budget task requeues with zero run_stop rows and finishes on the next tick", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-build", approverToken);
+
+    let stopping = false;
+    const midBuildStop: Runner = async (_file, _args, options) => {
+      if (options?.cwd) writeFileSync(join(options.cwd, "wip.ts"), "export const wip = true;\n");
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: midBuildStop, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-build", outcome: "stopped", reason: "service-stop" })]),
+    );
+
+    const mid = openStore(db);
+    try {
+      expect(mid.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(mid.refForId(ref)?.strikes).toBe(0);
+      expect(mid.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
+      expect(mid.getTask("t-build")?.state).toBe("queued");
+      expect(diagnoseTaskDispatch(mid, "t-build", new Date(BASE_TIME.getTime() + 5_000)).code).not.toBe("stopped");
+      const row = workIndexTask(mid, "t-build", new Date(BASE_TIME.getTime() + 5_000), { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row).not.toBeNull();
+      expect(row?.status.label).not.toBe("Stopped");
+      expect(row?.status.detail).not.toContain("Paused by a person");
+    } finally {
+      mid.close();
+    }
+
+    const finishingBuilder: Runner = async (_file, args, options) => {
+      const cwd = options?.cwd ?? "";
+      writeFileSync(join(cwd, "done.ts"), "export const done = true;\n");
+      await concludeDone(cwd, args);
+      return { ...TICK_OK, stdout: AGENT_SAID };
+    };
+
+    const second = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingBuilder, shouldStop: () => false },
+    );
+    expect(second, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-build", outcome: "built" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.getTask("t-build")?.state).toBe("done");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
+
+  test("hard kill followed by recoverIncarnation on a no-budget task requeues with zero run_stop rows and finishes", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-kill", approverToken);
+
+    const s = openStore(db);
+    try {
+      const watchLease = acquireWatchLeaseAuthed(s, { runner: "builder-1", token: runnerToken, repo, owner: "dead-inc", ttlMs: 60_000 }, BASE_TIME);
+      expect(watchLease.ok).toBe(true);
+      const claim = acquire(s, ref, "builder-1", { token: runnerToken, now: BASE_TIME, incarnation: "dead-inc", newLeaseId: () => "lease-dead" });
+      expect(claim).toMatchObject({ ok: true });
+      const sealed = s.sealedRouteOf("t-kill");
+      if (!sealed.ok) throw new Error(sealed.reason);
+      s.startRun({
+        taskRef: ref,
+        leaseId: "lease-dead",
+        runner: "builder-1",
+        branch: "toolroll/t-kill",
+        worktree: repo,
+        now: BASE_TIME,
+        model: "sonnet",
+        route: { routeDigest: routeDigestOf(sealed.route), phase: "build", provider: "claude", model: "sonnet", chosen: "recommended" },
+      });
+
+      const recovered = s.recoverIncarnation("builder-1", "dead-inc", new Date(BASE_TIME.getTime() + 5_000));
+      expect(recovered).toBe(1);
+      expect(s.getTask("t-kill")?.state).toBe("queued");
+      expect(vanishedStopOf(s, ref)).toBeNull();
+      expect(s.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(s.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
+    } finally {
+      s.close();
+    }
+
+    const finishingBuilder: Runner = async (_file, args, options) => {
+      const cwd = options?.cwd ?? "";
+      writeFileSync(join(cwd, "after-kill.ts"), "export const recovered = true;\n");
+      await concludeDone(cwd, args);
+      return { ...TICK_OK, stdout: AGENT_SAID };
+    };
+    const next = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingBuilder },
+    );
+    expect(next, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-kill", outcome: "built" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.getTask("t-kill")?.state).toBe("done");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
+
+  test("a person's stop still wins over a simultaneous restart and shows Paused by a person", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-person", approverToken);
+
+    let stopping = false;
+    let stoppedRunId = 0;
+    const personStoppedMidBuild: Runner = async () => {
+      const mid = openStore(db);
+      try {
+        const openRun = mid.runsFor(ref).find(one => one.outcome === null);
+        if (openRun === undefined) throw new Error("expected an open run");
+        stoppedRunId = openRun.id;
+        expect(requestTaskStop(mid, { taskId: "t-person", runId: openRun.id, by: "alex", via: "web" }, new Date(BASE_TIME.getTime() + 1_000)).ok).toBe(true);
+      } finally {
+        mid.close();
+      }
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: personStoppedMidBuild, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-person", outcome: "stopped", reason: `stop:${stoppedRunId}` })]),
+    );
+
+    const after = openStore(db);
+    try {
+      const checkAt = new Date(BASE_TIME.getTime() + 5_000);
+      // Scripted agentRunner emits no OS process witness; record the exited
+      // summary so the stop settles just as a real exited provider does.
+      after.raw().prepare("INSERT INTO run_process_summary (run, witnesses, process_groups, first_observed_at, last_observed_at, last_exited_at, settled_at) VALUES (?, 1, 1, ?, ?, ?, ?)").run(
+        stoppedRunId, BASE_TIME.toISOString(), checkAt.toISOString(), checkAt.toISOString(), checkAt.toISOString(),
+      );
+      expect(after.settleRunStop(stoppedRunId, "interrupted", checkAt)).toBe(true);
+      expect(after.stopOf(stoppedRunId)).toMatchObject({ settlement: "interrupted", requestedBy: "alex" });
+      expect(after.activeHolds(ref, checkAt)).toEqual(
+        expect.arrayContaining([expect.objectContaining({ ownerKind: "stop", ownerId: String(stoppedRunId) })]),
+      );
+      expect(diagnoseTaskDispatch(after, "t-person", checkAt)).toMatchObject({ code: "stopped", action: "resume-run" });
+      const row = workIndexTask(after, "t-person", checkAt, { principal: "operator", repos: null, includeUnplaced: true });
+      expect(row?.status).toMatchObject({
+        label: "Stopped",
+        detail: "Paused by a person. The work so far is kept.",
+      });
+    } finally {
+      after.close();
+    }
+
+    // Without a person's resume, the next tick must NOT dispatch it.
+    const next = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: async () => { throw new Error("must not run while paused by person"); } },
+    );
+    expect(next).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ ok: false, reason: "empty" });
+  }, 20_000);
+
+  test("scout service-stop on a no-budget report task hands back with zero strikes or run_stop rows and finishes on the next tick", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-scout", approverToken, "report");
+
+    let stopping = false;
+    const midScoutStop: Runner = async () => {
+      stopping = true;
+      return { ...TICK_OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+    };
+
+    const first = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { agentRunner: midScoutStop, shouldStop: () => stopping },
+    );
+    expect(first, lines.join("\n")).toBe(EXIT.refused);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-scout", outcome: "stopped", reason: "service-stop" })]),
+    );
+
+    const mid = openStore(db);
+    try {
+      expect(mid.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(mid.refForId(ref)?.strikes).toBe(0);
+      expect(mid.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
+      expect(mid.getTask("t-scout")?.state).toBe("queued");
+    } finally {
+      mid.close();
+    }
+
+    const finishingScout: Runner = async () => ({
+      ...TICK_OK,
+      stdout: JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "Done.",
+        structured_output: {
+          kind: "report",
+          report: {
+            version: 1,
+            title: "Research findings",
+            summary: "Clear findings.",
+            report: "## Findings\nEverything checked out.",
+            followUps: [],
+            items: [],
+            images: [],
+          },
+        },
+        session_id: "scout-2",
+      }),
+    });
+
+    const second = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingScout, shouldStop: () => false },
+    );
+    expect(second, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-scout", outcome: "reported" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.getTask("t-scout")?.state).toBe("done");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
 });

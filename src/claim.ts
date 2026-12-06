@@ -732,7 +732,7 @@ export type Finalized = {
  *
  * Every ending passes the same fence, in the same order: the run is this lease's open attempt of the right role (a
  * caller defect otherwise, thrown); a stop that applies to it wins — the attempt is sealed as interrupted instead
- * (except the endings that ARE a stop or a service hand-back); then the claim is released by a compare-and-swap only the
+ * (except the ending that IS a stop); then the claim is released by a compare-and-swap only the
  * live, unsuperseded lease wins. A lease the world moved past writes nothing but its own run's fenced refusal (the
  * stop and hand-back endings still end their run, touching no task state), and a retry of an ending the same lease
  * already made answers as a duplicate where that ending allows it. Only then does the ending's own effect run —
@@ -1123,20 +1123,25 @@ function sealInterrupted(store: Store, leaseId: string, args: InterruptedSeal): 
 export type InterruptedSeal = { runId: number; taskId: string; stopRun: number; message?: string; committed?: boolean; now: Date };
 
 /**
- * Hand an attempt back because the SERVICE stopped (its builder is
+ * Hand an attempt back because the SERVICE stopped (its worker is
  * stopping or restarting), not because anyone stopped the task: one fenced
- * transaction releases the claim as `interrupted`, ends the run (and every
- * open run it owns) as `failed` / `interrupted` — the words dead-runner
- * recovery writes, so the next attempt inherits the preserved work in the
- * same checkout exactly as after a crash — and returns the task to the
- * queue with no strike, no backoff and no hold, so the next builder pass
- * resumes it. A lease the world moved past still ends the run, touching no
- * task state.
+ * transaction checks `interruptIfStopped` first (so a person's stop still
+ * wins on every role — builder, planner, scout), otherwise releases the
+ * claim as `interrupted`, ends the run (and every open run it owns) as
+ * `failed` / `interrupted` — the words dead-runner recovery writes, so the
+ * next attempt inherits any preserved work in the same checkout — and
+ * returns the task to the queue with no strike, no backoff, no hold, and no
+ * `run_stop` row, so the next pass resumes it. A lease the world moved past
+ * still ends the run, touching no task state.
  */
 function sealHandBack(store: Store, leaseId: string, args: HandBackSeal): HandBackFinalize {
   const { runId, taskId, now } = args;
   const db = store.handle;
   openAttempt(store, leaseId, runId, "a hand-back");
+  // THE STOP FENCE (v52): a person's stop wins over a service hand-back on
+  // every role, inside this same fenced transaction.
+  const stopped = interruptIfStopped(store, { leaseId, runId, taskId, now });
+  if (stopped !== null) return { ok: false as const, reason: "stopped" as const, stopRun: stopped.stopRun, requeued: stopped.requeued };
   // A lease the world moved past still ends its run as interrupted — that IS the honest ending — touching no task state.
   const fenced = !releaseAs(store, leaseId, "interrupted", now);
   if (args.message.trim() !== "") store.recordOutcomeFacts(runId, { handoff: args.message });
@@ -1153,7 +1158,9 @@ function sealHandBack(store: Store, leaseId: string, args: HandBackSeal): HandBa
 }
 
 export type HandBackSeal = { runId: number; taskId: string; message: string; now: Date };
-export type HandBackFinalize = { ok: true; requeued: boolean; fenced: boolean };
+export type HandBackFinalize =
+  | { ok: true; requeued: boolean; fenced: boolean }
+  | { ok: false; reason: "stopped"; stopRun: number; requeued: boolean };
 
 /**
  * THE STOP FENCE at settlement (v52): when a stop applies to the run —

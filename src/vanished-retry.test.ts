@@ -1,7 +1,7 @@
 /**
  * P2.1 must-refuse rules, against the real store: a run is charged once, whoever recovers it; a retry stays inside its
  * episode's attempt and spend limits, under concurrent recoverers and a crash; a stopped, held, archived or no-longer
- * approved task is not retried; a plan with no budget is not retried.
+ * approved task is not retried; a plan with no budget retries under the attempt limits with zero run_stop rows.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -14,7 +14,7 @@ import { addApprover, approve, propose } from "./scope.js";
 import { requestTaskStop } from "./task-control.js";
 import { routeDigestOf } from "./phase-routing.js";
 import { diagnoseTaskDispatch, taskReadinessBlocker } from "./dispatch.js";
-import { RETRY_LIMIT, retryVanishedWhenStopped, settleVanished, VANISHED_MAX_STRIKES, vanishedStopOf } from "./vanished-retry.js";
+import { RETRY_LIMIT, retryVanishedWhenStopped, settleVanished, VANISHED_MAX_STRIKES, vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
 
 const REPO = "/repos/vanish";
 const NOW = new Date("2026-11-06T12:00:00.000Z");
@@ -106,13 +106,26 @@ describe("the charge", () => {
 });
 
 describe("the limits", () => {
-  test("a plan with no budget gets no retry: the task waits for a person, with its words", () => {
+  test("a plan with no budget retries on vanish with zero run_stop rows, and stops only at attempts", () => {
     const ref = approved("free", null);
-    const { run } = attempt(ref, at(1));
-    vanish(at(2));
-    expect(store.getTask("free")?.state).toBe("failed");
-    expect(vanishedStopOf(store, ref)).toEqual({ why: "no-budget", run });
-    expect(diagnoseTaskDispatch(store, "free", at(3))).toMatchObject({ detail: `Build #${run} stopped unexpectedly. Retry it.`, action: "retry-task" });
+    let lastRun = 0;
+    for (let round = 1; round <= RETRY_LIMIT; round++) {
+      const { run } = attempt(ref, at(round * 10));
+      lastRun = run;
+      vanish(at(round * 10 + 1));
+      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      if (round < VANISHED_MAX_STRIKES) {
+        expect(store.getTask("free")?.state).toBe("queued");
+        expect(episode(ref)).toMatchObject({ retries: round, reserved_microusd: 0, stopped: null });
+        expect(vanishedStopOf(store, ref)).toBeNull();
+      } else {
+        expect(store.getTask("free")?.state).toBe("failed");
+        expect(vanishedStopOf(store, ref)).toEqual({ why: "attempts", run: lastRun });
+        expect(diagnoseTaskDispatch(store, "free", at(round * 10 + 2))).toMatchObject({ detail: `Build #${lastRun} keeps stopping. Retry, or change the plan.`, action: "retry-task" });
+      }
+    }
+    // Historical stored `no-budget` rows keep their wording.
+    expect(vanishedStopSentence({ why: "no-budget", run: lastRun })).toBe(`Build #${lastRun} stopped unexpectedly. Retry it.`);
   });
 
   test("each claim reserves its budget: the spend ceiling stops the second retry, whatever the strikes say", () => {
@@ -166,9 +179,13 @@ describe("the limits", () => {
 
   test("a person's Retry starts a new episode, and clears the need", () => {
     const ref = approved("again", null);
-    attempt(ref, at(1));
-    vanish(at(2));
-    expect(store.requeueTask("again", "owner", at(3)).ok).toBe(true);
+    for (let round = 1; round <= VANISHED_MAX_STRIKES; round++) {
+      attempt(ref, at(round * 10));
+      vanish(at(round * 10 + 1));
+    }
+    expect(store.getTask("again")?.state).toBe("failed");
+    expect(vanishedStopOf(store, ref)?.why).toBe("attempts");
+    expect(store.requeueTask("again", "owner", at(100)).ok).toBe(true);
     expect(store.getTask("again")?.state).toBe("queued");
     expect(strikes(ref)).toBe(0);
     expect(episode(ref)).toBeUndefined();

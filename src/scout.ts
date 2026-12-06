@@ -55,6 +55,7 @@ import { startScoutProxy } from "./scout-net.js";
 import * as browserCheck from "./scout-browser.js";
 import { invokeAgent } from "./invoke.js";
 import { topLevelEvent } from "./stream-scope.js";
+import { stopRequestedFor, stopWords } from "./task-control.js";
 
 const GIT = "git";
 const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS];
@@ -138,6 +139,8 @@ export type ScoutRequest = {
   evidenceRoot?: string;
   agent?: Runner;
   git?: Runner;
+  /** The watch/service stop signal: a service stop hands the research attempt back without a strike. */
+  shouldStop?: () => boolean;
   /** Answered questions from earlier scouting rounds, for the brief. */
   answers?: readonly { question: string; choice: string; note: string | null }[];
   /** Where the scout may save screenshots: outside the checkout, so the clean-tree proof still holds. Left out, a
@@ -441,6 +444,15 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   let browserProblem: string | null = null;
   let invoked;
   try {
+    if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+      cleanup(worktree, [mailbox, reportFile]);
+      return {
+        ok: false,
+        kind: "failure",
+        reason: "stopped",
+        message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was researching — the task is back in the queue and will continue on the next pass."),
+      };
+    }
     proxy = await startScoutProxy({ demoUrl }).catch(() => null);
     const launch = proxy === null || !structured ? null : scoutBrowserLaunch(browserTool, imageFolder, proxy.url);
     // The preflight (run 2356, review 828): the worker starts the browser outside the fence and opens a public page
@@ -506,6 +518,16 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
     await browserServer?.close();
     await proxy?.close();
     liveLog?.close();
+  }
+
+  if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+    quarantineMailboxes(worktree, root, request.runId);
+    return {
+      ok: false,
+      kind: "failure",
+      reason: "stopped",
+      message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was researching — the task is back in the queue and will continue on the next pass."),
+    };
   }
 
   if (invoked.kind === "refused") {
@@ -658,7 +680,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   async function shortenReport(over: readonly ReportProblem[]): Promise<string | null> {
     const provider = request.provider ?? "claude";
     const session = store.getRun(request.runId)?.sessionId ?? null;
-    if (session === null || auditOf(provider).resume !== "native" || fencedMidScout || !heartbeat(store, request.leaseId, clock()).ok) return null;
+    if (session === null || auditOf(provider).resume !== "native" || fencedMidScout || stopRequestedFor(store, request.runId, request.shouldStop) || !heartbeat(store, request.leaseId, clock()).ok) return null;
     try {
       const spoken = await invokeAgent(
         store,
