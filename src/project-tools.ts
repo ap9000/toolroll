@@ -376,17 +376,28 @@ export function clearToolSecrets(repo: string, tool: string, state?: string): vo
  * that rotates its refresh token on every use would otherwise see the same one twice, and whichever answer was saved
  * last would be the newest only by luck.
  */
-export function renewingSignIn<T>(repo: string, tool: string, state: string | undefined, work: () => Promise<T>, options: { deadlineMs?: number } = {}): Promise<T> {
+export function renewingSignIn<T>(repo: string, tool: string, state: string | undefined, work: (turn: RenewalTurn) => Promise<T>, options: { waitMs?: number } = {}): Promise<T> {
   const folder = secretFolder(state);
-  const deadline = options.deadlineMs ?? RENEW_DEADLINE_MS;
-  // Each turn in the line ends by its deadline, answered or not, so one renewal that never settles (a service, the
-  // keychain) cannot hold every later build and the worker's own pass behind it.
-  return oneAtATime(`${folder.root}\0${repo}\0${tool}`, () => withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}.renew`, () => withinDeadline(work(), deadline, `${tool}'s sign-in renewal`), { waitMs: deadline }));
+  const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS, deadlineMs = Math.ceil(waitMs * 1.5);
+  let wanted = true;
+  const turn = oneAtATime(`${folder.root}\0${repo}\0${tool}`, () => {
+    // A caller that stopped waiting gives its place up: nothing is renewed for a run that already started without it.
+    if (!wanted) return Promise.reject(new RenewalLate(`${tool}'s sign-in renewal was no longer wanted`));
+    // Each turn ends by its deadline, answered or not, so one renewal that never settles (a service, the keychain)
+    // cannot hold every later build and the worker's own pass behind it. Past the deadline the lock is released, so
+    // the abandoned work may save nothing (`held`) and a token it still gets is revoked (`wanted`).
+    return withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}.renew`, () => new Promise<T>((resolve, reject) => {
+      const late = new AbortController();
+      const timer = setTimeout(() => { late.abort(); reject(new RenewalLate(`${tool}'s sign-in renewal didn't finish within ${Math.round(deadlineMs / 1000)} s`)); }, deadlineMs);
+      work({ signal: late.signal, held: () => !late.signal.aborted, wanted: () => wanted && !late.signal.aborted }).then(resolve, reject).finally(() => clearTimeout(timer));
+    }), { waitMs: deadlineMs });
+  });
+  return withinDeadline(turn, waitMs, `${tool}'s sign-in`).catch((error: unknown) => { wanted = false; throw error; });
 }
 
-/** The longest one renewal may hold the line (a run's own renewal: one and a half times its wait, so 30 s by default). */
-export const RENEW_DEADLINE_MS = 30_000;
-/** The longest a run waits for one tool's sign-in before it starts without that tool. */
+/** One turn at renewing: aborted at its deadline; `held` while the lock is still this turn's, `wanted` while its caller still waits. */
+export type RenewalTurn = { signal: AbortSignal; held: () => boolean; wanted: () => boolean };
+/** The longest a run waits for one tool's sign-in before it starts without that tool; a turn's deadline is 1.5 times it. */
 export const RUN_SIGN_IN_WAIT_MS = 20_000;
 
 /** Required secrets with no value yet: the tool is left out of builds until they are set. */
@@ -987,19 +998,21 @@ async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: 
       if (!signedIn(tool.spec)) { kept.push(tool); continue; }
       let minted: Awaited<ReturnType<typeof mintRunToken>> | { ok: true; token: null };
       try {
-      minted = await withinDeadline(renewingSignIn(repo, tool.spec.name, options.home, async () => {
+      minted = await renewingSignIn(repo, tool.spec.name, options.home, async turn => {
         const values = readToolSecrets(repo, tool.spec.name, options.home);
         // No refresh token: the one access token the sign-in gave stays in the broker, like a key.
         if (!mintsRunTokens(values)) return { ok: true as const, token: null };
         const scope = runScope(scopeList(values[GRANTED]), options.readOnly);
-        const answer = await mintRunToken(values, { scope, now: options.now, ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
-        if (answer.ok && answer.token.revoke !== null) revokes.push(answer.token.revoke);
-        if (answer.ok && answer.token.rotated !== null) {
+        const answer = await mintRunToken(values, { scope, now: options.now, signal: turn.signal, ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
+        // A token for a run that stopped waiting is revoked now, never left to run out.
+        if (answer.ok && answer.token.revoke !== null) { if (turn.wanted()) revokes.push(answer.token.revoke); else void answer.token.revoke(); }
+        // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in.
+        if (answer.ok && answer.token.rotated !== null && turn.held()) {
           try { setToolSecrets(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home); }
           catch { throw new RunSignInError(`${tool.spec.name}'s renewed sign-in couldn't be saved, so this run didn't start. Check that the keychain is unlocked, then try again.`); }
         }
         return answer;
-      }, { deadlineMs: Math.ceil(waitMs * 1.5) }), waitMs, `${tool.spec.name}'s sign-in`);
+      }, { waitMs });
       } catch (error) {
         // A sign-in that can't be had in time leaves this run without that tool, never without its agent.
         if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;

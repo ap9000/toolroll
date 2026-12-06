@@ -87,12 +87,13 @@ export type RunToken = { access: string; expires: string | null; rotated: string
  * Trade the saved refresh token for an access token of this run's own. Plain reasons only: a service's answer is
  * never repeated, so no token can ride an error into a log or the run's record.
  */
-export async function mintRunToken(values: Readonly<Record<string, string>>, options: { scope: readonly string[] | null; now: Date; fetcher?: Fetch }): Promise<{ ok: true; token: RunToken } | { ok: false; reason: string }> {
+export async function mintRunToken(values: Readonly<Record<string, string>>, options: { scope: readonly string[] | null; now: Date; fetcher?: Fetch; signal?: AbortSignal }): Promise<{ ok: true; token: RunToken } | { ok: false; reason: string }> {
   const fetcher = options.fetcher ?? fetch;
   const refresh = values[REFRESH], tokenUrl = values[TOKEN_URL], client = values[CLIENT];
   if (!refresh || !client || !signInAddress(tokenUrl)) return { ok: false, reason: "its sign-in can't be renewed for this run; connect it again on the Tools page" };
   const ask = async (scope: readonly string[] | null) => {
-    const answer = await fetcher(tokenUrl, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
+    const signal = options.signal === undefined ? AbortSignal.timeout(15_000) : AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]);
+    const answer = await fetcher(tokenUrl, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal,
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: client,
         ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}), ...(values[RESOURCE] ? { resource: values[RESOURCE] } : {}),
         ...(scope === null ? {} : { scope: scope.join(" ") }) }) });
