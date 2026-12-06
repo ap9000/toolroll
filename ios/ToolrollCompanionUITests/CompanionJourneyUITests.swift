@@ -407,5 +407,16 @@ final class CompanionJourneyUITests: JourneyCase {
         again.tap()
         waitFor("Your comment, not sent yet: Round each payout to cents", timeout: 20)
         shot("46-draft-after-restart")
+
+        // A passing check (the demo result) is said once, and still opens to its command.
+        launch(["--demo"])
+        waitFor("Needs you", timeout: 30)
+        openTask("Cap message size and pace large replies")
+        let passed = button("All 42 checks passed")
+        XCTAssertTrue(passed.waitForExistence(timeout: 20), "the passed line is the check's openable row")
+        passed.scrollIntoViewIfNeeded(in: app)
+        passed.tap()
+        waitFor("$ npm test")
+        shot("47-passed-check-open")
     }
 }

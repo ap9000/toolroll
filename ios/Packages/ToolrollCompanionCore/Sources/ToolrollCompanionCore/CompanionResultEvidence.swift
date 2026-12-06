@@ -28,6 +28,32 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
     public var isEmpty: Bool { screenshots.isEmpty && checks == nil }
 }
 
+/// When the phone reads a result's evidence again, and how its check shows next to the review's own "checks passed" line.
+public enum ResultEvidenceDisplay {
+    /// The read's identity. With `run` nil the Mac picks the task's current result, so the task's latest result run is
+    /// part of the key too: a retry that ends in another result reads that result's evidence, not the old one's.
+    public static func loadKey(scope: String?, task: String, run: Int?, latestRun: Int?, supported: Bool) -> String {
+        "\(scope ?? "-")#\(task)#\(run.map(String.init) ?? "-")#\(latestRun.map(String.init) ?? "-")#\(supported)"
+    }
+
+    /// The check's output row shows whenever the Mac sent it, passed or failed: open, it gives the command and exit.
+    public static func showsChecks(_ evidence: TaskResultEvidence?) -> Bool {
+        evidence?.checks != nil
+    }
+
+    /// The check's output row stands in for the review's plain "All N checks passed" line, so it is said once and can
+    /// be opened. Until (or unless) the Mac sends the output, the plain line stays.
+    public static func replacesPassedSummary(_ evidence: TaskResultEvidence?, passedSummary: String?) -> Bool {
+        passedSummary != nil && showsChecks(evidence)
+    }
+
+    /// The check row's one line: the review's own passed sentence when it stands in for it, else the check's label.
+    public static func checksTitle(_ checks: ResultCheckOutput, passedSummary: String?) -> String {
+        if checks.status == "passed", let passedSummary { return passedSummary }
+        return checks.label
+    }
+}
+
 /// One verified proof screenshot of the run; its bytes come from `task.result.image` by `artifact`.
 public struct ResultScreenshot: Codable, Equatable, Hashable, Sendable, Identifiable {
     public let artifact: Int

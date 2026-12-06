@@ -100,7 +100,7 @@ struct TaskDetailView: View {
                         if case .watchLive = next { stepsCard(cards) }
                         // A finished result that isn't ready (its check failed) still shows what it saved.
                         if cards.liveRun == nil, cards.latestRun != nil {
-                            ResultEvidenceSection(appState: appState, task: taskId, run: nil)
+                            ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
                         }
                         changesSection.id("changes")
                         historySection(cards)
@@ -971,6 +971,9 @@ struct TaskDetailView: View {
             RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Accepting")
         }
         let blockers = cards.review?.accept?.blockers ?? []
+        // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
+        // arrives), so it shows once.
+        let passed = blockers.isEmpty ? checksLine(cards) : nil
         if !blockers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Label(blockers.count == 1 ? "1 problem to know about" : "\(blockers.count) problems to know about", systemImage: "exclamationmark.circle")
@@ -983,10 +986,8 @@ struct TaskDetailView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else if let checks = checksLine(cards) {
-            Label(checks, systemImage: "checkmark.circle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(ToolrollTheme.success)
+        } else if let passed, cards.review?.run == nil {
+            PassedChecksLabel(text: passed)
         }
         if let changed = whatChanged(cards) {
             VStack(alignment: .leading, spacing: 6) {
@@ -1003,7 +1004,7 @@ struct TaskDetailView: View {
             .card()
         }
         if let run = cards.review?.run {
-            ResultEvidenceSection(appState: appState, task: taskId, run: run, passShown: blockers.isEmpty && checksLine(cards) != nil)
+            ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed)
         }
     }
 
@@ -2236,8 +2237,10 @@ struct ResultEvidenceSection: View {
     let task: String
     /// The result run under review; nil: the task's current result, as the Mac picks it.
     let run: Int?
-    /// The review already says the checks passed: a passing check isn't said again.
-    var passShown = false
+    /// The task's latest result run: a retry that ends in another result reads that one's evidence.
+    let latestRun: Int?
+    /// The review's "All 42 checks passed": said here, as the check's openable row once its output arrives.
+    var passedSummary: String?
 
     @State private var evidence: TaskResultEvidence?
     @State private var viewing: ResultScreenshot?
@@ -2246,19 +2249,24 @@ struct ResultEvidenceSection: View {
 
     var body: some View {
         Group {
-            if let evidence, !evidence.screenshots.isEmpty || (evidence.checks != nil && !(passShown && evidence.checks?.status == "passed")) {
+            let shots = evidence?.screenshots ?? []
+            if ResultEvidenceDisplay.showsChecks(evidence) || passedSummary != nil || !shots.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    if !evidence.screenshots.isEmpty {
-                        screenshots(evidence.screenshots)
+                    if let checks = evidence?.checks {
+                        ResultCheckDisclosure(checks: checks, title: ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary))
+                    } else if let passedSummary {
+                        PassedChecksLabel(text: passedSummary)
                     }
-                    if let checks = evidence.checks, !(passShown && checks.status == "passed") {
-                        ResultCheckDisclosure(checks: checks)
+                    if !shots.isEmpty {
+                        screenshots(shots)
                     }
                 }
             }
         }
-        .task(id: "\(scope ?? "-")#\(task)#\(run ?? 0)#\(appState.supportsResultEvidence)") {
+        .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence)) {
+            // Another result: nothing of the last one's stays on screen while this one loads.
             evidence = nil
+            viewing = nil
             guard appState.supportsResultEvidence else { return }
             // A failed read shows nothing extra: the result's own review stays as it is.
             evidence = try? await appState.resultEvidence(task: task, run: run, scope: scope)
@@ -2430,10 +2438,23 @@ private struct ZoomableShot<Content: View>: View {
     }
 }
 
+/// "All 42 checks passed", from the Checks step, when the Mac sent no check output to open.
+struct PassedChecksLabel: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "checkmark.circle")
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(ToolrollTheme.success)
+    }
+}
+
 /// The check's output, collapsed to one line that says how it went; open, its command and the lines up to the one it
 /// failed on (the whole log is on the Mac).
 struct ResultCheckDisclosure: View {
     let checks: ResultCheckOutput
+    /// Its one line ("Check failed · exit 1", or the review's "All 42 checks passed").
+    var title: String?
     @State private var open = false
 
     var body: some View {
@@ -2480,7 +2501,7 @@ struct ResultCheckDisclosure: View {
             }
             .padding(.top, 10)
         } label: {
-            Label(checks.label, systemImage: checks.failed ? "xmark.circle" : checks.status == "passed" ? "checkmark.circle" : "circle.dashed")
+            Label(title ?? checks.label, systemImage: checks.failed ? "xmark.circle" : checks.status == "passed" ? "checkmark.circle" : "circle.dashed")
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
         }

@@ -66,6 +66,51 @@ func checkOutputLabel() {
     #expect(label("unavailable", nil) == "Check output unavailable")
 }
 
+@Test("A retry that ends in another result reads its evidence again: the load key follows the task's latest result")
+func resultEvidenceLoadKeyFollowsLatestRun() {
+    func key(run: Int?, latest: Int?, supported: Bool = true) -> String {
+        ResultEvidenceDisplay.loadKey(scope: "s", task: "t-totals", run: run, latestRun: latest, supported: supported)
+    }
+    // The task's current result (run nil) was replaced by a retry: 41 failed, then 42 failed too.
+    #expect(key(run: nil, latest: 41) != key(run: nil, latest: 42))
+    #expect(key(run: nil, latest: 41) == key(run: nil, latest: 41))
+    #expect(key(run: 41, latest: 41) != key(run: 42, latest: 42))
+    // Run 0 and no run are different reads.
+    #expect(key(run: 0, latest: 41) != key(run: nil, latest: 41))
+    #expect(key(run: nil, latest: 41) != key(run: nil, latest: 41, supported: false))
+}
+
+@Test("A passing check's output stays openable and stands in for the review's passed line; without output the line stays")
+func passedCheckStaysExpandable() throws {
+    let passed = try CompanionDemoResult.evidence(task: CompanionDemoFixtures.reviewTask)
+    let checks = try #require(passed.checks)
+    #expect(checks.status == "passed")
+    #expect(checks.command == "npm test")
+    #expect(ResultEvidenceDisplay.showsChecks(passed))
+    #expect(ResultEvidenceDisplay.replacesPassedSummary(passed, passedSummary: "All 42 checks passed"))
+    #expect(ResultEvidenceDisplay.checksTitle(checks, passedSummary: "All 42 checks passed") == "All 42 checks passed")
+    #expect(ResultEvidenceDisplay.checksTitle(checks, passedSummary: nil) == "Check passed")
+    // Not loaded yet, or an older Mac / a failed read: the plain line stays and nothing replaces it.
+    #expect(!ResultEvidenceDisplay.replacesPassedSummary(nil, passedSummary: "All 42 checks passed"))
+    let noChecks = TaskResultEvidence(version: 1, task: "t", run: 3, screenshots: passed.screenshots, checks: nil)
+    #expect(!ResultEvidenceDisplay.showsChecks(noChecks))
+    #expect(!ResultEvidenceDisplay.replacesPassedSummary(noChecks, passedSummary: "All 42 checks passed"))
+    // No passed line in the review (its check failed): nothing to replace, the row still shows.
+    #expect(!ResultEvidenceDisplay.replacesPassedSummary(passed, passedSummary: nil))
+}
+
+@Test("A result with screenshots and a failed check shows both: the check row with its command, exit and failing line")
+func failedCheckWithScreenshotsShowsBoth() throws {
+    let evidence = try JSONDecoder().decode(TaskResultEvidence.self, from: repoFixture("companion-work-result.json"))
+    #expect(evidence.screenshots.count == 2)
+    #expect(ResultEvidenceDisplay.showsChecks(evidence))
+    let checks = try #require(evidence.checks)
+    #expect(ResultEvidenceDisplay.checksTitle(checks, passedSummary: nil) == "Check failed · exit 1")
+    #expect(checks.command == "npm test")
+    #expect(checks.exitCode == 1)
+    #expect(checks.lines.contains { $0.line == checks.failingLine })
+}
+
 // MARK: - Diff review drafts on disk
 
 private func draftStore(_ tombstones: CompanionPairingTombstones = CompanionPairingTombstones()) -> CompanionDiffDraftStore {
