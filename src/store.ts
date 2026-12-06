@@ -11194,7 +11194,9 @@ export class Store {
       const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
       const thread = readLeadThread(row as Record<string, unknown>);
       // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
+      // A task's own thread catches up on that task's approval only.
       if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
+      else if (scope.kind === "task") deliverPendingLeadPlanNotes(this, approver, thread.id, now, scope.key);
       return { thread, ceilingChanged };
     });
   }
