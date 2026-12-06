@@ -156,12 +156,18 @@ function onlyCore(config: string): boolean {
   return bare;
 }
 
+/** The only top-level entries a kept private bare repository may hold. Anything else (commondir, shallow, lock files,
+ * hooks, etc.) fails validation so the directory is discarded and re-made. */
+const ALLOWED_ENTRIES = new Set(["HEAD", "config", "objects", "refs", "packed-refs", "info"]);
+
 /**
- * Reads of recorded remotes. Every `read` fetches again (the pre-teardown re-check is never older than the teardown).
- * Each project and recorded URL keeps one private directory under `<evidence>/.remote-mains/` between passes, so a
- * fetch after the first only brings what changed. Before every fetch it is checked: a real directory (never a link),
- * bare, config holding only core settings, and no alternates, grafts or shallow state; on any doubt it is removed
- * and made again, and commits still enter only by the hardened fetch. Close drops this pass's result refs.
+ * Reads of recorded remotes. Each project and recorded URL keeps one private directory under `<evidence>/.remote-mains/`
+ * between passes. Every `read` checks `refs/heads/main` with one hardened `ls-remote` first and fetches only when it
+ * differs from the copy's `refs/toolroll/remote-main` (so an unchanged remote runs no fetch, and a changed one brings
+ * only what changed). Before every read the directory is checked: a real directory (never a link), bare, holding only
+ * HEAD (`ref: refs/...`), config (core settings alone), objects, refs, optional packed-refs and info, and no commondir,
+ * alternates, grafts or shallow state; on any doubt it is removed and made again, and commits still enter only by the
+ * hardened fetch. Close drops this pass's result refs.
  */
 export class RemoteMains {
   private readonly results = new Map<string, Set<string>>();
@@ -173,19 +179,28 @@ export class RemoteMains {
       { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: FETCH_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
   }
 
-  /** Nothing but fetched objects decides: a private directory that grew alternates, grafts or shallow state is
-   * not trusted. */
+  /** Nothing but fetched objects decides: a private directory that grew commondir, alternates, grafts or shallow state
+   * is not trusted. */
   private clean(dir: string): boolean {
-    return !["shallow", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => existsSync(join(dir, name)));
+    return !["shallow", "commondir", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => {
+      try { lstatSync(join(dir, name)); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+    });
   }
 
   /** A kept directory is used again only when it is exactly what `git init --bare` made, grown by fetches alone. */
   private async usable(dir: string): Promise<boolean> {
     try {
-      const [folder, held, config, head, objects, refs] = await Promise.all([lstat(dirname(dir)), lstat(dir), lstat(join(dir, "config")), lstat(join(dir, "HEAD")), lstat(join(dir, "objects")), lstat(join(dir, "refs"))]);
+      const [folder, held, entries, config, head, objects, refs] = await Promise.all([
+        lstat(dirname(dir)), lstat(dir), readdir(dir), lstat(join(dir, "config")), lstat(join(dir, "HEAD")), lstat(join(dir, "objects")), lstat(join(dir, "refs")),
+      ]);
       if (!folder.isDirectory() || !held.isDirectory() || !config.isFile() || !head.isFile() || !objects.isDirectory() || !refs.isDirectory()) return false;
-      if (config.size > 4096) return false;
-      return onlyCore(await readFile(join(dir, "config"), "utf8")) && this.clean(dir);
+      if (!entries.every(name => ALLOWED_ENTRIES.has(name))) return false;
+      if (entries.includes("packed-refs") && !(await lstat(join(dir, "packed-refs"))).isFile()) return false;
+      if (entries.includes("info") && !(await lstat(join(dir, "info"))).isDirectory()) return false;
+      if (config.size > 4096 || head.size > 256) return false;
+      const [configText, headText] = await Promise.all([readFile(join(dir, "config"), "utf8"), readFile(join(dir, "HEAD"), "utf8")]);
+      if (!/^ref: refs\/[^\x00-\x1f\x7f]+\r?\n?$/.test(headText)) return false;
+      return onlyCore(configText) && this.clean(dir);
     } catch { return false; }
   }
 
@@ -217,18 +232,30 @@ export class RemoteMains {
     if (problem !== null) return { ok: false, why: problem };
     const dir = await this.dirFor(repo, url);
     if (dir === null) return { ok: false, why: UNREAD };
-    const got = await inTurn(dir, async () => {
-      if (!await this.usable(dir)) return { fetched: null, main: "" };
+    const got = await inTurn(dir, async (): Promise<{ kind: "ok"; main: string } | { kind: "moved" } | { kind: "unread" }> => {
+      if (!await this.usable(dir)) return { kind: "unread" };
+      const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"]);
+      if (peek.code !== 0 && redirected(peek.stderr)) return { kind: "moved" };
+      if (peek.code !== 0 || !this.clean(dir)) return { kind: "unread" };
+      const line = peek.stdout.split(/\r?\n/).find(one => one.endsWith("\trefs/heads/main"));
+      if (line === undefined) return { kind: "unread" };
+      const remoteHead = line.slice(0, line.indexOf("\t"));
+      if (!SHA.test(remoteHead)) return { kind: "unread" };
+      const current = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
+      if (current.code === 0 && current.stdout.trim() === remoteHead && this.clean(dir)) {
+        return { kind: "ok", main: remoteHead };
+      }
       const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
-      if (fetched.code !== 0 || !this.clean(dir)) return { fetched, main: "" };
+      if (fetched.code !== 0 && redirected(fetched.stderr)) return { kind: "moved" };
+      if (fetched.code !== 0 || !this.clean(dir)) return { kind: "unread" };
       const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
-      return { fetched, main: resolved.code === 0 ? resolved.stdout.trim() : "" };
+      const main = resolved.code === 0 ? resolved.stdout.trim() : "";
+      if (!SHA.test(main) || !this.clean(dir)) return { kind: "unread" };
+      return { kind: "ok", main };
     });
-    if (got.fetched === null) return { ok: false, why: UNREAD };
-    if (got.fetched.code !== 0 && redirected(got.fetched.stderr)) return { ok: false, why: REMOTE_MOVED, reason: "moved" };
-    if (got.fetched.code !== 0 || !this.clean(dir)) return { ok: false, why: UNREAD };
+    if (got.kind === "moved") return { ok: false, why: REMOTE_MOVED, reason: "moved" };
+    if (got.kind === "unread") return { ok: false, why: UNREAD };
     const main = got.main;
-    if (!SHA.test(main)) return { ok: false, why: UNREAD };
     const git: RemoteGit = args => this.exec(dir, args);
     const bring = async (from: string, head: string): Promise<boolean> => {
       if (!SHA.test(head)) return false;

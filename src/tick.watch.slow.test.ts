@@ -19,7 +19,6 @@ import { run as exec } from "./exec.js";
 import { openStore } from "./store.js";
 import { acquire } from "./claim.js";
 import { WorktreePool } from "./worktree.js";
-import { RemoteMains, type RemoteMainRead } from "./remote-main.js";
 import type { Runner } from "./builder.js";
 import { createSweepSupervisor, storageSweepSupervisor } from "./storage-sweep-process.js";
 import { hangingSweep } from "../test/sweep-process.js";
@@ -46,13 +45,14 @@ describe("watch — the loop, zero tokens idle", () => {
     return { ...OK, stdout: AGENT_SAID };
   };
 
-  const run = (argv: string[], runner: Runner = agent, shouldStop?: () => boolean) => {
+  const run = (argv: string[], runner: Runner = agent, shouldStop?: () => boolean, gitRunner?: Runner) => {
     const [command = "", ...rest] = argv;
     lines = [];
     return runOperate(command, rest, line => lines.push(line), {
       databaseFile: db,
       agentRunner: runner,
       ...(shouldStop === undefined ? {} : { shouldStop }),
+      ...(gitRunner === undefined ? {} : { gitRunner }),
     });
   };
 
@@ -275,7 +275,7 @@ describe("watch — the loop, zero tokens idle", () => {
     } finally { adoption.mockRestore(); }
   });
 
-  test("a recorded remote whose fetch never returns does not hold back the first dispatch; recovery and adoption still come first", async () => {
+  test("a recorded remote whose ls-remote never returns does not hold back the first dispatch; recovery and adoption still come first", async () => {
     const { runnerToken, approverToken } = await setup();
     // A finished result whose branch is still there: the landed-work look reads the recorded remote's main for it.
     await approved("t-landed", approverToken);
@@ -284,15 +284,25 @@ describe("watch — the loop, zero tokens idle", () => {
     recording.upsertProject(repo, "repo", new Date(), { remoteUrl: "https://trusted.example/repo.git" });
     recording.close();
     await approved("t-next", approverToken);
-    let release: (read: RemoteMainRead) => void = () => {};
-    let fetchStarted: () => void = () => {};
-    const started = new Promise<void>(done => { fetchStarted = done; });
+    let release: () => void = () => {};
+    let remoteStarted: () => void = () => {};
+    const started = new Promise<void>(done => { remoteStarted = done; });
     let pending = false;
-    const read = vi.spyOn(RemoteMains.prototype, "read").mockImplementation(() => {
-      pending = true;
-      fetchStarted();
-      return new Promise<RemoteMainRead>(done => { release = one => { pending = false; done(one); }; });
-    });
+    let lsRemoteCalls = 0;
+    const heldGit: Runner = (file, args, options) => {
+      if (args.includes("ls-remote") && args.includes("https://trusted.example/repo.git")) {
+        lsRemoteCalls++;
+        pending = true;
+        remoteStarted();
+        return new Promise(done => {
+          release = () => {
+            pending = false;
+            done({ code: 128, stdout: "", stderr: "released by the test", timedOut: false, notFound: false });
+          };
+        });
+      }
+      return exec(file, args, options);
+    };
     let adopted = false;
     const adopt = WorktreePool.prototype.adopt;
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
@@ -306,22 +316,22 @@ describe("watch — the loop, zero tokens idle", () => {
       const built = untilDone("t-next");
       const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
         "--for", "60000", "--max", "1", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"], async (...args) => {
-        // The fact waited on is the remote fetch having started; the ceiling only turns a look that never reaches it into a failed assertion.
-        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a fetch that never starts; the fetch starting is the fact waited on
+        // The fact waited on is the remote ls-remote having started; the ceiling only turns a look that never reaches it into a failed assertion.
+        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
         dispatchedWhilePending ??= pending;
         adoptedFirst = adopted;
         return agent(...args);
       }, () => {
         const done = built.stop();
-        // The fetch is let go only once the build is done, so stopping the watch can finish its pass.
-        if (done) release({ ok: false, why: "released by the test" });
+        // The ls-remote is let go only once the build is done, so stopping the watch can finish its pass.
+        if (done) release();
         return done;
-      }).finally(built.close);
+      }, heldGit).finally(built.close);
       expect(code, lines.join("\n")).toBe(EXIT.ok);
-      expect(read).toHaveBeenCalled();
+      expect(lsRemoteCalls).toBeGreaterThan(0);
       expect(dispatchedWhilePending).toBe(true);
       expect(adoptedFirst).toBe(true);
-    } finally { release({ ok: false, why: "released by the test" }); read.mockRestore(); adoption.mockRestore(); }
+    } finally { release(); adoption.mockRestore(); }
   });
 
   test("a failure after recovery and adoption is reported but never pauses admission", async () => {

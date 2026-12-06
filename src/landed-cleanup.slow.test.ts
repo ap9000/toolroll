@@ -26,7 +26,7 @@ import { COMPLETION_ACTION, LANDED_ACTOR } from "./result-completion.js";
 import { admitProject } from "./project-admission.js";
 import { ENV_ALLOWLIST, RemoteMains } from "./remote-main.js";
 import { TEARDOWN_FLAGS, WRITE_VIEW_FLAGS } from "./teardown-git.js";
-import { AUTO_ITEMS, LANDED_CLEANED_ACTION, finishLanded as finishWith, gitOf, landedBacklog, landedProof, landedResults as resultsWith, recordBranchIntent, recordLandedIntent, remoteLandedProof, type Git } from "./landed-cleanup.js";
+import { AUTO_ITEMS, LANDED_CLEANED_ACTION, finishLanded as finishWith, gitOf, hasLandedBacklog, landedBacklog, landedProof, landedResults as resultsWith, reconcileLanded, recordBranchIntent, recordLandedIntent, remoteLandedProof, type Git } from "./landed-cleanup.js";
 
 const DAY = 86_400_000;
 const NOW = new Date();
@@ -917,5 +917,40 @@ describe("teardown runs no command a build planted in the shared repository", ()
     for (const done of [["worktree", "remove", work.path], ["update-ref", "--no-deref", "-d", "refs/heads/toolroll/routed", work.head]])
       expect(ran).toContainEqual(done);
     expect(ran.some(args => args.includes("status"))).toBe(true);
+  });
+
+  test("c6: a project with no landed backlog runs zero git commands and creates no private Git directory", async () => {
+    expect(hasLandedBacklog(store, repo)).toBe(false);
+    let localCalls = 0;
+    let remoteCalls = 0;
+    const countingGit = gitOf((file, args, options) => { localCalls++; return run(file, args, options); });
+    const countingRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    try {
+      const result = await reconcileLanded(store, pool, countingGit, countingRemotes, repo, root, () => NOW);
+      expect(result).toEqual({ completed: [], steps: [] });
+      expect(localCalls).toBe(0);
+      expect(remoteCalls).toBe(0);
+      expect(existsSync(join(root, ".remote-mains"))).toBe(false);
+    } finally {
+      await countingRemotes.close();
+    }
+
+    // Once a settled result exists, backlog is true; after it lands and cleans up, backlog returns to false and runs zero git.
+    const work = await built("done-once", { "src/once.ts": "once\n" });
+    expect(hasLandedBacklog(store, repo)).toBe(true);
+    merged(work, 44);
+    const cleaned = await reconcile();
+    expect(cleaned.code).toBe(EXIT.ok);
+    expect(hasLandedBacklog(store, repo)).toBe(false);
+    localCalls = 0;
+    remoteCalls = 0;
+    const againRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    try {
+      expect(await reconcileLanded(store, pool, countingGit, againRemotes, repo, root, () => NOW)).toEqual({ completed: [], steps: [] });
+      expect(localCalls).toBe(0);
+      expect(remoteCalls).toBe(0);
+    } finally {
+      await againRemotes.close();
+    }
   });
 });

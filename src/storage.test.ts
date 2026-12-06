@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { diskBytesAsync, treeBytes, treeBytesAsync } from "./storage.js";
+import { STORAGE_SIZE_REFRESH_MS, StorageSizes, diskBytesAsync, duArgs, treeBytes, treeBytesAsync } from "./storage.js";
 
 test("pages keep answering while du runs; its sizes are read, and what it missed is walked", async () => {
   const dir = mkdtempSync(join(tmpdir(), "so-disk-"));
@@ -21,17 +21,24 @@ test("pages keep answering while du runs; its sizes are read, and what it missed
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the async walk never follows links, never enters remote-main copies, yields to the event loop and stops at its bound", async () => {
+test("the async walk never follows links, skips node_modules and remote-main copies (root or nested), yields and stops at its bound", async () => {
   const dir = mkdtempSync(join(tmpdir(), "so-walk-"));
   try {
     const tree = join(dir, "tree"), outside = join(dir, "outside");
-    mkdirSync(join(tree, "a"), { recursive: true });
+    mkdirSync(join(tree, "a", "node_modules"), { recursive: true });
     mkdirSync(outside);
     writeFileSync(join(outside, "big"), "x".repeat(1_000_000));
+    writeFileSync(join(tree, "a", "node_modules", "dep"), "x".repeat(1_000_000));
     for (let at = 0; at < 600; at++) writeFileSync(join(tree, "a", String(at)), "x");
-    // A link to a big folder, and the private copies of a remote's main: none of it is counted.
+    // A link to a big folder, top-level and nested node_modules, and private remote-main copies: none is counted.
     symlinkSync(outside, join(tree, "link"));
+    symlinkSync(outside, join(tree, "node_modules"));
     for (const name of [".remote-main-abc123", ".remote-mains"]) { mkdirSync(join(tree, name)); writeFileSync(join(tree, name, "pack"), "x".repeat(1_000_000)); }
+    // Passing a skipped folder as the root itself returns 0 (Finding #67: retention passes top-level children directly).
+    expect(await treeBytesAsync(join(tree, ".remote-mains"))).toBe(0);
+    expect(await treeBytesAsync(join(tree, ".remote-main-abc123"))).toBe(0);
+    expect(await treeBytesAsync(join(tree, "a", "node_modules"))).toBe(0);
+
     let turns = 0;
     const ticker = setInterval(() => { turns++; }, 0);
     const pending = treeBytesAsync(tree);
@@ -41,9 +48,12 @@ test("the async walk never follows links, never enters remote-main copies, yield
     clearInterval(ticker);
     expect(loopRan).toBe(true);
     expect(turns).toBeGreaterThan(0);
-    // The synchronous walk (CLI only) does not follow links either, but it does enter the copies.
-    expect(bytes).toBe(treeBytes(tree) - treeBytes(join(tree, ".remote-main-abc123")) - treeBytes(join(tree, ".remote-mains")));
-    expect(bytes).toBeLessThan(treeBytes(join(tree, "a")) + 100_000);
+    const excluded = treeBytes(join(tree, ".remote-main-abc123"))
+      + treeBytes(join(tree, ".remote-mains"))
+      + treeBytes(join(tree, "node_modules"))
+      + treeBytes(join(tree, "a", "node_modules"));
+    expect(bytes).toBe(treeBytes(tree) - excluded);
+    expect(bytes).toBeLessThan(treeBytes(join(tree, "a")) - treeBytes(join(tree, "a", "node_modules")) + 100_000);
     // A bound: past it, what was counted so far.
     const bounded = await treeBytesAsync(tree, { maxEntries: 10 });
     expect(bounded).toBeGreaterThan(0);
@@ -51,5 +61,84 @@ test("the async walk never follows links, never enters remote-main copies, yield
     // du missed it: the fallback is the same async walk.
     const sizes = await diskBytesAsync([tree], async () => "");
     expect(sizes.get(tree)).toBe(bytes);
+    // du args exclude node_modules and private remote-main folders on both darwin and linux.
+    expect(duArgs(["/a"], "darwin")).toEqual(["-sk", "-I", "node_modules", "-I", ".remote-main-*", "-I", ".remote-mains", "/a"]);
+    expect(duArgs(["/a"], "linux")).toEqual(["-sk", "--exclude=node_modules", "--exclude=.remote-main-*", "--exclude=.remote-mains", "/a"]);
+    // Real du skips the same folders (3 MB of excluded files) and never follows links (1 MB outside).
+    const real = await diskBytesAsync([tree]);
+    expect(real.get(tree)).toBeGreaterThan(0);
+    expect(real.get(tree)).toBeLessThanOrEqual(bytes + 100_000);
+    expect(real.get(tree)).toBeLessThan(treeBytes(tree) - 2_000_000);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("StorageSizes caches synchronously, refreshes single-flight at most every 5 min, re-measures only changed mtimes, and drops gone paths", async () => {
+  let clock = 1_000;
+  const mtimes = new Map<string, number>([["/wt/a", 100], ["/wt/b", 200]]);
+  const realBytes = new Map<string, number>([["/wt/a", 1024], ["/wt/b", 2048]]);
+  const measured: string[] = [];
+  let releaseFirst: () => void = () => {};
+  let firstStarted: () => void = () => {};
+  const started = new Promise<void>(done => { firstStarted = done; });
+  let holdFirst = true;
+
+  const cache = new StorageSizes({
+    now: () => clock,
+    stat: async path => {
+      const mtimeMs = mtimes.get(path);
+      if (mtimeMs === undefined) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+      return { mtimeMs };
+    },
+    measure: async path => {
+      measured.push(path);
+      if (holdFirst && path === "/wt/a") {
+        holdFirst = false;
+        await new Promise<void>(done => { releaseFirst = done; firstStarted(); });
+      }
+      return realBytes.get(path) ?? 0;
+    },
+  });
+
+  // Unmeasured paths return null synchronously.
+  cache.want(["/wt/a", "/wt/b"]);
+  expect(cache.sizeOf("/wt/a")).toBeNull();
+  expect(cache.sizeOf("/wt/b")).toBeNull();
+
+  // Single-flight: concurrent refresh calls share one pass.
+  const r1 = cache.refresh();
+  const r2 = cache.refresh();
+  expect(r2).toBe(r1);
+  await started;
+  // While refresh is in flight, sizeOf still answers synchronously without awaiting.
+  expect(cache.sizeOf("/wt/a")).toBeNull();
+  releaseFirst();
+  await r1;
+  expect(measured).toEqual(["/wt/a", "/wt/b"]);
+  expect(cache.sizeOf("/wt/a")).toBe(1024);
+  expect(cache.sizeOf("/wt/b")).toBe(2048);
+
+  // Within 5 minutes: refresh is a no-op even if mtime changed.
+  clock += STORAGE_SIZE_REFRESH_MS - 1;
+  mtimes.set("/wt/a", 101);
+  realBytes.set("/wt/a", 4096);
+  measured.length = 0;
+  await cache.refresh();
+  expect(measured).toEqual([]);
+  expect(cache.sizeOf("/wt/a")).toBe(1024);
+
+  // At 5 minutes: only /wt/a (mtime changed) is re-measured; /wt/b (same mtime) is skipped.
+  clock += 1;
+  await cache.refresh();
+  expect(measured).toEqual(["/wt/a"]);
+  expect(cache.sizeOf("/wt/a")).toBe(4096);
+  expect(cache.sizeOf("/wt/b")).toBe(2048);
+
+  // A path that disappears is dropped from the cache.
+  clock += STORAGE_SIZE_REFRESH_MS;
+  mtimes.delete("/wt/b");
+  measured.length = 0;
+  await cache.refresh();
+  expect(measured).toEqual([]);
+  expect(cache.sizeOf("/wt/b")).toBeNull();
+  expect(cache.sizeOf("/wt/a")).toBe(4096);
 });

@@ -152,27 +152,34 @@ export function bytesWords(bytes: number): string {
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-/** diskBytes without holding the event loop: the same one `du` per 200 paths and the same bounds, awaited. A console
- * measuring its checkouts (tens of GB) used to stall every page for as long as `du` took. */
+/** diskBytes without holding the event loop: the same one `du` per 200 paths (excluding node_modules and private
+ * remote-main folders) and the same bounds, awaited. A console measuring its checkouts (tens of GB) used to stall
+ * every page for as long as `du` took. */
 export async function diskBytesAsync(paths: readonly string[], run: typeof duOnce = duOnce): Promise<Map<string, number>> {
   const sizes = new Map<string, number>();
   if (paths.length === 0) return sizes;
-  if (process.platform !== "win32") {
-    for (let at = 0; at < paths.length; at += 200) {
-      const batch = paths.slice(at, at + 200);
+  const measure: string[] = [];
+  for (const path of paths) {
+    if (walkSkips(basename(path))) sizes.set(path, 0);
+    else measure.push(path);
+  }
+  if (process.platform !== "win32" && measure.length > 0) {
+    for (let at = 0; at < measure.length; at += 200) {
+      const batch = measure.slice(at, at + 200);
       for (const line of (await run(batch)).split("\n")) {
         const match = /^(\d+)\t(.+)$/.exec(line);
         if (match !== null && batch.includes(match[2]!)) sizes.set(match[2]!, Number(match[1]) * 1024);
       }
     }
   }
-  for (const path of paths) if (!sizes.has(path)) sizes.set(path, await treeBytesAsync(path));
+  for (const path of measure) if (!sizes.has(path)) sizes.set(path, await treeBytesAsync(path));
   return sizes;
 }
 
-/** Names a size walk never enters: private Git copies of a remote's main (remote-main.ts), never evidence of a run. */
+/** Names a size walk never enters: `node_modules` (linked shared installs count once under Shared dependencies) and
+ * private Git copies of a remote's main (remote-main.ts), never evidence of a run. */
 export function walkSkips(name: string): boolean {
-  return name.startsWith(".remote-main-") || name === REMOTE_MAINS_FOLDER;
+  return name === "node_modules" || name.startsWith(".remote-main-") || name === REMOTE_MAINS_FOLDER;
 }
 /** The folder under the evidence root that holds each project's private copy of its remote's main (remote-main.ts). */
 export const REMOTE_MAINS_FOLDER = ".remote-mains";
@@ -181,10 +188,11 @@ export const TREE_WALK_ENTRIES = 200_000;
 /** How many entries between yields to the event loop. */
 const TREE_WALK_YIELD = 256;
 
-/** treeBytes without holding the event loop: async lstat and readdir, links never followed, `.remote-main-*` and
- * `.remote-mains` never entered, a yield every few hundred entries, and at most `maxEntries` looked at (a partial
- * count past that: sizes are for display, never a decision). */
+/** treeBytes without holding the event loop: async lstat and readdir, links never followed, `node_modules`,
+ * `.remote-main-*` and `.remote-mains` never entered (root or descendants), a yield every few hundred entries, and
+ * at most `maxEntries` looked at (a partial count past that: sizes are for display, never a decision). */
 export async function treeBytesAsync(path: string, options: { maxEntries?: number } = {}): Promise<number> {
+  if (walkSkips(basename(path))) return 0;
   const maxEntries = options.maxEntries ?? TREE_WALK_ENTRIES;
   let total = 0;
   let seen = 0;
@@ -204,9 +212,86 @@ export async function treeBytesAsync(path: string, options: { maxEntries?: numbe
   return total;
 }
 
+/** Arguments for `du` over a batch, excluding `node_modules` and private remote-main folders. */
+export function duArgs(batch: readonly string[], platform: NodeJS.Platform = process.platform): string[] {
+  const excludes = platform === "darwin"
+    ? ["-I", "node_modules", "-I", ".remote-main-*", "-I", REMOTE_MAINS_FOLDER]
+    : ["--exclude=node_modules", "--exclude=.remote-main-*", `--exclude=${REMOTE_MAINS_FOLDER}`];
+  return ["-sk", ...excludes, ...batch];
+}
+
 /** `du -sk` over a batch, its output whatever it managed (a slow disk or a failure answers what it has, or nothing). */
 function duOnce(batch: readonly string[]): Promise<string> {
   return new Promise(resolve => {
-    execFile("du", ["-sk", ...batch], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
+    execFile("du", duArgs(batch), { encoding: "utf8", maxBuffer: 16 * 1024 * 1024, timeout: 60_000, env: withoutLeadTokenEnv(process.env) }, (_error, stdout) => resolve(typeof stdout === "string" ? stdout : ""));
   });
 }
+
+/** Minimum interval between background checkout size refreshes (5 minutes). */
+export const STORAGE_SIZE_REFRESH_MS = 5 * 60_000;
+
+export type StorageSizesOptions = {
+  everyMs?: number;
+  now?: () => number;
+  measure?: (path: string) => Promise<number>;
+  stat?: (path: string) => Promise<{ mtimeMs: number }>;
+};
+
+/**
+ * Background checkout size cache: worker paths read `sizeOf(path)` synchronously without awaiting a disk walk.
+ * `refresh()` is single-flight, runs at most once per `everyMs` (5 min by default), and re-measures a wanted folder
+ * one at a time only when its `lstat` mtime changed; paths that are gone are dropped.
+ */
+export class StorageSizes {
+  private readonly everyMs: number;
+  private readonly now: () => number;
+  private readonly measure: (path: string) => Promise<number>;
+  private readonly stat: (path: string) => Promise<{ mtimeMs: number }>;
+  private readonly wanted = new Set<string>();
+  private readonly entries = new Map<string, { mtimeMs: number; bytes: number }>();
+  private inFlight: Promise<void> | null = null;
+  private lastRunAt: number | null = null;
+
+  constructor(options: StorageSizesOptions = {}) {
+    this.everyMs = options.everyMs ?? STORAGE_SIZE_REFRESH_MS;
+    this.now = options.now ?? (() => Date.now());
+    this.measure = options.measure ?? (async path => (await diskBytesAsync([path])).get(path) ?? 0);
+    this.stat = options.stat ?? (path => lstat(path));
+  }
+
+  /** Synchronous cache read; null when this path has not been measured yet (or was dropped). */
+  sizeOf(path: string): number | null {
+    return this.entries.get(path)?.bytes ?? null;
+  }
+
+  /** Register paths to keep measured on the background refresh cadence. */
+  want(paths: readonly string[]): void {
+    for (const path of paths) this.wanted.add(path);
+  }
+
+  /** Single-flight refresh, throttled to at most once per `everyMs`. Measures one path at a time when mtime changed. */
+  refresh(): Promise<void> {
+    if (this.inFlight !== null) return this.inFlight;
+    if (this.wanted.size === 0) return Promise.resolve();
+    const startedAt = this.now();
+    if (this.lastRunAt !== null && startedAt - this.lastRunAt < this.everyMs) return Promise.resolve();
+    this.lastRunAt = startedAt;
+    const run = (async () => {
+      for (const path of [...this.wanted]) {
+        let info: { mtimeMs: number };
+        try { info = await this.stat(path); } catch { this.entries.delete(path); this.wanted.delete(path); continue; }
+        const cached = this.entries.get(path);
+        if (cached !== undefined && cached.mtimeMs === info.mtimeMs) continue;
+        try {
+          const bytes = await this.measure(path);
+          this.entries.set(path, { mtimeMs: info.mtimeMs, bytes });
+        } catch { /* keep prior cached size if any; retry next refresh */ }
+      }
+    })();
+    this.inFlight = run.finally(() => { this.inFlight = null; });
+    return this.inFlight;
+  }
+}
+
+/** Process-wide checkout size cache shared by reconcile, checkout cleanup and slimming. */
+export const storageSizes = new StorageSizes();

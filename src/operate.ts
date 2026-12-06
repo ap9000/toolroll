@@ -38,7 +38,7 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport } from "./storage.js";
+import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
@@ -48,6 +48,7 @@ import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { startLoopLag, type LoopLag } from "./loop-lag.js";
 import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
@@ -7053,6 +7054,9 @@ async function runWatchLoop(args: {
   let built = 0;
   let brokeCount = 0;
 
+  // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
+  const loopLag = startLoopLag({ say: line => progress(`watch: ${line}`) });
+
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
   const sweepOwner = {};
@@ -7074,7 +7078,7 @@ async function runWatchLoop(args: {
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
       // Recovery, close-out and worktree adoption precede any claim; only they decide whether new work may start.
-      const gated = await reconcileGatePart(passFlags(), maintenanceContext);
+      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext));
       if (!gated.ok) throw new Error(maintenanceLines.join(" "));
       if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
       const recovered = !reconciliationReady;
@@ -7085,7 +7089,7 @@ async function runWatchLoop(args: {
       // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
       // claim, so its failure is said and never pauses new work.
       try {
-        await reconcileAfterPart(gated.gate, maintenanceContext);
+        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during);
         if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
         afterFailure = null;
       } catch (error) {
@@ -7346,7 +7350,7 @@ async function runWatchLoop(args: {
           laneLines.length = 0;
           let code: number = EXIT.failed;
           try {
-            code = await tickCommand(passFlags({ "builds-only": "1" }), laneContext);
+            code = await loopLag.during("launch", () => tickCommand(passFlags({ "builds-only": "1" }), laneContext));
           } catch (error) {
             laneLines.push(JSON.stringify({ dispatched: [{ id: "?", outcome: "failed", reason: "lane", detail: describe(error) }] }));
           }
@@ -7413,7 +7417,7 @@ async function runWatchLoop(args: {
       {
         lastTick = now;
         quiet.length = 0;
-        const code = await tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext);
+        const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
         ticks++;
         lastPassAt = new Date().toISOString();
         if (code === EXIT.failed) {
@@ -7514,6 +7518,7 @@ async function runWatchLoop(args: {
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
+    loopLag.stop();
     followController.abort();
     if (follower !== null) await step("the Telegram follower", () => follower);
     await step("the Slack follower", () => slackFollower);
@@ -16886,7 +16891,7 @@ const WORKER_STARTED = new Date(Date.now() - Math.round(process.uptime() * 1000)
 const LEFTOVER_SWEEP_LIMIT = 8;
 
 /**
- * The part of a reconcile pass that must finish before any claim: tracker sync, dead-run recovery, run close-out,
+ * The part of a reconcile pass that must finish before any claim: dead-run recovery, run close-out,
  * reaping, the live-log sweep and worktree adoption. A failure here is the pass's failure (new work stays paused).
  */
 async function reconcileGatePart(
@@ -16898,35 +16903,6 @@ async function reconcileGatePart(
   if (demoFence !== null) return { ok: false, code: demoFence };
   const repo = repoFrom(flags);
   const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
-
-  // External trackers sync at reconcile cadence — the daemon inherits it
-  // (watch runs reconcile periodically), and a FAILED pass is reported,
-  // never swallowed: stale mirrors refuse dispatch on their own clock.
-  const syncReports = [];
-  for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
-    syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
-  }
-  for (const report of syncReports) {
-    if (report.outcome === "failed" || report.outcome === "blocked") {
-      // Episodic and stamped (arc 3 findings 14/23): one open episode per
-      // remote nags, a clean pass closes it, a recurrence pages again.
-      store.enqueueEpisode(
-        `sync:${report.remoteRepo}`,
-        {
-          source: { project: repo },
-          kind: "sync-failed",
-          pushClass: "attention",
-          link: "/system",
-          subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
-          body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
-        },
-        clock().toISOString(),
-        clock(),
-      );
-    } else {
-      store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
-    }
-  }
 
   const recovered = recoverDead(store, clock());
   // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
@@ -17014,16 +16990,47 @@ async function reconcileGatePart(
 }
 
 /**
- * The rest of a reconcile pass, which never gates a claim: leftover private folders, landed work, tidy, result
- * records, earned rules, checkout cleanup and slimming, retention and the storage sweep. The watch runs it while its
- * build lanes work; nothing here holds the event loop on a disk walk.
+ * The rest of a reconcile pass, which never gates a claim: tracker sync, leftover private folders, landed work, tidy,
+ * result records, earned rules, checkout cleanup and slimming, retention and the storage sweep. The watch runs it while
+ * its build lanes work; nothing here holds the event loop on a disk walk.
  */
-async function reconcileAfterPart(gate: ReconcileGate, context: Context) {
+async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn()) {
   const { store, clock } = context;
   const { repo, worktrees } = gate;
 
+  // External trackers sync at reconcile cadence — the daemon inherits it
+  // (watch runs reconcile periodically), and a FAILED pass is reported,
+  // never swallowed: stale mirrors refuse dispatch on their own clock.
+  await during("reconcile:sync", async () => {
+    const syncReports = [];
+    for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
+      syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
+    }
+    for (const report of syncReports) {
+      if (report.outcome === "failed" || report.outcome === "blocked") {
+        // Episodic and stamped (arc 3 findings 14/23): one open episode per
+        // remote nags, a clean pass closes it, a recurrence pages again.
+        store.enqueueEpisode(
+          `sync:${report.remoteRepo}`,
+          {
+            source: { project: repo },
+            kind: "sync-failed",
+            pushClass: "attention",
+            link: "/system",
+            subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
+            body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
+          },
+          clock().toISOString(),
+          clock(),
+        );
+      } else {
+        store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
+      }
+    }
+  });
+
   // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
-  try { await sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT); } catch { /* the next pass tries again */ }
+  try { await during("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
 
   // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
   // ledger entry says why) and remove their clean checkouts and local build and plan branches.
@@ -17031,7 +17038,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context) {
   // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
   // (kept between passes, checked before each use).
   const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { landed = await reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+  try { landed = await during("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
 
   // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
@@ -17046,17 +17053,24 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context) {
   // evaluated; tasks approved under one that switched itself off are held for a new approval.
   try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
 
+  // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
+  storageSizes.want(store.listWorktrees().map(one => one.path));
+  void storageSizes.refresh();
+
   // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
   // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
   // Completing or cancelling a task stops anything still running from its checkout first.
-  const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
-  const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
+  const { closedCheckouts, pruned } = await during("reconcile:cleanup", async () => {
+    const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
+    const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
+    return { closedCheckouts, pruned };
+  });
   // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  const slimmed = await slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo });
+  const slimmed = await during("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;
-  try { retention = await dailyRetention(store, context.evidenceRoot, clock()); } catch { retention = null; /* the next pass tries again */ }
+  try { retention = await during("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
   const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
 
   // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
@@ -17067,7 +17081,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context) {
   let storageSwept: SweepRecord | null = null;
   if (context.sweepOwner !== undefined) {
     try {
-      storageSwept = idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner }, clock);
+      storageSwept = during("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
     } catch { storageSwept = null; /* the next pass tries again */ }
   }
   const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
