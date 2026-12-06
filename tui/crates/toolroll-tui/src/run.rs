@@ -233,11 +233,13 @@ impl Loop {
                 let rooms2 = rooms.clone();
                 let stream = tokio::spawn(async move { c2.live(&rooms2, stx).await });
                 while let Some(signal) = srx.recv().await {
-                    if signal == LiveSignal::Ended {
-                        break;
-                    }
+                    let ended = signal == LiveSignal::Ended;
+                    // The app hears the end too: until the next stream says hello, it reads on its timers again.
                     if tx.send(Msg::Signal(signal)).is_err() {
                         return;
+                    }
+                    if ended {
+                        break;
                     }
                 }
                 if let Ok(Err(ApiError::SessionEnded)) = stream.await {
@@ -498,6 +500,8 @@ impl Loop {
                     if let Some(h) = self.watch.take() {
                         h.abort();
                     }
+                    // A new stream (or none): timed reads stand in until it says hello.
+                    app.live_up = false;
                     if !rooms.is_empty() {
                         self.watch = Some(self.spawn_live(rooms.clone()));
                     }

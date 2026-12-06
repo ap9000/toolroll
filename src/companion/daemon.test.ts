@@ -179,18 +179,47 @@ describe("lead chat routes (ADR 0006)", () => {
     expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "route_not_allowed" });
   });
 
-  test("with them: hello says chat.v1, a refusal keeps its code, and a chat watch shares the two-watch cap with run watches", async () => {
+  test("with them: hello says chat.v1, a refusal keeps its code, and a chat watch shares the four-watch cap with run watches", async () => {
     const { engine, pair } = engineOf({ runWatchSubscribe: () => ({ ok: true, unsubscribe: () => undefined }) }, { chat: chat() });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.v1", "chat.cards.v1", "watches.v2"] } });
     expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: true, result: { key: "lead" } });
     expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "rate_limited" });
-    await s.open("run.watch.subscribe", { run: "1" });
+    await s.open("run.watch.subscribe", { run: "1", file: "all" });
     await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
-    const third = await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
+    await s.open("run.watch.subscribe", { run: "2", file: "all" });
+    await s.open("chat.watch.subscribe", { thread: { kind: "task", task: "t-1" } });
+    const fifth = await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
     const refused = await s.frame();
-    expect(refused).toMatchObject({ type: FrameType.ERROR, streamId: third });
+    expect(refused).toMatchObject({ type: FrameType.ERROR, streamId: fifth });
+    expect(JSON.parse(refused!.payload.toString("utf8"))).toMatchObject({ code: "too_many_streams" });
+  });
+
+  test("a build watch, the lead chat watch and workspace.events are open at once and each delivers (hello says workspace.events.v1)", async () => {
+    const emits: Record<string, (record: Buffer) => void> = {};
+    const { engine, pair } = engineOf({
+      runWatchSubscribe: (_p, params, emit) => { expect(params).toMatchObject({ file: "all" }); emits["run"] = emit; return { ok: true, unsubscribe: () => undefined }; },
+      workspaceEvents: (_p, params, emit) => { expect(params).toEqual({ rooms: ["workspace", "chat"] }); emits["events"] = emit; return { ok: true, unsubscribe: () => undefined }; },
+    }, { chat: chat({ chatWatchSubscribe: (_p, _params, emit) => { emits["chat"] = emit; return { ok: true, unsubscribe: () => undefined }; } }) });
+    const phone = await pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: expect.arrayContaining(["workspace.events.v1", "watches.v2"]) } });
+    const run = await s.open("run.watch.subscribe", { run: "1", file: "all" });
+    const lead = await s.open("chat.watch.subscribe", { thread: { kind: "lead" } });
+    const events = await s.open("workspace.events", { rooms: ["workspace", "chat"] });
+    emits["run"]!(Buffer.from(JSON.stringify({ k: "say", t: ["building"], file: "sub" })));
+    emits["chat"]!(Buffer.from(JSON.stringify({ k: "changed", thread: "lead", seq: 1 })));
+    emits["events"]!(Buffer.from(JSON.stringify({ k: "change", room: "workspace" })));
+    const seen = new Map<number, unknown>();
+    for (let n = 0; n < 3; n++) {
+      const frame = await s.frame();
+      expect(frame).toMatchObject({ type: FrameType.CHUNK });
+      seen.set(frame!.streamId, JSON.parse(frame!.payload.toString("utf8")));
+    }
+    expect(seen.get(run)).toMatchObject({ k: "say", file: "sub" });
+    expect(seen.get(lead)).toMatchObject({ k: "changed" });
+    expect(seen.get(events)).toEqual({ k: "change", room: "workspace" });
   });
 
   test("attachment routes answer only when the chat handlers carry them: hello then says chat.attach.v1, and a whole part fits its frame", async () => {

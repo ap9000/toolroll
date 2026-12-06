@@ -59,7 +59,7 @@ the Mac.
    sent as `{k:"changed"}`. `chat.read` drops whole oldest messages (setting `earlier`) until the response, envelope
    included, is ≤ 512 KiB. A single message still too big has its text cut and its cards emptied and marked cut. A cut
    card offers only "Open on your Mac", so terms are never shown in part beside an action. The chat watch goes through
-   the same two-watch promotion as the run watch.
+   the same watch promotion as the run watch and `workspace.events` (four at once, see below).
 8. **Cards are read-only in Slice 1.** They show their terms, with "Open task" and "Open on your Mac". The door rules
    for a later phone confirmation already apply (`lead-doors.ts`):
    - the person inference never counts a phone (`doorPerson`);
@@ -135,6 +135,47 @@ the Mac.
     Work routes from the phone (Wave 2): an unhold needs the exact hold id. An irreversible answer needs this phone's
     approvals unlocked, re-proved in the write (`confirm: true` alone is refused). A retry needs the build and plan
     digest it was pressed on, and never renews a fast start's window.
+
+## Live updates on the phone: `workspace.events`
+
+The phone hears the same room stream as the console's pages (`GET /live`, `src/server/live.ts`) instead of polling.
+
+- **Method.** `workspace.events` with `{ rooms: [...] }`: 1 to 6 different names from `workspace`, `summary`,
+  `task:<id>`, `agent:<run>`, `chat` and `chat?task=<id>`. It is a watch (CHUNK records, END, CANCEL stops watching
+  only). Listed in `device.hello` as `workspace.events.v1`; a phone that doesn't see it keeps polling.
+- **Admission.** `deviceStream` in `src/server/live.ts` joins the very room sets `GET /live` serves, with the same
+  checks a page's rooms get, proved by the device's standing (`stands`) and the account's project access instead of a
+  session or token. A task, run or task conversation the account can't have (deleted, or not its to see) doesn't
+  refuse the rest: the stream opens with the rooms that pass and sends `gone` for that one, as a room that stops
+  passing later does. It is `not_found` only when no room passes. Rooms the phone has no screen for (flows, team,
+  direct chat, the Live grid), repeats and more than four `agent:` rooms are `invalid_params`. The `chat` rooms are approvers' only and change when the
+  chat watch would say `changed` (their fingerprint is the thread's).
+- **Records carry no content.** `{k:"change",room}`, `{k:"gone",room}`, `{k:"reload"}` and `{k:"tick"}` (after each
+  15 s keep-alive, every room proved first). The phone re-reads only what a record names, under its own checks. Every
+  room is re-proved on every signal; a phone that no longer passes hears `gone` for each room and the watch ends.
+- **Four watches.** `MAX_CONCURRENT_WATCH_STREAMS` is 4 (`src/companion/framing.ts`), and `run.watch.subscribe` takes
+  `file: "all"` (with `cursor` and `subCursor`) to carry the main log and the helpers' on one watch, each record naming
+  its `file`. A build, the lead conversation and `workspace.events` fit together. `device.hello` lists `watches.v2`; a
+  phone that doesn't see it keeps two watches.
+- **Run rooms hear the log.** A run's log is a file the worker appends to, not a database write, so an `agent:<run>`
+  room's fingerprint is the run's row plus a digest of its main and helper logs' identity and size (read through the
+  checked opener, `fileMark`). While someone watches it the room looks every second, so a log that grows reaches
+  every surface within 2 s with no client poll; a room nobody watches looks at nothing. The phone joins the rooms of
+  its newest four running runs (Running) after the workspace and the task on screen, and reopens the stream only when
+  that set changes; a run's `change` re-reads the fleet, not the Work lists. A room it hears `gone` for is left out
+  when it reopens, and a Mac that refuses the whole set as `not_found` (an older one) is asked for only the workspace
+  and chat.
+- **Polling.** The phone polls slowly (60 s) only while the stream is down, and reconnects when no `tick` arrives for
+  45 s. The chat watch re-reads on the bus and on a reply starting, with a 15 s safety net. A run watch (the open log
+  itself) still re-reads every 2 s.
+- **The Mac app and the terminal workbench** already stream `GET /live` (`ToolrollClient.streamLive`,
+  `toolroll-api` `Client::live`). Both send `x-toolroll-live: 1`, so they hear `hello` and a `tick` every 15 s. They re-read
+  only the room that changed: on the Mac, a workspace change re-reads the work lists, not everything. Timed reads that
+  the rooms cover run only while the stream is down: the Mac's lead-busy and agent-request reads (every 10 s), and the
+  terminal's transcript, watched panels and Live Fleet reads. The Mac reopens a stream that is silent for 45 s. One
+  `GET /live` stream takes up to four `agent:` rooms, so the terminal keeps every pinned panel's run room: its rooms
+  are each asked for once and ranked (the Live Fleet overview while open, the selected run, pinned runs, the
+  conversation, then steps), cut to six. A run's `change` reads only that run's transcript and panels.
 
 ## Considered Options
 

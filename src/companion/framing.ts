@@ -15,7 +15,8 @@ export const MAX_REQUEST_CHUNKS = 5;
 export const MAX_LOGICAL_UNARY_RESPONSE_BYTES = 1024 * 1024; // 1 MiB
 export const INITIAL_STREAM_CREDIT = 16;
 export const MAX_CONCURRENT_STREAMS = 8;
-const MAX_CONCURRENT_WATCH_STREAMS = 2;
+/** A build (main and helper logs on one watch), the lead conversation, the room stream (workspace.events) and one more. */
+export const MAX_CONCURRENT_WATCH_STREAMS = 4;
 export const MAX_LIVE_WATCH_RECORDS = 32;
 const MAX_LIVE_WATCH_BYTES = 256 * 1024; // 256 KiB
 /** Everything held for one phone: request assembly, unary responses until they have gone out, and live-watch buffers. */
@@ -293,7 +294,7 @@ export class CompanionStreamGuard {
     return { ok: true };
   }
 
-  /** Promote an admitted unary stream to a live watch subscription (enforces max 2 watch streams). */
+  /** Promote an admitted unary stream to a live watch subscription (enforces max MAX_CONCURRENT_WATCH_STREAMS watch streams). */
   promoteToWatchStream(streamId: number): StreamGuardResult | StreamGuardError {
     if (!this.openUnaryStreams.has(streamId)) {
       return { ok: false, code: "protocol_error", message: `Stream ${streamId} is not open` };

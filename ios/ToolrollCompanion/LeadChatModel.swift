@@ -941,14 +941,17 @@ final class LeadChatModel {
     }
 
     private func watchLoop(gen: Int) async {
-        var polling = false
+        // Reads left before the watch is tried again after the Mac said every watch was taken (a build watch on an
+        // older Mac that allows two): read now and then meanwhile, then watch again once one is free.
+        var pollsLeft = 0
         while !Task.isCancelled, readGate.admits(gen), visible {
             guard let app else { return }
             guard app.canRunActions, phase == .loaded else {
                 try? await Task.sleep(for: .seconds(3))
                 continue
             }
-            if polling {
+            if pollsLeft > 0 {
+                pollsLeft -= 1
                 try? await Task.sleep(for: .seconds(4))
                 guard !Task.isCancelled, readGate.admits(gen) else { return }
                 await refresh(gen: gen)
@@ -963,8 +966,8 @@ final class LeadChatModel {
                     handle(record, gen: gen)
                 }
             } catch let error as CompanionRPCError where error.code == CompanionRPCError.tooManyStreams {
-                // Both live views are open (a run is being watched too): read now and then instead.
-                polling = true
+                // Every watch is taken (an older Mac's two): read now and then, and try the watch again in about 30 s.
+                pollsLeft = 8
                 continue
             } catch let error as CompanionRPCError where ChatAccessRefusal.of(code: error.code) != nil {
                 // The Mac ended or refused the watch because this account lost sight of the thread.

@@ -1324,6 +1324,21 @@ impl App {
 
     pub(super) fn signal(&mut self, signal: LiveSignal) -> Vec<Effect> {
         match signal {
+            LiveSignal::Up => {
+                self.live_up = true;
+                vec![]
+            }
+            LiveSignal::Ended => {
+                self.live_up = false;
+                vec![]
+            }
+            LiveSignal::Change(room) if room == "agents-live" => {
+                if self.mode != Mode::LiveFleet || self.fleet.fetching {
+                    return vec![];
+                }
+                self.fleet.fetching = true;
+                vec![Effect::FetchLiveFleet]
+            }
             LiveSignal::Change(room) if room == "workspace" => {
                 let mut fx = self.fetch_work();
                 if self.chat.loaded && (self.chat.optimistic_sent.is_some() || self.chat.is_busy())
@@ -1367,9 +1382,17 @@ impl App {
                 }
                 fx
             }
+            // A run's log grew (or its row moved): read that run's transcript and the panels showing it, nothing else.
             LiveSignal::Change(room) if room.starts_with("agent:") => {
-                let mut fx = self.poll_live(true);
-                fx.extend(self.poll_watches(true));
+                let Ok(run) = room["agent:".len()..].parse::<i64>() else {
+                    return vec![];
+                };
+                let mut fx = if self.transcript.run == Some(run) {
+                    self.poll_live(true)
+                } else {
+                    vec![]
+                };
+                fx.extend(self.poll_watch(run));
                 fx
             }
             LiveSignal::Gone(_) | LiveSignal::Reload => self.refresh(),
@@ -1457,14 +1480,21 @@ impl App {
                 return fx;
             }
         }
+        // While the live stream is up, a run's room (agent:<run>) says when its log grew (the server looks at the log's
+        // size every second while the room is watched): outside the Live tab the transcript is read on that, not every
+        // second. The Live tab keeps reading the log as it is written.
         if self.thread_selected().is_some() {
             fx = self.tick_thread();
-        } else if self.tab == Tab::Live || self.ticks.is_multiple_of(4) {
+        } else if self.tab == Tab::Live || (!self.live_up && self.ticks.is_multiple_of(4)) {
             fx = self.poll_live(self.ticks.is_multiple_of(8));
         }
         // The watched panels read on every other tick (half a second: inside the one-second bar); subagents every 2 s.
-        if self.ticks.is_multiple_of(2) {
-            fx.extend(self.poll_watches(self.ticks.is_multiple_of(8)));
+        // While the stream is up their rooms push changes, and a read every 4 s is only a safety net.
+        if self
+            .ticks
+            .is_multiple_of(if self.live_up { LIVE_UP_WATCH_EVERY } else { 2 })
+        {
+            fx.extend(self.poll_watches(self.live_up || self.ticks.is_multiple_of(8)));
         }
         // While viewing Diff on a running task, refresh the live worktree diff periodically (every ~4 s).
         if self.ticks.is_multiple_of(16)
@@ -1478,8 +1508,12 @@ impl App {
                 fx.push(self.ask_diff(id));
             }
         }
-        // Refresh Live Fleet overview while it is open (every ~4 s).
-        if self.ticks.is_multiple_of(16) && self.mode == Mode::LiveFleet && !self.fleet.fetching {
+        // Refresh Live Fleet overview while it is open (every ~4 s), unless its room (agents-live) pushes changes.
+        if self.ticks.is_multiple_of(16)
+            && self.mode == Mode::LiveFleet
+            && !self.fleet.fetching
+            && !self.live_up
+        {
             self.fleet.fetching = true;
             fx.push(Effect::FetchLiveFleet);
         }
@@ -1534,17 +1568,47 @@ impl App {
         vec![Effect::FetchSteps(task)]
     }
 
-    /// The rooms that say when what's on screen changed (the watched panels' too).
-    pub(crate) fn rooms(&self) -> Vec<String> {
-        let mut rooms = self.watch_rooms();
+    /// The rooms that say when what's on screen changed (the watched panels' too), as one stream may ask for them:
+    /// each once (a selected task that is also pinned shares its room), at most LIVE_ROOMS_PER_STREAM, and at most
+    /// LIVE_AGENT_ROOMS runs. Ranked by what is on screen: the Live Fleet overview while it is open, the selected run,
+    /// the pinned panels' runs (a run's room hears its log grow), the conversation, then the steps. What doesn't fit
+    /// keeps its timed read.
+    pub fn rooms(&self) -> Vec<String> {
+        let mut ranked: Vec<String> = vec![];
+        if self.mode == Mode::LiveFleet {
+            ranked.push("agents-live".into());
+        }
+        let runs = self
+            .transcript
+            .run
+            .into_iter()
+            .chain(self.panes.watches().filter_map(|w| w.transcript.run));
+        ranked.extend(runs.map(|run| format!("agent:{run}")));
         if self.chat.loaded || self.chat_visible() {
-            rooms.push(self.chat.room());
+            ranked.push(self.chat.room());
         }
-        if let Some(steps) = &self.steps {
-            rooms.push(steps.room.clone());
-        }
-        if let Some(run) = self.transcript.run {
-            rooms.push(format!("agent:{run}"));
+        ranked.extend(self.steps.iter().map(|s| s.room.clone()));
+        ranked.extend(
+            self.panes
+                .watches()
+                .filter_map(|w| w.steps.as_ref().map(|s| s.room.clone())),
+        );
+        let mut rooms: Vec<String> = vec![];
+        let mut agents = 0;
+        for room in ranked {
+            if rooms.len() == LIVE_ROOMS_PER_STREAM {
+                break;
+            }
+            if rooms.contains(&room) {
+                continue;
+            }
+            if room.starts_with("agent:") {
+                if agents == LIVE_AGENT_ROOMS {
+                    continue;
+                }
+                agents += 1;
+            }
+            rooms.push(room);
         }
         rooms
     }

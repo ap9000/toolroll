@@ -564,6 +564,138 @@ fn one_notification_per_ask() {
 }
 
 #[test]
+fn while_the_live_stream_is_up_its_rooms_drive_the_reads_not_the_tick() {
+    let mut app = scenario_app("t-live");
+    app.tab = Tab::Steps;
+    // Down (no hello yet): the transcript is read every second on the tick.
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert!(polled > 0);
+    app.update(Msg::Live(
+        fake::LIVE_RUN,
+        "main",
+        Err(ApiError::Unreachable("slow".into())),
+    ));
+    // Up: the stream said hello, so the tick reads nothing its rooms push...
+    assert_eq!(app.update(Msg::Signal(LiveSignal::Up)), vec![]);
+    assert!(app.live_up);
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert_eq!(polled, 0);
+    // ...and a pushed change is read at once.
+    let fx = app.update(Msg::Signal(LiveSignal::Change(format!(
+        "agent:{}",
+        fake::LIVE_RUN
+    ))));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::FetchLive { file: "main", .. })));
+    // The stream ends: the tick reads again until the next one says hello.
+    app.update(Msg::Live(
+        fake::LIVE_RUN,
+        "main",
+        Err(ApiError::Unreachable("gone".into())),
+    ));
+    app.update(Msg::Signal(LiveSignal::Ended));
+    assert!(!app.live_up);
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert!(polled > 0);
+}
+
+/// A pinned panel on `task`, showing `run`, with the given steps.
+fn pinned(
+    task: &str,
+    run: Option<i64>,
+    steps: Option<StepCards>,
+) -> Option<toolroll_tui::panes::Watch> {
+    Some(toolroll_tui::panes::Watch {
+        task: task.into(),
+        steps,
+        transcript: toolroll_tui::app::Transcript {
+            run,
+            live: true,
+            ..Default::default()
+        },
+        fetching: false,
+        fetching_sub: false,
+    })
+}
+
+#[test]
+fn every_pinned_run_has_its_room_once_within_the_streams_limits() {
+    let mut app = scenario_app("t-live");
+    app.panes.layout = toolroll_tui::panes::Layout::Grid;
+    // The selected task is also pinned (same steps room, same run), beside two other running builds.
+    app.panes.slots = vec![
+        None,
+        pinned("t-live", Some(fake::LIVE_RUN), app.steps.clone()),
+        pinned("t-other", Some(9_001), None),
+        pinned("t-third", Some(9_002), None),
+    ];
+    let rooms = app.rooms();
+    let selected = format!("agent:{}", fake::LIVE_RUN);
+    assert_eq!(rooms[0], selected, "the selected run ranks first");
+    assert!(
+        rooms.contains(&"agent:9001".to_string()),
+        "a pinned, non-selected run has its room: {rooms:?}"
+    );
+    assert!(rooms.contains(&"agent:9002".to_string()));
+    let mut unique = rooms.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), rooms.len(), "no room twice: {rooms:?}");
+    // More than fits: at most six rooms and four runs, runs before the rest.
+    app.panes.slots = (0..6)
+        .map(|n| {
+            if n == 0 {
+                None
+            } else {
+                pinned(&format!("t-{n}"), Some(9_100 + n), app.steps.clone())
+            }
+        })
+        .collect();
+    let rooms = app.rooms();
+    assert!(rooms.len() <= 6, "{rooms:?}");
+    assert_eq!(
+        rooms.iter().filter(|r| r.starts_with("agent:")).count(),
+        4,
+        "{rooms:?}"
+    );
+    assert!(rooms[..4].iter().all(|r| r.starts_with("agent:")));
+}
+
+#[test]
+fn a_pinned_runs_change_reads_that_panel_at_once_with_no_tick() {
+    let mut app = scenario_app("t-live");
+    app.panes.slots = vec![
+        None,
+        pinned("t-other", Some(9_001), None),
+        pinned("t-third", Some(9_002), None),
+    ];
+    app.update(Msg::Signal(LiveSignal::Up));
+    let fx = app.update(Msg::Signal(LiveSignal::Change("agent:9001".into())));
+    let runs: Vec<(i64, &str)> = fx
+        .iter()
+        .filter_map(|e| match e {
+            Effect::FetchLive { run, file, .. } => Some((*run, *file)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        vec![(9_001, "main"), (9_001, "sub")],
+        "only that panel reads, both logs: {fx:?}"
+    );
+}
+
+#[test]
 fn a_record_reaches_the_screen_on_the_next_read() {
     let mut app = scenario_app("t-live");
     let before = screen(&mut app, 120, 30);

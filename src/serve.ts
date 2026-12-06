@@ -2483,7 +2483,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // Phone access (the Toolroll iPhone app): off until an approver turns it on in Settings → Phone. Its reads are the
   // Engine API's own, for the paired device's account, in this process (companion/reads.ts).
   // The Canvas reads & pin actions (companion/canvas.ts) ride along under the same account & approver checks.
+  // The phone's room stream (workspace.events) joins GET /live's own rooms; its chat room is the phone chat's thread.
+  let liveHandlersRef: ReturnType<typeof createLiveHandlers> | null = null;
+  let companionChatRef: ReturnType<typeof createCompanionChat> | null = null;
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
+    joinLive: (principal, device, rooms, onRecord, onEnd) => liveHandlersRef === null
+      ? { ok: false, code: 'unsupported', message: 'Live updates are starting. Try again.' }
+      : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
     capture: { consoleUrl: () => servedPort() === null ? null : `http://127.0.0.1:${servedPort()}` } });
@@ -2497,6 +2503,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
     attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
+  companionChatRef = companionChat;
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).
   const companionWork = createCompanionWork({ runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
@@ -2564,6 +2571,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     get terminalHost() { return () => terminals.host; },
   };
   const liveHandlers = createLiveHandlers(handlerRuntime, { bus: liveBus, workspaceRevision, chatProjectOf: chatHandlers.chatProjectOf, projectSummaryFor, projectScopeFor });
+  liveHandlersRef = liveHandlers;
   // A reply starts: the console's open pages and the iPhone's watches both follow it.
   liveTurnStarted = thread => { liveHandlers.turnStarted(thread); companionChat.turnStarted(thread); };
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.
