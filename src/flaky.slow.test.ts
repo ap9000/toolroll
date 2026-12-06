@@ -3,8 +3,8 @@
  * and what never does, the bounds of the CI pairing, retention through the real sweep, and that none of it writes a
  * check's outcome. Real repositories and plane databases, fake checks, no model.
  */
-import { afterEach, describe, expect, test } from "vitest";
-import { EVIDENCE, RELEASE_NOW, builtRun, releaseFixture, reportOf, sealedCheck, type ReleaseFixture } from "../test/release-fixture.js";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { EVIDENCE, RELEASE_NOW, builtRun, keepFixture, releaseFixture, reportOf, sealedCheck, type ReleaseFixture } from "../test/release-fixture.js";
 import { captureCheckConditions, recordCheckFacts, type CheckConditions } from "./check-facts.js";
 import type { CheckReport } from "./contracts/release-check.js";
 import { storeEvidence } from "./evidence.js";
@@ -12,13 +12,28 @@ import { fixTaskOf, flakyList, flakyShow, observableIdentity, recordObservations
 import { executeSweep } from "./storage-sweep.js";
 import { learnRequestFor } from "./check-facts.js";
 
+// One approved release fixture, built once (git, a migrated store, an approver, a passkey approval); each test gets a
+// byte-identical copy of it at the same path (keepFixture), so no test sees another's rows.
+let kept: ReturnType<typeof keepFixture>;
+beforeAll(() => { kept = keepFixture(releaseFixture()); });
+afterAll(() => kept.dispose());
 let fixture: ReleaseFixture | null = null;
 afterEach(() => { fixture?.close(); fixture = null; });
-const open = () => (fixture = releaseFixture());
+/** A fresh copy of the fixture; one already open in this test is closed first (both share one path). */
+const open = () => { fixture?.close(); return (fixture = kept.use()); };
 const ENV = ["HOME", "LANG", "PATH", "TZ"];
 const ANSWER = "unit:src/index.test.ts::answer";
-const conditionsOf = (f: ReleaseFixture, over: Record<string, string> = {}, head = f.approved): CheckConditions =>
-  captureCheckConditions({ repo: f.repo, head, command: f.store.liveVerifyCommand(f.repo)!, access: "sandboxed", envNames: ENV, env: { PATH: "/usr/bin", HOME: "/home/check", LANG: "C", TZ: "UTC", ...over } });
+/** Captured conditions are a pure reading of a commit (immutable), the command and the environment: read once per
+ * fixture copy for each, rather than spawning Git again for every check at the same head. */
+const captured = new WeakMap<ReleaseFixture, Map<string, CheckConditions>>();
+const conditionsOf = (f: ReleaseFixture, over: Record<string, string> = {}, head = f.approved): CheckConditions => {
+  const command = f.store.liveVerifyCommand(f.repo)!, env = { PATH: "/usr/bin", HOME: "/home/check", LANG: "C", TZ: "UTC", ...over };
+  const key = JSON.stringify([head, command, env]);
+  const seen = captured.get(f) ?? new Map<string, CheckConditions>();
+  captured.set(f, seen);
+  if (!seen.has(key)) seen.set(key, captureCheckConditions({ repo: f.repo, head, command, access: "sandboxed", envNames: ENV, env }));
+  return { ...seen.get(key)! };
+};
 const ref = (f: ReleaseFixture) => f.store.refFor("built-in", f.taskId).id;
 const PASSING = [{ file: "src/index.test.ts", passed: ["answer"] }, { file: "src/browser/app.test.ts" }, { file: "test/attacks/fence.test.ts" }];
 const FAILING = [{ file: "src/index.test.ts", failed: ["answer"] }, { file: "src/browser/app.test.ts" }, { file: "test/attacks/fence.test.ts" }];
