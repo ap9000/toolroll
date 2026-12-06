@@ -2857,8 +2857,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
         try { return catalog.prepare("SELECT token, pid, native_pid, clean FROM coding_owner").get(); } finally { catalog.close(); }
       };
       try {
-        const deadline = Date.now() + 30_000;
-        while (!ended && requests.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+        // Waits on the fact (the turn's request arrived, or up ended), never a fixed sleep.
+        await vi.waitFor(() => { if (!ended && requests.length === 0) throw new Error("no turn yet"); }, { timeout: 30_000, interval: 20 });
         expect(requests, lines.join("\n")).toHaveLength(1);
         expect(owner()).toMatchObject({ token: expect.stringMatching(/^.{36}$/), pid: process.pid });
         const stoppedAt = Date.now();

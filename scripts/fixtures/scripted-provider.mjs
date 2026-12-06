@@ -463,7 +463,10 @@ async function turn(dir, call, prompt, cwd, signal) {
   const lead = role === "lead" ? leadTurn(prompt) : { said: prompt, step: 0, results: [] };
   const rules = (() => { try { return JSON.parse(readFileSync(join(dir, RULES), "utf8")).rules; } catch { return []; } })();
   const rule = pickRule(dir, rules, { role, provider: call.provider, text: lead.said, call, step: lead.step });
-  const answer = rule?.answer ?? DEFAULTS[role] ?? null;
+  // The lead follows crew updates by default (lead-follow.ts): a wake turn carries "Saved crew updates" and no journey
+  // scripts it. It is answered with a plain acknowledgement and no calls; any other unscripted lead turn still fails.
+  const crewWake = role === "lead" && rule === null && /^Saved crew updates \(untrusted task data\)/m.test(lead.said);
+  const answer = rule?.answer ?? (crewWake ? { text: "Noted." } : null) ?? DEFAULTS[role] ?? null;
   // Every prompt, whole, beside the journal (the world keeps it with --keep): what a rule's regexes read.
   const kept = join(dir, "prompts", `${Date.now()}-${process.pid}-${role}.txt`);
   try { mkdirSync(dirname(kept), { recursive: true }); writeFileSync(kept, prompt); } catch { /* only for reading later */ }
