@@ -153,3 +153,38 @@ describe("ACP and Antigravity model catalog options", () => {
     }
   });
 });
+
+test("a stopping watch cancels a model check in flight: a probe that never answers ends at once and nothing is recorded as checked", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-model-stop-")));
+  const binDir = join(dir, "bin");
+  const fs = await import("node:fs");
+  fs.mkdirSync(binDir, { recursive: true });
+  writeFileSync(join(binDir, "claude"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(binDir, "claude"), 0o755);
+  const store = openStore(join(dir, "orders.db"));
+  const stop = new AbortController();
+  let probes = 0;
+  try {
+    const started = Date.now();
+    const checking = checkModels(store, new Date("2026-12-06T00:00:00.000Z"), {
+      path: binDir,
+      signal: stop.signal,
+      fetcher: (async () => new Response(JSON.stringify({ data: [] }), { status: 200 })) as typeof fetch,
+      // A version probe that answers only when cancelled, as a hung CLI would.
+      runner: async (_command, _args, options) => {
+        probes++;
+        await new Promise<void>(resolve => options.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { code: 1, stdout: "", stderr: "cancelled" };
+      },
+    });
+    await expect.poll(() => probes).toBe(1);
+    stop.abort();
+    const result = await checking;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result).toMatchObject({ ok: false, problem: "the check was stopped" });
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM model_watch").get()).toMatchObject({ n: 0 });
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

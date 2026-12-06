@@ -35,8 +35,9 @@ export type RuntimeState = {
   updateCommand: string[] | null; problem: string | null; checkedAt: string; updatedAt: string | null; updatedBy: string | null;
   behind: boolean;
 };
-export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv }) => Promise<{ code: number; stdout: string; stderr: string }>;
-export type CatalogSeams = { fetcher?: typeof fetch; runner?: VersionRunner; home?: string; path?: string };
+export type VersionRunner = (command: string, args: string[], options: { timeoutMs: number; env?: NodeJS.ProcessEnv; signal?: AbortSignal }) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** `signal`: a stopping watch ends the check at once (its probes and fetches are cancelled, nothing is recorded as checked). */
+export type CatalogSeams = { fetcher?: typeof fetch; runner?: VersionRunner; home?: string; path?: string; signal?: AbortSignal };
 
 export const RUNTIME_TOOLS: Record<RuntimeTool, { name: string; command: string; pkg: string }> = {
   claude: { name: "Claude Code", command: "claude", pkg: "@anthropic-ai/claude-code" },
@@ -242,8 +243,21 @@ function compareVersions(a: string, b: string): number {
 }
 const versionIn = (text: string) => /\b(\d+\.\d+\.\d+)\b/.exec(text)?.[1] ?? null;
 
+/** The seams with `signal` carried into every probe and fetch, so stopping cancels them rather than waiting them out. */
+function withStop(seams: CatalogSeams): CatalogSeams {
+  const signal = seams.signal;
+  if (signal === undefined) return seams;
+  const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch;
+  return {
+    ...seams,
+    runner: (command, args, options) => runner(command, args, { ...options, signal }),
+    fetcher: ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+      fetcher(input, { ...init, signal: init?.signal == null ? signal : AbortSignal.any([init.signal, signal]) })) as typeof fetch,
+  };
+}
+
 const defaultRunner: VersionRunner = (command, args, options) => new Promise(resolve => {
-  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env) }, (error, stdout, stderr) => {
+  execFile(command, args, { timeout: options.timeoutMs, maxBuffer: 1_000_000, env: withoutLeadTokenEnv(options.env ?? process.env), ...(options.signal === undefined ? {} : { signal: options.signal }) }, (error, stdout, stderr) => {
     const code = error === null ? 0 : typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number" ? Number((error as { code: number }).code) : 1;
     resolve({ code, stdout: String(stdout), stderr: String(stderr) });
   });
@@ -296,6 +310,7 @@ export function runtimeStates(store: Store): RuntimeState[] {
 async function checkRuntimes(store: Store, now: Date, seams: CatalogSeams = {}): Promise<RuntimeState[]> {
   const runner = seams.runner ?? defaultRunner, fetcher = seams.fetcher ?? fetch, path = seams.path ?? process.env["PATH"] ?? "";
   for (const tool of Object.keys(RUNTIME_TOOLS) as RuntimeTool[]) {
+    if (seams.signal?.aborted === true) break;
     const spec = RUNTIME_TOOLS[tool];
     const resolved = onPath(spec.command, path);
     let installed: string | null = null, problem: string | null = null;
@@ -351,12 +366,18 @@ export function setWatch(store: Store, enabled: boolean, by: string, now: Date):
 
 /** One full check: the catalog, the CLIs, and a notice for each new model or
  * newly available update. Idempotent per model and per released version. */
-export async function checkModels(store: Store, now: Date, seams: CatalogSeams = {}): Promise<{ ok: boolean; added: SeenModel[]; runtimes: RuntimeState[]; problem: string | null }> {
+export async function checkModels(store: Store, now: Date, given: CatalogSeams = {}): Promise<{ ok: boolean; added: SeenModel[]; runtimes: RuntimeState[]; problem: string | null }> {
+  const seams = withStop(given);
+  const stopped = { ok: false, added: [] as SeenModel[], runtimes: [] as RuntimeState[], problem: "the check was stopped" };
+  const isStopped = (): boolean => seams.signal?.aborted === true;
   const fetched = await fetchOpenRouterModels(null, seams.fetcher ?? fetch);
+  if (isStopped()) return stopped;
   let added: SeenModel[] = [];
   if (fetched.ok) added = recordCatalog(store, catalogRows(fetched.models, codexCatalog(seams.home)), now);
   const runtimes = await checkRuntimes(store, now, seams);
+  if (isStopped()) return stopped;
   await captureAgyModels(store, seams);
+  if (isStopped()) return stopped;
   const problem = fetched.ok ? null : fetched.problem;
   store.handle.prepare(`INSERT INTO model_watch (id, checked_at, problem) VALUES (1, ?, ?)
     ON CONFLICT(id) DO UPDATE SET checked_at = excluded.checked_at, problem = excluded.problem`).run(now.toISOString(), problem);

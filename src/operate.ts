@@ -7157,10 +7157,12 @@ async function runWatchLoop(args: {
       // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
       // claim, so its failure is said and never pauses new work.
       try {
-        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during);
+        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during, stopping);
         if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
         afterFailure = null;
       } catch (error) {
+        // The watch is letting go: the rest of this pass belongs to whichever watch holds the project next.
+        if (error instanceof AfterPartStopped) return;
         const detail = describe(error);
         if (detail !== afterFailure) progress(`watch: reconciliation cleanup failed — ${detail}; new work continues and the next pass tries again`);
         afterFailure = detail;
@@ -7365,11 +7367,13 @@ async function runWatchLoop(args: {
     },
   });
 
+  // Stopping cancels a model check in flight (its CLI probes and registry fetches) instead of waiting it out.
+  const modelCheckStop = new AbortController();
   const modelWatch = startMaintenance({
     intervalMs: 15 * 60_000,
     shouldStop: stopping,
-    onError: error => progress(`watch: the model check failed — ${describe(error)}; it retries later`),
-    run: async () => { if (await modelWatchPass(store, context.clock())) progress("watch: checked models and CLI versions"); },
+    onError: error => { if (!modelCheckStop.signal.aborted) progress(`watch: the model check failed — ${describe(error)}; it retries later`); },
+    run: async () => { if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions"); },
   });
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
@@ -7583,6 +7587,7 @@ async function runWatchLoop(args: {
     await step("the code map check", () => codeMapChecks.stop());
     await step("flow moves", () => flowMoves.stop());
     await step("flow steps", () => flowSteps.stop());
+    modelCheckStop.abort();
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
@@ -17070,14 +17075,24 @@ async function reconcileGatePart(
  * result records, earned rules, checkout cleanup and slimming, retention and the storage sweep. The watch runs it while
  * its build lanes work; nothing here holds the event loop on a disk walk.
  */
-async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn()) {
+/** Ends a background cleanup pass at its next step once the watch is stopping (a lost lease, an update, a stop): the
+ * watch never waits out a whole pass to let go of its project. */
+class AfterPartStopped extends Error {}
+
+async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn(), stopping: () => boolean = () => false) {
+  // Every step looks first: a stopping watch ends the pass here instead of finishing it (only the watch passes `stopping`).
+  const step: LoopLag["during"] = (label, fn) => {
+    if (stopping()) throw new AfterPartStopped("the watch is stopping");
+    return during(label, fn);
+  };
+  const go = (): void => { if (stopping()) throw new AfterPartStopped("the watch is stopping"); };
   const { store, clock } = context;
   const { repo, worktrees } = gate;
 
   // External trackers sync at reconcile cadence — the daemon inherits it
   // (watch runs reconcile periodically), and a FAILED pass is reported,
   // never swallowed: stale mirrors refuse dispatch on their own clock.
-  await during("reconcile:sync", async () => {
+  await step("reconcile:sync", async () => {
     const syncReports = [];
     for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
       syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
@@ -17106,7 +17121,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   });
 
   // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
-  try { await during("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
+  try { await step("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
 
   // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
   // ledger entry says why) and remove their clean checkouts and local build and plan branches.
@@ -17114,11 +17129,12 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
   // (kept between passes, checked before each use).
   const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { landed = await during("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+  try { landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
   const landedGone = landed.steps.filter(one => one.outcome === "removed");
 
   // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
   // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
+  go();
   let tidied: TidyItem[] = [];
   try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
 
@@ -17129,6 +17145,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // evaluated; tasks approved under one that switched itself off are held for a new approval.
   try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
 
+  go();
   // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
   storageSizes.want(store.listWorktrees().map(one => one.path));
   void storageSizes.refresh();
@@ -17136,17 +17153,17 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
   // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
   // Completing or cancelling a task stops anything still running from its checkout first.
-  const { closedCheckouts, pruned } = await during("reconcile:cleanup", async () => {
+  const { closedCheckouts, pruned } = await step("reconcile:cleanup", async () => {
     const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
     const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
     return { closedCheckouts, pruned };
   });
   // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  const slimmed = await during("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
+  const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
 
   // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
   let retention: RetentionSweep | null = null;
-  try { retention = await during("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
+  try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
   const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
 
   // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
@@ -17157,7 +17174,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
   let storageSwept: SweepRecord | null = null;
   if (context.sweepOwner !== undefined) {
     try {
-      storageSwept = during("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
     } catch { storageSwept = null; /* the next pass tries again */ }
   }
   const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
