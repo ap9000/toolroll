@@ -101,6 +101,25 @@ describe("release.card and release.approve", () => {
     expect(getPasskeyChallenge(f.store.handle, asked.challenge)?.consumedAt).toBeNull();
   });
 
+  test("a tap for card A can't approve card B after CI changed it (review finding: the passkey is bound to the card shown)", async () => {
+    const cardA = sheetDigest();
+    const scopeBefore = f.store.getScope(f.taskId)!.digest;
+    const askedA = await challengeFor(cardA);
+    recordReleaseCi(f.store, { taskId: f.taskId, candidate: f.approved, state: "running", failed: [], runs: [{ id: 1, name: "test", status: "in_progress", conclusion: null }], now: NOW });
+    const cardB = sheetDigest();
+    expect(cardB).not.toBe(cardA);
+    expect(f.store.getScope(f.taskId)!.digest).toBe(scopeBefore);
+
+    const swapped = await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: cardB, challenge: askedA.challenge, assertion: assertionPayload(key, askedA.challenge, handle()), idempotencyKey: fresh() }));
+    expect(swapped).toEqual({ code: "changed", message: "This release changed while you were reading it. Read it again." });
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+    expect(getPasskeyChallenge(f.store.handle, askedA.challenge)?.consumedAt).toBeNull();
+
+    const askedB = await challengeFor(cardB);
+    const done = await actions.releaseApprove(phone, { task: f.taskId, cardDigest: cardB, challenge: askedB.challenge, assertion: assertionPayload(key, askedB.challenge, handle()), idempotencyKey: fresh() });
+    expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
+  });
+
   test("the approvals window never stands in for the release tap", async () => {
     const unlock = await actions.approvalChallenge(phone, { verb: "unlock" }) as { challenge: string };
     await actions.passkeyUnlock(phone, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });

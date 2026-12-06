@@ -7,9 +7,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 ## Unreleased
 
 ### Fixed
-- Releases can be approved from the iPhone. The phone shows the Mac's release card and **Approve release** asks for your
-  passkey for that exact release; before, every tap said the plan had changed. An iPhone app without the card now says
-  **Approve this release on your Mac**. (docs/companion-app.md)
+- Releases can be approved from the iPhone: **Approve release** takes a passkey tap bound to the exact card shown, not a
+  changed-plan loop. Older iPhone apps say **Approve this release on your Mac**. (docs/companion-app.md)
 
 ## 0.9.144 — 2026-12-06
 

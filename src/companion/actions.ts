@@ -237,6 +237,13 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   const expectedOrigin = deps.expectedOrigin ?? PASSKEY_ORIGIN;
   const windows = new Map<string, EnrollmentWindow>();
   const gate = deviceActors(runtime);
+  /** Each live release challenge, by its challenge string: the exact card digest it was issued for, and to whom. The
+   * passkey binding is the boundary's { verb, taskId, sawDigest } (scope digest only), and CI sits outside the scope
+   * digest, so release.approve also requires the card digest it is sent to be the one this challenge was issued for. */
+  const releaseChallenges = new Map<string, { cardDigest: string; taskId: string; accountName: string; deviceId: string; expiresAtMs: number }>();
+  const pruneReleaseChallenges = (t: Date): void => {
+    for (const [k, r] of releaseChallenges.entries()) if (t.getTime() > r.expiresAtMs) releaseChallenges.delete(k);
+  };
 
   const clearFreshLeases = (accountName?: string, deviceId?: string): void => clearPasskeyLeases(store, accountName, deviceId);
   /** When this device's approvals window ends, or null (the gate's registry, re-checked now). */
@@ -394,6 +401,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     sweep: () => {
       const t = now();
       prunePasskeyChallenges(store.handle, t);
+      pruneReleaseChallenges(t);
       pruneDeviceIdempotency(store.handle, t);
       for (const [k, w] of windows.entries()) {
         if (t.getTime() > w.expiresAtMs) windows.delete(k);
@@ -555,8 +563,11 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const forceFresh = params["forceFresh"] === true;
       const t = now();
       prunePasskeyChallenges(store.handle, t);
+      pruneReleaseChallenges(t);
 
       let binding: VerbChallengeBinding;
+      /** A release challenge: the card digest it is issued for (recorded with the challenge below). */
+      let releaseCard: { cardDigest: string; taskId: string } | null = null;
       /** Whether this device's approvals window may carry the act (the domain gate's own rule, asked here as a hint). */
       let windowCovers = false;
       let wording: string | null = null;
@@ -582,6 +593,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           if (built.card.refusal !== null) throw new CompanionActionError("refused", built.card.refusal);
           windowCovers = false;
           binding = { verb: "approve", taskId: family.current.id, sawDigest: built.card.scope.digest };
+          releaseCard = { cardDigest: built.card.digest, taskId: family.current.id };
           const id = built.card.seal.identity;
           wording = `Approve release ${id.packageVersion} (${id.approvedSha.slice(0, 7)})`;
         } else {
@@ -708,6 +720,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         bindingJson: built.bindingJson,
         expiresAt,
       });
+      if (releaseCard !== null) {
+        releaseChallenges.set(built.challenge, { ...releaseCard, accountName, deviceId: principal.deviceId, expiresAtMs: Date.parse(expiresAt) });
+      }
       return {
         challenge: built.challenge, rpId, allowCredentials, userVerification: "required", verb, wording: wording ?? built.wording, expiresAt, binding,
         freshApproved: false, freshUntil: null, ...(terms === null ? {} : { terms }),
@@ -764,15 +779,28 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return perform(principal, params, "release.approve", { taskId, cardDigest }, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, true);
         const id = family.current.id;
+        // The tap must be for this exact card: the challenge was issued for one card digest (CI can change the card
+        // without changing the scope digest the passkey signs). Refused before anything is sealed or consumed.
+        pruneReleaseChallenges(now());
+        const issued = releaseChallenges.get(proof.challenge);
+        if (issued === undefined || issued.cardDigest !== cardDigest || issued.taskId !== id || issued.accountName !== accountName || issued.deviceId !== principal.deviceId) {
+          throw new CompanionActionError("changed", RELEASE_CHANGED);
+        }
         // The web sheet's one door: the card rebuilt and compared, the store re-read in one transaction, then the unchanged
         // approve() with that snapshot's scope digest, which checks and consumes the passkey with the seal.
         const answer = approveReleaseCard(store, { taskId: id, cardDigest,
           approveNow: scopeDigest => approve(store, id, accountName, now(), scopeDigest, "", {}, undefined, undefined, proof) });
-        if (answer.ok) return { ok: true, approved: true, task: id, digest: answer.scope.digest, freshUntil: windowUntil(principal) };
+        if (answer.ok) {
+          releaseChallenges.delete(proof.challenge);
+          return { ok: true, approved: true, task: id, digest: answer.scope.digest, freshUntil: windowUntil(principal) };
+        }
         if (answer.reason === "changed") throw new CompanionActionError("changed", answer.message);
         if (answer.reason !== "approve") throw new CompanionActionError("refused", answer.message);
         const res = answer.result;
-        if (res.reason === "second-approver") return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
+        if (res.reason === "second-approver") {
+          releaseChallenges.delete(proof.challenge);
+          return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
+        }
         if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this release.");
         if (res.reason === "changed") throw new CompanionActionError("changed", RELEASE_CHANGED);
         if (res.reason === "policy") throw new CompanionActionError("refused", res.message);
