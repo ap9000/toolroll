@@ -26,7 +26,6 @@ Restarts get going in about a minute, the lead approves routine plans for you, a
   changed-plan loop. Older iPhone apps say **Approve this release on your Mac**. (docs/companion-app.md)
 - Tool sign-in renewals: reconnecting during a renewal is what's saved, late tokens are revoked, keychain saves no
   longer block.
-- Results waiting for their automatic review no longer show Needs you.
 - Settings and Spend load with 6 critical requests again; milestone progress is a section, not a nested card.
 
 ## 0.9.144 — 2026-12-06
