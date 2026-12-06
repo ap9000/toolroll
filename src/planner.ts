@@ -71,6 +71,8 @@ import {
 import { canonicalJsonUndefinedAsNull } from "./canonical-json.js";
 import { agentSaidTail } from "./agent-said.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
+import type { LaunchSandbox } from "./agent-fence.js";
+import { PROJECT_SANDBOX_DEFAULT } from "./project-sandbox.js";
 
 const GIT = "git";
 const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
@@ -948,6 +950,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
       };
     }
+    // The planner's fence is policy 2 with the project's own sandbox settings, as every new scope seals
+    // (agentconfig.ts, docs/plans/sandbox-parity.md §1.5). Under the legacy policy the fence named every checkout
+    // beside this one, twice on the command line, and past ~780 checkouts the launch failed with E2BIG (2026-12-06).
+    const planProject = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? null;
+    const projectSandbox = planProject === null ? PROJECT_SANDBOX_DEFAULT : store.projectSandbox(planProject);
+    const planSandbox: LaunchSandbox = { policy: 2, readDeny: [...projectSandbox.readDeny], machLookup: [...projectSandbox.machLookup] };
     const invoked = await invokeAgent(
       store,
       request.runId,
@@ -973,6 +981,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         cwd: worktree,
         idleTimeoutMs: timeoutMs,
         omitEnv: AGENT_ENV_DENYLIST,
+        sandbox: planSandbox,
         skills: projectSkills,
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
@@ -1157,6 +1166,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             cwd: worktree,
             timeoutMs: STRUCTURED_REPAIR_TIMEOUT_MS,
             omitEnv: AGENT_ENV_DENYLIST,
+            sandbox: planSandbox,
             // The corrected turn resumes the session the skills were named in: the same files, rechecked again.
             skills: projectSkills,
             evidenceRoot: root,

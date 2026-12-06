@@ -508,6 +508,17 @@ describe("planning mode, against real git", () => {
     store.close();
   });
 
+  test("a planner launches under fence policy 2, as builders do: the legacy policy named every sibling checkout on the command line and hit E2BIG", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    await tick(runnerToken, planningAgent);
+    const store = openStore(db);
+    const planner = Number(store.handle.prepare("SELECT id FROM run WHERE role = 'planner' ORDER BY id DESC LIMIT 1").get()?.["id"]);
+    expect(planner).toBeGreaterThan(0);
+    expect(store.runFence(planner)).toMatchObject({ policy: 2 });
+    store.close();
+  });
+
   test("a Claude planner gets the plan contract as --json-schema, its plan correction does too, and the repair names the path", async () => {
     const { runnerToken, approverToken } = await setup();
     await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
