@@ -564,6 +564,52 @@ fn one_notification_per_ask() {
 }
 
 #[test]
+fn while_the_live_stream_is_up_its_rooms_drive_the_reads_not_the_tick() {
+    let mut app = scenario_app("t-live");
+    app.tab = Tab::Steps;
+    // Down (no hello yet): the transcript is read every second on the tick.
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert!(polled > 0);
+    app.update(Msg::Live(
+        fake::LIVE_RUN,
+        "main",
+        Err(ApiError::Unreachable("slow".into())),
+    ));
+    // Up: the stream said hello, so the tick reads nothing its rooms push...
+    assert_eq!(app.update(Msg::Signal(LiveSignal::Up)), vec![]);
+    assert!(app.live_up);
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert_eq!(polled, 0);
+    // ...and a pushed change is read at once.
+    let fx = app.update(Msg::Signal(LiveSignal::Change(format!(
+        "agent:{}",
+        fake::LIVE_RUN
+    ))));
+    assert!(fx
+        .iter()
+        .any(|e| matches!(e, Effect::FetchLive { file: "main", .. })));
+    // The stream ends: the tick reads again until the next one says hello.
+    app.update(Msg::Live(
+        fake::LIVE_RUN,
+        "main",
+        Err(ApiError::Unreachable("gone".into())),
+    ));
+    app.update(Msg::Signal(LiveSignal::Ended));
+    assert!(!app.live_up);
+    let polled = (0..8)
+        .flat_map(|_| app.update(Msg::Tick))
+        .filter(|e| matches!(e, Effect::FetchLive { .. }))
+        .count();
+    assert!(polled > 0);
+}
+
+#[test]
 fn a_record_reaches_the_screen_on_the_next_read() {
     let mut app = scenario_app("t-live");
     let before = screen(&mut app, 120, 30);

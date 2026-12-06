@@ -1324,6 +1324,21 @@ impl App {
 
     pub(super) fn signal(&mut self, signal: LiveSignal) -> Vec<Effect> {
         match signal {
+            LiveSignal::Up => {
+                self.live_up = true;
+                vec![]
+            }
+            LiveSignal::Ended => {
+                self.live_up = false;
+                vec![]
+            }
+            LiveSignal::Change(room) if room == "agents-live" => {
+                if self.mode != Mode::LiveFleet || self.fleet.fetching {
+                    return vec![];
+                }
+                self.fleet.fetching = true;
+                vec![Effect::FetchLiveFleet]
+            }
             LiveSignal::Change(room) if room == "workspace" => {
                 let mut fx = self.fetch_work();
                 if self.chat.loaded && (self.chat.optimistic_sent.is_some() || self.chat.is_busy())
@@ -1457,14 +1472,20 @@ impl App {
                 return fx;
             }
         }
+        // While the live stream is up, a run's room (agent:<run>) says when its transcript grew: outside the Live tab the
+        // transcript is read on that, not every second. The Live tab keeps reading the log as it is written.
         if self.thread_selected().is_some() {
             fx = self.tick_thread();
-        } else if self.tab == Tab::Live || self.ticks.is_multiple_of(4) {
+        } else if self.tab == Tab::Live || (!self.live_up && self.ticks.is_multiple_of(4)) {
             fx = self.poll_live(self.ticks.is_multiple_of(8));
         }
         // The watched panels read on every other tick (half a second: inside the one-second bar); subagents every 2 s.
-        if self.ticks.is_multiple_of(2) {
-            fx.extend(self.poll_watches(self.ticks.is_multiple_of(8)));
+        // While the stream is up their rooms push changes, and a read every 4 s is only a safety net.
+        if self
+            .ticks
+            .is_multiple_of(if self.live_up { LIVE_UP_WATCH_EVERY } else { 2 })
+        {
+            fx.extend(self.poll_watches(self.live_up || self.ticks.is_multiple_of(8)));
         }
         // While viewing Diff on a running task, refresh the live worktree diff periodically (every ~4 s).
         if self.ticks.is_multiple_of(16)
@@ -1478,8 +1499,12 @@ impl App {
                 fx.push(self.ask_diff(id));
             }
         }
-        // Refresh Live Fleet overview while it is open (every ~4 s).
-        if self.ticks.is_multiple_of(16) && self.mode == Mode::LiveFleet && !self.fleet.fetching {
+        // Refresh Live Fleet overview while it is open (every ~4 s), unless its room (agents-live) pushes changes.
+        if self.ticks.is_multiple_of(16)
+            && self.mode == Mode::LiveFleet
+            && !self.fleet.fetching
+            && !self.live_up
+        {
             self.fleet.fetching = true;
             fx.push(Effect::FetchLiveFleet);
         }
@@ -1545,6 +1570,9 @@ impl App {
         }
         if let Some(run) = self.transcript.run {
             rooms.push(format!("agent:{run}"));
+        }
+        if self.mode == Mode::LiveFleet {
+            rooms.push("agents-live".into());
         }
         rooms
     }

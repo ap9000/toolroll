@@ -714,6 +714,9 @@ pub fn attempt_of(steps: &StepCards, run: i64) -> Option<usize> {
 
 /// tui.toml is looked at every this many ticks (a second).
 pub const SETTINGS_EVERY: u64 = 4;
+/// While the live stream is up, watched panels are read on this many ticks (4 s): their rooms push changes, this is the
+/// safety net for a log that grew between two of them.
+pub const LIVE_UP_WATCH_EVERY: u64 = 16;
 
 /// What says tui.toml changed: its length, modification time (nanoseconds), device and inode; zeros when it isn't there.
 pub type SettingsSig = (u64, i128, u64, u64);

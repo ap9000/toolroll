@@ -124,9 +124,11 @@ struct LiveWatchView: View {
             }
             .task(id: watchGeneration) {
                 isPaused = appState.liveTile(for: taskId)?.isPaused == true
-                await watch()
+                // A current Mac carries the helpers' log on the same watch, leaving room for the Lead tab's.
+                if appState.supportsCombinedWatch { await watchAll() } else { await watch() }
             }
             .task(id: "sub-\(watchGeneration)") {
+                guard !appState.supportsCombinedWatch else { return }
                 await watchSubagents()
             }
             .task(id: "\(segment.rawValue)#\(watchGeneration)") {
@@ -712,6 +714,40 @@ struct LiveWatchView: View {
                 records.append(makeEntry(record))
                 if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
                 announce(record)
+            }
+            if !Task.isCancelled {
+                phase = .finished
+                AccessibilityNotification.Announcement("This run finished").post()
+            }
+        } catch is CancellationError {
+            // Watching stopped; the run continues on the Mac.
+        } catch {
+            guard !Task.isCancelled else { return }
+            if scenePhase != .active || !appState.isActive {
+                phase = .connecting
+            } else {
+                phase = .failed(loadFailureMessage(error))
+            }
+        }
+    }
+
+    /// The main log and the helpers' on one watch (`watches.v2`).
+    private func watchAll() async {
+        phase = .connecting
+        do {
+            let opened = try await appState.openWatchAll(run: run)
+            records = opened.main.map(makeEntry)
+            subRecords = opened.sub.map(makeEntry)
+            phase = .watching
+            for try await tagged in opened.stream {
+                if tagged.file == .sub {
+                    subRecords.append(makeEntry(tagged.record))
+                    if subRecords.count > Self.keep { subRecords.removeFirst(subRecords.count - Self.keep) }
+                } else {
+                    records.append(makeEntry(tagged.record))
+                    if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
+                    announce(tagged.record)
+                }
             }
             if !Task.isCancelled {
                 phase = .finished

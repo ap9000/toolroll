@@ -137,6 +137,7 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "run.diff",
   "run.window.read",
   "run.watch.subscribe",
+  "workspace.events",
   "device.self.revoke",
 ]);
 
@@ -181,6 +182,12 @@ const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 const CHAT_FEATURE = "chat.v1";
 const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 const CHAT_CARDS_FEATURE = "chat.cards.v1";
+/** `workspace.events`: the console's room stream (server/live.ts deviceStream) as a watch; the phone re-reads only what
+ * an event names, and polls slowly only while it is down. Listed only while the read handlers carry it. */
+export const WORKSPACE_EVENTS_FEATURE = "workspace.events.v1";
+/** Four watches at once (framing.ts), and `run.watch.subscribe` with `file: "all"` (the main log and the helpers' on
+ * one watch): a build, the lead conversation and the room stream fit together. An older Mac allows two. */
+export const WATCHES_FEATURE = "watches.v2";
 
 /** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
@@ -260,6 +267,14 @@ export interface CompanionReadHandlers {
     emit: (record: Buffer) => void,
     /** The run finished: the phone gets END after everything emitted is delivered. `denied`: the account can no longer
      * see it — whatever is queued is discarded and the phone gets an error instead. */
+    end?: (reason?: "denied") => void,
+  ) => { ok: true; unsubscribe: () => void } | { ok: false; code: string; message: string };
+  /** `workspace.events` (companion/reads.ts): the console's room stream for this account, as a watch. `end` comes once
+   * every room has gone (after their `gone` records). */
+  workspaceEvents?: (
+    principal: PairedDevicePrincipal,
+    params: Record<string, unknown>,
+    emit: (record: Buffer) => void,
     end?: (reason?: "denied") => void,
   ) => { ok: true; unsubscribe: () => void } | { ok: false; code: string; message: string };
 }
@@ -1393,10 +1408,11 @@ export class CompanionDaemonEngine {
         this.revokeDevice(principal.deviceId, "removed");
         return;
       }
-      // The watches (a run's live window, a lead conversation): one shared road — the two-watch cap, the phone's budget,
-      // access re-proved before anything queued goes out, `denied` on lost standing.
-      if (method === "run.watch.subscribe" || method === "chat.watch.subscribe") {
-        const subscribe = method === "run.watch.subscribe" ? this.handlers.runWatchSubscribe : this.chat?.chatWatchSubscribe;
+      // The watches (a run's live window, a lead conversation, the room stream): one shared road — the four-watch cap,
+      // the phone's budget, access re-proved before anything queued goes out, `denied` on lost standing.
+      if (method === "run.watch.subscribe" || method === "chat.watch.subscribe" || method === "workspace.events") {
+        const subscribe = method === "run.watch.subscribe" ? this.handlers.runWatchSubscribe
+          : method === "workspace.events" ? this.handlers.workspaceEvents : this.chat?.chatWatchSubscribe;
         if (subscribe === undefined) {
           this.sendRpcError(peer, streamId, "unsupported", "Live watch not configured");
           return;
@@ -1509,6 +1525,8 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
+    if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
+    if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

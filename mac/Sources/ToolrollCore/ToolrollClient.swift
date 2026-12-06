@@ -2249,6 +2249,8 @@ public actor ToolrollClient {
             let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
             var r = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
             r.timeoutInterval = 3600
+            // Named frames: a `hello` first and a `tick` every 15 s, so a dead stream is told from a quiet one.
+            r.setValue("1", forHTTPHeaderField: "x-toolroll-live")
             return r
         }
         let urlSession = self.session
@@ -2495,6 +2497,10 @@ public actor ToolrollClient {
 public enum SSEParser {
     public static func parseFrame(event: String, data: String) -> LiveSignal? {
         if event == "reload" { return .reload }
+        if event == "hello" { return .hello }
+        if event == "tick" { return .tick }
+        // A room's proof failed and it was the stream's last: the server says so before it closes.
+        if event == "ended" { return .ended }
         guard let jsonData = data.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
         else {
@@ -2502,6 +2508,7 @@ public enum SSEParser {
         }
         let room = obj["room"] as? String ?? "home"
         if event == "change" { return .change(room: room) }
+        if event == "gone" { return .gone(room: room) }
         if event == "turn" {
             if let live = parseLiveLeadTurn(room: room, obj: obj) {
                 return .leadTurn(room: room, turn: live)

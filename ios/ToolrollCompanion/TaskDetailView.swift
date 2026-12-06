@@ -157,12 +157,19 @@ struct TaskDetailView: View {
             #endif
         }
         .task(id: taskId) {
+            // The stream joins this task's room while it is on show; a timed read runs only while the stream is down.
+            appState.focusLiveTask(taskId)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: appState.fallbackPoll(legacy: 15))
                 guard !Task.isCancelled else { return }
-                if appState.canAutoRefresh { await appState.loadTask(taskId, quiet: true) }
+                if appState.needsTimedRefresh { await appState.loadTask(taskId, quiet: true) }
             }
         }
+        .onChange(of: appState.liveTaskTicks[taskId]) { _, _ in
+            guard appState.canAutoRefresh else { return }
+            Task { await appState.loadTask(taskId, quiet: true) }
+        }
+        .onDisappear { appState.unfocusLiveTask(taskId) }
         .onChange(of: taskId) { _, _ in
             decisionNote = ""
             showFullPlan = false

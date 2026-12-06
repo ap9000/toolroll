@@ -357,17 +357,25 @@ private struct IPadSidebar: View {
             await prefetch()
         }
         .task(id: "\(filter.rawValue)#\(appState.isDemoMode)") {
+            // The Mac pushes changes (workspace.events): a timed read runs only while that stream is down.
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(filter == .running ? 5 : 15))
+                try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
                 guard !Task.isCancelled else { return }
-                if appState.canAutoRefresh {
-                    await appState.loadInbox(filter.view, quiet: true)
-                    if filter != .running { await appState.loadInbox(.running, quiet: true) }
-                    await appState.loadLiveFleet(quiet: true)
-                }
+                if appState.needsTimedRefresh { await reloadQuietly() }
             }
         }
+        .onChange(of: appState.liveWorkTick) { _, _ in
+            guard appState.canAutoRefresh else { return }
+            Task { await reloadQuietly() }
+        }
         .sensoryFeedback(.selection, trigger: filter)
+    }
+
+    /// The lists on show and the running fleet, read again without a loading state.
+    private func reloadQuietly() async {
+        await appState.loadInbox(filter.view, quiet: true)
+        if filter != .running { await appState.loadInbox(.running, quiet: true) }
+        await appState.loadLiveFleet(quiet: true)
     }
 
     private func prefetch() async {

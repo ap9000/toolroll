@@ -189,6 +189,8 @@ pub struct App {
     /// the setup, in the same project. Never sent by itself.
     pub thread_draft: Option<(Option<String>, String)>,
     pub fetching_live: bool,
+    /// The live stream (GET /live) said hello or ticked since it last ended: what its rooms push isn't read on a timer.
+    pub live_up: bool,
     pub fetching_work: bool,
     /// The task and situation a row that lagged its steps was read again for (once each).
     pub row_refetched: Option<(String, String)>,
@@ -344,6 +346,7 @@ impl App {
             thread_shown: false,
             thread_scroll: 0,
             fetching_live: false,
+            live_up: false,
             fetching_work: false,
             row_refetched: None,
             agents: None,

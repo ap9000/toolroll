@@ -36,6 +36,7 @@ import type { EdgeContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { respond } from "./http.js";
 import { adapterPolicy } from "./route-policy.js";
+import { LIVE_DEVICE_ROOMS, LiveDeviceSink, type LiveDevice, type LiveDeviceRecord } from "../live-device.js";
 import { requestContext } from "./request-context.js";
 import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
@@ -217,6 +218,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // Each Live page's own lead tiles, read as its viewer's saved session now (a page's room key carries the page).
   const liveLeads = new Map<string, () => unknown>();
   const liveTokenProjects = new Map<string, readonly string[] | null>();
+  // A paired phone's lead conversation (deviceStream): keyed by account and thread, read as the phone's chat watch reads it.
+  const deviceChats = new Map<string, () => string | null>();
+  const deviceChatRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
+    { bus: live.bus, onEmpty: key => { deviceChats.delete(key as string); } });
   const agentsLive = createAgentsLiveRooms<Viewer>({ store, bus: live.bus, evidenceRoot: runtime.evidenceRoot, localRunner: runtime.options.localRunner, clock, visible,
     leads: key => liveLeads.get(key)?.() ?? null,
     tokenProjects: key => liveTokenProjects.get(key) ?? null,
@@ -534,12 +539,65 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     response.end();
   }
 
+  /**
+   * A paired phone's room stream (companion workspace.events): the same rooms, fingerprints and settling as GET /live,
+   * admitted with the same checks a page's are, proved by the device's own standing instead of a session. Each room is
+   * re-proved on every signal and keep-alive; a phone that no longer passes hears `gone`. What goes out is only the
+   * room and what happened (live-device.ts): never a snapshot, never presence. A lead conversation is a phone room of
+   * its own (its thread's fingerprint, as the phone's chat watch reads it), since the page's chat room carries content.
+   */
+  function deviceStream(device: LiveDevice, names: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void):
+    { ok: true; close: () => void } | { ok: false; code: "invalid_params" | "not_found" | "not_approver" | "standing_revoked"; message: string } {
+    if (names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return { ok: false, code: "invalid_params", message: `Ask for 1 to ${LIVE_ROOMS_PER_PAGE} different rooms.` };
+    const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
+    if (rooms.some(one => one.room === null || !LIVE_DEVICE_ROOMS.has(one.room.kind))) return { ok: false, code: "invalid_params", message: "Unknown room." };
+    for (const kind of ["workspace", "summary", "agent", "chat"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
+    if (!device.stands()) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
+    const seesRepo = (repo: string | null): boolean => device.as(() => visible(repo) && rowVisible(liveCeiling(), repo) && store.accountCanAccess(device.name, repo));
+    const joins: Array<(connection: LiveConnection) => void> = [];
+    for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
+      if (room.kind === "workspace") {
+        joins.push(connection => workspaceRooms.join("workspace", { name: device.name, room: name, connection, valid: device.stands }));
+      } else if (room.kind === "summary") {
+        const scope = live.projectScopeFor(device.name);
+        if (scope === null) return { ok: false, code: "not_found", message: "No such account." };
+        joins.push(connection => summaryRooms.join(summaryKey(device.name, scope), { name: device.name, room: name, connection,
+          valid: () => device.stands() && live.projectScopeFor(device.name) === scope }));
+      } else if (room.kind === "task") {
+        const family = device.as(() => familyOf(room.task));
+        if (family === null || family.problem !== null || !seesRepo(family.root.repo)) return { ok: false, code: "not_found", message: "No such task." };
+        const repo = family.root.repo, root = family.root.id;
+        joins.push(connection => taskRooms.join(root, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+      } else if (room.kind === "agent") {
+        const run = store.getRun(room.run);
+        const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
+        if (run === null || repo === null || !seesRepo(repo)) return { ok: false, code: "not_found", message: "No such run." };
+        const runId = boardRunOf(store, run.id);
+        joins.push(connection => agentRooms.join(runId, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+      } else if (room.kind === "chat") {
+        if (room.project !== null) return { ok: false, code: "invalid_params", message: "Project conversations aren't on the phone." };
+        const chat = device.chat?.(room.task) ?? null;
+        if (chat === null) return { ok: false, code: device.chat === undefined ? "invalid_params" : room.task === null ? "not_approver" : "not_found", message: "Can't watch that conversation." };
+        const key = JSON.stringify([device.name, chat.key]);
+        joins.push(connection => {
+          deviceChats.set(key, chat.fingerprint);
+          deviceChatRooms.join(key, { name: device.name, room: name, connection, valid: () => device.stands() && chat.valid() });
+        });
+      }
+    }
+    const sink = new LiveDeviceSink(onRecord, onEnd);
+    const connection = new LiveConnection(sink);
+    for (const join of joins) if (connection.open) join(connection);
+    return { ok: true, close: () => sink.close() };
+  }
+
   const detachChat = live.bus.subscribe(() => {
     for (const viewer of [...chatViewers]) admitted(viewer);
   });
   return {
     registrations: handlersOf("live", {}, { live: liveStream, "live.ping": livePing }),
     turnStarted,
+    deviceStream,
     close(): void {
       detachChat();
       workspaceRooms.close();
@@ -547,6 +605,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       teamRooms.close();
       agentRooms.close();
       directChatRooms.close();
+      deviceChatRooms.close();
       agentsLive.rooms.close();
       for (const viewer of [...chatViewers]) viewer.connection.close();
     },

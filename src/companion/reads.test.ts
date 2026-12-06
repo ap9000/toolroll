@@ -216,3 +216,61 @@ describe("the phone's reads, as its account", () => {
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });
   });
 });
+
+describe("workspace.events: the console's room stream for the phone", () => {
+  type Record = { k: string; room?: string };
+  /** The records a stream has sent, and a wait for one: the requirement's own 2 s is the ceiling, the record the fact. */
+  function listen(rooms: string[]) {
+    const records: Record[] = [];
+    const ends: string[] = [];
+    const waiters = new Set<() => void>();
+    const sub = reads.workspaceEvents!(principal, { rooms }, raw => { records.push(JSON.parse(raw.toString("utf8")) as Record); for (const w of [...waiters]) w(); },
+      reason => { ends.push(reason ?? "done"); for (const w of [...waiters]) w(); });
+    const until = (found: () => boolean): Promise<void> => new Promise((resolve, reject) => {
+      if (found()) { resolve(); return; }
+      const check = () => { if (found()) { waiters.delete(check); clearTimeout(timer); resolve(); } };
+      const timer = setTimeout(() => { waiters.delete(check); reject(new Error(`not within 2 s: ${JSON.stringify(records)}`)); }, 2_000); // guard: bound the 2 s delivery requirement itself; the record arriving is the fact waited on
+      waiters.add(check);
+    });
+    return { sub, records, ends, until };
+  }
+
+  test("a store write reaches the phone within 2 s with no poll, naming only the room", async () => {
+    const watch = listen(["workspace", "task:t-mine"]);
+    expect(watch.sub.ok).toBe(true);
+    // Joining says where each room stands (as a page's join does).
+    await watch.until(() => watch.records.filter(one => one.k === "change").length >= 2);
+    const before = watch.records.length;
+    store.createTask({ id: "t-new", title: "Something new" }, new Date());
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));
+    // Never content: a room and what happened, nothing else.
+    for (const one of watch.records) expect(Object.keys(one).sort()).toEqual(one.k === "tick" || one.k === "reload" ? ["k"] : ["k", "room"]);
+    if (watch.sub.ok) watch.sub.unsubscribe();
+  });
+
+  test("a revoked iPhone hears gone and the stream ends; a hidden task's room and rooms the phone has no screen for are refused", async () => {
+    expect(reads.workspaceEvents!(principal, { rooms: ["task:t-hidden"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["task:t-nothing"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["flow:1"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace", "workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: [] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace"], extra: 1 }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    const watch = listen(["workspace", "task:t-mine"]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.length >= 2);
+    revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed");
+    await watch.until(() => watch.ends.length > 0);
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort()).toEqual(["task:t-mine", "workspace"]);
+    expect(watch.ends).toEqual(["done"]);
+    // And a retired phone can't open one.
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "standing_revoked" });
+  });
+
+  test("one run watch carries the main log and the helpers' (file: all); a helper cursor alone is refused", () => {
+    const sub = reads.runWatchSubscribe!(principal, { run: String(visibleRun), file: "all" }, () => {}, () => {});
+    expect(sub.ok).toBe(true);
+    if (sub.ok) sub.unsubscribe();
+    expect(reads.runWatchSubscribe!(principal, { run: String(visibleRun), subCursor: "x" }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.runWatchSubscribe!(principal, { run: String(hiddenRun), file: "all" }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
+  });
+});

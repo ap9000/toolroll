@@ -241,18 +241,18 @@ func ninthCallWaitsForSlot() async throws {
     for task in slow { _ = try await task.value }
 }
 
-@Test("A third watch is refused locally with too_many_streams (the Mac allows 2)")
-func thirdWatchRefused() async throws {
+@Test("A fifth watch is refused locally with too_many_streams (the Mac allows 4: a build, the lead chat and the room stream fit)")
+func fifthWatchRefused() async throws {
     let h = try Harness()
     _ = try await h.connectResult(paths: [hostedRelay])
     await h.mac.set("run.watch.subscribe", .watch([]))
     struct RunParams: Encodable, Sendable { let run: String }
-    let a = try await h.client.watch(method: "run.watch.subscribe", params: RunParams(run: "1"))
-    let b = try await h.client.watch(method: "run.watch.subscribe", params: RunParams(run: "2"))
+    var open: [AsyncThrowingStream<Data, Error>] = []
+    for run in 1...4 { open.append(try await h.client.watch(method: "run.watch.subscribe", params: RunParams(run: String(run)))) }
     await #expect(throws: CompanionRPCError.self) {
-        _ = try await h.client.watch(method: "run.watch.subscribe", params: RunParams(run: "3"))
+        _ = try await h.client.watch(method: "run.watch.subscribe", params: RunParams(run: "5"))
     }
-    _ = (a, b)
+    _ = open
 }
 
 @Test("A unary CHUNK out of order fails the call with invalid_response and CANCELs the stream")
