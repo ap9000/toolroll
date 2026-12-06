@@ -43,7 +43,7 @@ import type { ProviderId } from "./contracts/provider.js";
 import { isAcpProvider } from "./acp-agents.js";
 import { PI_TOOLS_ENV } from "./pi-tools-extension.js";
 import type { AcpMcpOffer } from "./acp-client.js";
-import { SecretLockBusy, SecretStoreError, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, removeValue, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
+import { SecretLockBusy, SecretStoreError, asyncBackend, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, readSealedAsync, removeValue, removeValueAsync, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, writeSealedAsync, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
 import { ACCESS, GRANTED, REFRESH, RenewalLate, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn, withinDeadline } from "./oauth-run-token.js";
 import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS, readToolSpec, type ToolSecret, type ToolSpec } from "./contracts/integration-metadata.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -345,20 +345,63 @@ export function setToolSecret(repo: string, tool: string, name: string, value: s
 
 /** Set (or, with empty values, clear) some secrets of one tool, in one change. */
 export function setToolSecrets(repo: string, tool: string, values: Record<string, string>, state?: string): void {
+  checkedValues(values);
+  const folder = secretFolder(state);
+  withToolLock(folder, repo, tool, () => {
+    const current = changedBy(readToolSecrets(repo, tool, state), values);
+    writeStored(secretBackend(), folder, repo, tool, current);
+    writeNames(folder, repo, tool, Object.keys(current));
+  });
+}
+
+const checkedValues = (values: Record<string, string>) => {
   for (const [name, value] of Object.entries(values)) {
     if (!SECRET_NAME.test(name) || RESERVED_ENV.has(name)) throw new Error("Choose one of the tool's secrets.");
     if (value.length > 8_192 || /[\u0000\r\n]/.test(value)) throw new Error("A secret is one line, up to 8,192 characters.");
   }
+};
+/** `current` with `values` set, an empty one cleared. */
+const changedBy = (current: Record<string, string>, values: Record<string, string>) => {
+  for (const [name, value] of Object.entries(values)) {
+    if (value === "") delete current[name];
+    else current[name] = value;
+  }
+  return current;
+};
+
+/** The longest a sign-in's save may take, the tool's lock and the keychain together, before it counts as failed. */
+export const SECRET_SAVE_MS = 10_000;
+
+/**
+ * setToolSecrets for a sign-in's renewal or connection, without holding the event loop: the keychain's program runs
+ * asynchronously, and the whole save (the tool's lock, the read and the write) is cut off within `timeoutMs`, failing
+ * with SecretStoreError. `expectRefresh`: saved only while the stored refresh token is still that one, the one this
+ * renewal spent; when a reconnection (or another renewal) has replaced or cleared it since, nothing is saved
+ * ("superseded"). Read and write happen under the one lock, so nothing can change it in between.
+ */
+export async function setToolSecretsAsync(repo: string, tool: string, values: Record<string, string>, state?: string,
+  options: { expectRefresh?: string; timeoutMs?: number } = {}): Promise<"saved" | "superseded"> {
+  checkedValues(values);
   const folder = secretFolder(state);
-  withToolLock(folder, repo, tool, () => {
-    const current = readToolSecrets(repo, tool, state);
-    for (const [name, value] of Object.entries(values)) {
-      if (value === "") delete current[name];
-      else current[name] = value;
-    }
-    writeStored(secretBackend(), folder, repo, tool, current);
-    writeNames(folder, repo, tool, Object.keys(current));
-  });
+  const backend = secretBackend();
+  const timeoutMs = options.timeoutMs ?? SECRET_SAVE_MS;
+  // Files kept before the keychain are moved in first, as a read does (nothing to do, and no lock, when there are none).
+  moveIn(backend, folder, repo, tool);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const store = backend === null ? null : asyncBackend(backend, signal);
+  const item = secretItem(folder, repo, tool);
+  return withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}`, async () => {
+    let current: Record<string, string>;
+    if (store === null) current = readSecretFile(toolFile(folder, repo, tool, ".json")) ?? {};
+    else { const text = await readSealedAsync(store, folder, item); current = text === null ? {} : parsedValues(text); }
+    if (options.expectRefresh !== undefined && (current[REFRESH] ?? "") !== options.expectRefresh) return "superseded" as const;
+    const next = changedBy(current, values);
+    if (store === null) writeStored(null, folder, repo, tool, next);
+    else if (Object.keys(next).length === 0) await removeValueAsync(store, item);
+    else await writeSealedAsync(store, folder, item, JSON.stringify(next));
+    writeNames(folder, repo, tool, Object.keys(next));
+    return "saved" as const;
+  }, { staleMs: 30_000, waitMs: timeoutMs });
 }
 
 export function clearToolSecrets(repo: string, tool: string, state?: string): void {
@@ -984,13 +1027,18 @@ export function recordChatToolsWithheld(store: ChatToolStore, turn: ChatToolTurn
 
 /**
  * Each signed-in tool's own access token for this run (oauth-run-token.ts), read and renewed here, outside the fence,
- * one renewal at a time across Toolroll's processes. A rotated refresh token is saved before the run is let in; when
- * it can't be, or anything else fails once a token is made, every token made for this run is revoked, the saved
- * sign-in is left as it was, and the run doesn't start (RunSignInError). Only the new access token joins the launch.
- * A tool that can't be signed in is left out, saying why. Returns how to revoke the run's tokens.
+ * one renewal at a time across Toolroll's processes. A rotated refresh token is saved before the run is let in, without
+ * holding the event loop; when it can't be (a locked keychain, one that doesn't answer in time), that tool's token is
+ * revoked and the run starts without it, with a note to connect it again: the service has likely retired the saved
+ * refresh token already, and a sign-in problem never costs a run its agent. When anything else fails once a token is
+ * made, every token made for this run is revoked, the saved sign-in is left as it was, and the run doesn't start
+ * (RunSignInError). Only the new access token joins the launch. A tool that can't be signed in is left out, saying
+ * why. Returns how to revoke the run's tokens.
  */
 async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
   const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS;
+  // A save gets at most half the run's wait, so a keychain that doesn't answer is said as such, inside the wait.
+  const saveMs = Math.min(SECRET_SAVE_MS, Math.ceil(waitMs / 2));
   const repo = launch.repo;
   const revokes: (() => Promise<void>)[] = [];
   if (repo === undefined) return revokes;
@@ -1008,10 +1056,17 @@ async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: 
         const answer = await mintRunToken(values, { scope, now: options.now, signal: turn.signal, ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
         // A token for a run that stopped waiting is revoked now, never left to run out.
         if (answer.ok && answer.token.revoke !== null) { if (turn.wanted()) revokes.push(answer.token.revoke); else void answer.token.revoke(); }
-        // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in.
+        // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in. A save that
+        // outlives the deadline is still only made over the refresh token this renewal spent (a reconnection wins).
         if (answer.ok && answer.token.rotated !== null && turn.held()) {
-          try { setToolSecrets(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home); }
-          catch { throw new RunSignInError(`${tool.spec.name}'s renewed sign-in couldn't be saved, so this run didn't start. Check that the keychain is unlocked, then try again.`); }
+          const saved = await setToolSecretsAsync(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home, { expectRefresh: values[REFRESH]!, timeoutMs: saveMs }).catch(() => null);
+          if (saved === null) {
+            // The service has most likely retired the saved refresh token already, so refusing the run would save
+            // nothing: the run goes on without this tool, its token is revoked, and the person is told to connect it again.
+            const revoke = answer.token.revoke;
+            if (revoke !== null) { const at = revokes.indexOf(revoke); if (at >= 0) revokes.splice(at, 1); void revoke(); }
+            return { ok: false as const, reason: "its renewed sign-in couldn't be saved; connect it again on the Tools page" };
+          }
         }
         return answer;
       }, { waitMs });

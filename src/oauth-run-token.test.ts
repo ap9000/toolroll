@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
-import { RunSignInError, addToolTo, prepareRunTools, readToolSecrets, setToolSecrets, toolSecretsDir, type ToolLaunchArgs, type ToolSpec } from "./project-tools.js";
+import { addToolTo, prepareRunTools, readToolSecrets, setToolSecrets, toolSecretsDir, type ToolLaunchArgs, type ToolSpec } from "./project-tools.js";
 import { SecretStoreError, chooseSecretStore, type SecretBackend } from "./tool-secret-store.js";
 import { runScope } from "./oauth-run-token.js";
 import { register } from "./runner.js";
@@ -282,7 +282,9 @@ function keychainFailingFor(tool: string): { backend: SecretBackend; failing: bo
   return control;
 }
 
-test("a renewed sign-in that can't be saved stops the run: every token made for it is revoked, and the saved sign-ins stay as they were", async () => {
+const UNSAVED = "its renewed sign-in couldn't be saved; connect it again on the Tools page";
+
+test("a renewed sign-in that can't be saved leaves that tool out of the run with a note to connect it again: its token is revoked, the other tools and the agent still start", async () => {
   const keychain = keychainFailingFor("notion");
   chooseSecretStore(keychain.backend);
   await connect();
@@ -290,19 +292,42 @@ test("a renewed sign-in that can't be saved stops the run: every token made for 
   await connect({}, {}, "notion");
   const notion = svc;
   keychain.failing = true;
-  await expect(prepareRunTools(runs(), 1, "claude", { home: dir, now: T0, containment: { platform: "darwin", fence: "macos-sandbox" } })).rejects.toThrow(new RunSignInError("notion's renewed sign-in couldn't be saved, so this run didn't start. Check that the keychain is unlocked, then try again."));
-  // Both services made this run a token; both were revoked before the run could start, and nothing was recorded for it.
-  for (const one of [linear, notion]) {
-    expect(one.seen.filter(seen => seen.path === "/token")).toHaveLength(1);
-    expect(one.seen.filter(seen => seen.path === "/revoke").map(seen => seen.form["token"])).toEqual(["run-access-1"]);
-    expect(one.live.size).toBe(0);
-  }
-  expect(recorded).toEqual([]);
-  // Notion's saved sign-in is the one from before; Linear's rotation was saved, as it happened before the failure.
+  const launch = await prepareRunTools(runs(), 1, "claude", { home: dir, now: T0, containment: { platform: "darwin", fence: "macos-sandbox" } });
+  try {
+    expect(JSON.parse(recorded[0]!)).toEqual({ provider: "claude", tools: [{ name: "linear", digest: expect.any(String) }], skipped: [{ name: "notion", reason: UNSAVED }] });
+    // Notion made this run a token it can't keep: revoked at once. Linear's token is the run's until it ends.
+    await expect.poll(() => notion.seen.filter(seen => seen.path === "/revoke").map(seen => seen.form["token"])).toEqual(["run-access-1"]);
+    expect(notion.live.size).toBe(0);
+    expect(linear.live).toEqual(new Set(["run-access-1"]));
+    expect((await use(launch)).status).toBe(200);
+  } finally { launch.cleanup(); }
+  await expect.poll(() => linear.live.size).toBe(0);
+  // Notion's saved sign-in is the one from before; Linear's rotation was saved.
   keychain.failing = false;
   expect(readToolSecrets(repo, "notion", dir)["OAUTH_REFRESH_TOKEN"]).toBe(REFRESH_0);
   expect(readToolSecrets(repo, "linear", dir)["OAUTH_REFRESH_TOKEN"]).toBe("refresh-rotated-1");
   await new Promise<void>(done => linear.server.close(() => done()));
+});
+
+test("a keychain that never answers a renewed sign-in's save holds nothing still: the save gives up within its bound, timers keep firing, and the run starts without that tool", async () => {
+  const keychain = keychainFailingFor("linear");
+  // Answers reads; a save never answers and ignores every abort, as a hung `security` would without its kill.
+  keychain.backend.setAsync = () => new Promise<"ok">(() => undefined);
+  chooseSecretStore(keychain.backend);
+  await connect();
+  let ticks = 0;
+  const ticker = setInterval(() => { ticks++; }, 10);
+  const started = Date.now();
+  try {
+    const launch = await prepareRunTools(runs(), 1, "claude", { home: dir, now: T0, containment: { platform: "darwin", fence: "macos-sandbox" }, signInWaitMs: 600 });
+    launch.cleanup();
+  } finally { clearInterval(ticker); }
+  // The save's bound is half the run's wait (300 ms): it gave up there, not at the wait, and the event loop ran meanwhile.
+  expect(Date.now() - started).toBeLessThan(5_000);
+  expect(ticks).toBeGreaterThan(5);
+  expect(JSON.parse(recorded[0]!)).toMatchObject({ tools: [], skipped: [{ name: "linear", reason: UNSAVED }] });
+  await expect.poll(() => svc.seen.filter(seen => seen.path === "/revoke").map(seen => seen.form["token"])).toEqual(["run-access-1"]);
+  expect(readToolSecrets(repo, "linear", dir)["OAUTH_REFRESH_TOKEN"]).toBe(REFRESH_0);
 });
 
 test("renewals are one at a time across Toolroll's processes: four processes starting runs at once all sign in against a service that rotates on every use", async () => {
@@ -335,7 +360,7 @@ process.exit(0);
   expect(readToolSecrets(repo, "linear", dir)["OAUTH_REFRESH_TOKEN"]).toBe("refresh-rotated-4");
 }, 90_000);
 
-test("through the gateway: a run whose renewed sign-in can't be saved is refused before any agent starts, with its token revoked", async () => {
+test("through the gateway: a run whose renewed sign-in can't be saved still starts its agent, without that tool and with its token revoked", async () => {
   repo = join(dir, "repo");
   const worktree = join(dir, "state", "worktrees", "repo", "task");
   for (const path of [repo, worktree]) mkdirSync(path, { recursive: true });
@@ -353,12 +378,18 @@ test("through the gateway: a run whose renewed sign-in can't be saved is refused
   if (!took.ok) throw new Error("claim");
   const run = store.startRun({ taskRef: ref, leaseId: "lease-oauth", runner: "builder-1", branch: "b", worktree, route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: T0 });
   keychain.failing = true;
-  let spawned = false;
+  let config: string | null = null;
+  const runner = async (_file: string, args: readonly string[], options?: { onSessionId?: (id: string) => void }) => {
+    config = readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8");
+    options?.onSessionId?.("session-1");
+    return { code: 0, stderr: "", timedOut: false, notFound: false, stdout: `${JSON.stringify({ type: "system", subtype: "init", session_id: "session-1" })}\n${JSON.stringify({ type: "result", subtype: "success", session_id: "session-1", result: "done" })}\n` };
+  };
   const invoked = await invokeAgent(store, run, { provider: "claude", model: null }, { phase: "build", brief: "go", maxTurns: 5, permissionMode: "auto", skipPermissions: true, resumeSession: null },
-    { keyHome: dir, clock: () => T0, cwd: worktree, runner: (async () => { spawned = true; throw new Error("never started"); }) as never });
-  expect(invoked).toMatchObject({ kind: "refused", reason: "containment", diagnostic: "linear's renewed sign-in couldn't be saved, so this run didn't start. Check that the keychain is unlocked, then try again." });
-  expect(spawned).toBe(false);
-  expect(svc.seen.filter(one => one.path === "/revoke").map(one => one.form["token"])).toEqual(["run-access-1"]);
+    { keyHome: dir, clock: () => T0, cwd: worktree, runner: runner as never });
+  expect(invoked.kind).toBe("ran");
+  expect(JSON.parse(config!)).toEqual({ mcpServers: {} });
+  expect(store.runTools(run)).toMatchObject({ skipped: [{ name: "linear", reason: UNSAVED }] });
+  await expect.poll(() => svc.seen.filter(one => one.path === "/revoke").map(one => one.form["token"])).toEqual(["run-access-1"]);
   expect(svc.live.size).toBe(0);
   keychain.failing = false;
   expect(readToolSecrets(repo, "linear", dir)["OAUTH_REFRESH_TOKEN"]).toBe(REFRESH_0);

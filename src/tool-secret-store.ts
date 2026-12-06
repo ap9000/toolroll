@@ -28,7 +28,7 @@
  * something else put there first is refused, never used.
  */
 import { inReadOnlyRequest } from "./read-only-request.js";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
@@ -46,6 +46,13 @@ export type SecretBackend = {
   /** `create`: only when no item is there yet ("exists" when one is). */
   set(item: SecretItem, value: string, options?: { create?: boolean }): "ok" | "exists";
   remove(item: SecretItem): void;
+  /**
+   * The same three without holding the event loop (renewing a sign-in): each command's program is killed when
+   * `signal` aborts or after STORE_COMMAND_MS. A backend without them is run through its plain ones (asyncBackend).
+   */
+  getAsync?(item: SecretItem, signal?: AbortSignal): Promise<string | null>;
+  setAsync?(item: SecretItem, value: string, options?: { create?: boolean }, signal?: AbortSignal): Promise<"ok" | "exists">;
+  removeAsync?(item: SecretItem, signal?: AbortSignal): Promise<void>;
 };
 
 export class SecretStoreError extends Error {}
@@ -68,38 +75,83 @@ const checked = (item: SecretItem) => {
   if (!SAFE.test(item.service) || !SAFE.test(item.account)) throw new SecretStoreError("A secret's address can't be used.");
 };
 
+/** The longest one store command may take when run without holding the event loop: its program is killed then. */
+export const STORE_COMMAND_MS = 10_000;
+/** Said when the store didn't answer in time (a command killed at its bound, or the caller's own bound). */
+export const STORE_TIMED_OUT = "This computer's keychain didn't answer in time.";
+
+type Ran = { code: number | null; stdout: string; stderr: string };
+
+/**
+ * One store command, its program run without holding the event loop: the same program, arguments, input and
+ * environment as the plain path, killed (SIGKILL) when `signal` aborts or after STORE_COMMAND_MS.
+ */
+function runAsync(binary: string, args: readonly string[], input: string, signal: AbortSignal | undefined, unreachable: string): Promise<Ran> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) { reject(new SecretStoreError(STORE_TIMED_OUT)); return; }
+    let child: ReturnType<typeof spawn>;
+    try { child = spawn(binary, args, { env: storeEnv(), stdio: ["pipe", "pipe", "pipe"] }); } catch { reject(new SecretStoreError(unreachable)); return; }
+    let stdout = "", stderr = "", settled = false;
+    const finish = (then: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
+      then();
+    };
+    const stop = () => { child.kill("SIGKILL"); finish(() => reject(new SecretStoreError(STORE_TIMED_OUT))); };
+    const timer = setTimeout(stop, STORE_COMMAND_MS);
+    signal?.addEventListener("abort", stop, { once: true });
+    child.stdout!.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr!.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    // A program that exits before reading its input: the write fails quietly, and its exit status says what happened.
+    child.stdin!.on("error", () => undefined);
+    child.on("error", () => { child.kill("SIGKILL"); finish(() => reject(new SecretStoreError(unreachable))); });
+    child.on("close", code => finish(() => resolve({ code, stdout, stderr })));
+    child.stdin!.end(input);
+  });
+}
+
 /** The macOS Keychain, through `security -i` (`keychain`: a keychain file instead of the user's own, for tests). */
 export function macosKeychain(options: { keychain?: string; binary?: string } = {}): SecretBackend {
   const binary = options.binary ?? "/usr/bin/security";
   if (options.keychain !== undefined && !/^\/[A-Za-z0-9._/-]+$/.test(options.keychain)) throw new SecretStoreError("That keychain path can't be used.");
   const where = options.keychain === undefined ? "" : ` ${options.keychain}`;
+  const unreachable = "The macOS Keychain couldn't be reached.";
   /** One command on stdin; `security -i` exits with that command's status. */
-  const run = (command: string) => {
+  const run = (command: string): Ran => {
     const done = spawnSync(binary, ["-i"], { input: `${command}\n`, encoding: "utf8", timeout: 20_000, env: storeEnv(), stdio: ["pipe", "pipe", "pipe"] });
-    if (done.error !== undefined) throw new SecretStoreError("The macOS Keychain couldn't be reached.");
-    return { code: done.status, stdout: done.stdout };
+    if (done.error !== undefined) throw new SecretStoreError(unreachable);
+    return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   };
+  const runLater = (command: string, signal?: AbortSignal) => runAsync(binary, ["-i"], `${command}\n`, signal, unreachable);
   const named = (item: SecretItem) => { checked(item); return `-a ${item.account} -s ${item.service}`; };
+  const find = (item: SecretItem) => `find-generic-password ${named(item)} -w${where}`;
+  const found = (done: Ran) => {
+    if (done.code === 44) return null;
+    if (done.code !== 0) throw new SecretStoreError("The macOS Keychain refused to read a tool's secrets. Unlock it and try again.");
+    return done.stdout.replace(/\n$/, "");
+  };
+  const add = (item: SecretItem, value: string, create: boolean) => {
+    if (!SAFE.test(value) || value.length > 3_000) throw new SecretStoreError("A secret's stored form can't be used.");
+    return `add-generic-password ${create ? "" : "-U "}${named(item)} -l "${LABEL}" -w ${value}${where}`;
+  };
+  const added = (done: Ran, create: boolean): "ok" | "exists" => {
+    if (done.code === 45 && create) return "exists";
+    if (done.code !== 0) throw new SecretStoreError("The macOS Keychain refused to save a tool's secrets. Unlock it and try again.");
+    return "ok";
+  };
+  const del = (item: SecretItem) => `delete-generic-password ${named(item)}${where}`;
+  const deleted = (done: Ran) => { if (done.code !== 0 && done.code !== 44) throw new SecretStoreError("The macOS Keychain refused to remove a tool's secrets."); };
   return {
     kind: "macos-keychain",
     limit: 3_000,
-    get(item) {
-      const done = run(`find-generic-password ${named(item)} -w${where}`);
-      if (done.code === 44) return null;
-      if (done.code !== 0) throw new SecretStoreError("The macOS Keychain refused to read a tool's secrets. Unlock it and try again.");
-      return done.stdout.replace(/\n$/, "");
-    },
-    set(item, value, setOptions = {}) {
-      if (!SAFE.test(value) || value.length > this.limit) throw new SecretStoreError("A secret's stored form can't be used.");
-      const done = run(`add-generic-password ${setOptions.create === true ? "" : "-U "}${named(item)} -l "${LABEL}" -w ${value}${where}`);
-      if (done.code === 45 && setOptions.create === true) return "exists";
-      if (done.code !== 0) throw new SecretStoreError("The macOS Keychain refused to save a tool's secrets. Unlock it and try again.");
-      return "ok";
-    },
-    remove(item) {
-      const done = run(`delete-generic-password ${named(item)}${where}`);
-      if (done.code !== 0 && done.code !== 44) throw new SecretStoreError("The macOS Keychain refused to remove a tool's secrets.");
-    },
+    get: item => found(run(find(item))),
+    set: (item, value, setOptions = {}) => added(run(add(item, value, setOptions.create === true)), setOptions.create === true),
+    remove: item => deleted(run(del(item))),
+    getAsync: async (item, signal) => found(await runLater(find(item), signal)),
+    setAsync: async (item, value, setOptions = {}, signal) => added(await runLater(add(item, value, setOptions.create === true), signal), setOptions.create === true),
+    removeAsync: async (item, signal) => deleted(await runLater(del(item), signal)),
   };
 }
 
@@ -107,33 +159,79 @@ export function macosKeychain(options: { keychain?: string; binary?: string } = 
 export function secretService(options: { binary: string }): SecretBackend {
   const binary = options.binary;
   if (!binary.startsWith("/")) throw new SecretStoreError("The keyring's program must be named by its full path.");
-  const run = (args: string[], input?: string) => {
+  const unreachable = "This computer's keyring couldn't be reached.";
+  const run = (args: string[], input?: string): Ran => {
     const done = spawnSync(binary, args, { input: input ?? "", encoding: "utf8", timeout: 20_000, env: storeEnv(), stdio: ["pipe", "pipe", "pipe"] });
-    if (done.error !== undefined) throw new SecretStoreError("This computer's keyring couldn't be reached.");
+    if (done.error !== undefined) throw new SecretStoreError(unreachable);
     return { code: done.status, stdout: done.stdout, stderr: done.stderr };
   };
+  const runLater = (args: string[], input: string | undefined, signal?: AbortSignal) => runAsync(binary, args, input ?? "", signal, unreachable);
   const named = (item: SecretItem) => { checked(item); return ["service", item.service, "account", item.account]; };
+  const found = (done: Ran) => {
+    if (done.code === 0) return done.stdout.replace(/\n$/, "");
+    if (done.code === 1 && done.stdout === "" && done.stderr.trim() === "") return null;
+    throw new SecretStoreError("This computer's keyring refused to read a tool's secrets. Unlock it and try again.");
+  };
+  const store = (item: SecretItem, value: string) => {
+    if (!SAFE.test(value)) throw new SecretStoreError("A secret's stored form can't be used.");
+    return ["store", `--label=${LABEL}`, ...named(item)];
+  };
+  const stored = (done: Ran): "ok" => { if (done.code !== 0) throw new SecretStoreError("This computer's keyring refused to save a tool's secrets. Unlock it and try again."); return "ok"; };
+  const cleared = (done: Ran) => {
+    if (done.code !== 0 && !(done.code === 1 && done.stderr.trim() === "")) throw new SecretStoreError("This computer's keyring refused to remove a tool's secrets.");
+  };
   const backend: SecretBackend = {
     kind: "secret-service",
     limit: 1_000_000,
-    get(item) {
-      const done = run(["lookup", ...named(item)]);
-      if (done.code === 0) return done.stdout.replace(/\n$/, "");
-      if (done.code === 1 && done.stdout === "" && done.stderr.trim() === "") return null;
-      throw new SecretStoreError("This computer's keyring refused to read a tool's secrets. Unlock it and try again.");
-    },
+    get: item => found(run(["lookup", ...named(item)])),
     set(item, value, setOptions = {}) {
-      if (!SAFE.test(value)) throw new SecretStoreError("A secret's stored form can't be used.");
+      const args = store(item, value);
       if (setOptions.create === true && backend.get(item) !== null) return "exists";
-      if (run(["store", `--label=${LABEL}`, ...named(item)], value).code !== 0) throw new SecretStoreError("This computer's keyring refused to save a tool's secrets. Unlock it and try again.");
-      return "ok";
+      return stored(run(args, value));
     },
-    remove(item) {
-      const done = run(["clear", ...named(item)]);
-      if (done.code !== 0 && !(done.code === 1 && done.stderr.trim() === "")) throw new SecretStoreError("This computer's keyring refused to remove a tool's secrets.");
+    remove: item => cleared(run(["clear", ...named(item)])),
+    getAsync: async (item, signal) => found(await runLater(["lookup", ...named(item)], undefined, signal)),
+    async setAsync(item, value, setOptions = {}, signal) {
+      const args = store(item, value);
+      if (setOptions.create === true && await backend.getAsync!(item, signal) !== null) return "exists";
+      return stored(await runLater(args, value, signal));
     },
+    removeAsync: async (item, signal) => cleared(await runLater(["clear", ...named(item)], undefined, signal)),
   };
   return backend;
+}
+
+/** A backend's commands that never hold the event loop for long (see SecretBackend's async ones). */
+export type AsyncSecretBackend = {
+  limit: number;
+  get(item: SecretItem): Promise<string | null>;
+  set(item: SecretItem, value: string, options?: { create?: boolean }): Promise<"ok" | "exists">;
+  remove(item: SecretItem): Promise<void>;
+};
+
+/** `work`, rejected with STORE_TIMED_OUT once `signal` aborts, whether or not the backend itself heeds it. */
+function bounded<T>(signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  if (signal?.aborted === true) return Promise.reject(new SecretStoreError(STORE_TIMED_OUT));
+  const ran = work();
+  if (signal === undefined) return ran;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(new SecretStoreError(STORE_TIMED_OUT));
+    signal.addEventListener("abort", stop, { once: true });
+    void ran.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
+  });
+}
+
+/**
+ * `backend`'s async commands, each bounded by `signal`; a backend with only plain ones (a test's own, in memory) has
+ * them run as they are.
+ */
+export function asyncBackend(backend: SecretBackend, signal?: AbortSignal): AsyncSecretBackend {
+  return {
+    limit: backend.limit,
+    get: item => bounded(signal, () => backend.getAsync?.(item, signal) ?? Promise.resolve().then(() => backend.get(item))),
+    set: (item, value, options = {}) => bounded(signal, () => backend.setAsync?.(item, value, options, signal) ?? Promise.resolve().then(() => backend.set(item, value, options))),
+    remove: item => bounded(signal, () => backend.removeAsync?.(item, signal) ?? Promise.resolve().then(() => backend.remove(item))),
+  };
 }
 
 const myUid = (): number | null => process.getuid?.() ?? null;
@@ -216,24 +314,41 @@ const HEAD = /^v1\.([0-9a-f]{8})\.([1-9][0-9]?)\.([0-9a-f]{16})\.([A-Za-z0-9_-]*
 const digestOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const chunkItem = (item: SecretItem, generation: string, index: number): SecretItem => ({ service: item.service, account: `${item.account}.${generation}.${index}` });
 
-function readHead(backend: SecretBackend, item: SecretItem): { generation: string; count: number; digest: string; first: string } | null {
-  const head = backend.get(item);
+type Head = { generation: string; count: number; digest: string; first: string };
+const parsedHead = (head: string | null): Head | null => {
   if (head === null) return null;
   const parts = HEAD.exec(head);
   if (parts === null) throw new SecretStoreError("A tool's stored secrets are damaged.");
   return { generation: parts[1]!, count: Number(parts[2]), digest: parts[3]!, first: parts[4]! };
+};
+function readHead(backend: SecretBackend, item: SecretItem): Head | null {
+  return parsedHead(backend.get(item));
 }
+/** A head's value from its chunks as read; null when one is missing or the whole doesn't match its checksum. */
+const joined = (head: Head, rest: readonly (string | null)[]): string | null => {
+  // Each chunk starts "c." so none begins with "-" and reads as an option.
+  const text = [head.first, ...rest.map(one => /^c\.([A-Za-z0-9_-]+)$/.exec(one ?? "")?.[1] ?? "\u0000")].join("");
+  return !text.includes("\u0000") && digestOf(text) === head.digest ? Buffer.from(text, "base64url").toString("utf8") : null;
+};
+/** `text` as one new generation of chunks, and the head that names them. */
+const chunked = (limit: number, text: string): { generation: string; chunks: string[]; head: string } => {
+  const encoded = Buffer.from(text, "utf8").toString("base64url");
+  const generation = randomBytes(4).toString("hex");
+  const firstRoom = limit - 40;
+  const chunks = [encoded.slice(0, firstRoom), ...(encoded.slice(firstRoom).match(new RegExp(`.{1,${limit - 2}}`, "g")) ?? [])];
+  if (chunks.length > 99) throw new SecretStoreError("A tool's secrets are too large to store.");
+  return { generation, chunks, head: `v1.${generation}.${chunks.length}.${digestOf(encoded)}.${chunks[0]}` };
+};
 
 /** The text stored at `item`, or null when nothing is. A head read while a writer replaces it is read again. */
 export function readValue(backend: SecretBackend, item: SecretItem): string | null {
   for (let attempt = 0; ; attempt++) {
     const head = readHead(backend, item);
     if (head === null) return null;
-    const chunks = [head.first];
-    // Each chunk starts "c." so none begins with "-" and reads as an option.
-    for (let index = 1; index < head.count; index++) chunks.push(/^c\.([A-Za-z0-9_-]+)$/.exec(backend.get(chunkItem(item, head.generation, index)) ?? "")?.[1] ?? "\u0000");
-    const text = chunks.join("");
-    if (!text.includes("\u0000") && digestOf(text) === head.digest) return Buffer.from(text, "base64url").toString("utf8");
+    const rest: (string | null)[] = [];
+    for (let index = 1; index < head.count; index++) rest.push(backend.get(chunkItem(item, head.generation, index)));
+    const text = joined(head, rest);
+    if (text !== null) return text;
     if (attempt >= 2) throw new SecretStoreError("A tool's stored secrets are damaged.");
   }
 }
@@ -243,14 +358,10 @@ export function readValue(backend: SecretBackend, item: SecretItem): string | nu
  * generation's chunks are removed. `create`: only when nothing is stored there yet.
  */
 export function writeValue(backend: SecretBackend, item: SecretItem, text: string, options: { create?: boolean } = {}): "ok" | "exists" {
-  const encoded = Buffer.from(text, "utf8").toString("base64url");
-  const generation = randomBytes(4).toString("hex");
-  const firstRoom = backend.limit - 40;
-  const chunks = [encoded.slice(0, firstRoom), ...(encoded.slice(firstRoom).match(new RegExp(`.{1,${backend.limit - 2}}`, "g")) ?? [])];
-  if (chunks.length > 99) throw new SecretStoreError("A tool's secrets are too large to store.");
+  const { generation, chunks, head } = chunked(backend.limit, text);
   const before = options.create === true ? null : readHead(backend, item);
   for (let index = 1; index < chunks.length; index++) backend.set(chunkItem(item, generation, index), `c.${chunks[index]!}`, { create: true });
-  const placed = backend.set(item, `v1.${generation}.${chunks.length}.${digestOf(encoded)}.${chunks[0]}`, options);
+  const placed = backend.set(item, head, options);
   const stale = placed === "exists" ? { generation, count: chunks.length } : before;
   if (stale !== null) for (let index = 1; index < stale.count; index++) backend.remove(chunkItem(item, stale.generation, index));
   return placed;
@@ -258,10 +369,45 @@ export function writeValue(backend: SecretBackend, item: SecretItem, text: strin
 
 /** Remove what is stored at `item`, every chunk with it. */
 export function removeValue(backend: SecretBackend, item: SecretItem): void {
-  let head: ReturnType<typeof readHead> = null;
+  let head: Head | null = null;
   try { head = readHead(backend, item); } catch { head = null; }
   backend.remove(item);
   if (head !== null) for (let index = 1; index < head.count; index++) backend.remove(chunkItem(item, head.generation, index));
+}
+
+/** readValue, without holding the event loop (asyncBackend). */
+export async function readValueAsync(backend: AsyncSecretBackend, item: SecretItem): Promise<string | null> {
+  for (let attempt = 0; ; attempt++) {
+    const head = parsedHead(await backend.get(item));
+    if (head === null) return null;
+    const rest: (string | null)[] = [];
+    for (let index = 1; index < head.count; index++) rest.push(await backend.get(chunkItem(item, head.generation, index)));
+    const text = joined(head, rest);
+    if (text !== null) return text;
+    if (attempt >= 2) throw new SecretStoreError("A tool's stored secrets are damaged.");
+  }
+}
+
+/** writeValue, without holding the event loop: the same order, so a write cut off part way leaves the old value or the new one. */
+export async function writeValueAsync(backend: AsyncSecretBackend, item: SecretItem, text: string, options: { create?: boolean } = {}): Promise<"ok" | "exists"> {
+  const { generation, chunks, head } = chunked(backend.limit, text);
+  const before = options.create === true ? null : parsedHead(await backend.get(item));
+  for (let index = 1; index < chunks.length; index++) await backend.set(chunkItem(item, generation, index), `c.${chunks[index]!}`, { create: true });
+  const placed = await backend.set(item, head, options);
+  const stale = placed === "exists" ? { generation, count: chunks.length } : before;
+  if (stale !== null) for (let index = 1; index < stale.count; index++) await backend.remove(chunkItem(item, stale.generation, index));
+  return placed;
+}
+
+/** removeValue, without holding the event loop. */
+export async function removeValueAsync(backend: AsyncSecretBackend, item: SecretItem): Promise<void> {
+  let head: Head | null = null;
+  try { head = parsedHead(await backend.get(item)); } catch (error) {
+    if (error instanceof SecretStoreError && error.message === STORE_TIMED_OUT) throw error;
+    head = null;
+  }
+  await backend.remove(item);
+  if (head !== null) for (let index = 1; index < head.count; index++) await backend.remove(chunkItem(item, head.generation, index));
 }
 
 // ---- Toolroll's own folder for secrets ----------------------------------------------------------------------------
@@ -536,9 +682,14 @@ const takeLock = (lock: string, staleMs: number): boolean => {
 };
 
 const held = new Map<string, number>();
+/** Locks this process holds for work that waits (withSecretLockAsync). */
+const heldAsync = new Set<string>();
 /** One change at a time to what `name` keeps, across Toolroll's processes (a lock file in the folder), re-entrant within one. */
 export function withSecretLock<T>(folder: SecretFolder, name: string, work: () => T): T {
   const lock = lockFile(folder, name);
+  // Held by this process's own work that waits (a renewal's save): waiting here would hold the event loop it needs to
+  // finish, so this change is refused at once rather than after the wait.
+  if (heldAsync.has(lock)) throw new SecretStoreError("A tool's secrets are being changed elsewhere. Try again in a moment.");
   if ((held.get(lock) ?? 0) > 0) { held.set(lock, held.get(lock)! + 1); try { return work(); } finally { held.set(lock, held.get(lock)! - 1); } }
   for (let tries = 0; !takeLock(lock, 30_000); tries++) {
     if (tries > 400) throw new SecretStoreError("A tool's secrets are being changed elsewhere. Try again in a moment.");
@@ -558,7 +709,8 @@ export async function withSecretLockAsync<T>(folder: SecretFolder, name: string,
     if (Date.now() - started > (options.waitMs ?? 120_000)) throw new SecretLockBusy("A sign-in is being renewed elsewhere. Try again in a moment.");
     await sleep(25);
   }
-  try { return await work(); } finally { rmSync(lock, { force: true }); }
+  heldAsync.add(lock);
+  try { return await work(); } finally { heldAsync.delete(lock); rmSync(lock, { force: true }); }
 }
 
 // ---- sealed with the folder's key ----------------------------------------------------------------------------------
@@ -597,6 +749,17 @@ export function readSealed(backend: SecretBackend, folder: SecretFolder, item: S
 /** Keep `text` at `item`, sealed. */
 export function writeSealed(backend: SecretBackend, folder: SecretFolder, item: SecretItem, text: string, options: { create?: boolean } = {}): "ok" | "exists" {
   return writeValue(backend, item, seal(text, item, folder), options);
+}
+
+/** readSealed, without holding the event loop (asyncBackend). */
+export async function readSealedAsync(backend: AsyncSecretBackend, folder: SecretFolder, item: SecretItem): Promise<string | null> {
+  const text = await readValueAsync(backend, item);
+  return text === null ? null : unseal(text, item, folder);
+}
+
+/** writeSealed, without holding the event loop (asyncBackend). */
+export function writeSealedAsync(backend: AsyncSecretBackend, folder: SecretFolder, item: SecretItem, text: string, options: { create?: boolean } = {}): Promise<"ok" | "exists"> {
+  return writeValueAsync(backend, item, seal(text, item, folder), options);
 }
 
 // ---- what Toolroll holds for integrations -------------------------------------------------------------------------

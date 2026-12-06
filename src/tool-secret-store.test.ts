@@ -19,8 +19,8 @@ import { dirname, join } from "node:path";
 import type { Server } from "node:http";
 import { addToolTo, clearToolSecrets, credentialModeOf, prepareRunTools, readToolSecrets, secretsSetFor, setToolSecret, setToolSecrets, startToolSecrets, toolSecretStorage, toolSecretsDir, type ToolSpec } from "./project-tools.js";
 import {
-  SECRET_TOOL_PATHS, SecretStoreError, UNANSWERED_WORDS, chooseSecretStore, detectSecretStore, forgetSecretFolders, macosKeychain, memoryAnchor, prepareSecretFolder,
-  readValue, registerSecretFolder, secretService, trustedProgram, writeHeldSecret, writeValue, type SecretBackend,
+  SECRET_TOOL_PATHS, STORE_TIMED_OUT, SecretStoreError, UNANSWERED_WORDS, asyncBackend, chooseSecretStore, detectSecretStore, forgetSecretFolders, macosKeychain, memoryAnchor, prepareSecretFolder,
+  readValue, readValueAsync, registerSecretFolder, removeValueAsync, secretService, trustedProgram, writeHeldSecret, writeValue, writeValueAsync, type SecretBackend,
 } from "./tool-secret-store.js";
 import { readLinearKey, readHookSecret, saveLinearKey } from "./flow-triggers.js";
 import { readGoogleMail } from "./google-mail.js";
@@ -198,6 +198,44 @@ describe("no secret is ever in a store program's arguments", () => {
       expect(seen.listing.every(line => line.includes(paths.binary))).toBe(true);
       expect(seen.listing.filter(line => line.includes("canary")).map(redact)).toEqual([]);
     }
+  });
+});
+
+describe("a save that waits on the keychain never holds the event loop", () => {
+  test("async commands keep and read back a value in chunks, readable by the plain path, with every value still on stdin: macOS Keychain and Secret Service", async () => {
+    for (const [paths, backend] of [(() => { const one = fakeSecurity(); return [one, macosKeychain({ binary: one.binary })] as const; })(), (() => { const one = fakeSecretTool(); return [one, secretService({ binary: one.binary })] as const; })()]) {
+      const item = { service: "toolroll-tool-secrets.test", account: "async" };
+      const store = asyncBackend(backend, AbortSignal.timeout(20_000));
+      expect(await writeValueAsync(store, item, CANARY)).toBe("ok");
+      expect(await readValueAsync(store, item) === CANARY).toBe(true);
+      expect(readValue(backend, item) === CANARY).toBe(true);
+      expect(await writeValueAsync(store, item, "second", { create: true })).toBe("exists");
+      await removeValueAsync(store, item);
+      expect(await readValueAsync(store, item)).toBeNull();
+      expect(readdirSync(paths.items)).toEqual([]);
+      expect(lines(paths.argv).filter(line => line.includes("canary")).map(redact)).toEqual([]);
+    }
+  });
+
+  test("a keychain program that never answers is killed at the save's bound, and timers keep firing meanwhile", async () => {
+    const paths = standIn("security");
+    writeFileSync(paths.binary, `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(join(dir, "security", "pids"))} + "/" + process.pid, "");
+setInterval(() => undefined, 1000);
+`, { mode: 0o755 });
+    let ticks = 0;
+    const ticker = setInterval(() => { ticks++; }, 10);
+    const started = Date.now();
+    try {
+      await expect(writeValueAsync(asyncBackend(macosKeychain({ binary: paths.binary }), AbortSignal.timeout(300)), { service: "toolroll-tool-secrets.test", account: "hung" }, CANARY))
+        .rejects.toThrow(new SecretStoreError(STORE_TIMED_OUT));
+    } finally { clearInterval(ticker); }
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(ticks).toBeGreaterThan(5);
+    // The program it started is gone, not left waiting.
+    const [pid] = readdirSync(paths.pids).map(Number);
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => { expect(() => process.kill(pid!, 0)).toThrow(); }, { timeout: 3_000, interval: 20 });
   });
 });
 
