@@ -74,6 +74,16 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "node 24 · macos-latest": ".github/workflows/ci.yml",
 };
 /**
+ * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
+ * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
+ * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
+ */
+export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
+  ...REQUIRED_PR_CHECKS_WORKFLOW,
+  "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
+  "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
+};
+/**
  * The pull-request checks main's GitHub protection is not yet required to name (eval-harness review 2, finding 1).
  * Empty since the test matrix (docs/plans/test-matrix.md): publication's release proof trusts what main's protection
  * required at the merge, so main's protection must name every REQUIRED_PR_CHECKS check, and a release refuses to merge
