@@ -269,6 +269,14 @@ export class StorageSizes {
     for (const path of paths) this.wanted.add(path);
   }
 
+  /** Drop removed paths from the cache and refresh list. */
+  forget(paths: readonly string[]): void {
+    for (const path of paths) {
+      this.entries.delete(path);
+      this.wanted.delete(path);
+    }
+  }
+
   /** Single-flight refresh, throttled to at most once per `everyMs`. Measures one path at a time when mtime changed. */
   refresh(): Promise<void> {
     if (this.inFlight !== null) return this.inFlight;
@@ -295,3 +303,30 @@ export class StorageSizes {
 
 /** Process-wide checkout size cache shared by reconcile, checkout cleanup and slimming. */
 export const storageSizes = new StorageSizes();
+
+/**
+ * Freed bytes for the folders a slim is about to remove: uses each folder's cached size when `cache` holds it,
+ * otherwise measures just that folder through `measure` (by default the bounded async `diskBytesAsync`/`treeBytesAsync`
+ * path). Skipped folders (`node_modules`, `.remote-main-*`, `.remote-mains`) always read 0 and are never measured, and
+ * a failed measure reads 0.
+ */
+export async function slimBytes(
+  paths: readonly string[],
+  cache: Pick<StorageSizes, "sizeOf"> = storageSizes,
+  measure: (path: string) => Promise<number> = async path => (await diskBytesAsync([path])).get(path) ?? 0,
+): Promise<number> {
+  let total = 0;
+  for (const path of paths) {
+    if (walkSkips(basename(path))) continue;
+    const cached = cache.sizeOf(path);
+    if (cached !== null) {
+      total += cached;
+      continue;
+    }
+    try {
+      const bytes = await measure(path);
+      if (Number.isFinite(bytes) && bytes > 0) total += bytes;
+    } catch { /* sizes are for display; a failed measure reads 0 */ }
+  }
+  return total;
+}

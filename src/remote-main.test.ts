@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -238,13 +238,15 @@ test("ls-remote skips fetch when main is unchanged, fetches when it moves, and f
   if (!one.ok) throw new Error(one.why);
   await first.close();
 
-  // Unchanged remote: exactly one hardened ls-remote and zero fetches.
+  // Unchanged remote: exactly one git call (hardened ls-remote), no rev-parse and zero fetches.
   calls.length = 0;
   const unchanged = remotes();
   const two = await unchanged.read(repo);
   if (!two.ok) throw new Error(two.why);
   expect(two.remote.main).toBe(one.remote.main);
+  expect(calls).toHaveLength(1);
   expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  expect(calls.filter(args => args.includes("rev-parse"))).toEqual([]);
   expect(calls.filter(args => args.includes("fetch"))).toEqual([]);
   const peek = calls.find(args => args.includes("ls-remote"))!;
   expect(peek).toEqual(expect.arrayContaining([
@@ -253,7 +255,7 @@ test("ls-remote skips fetch when main is unchanged, fetches when it moves, and f
   ]));
   await unchanged.close();
 
-  // Changed remote: one ls-remote followed by one hardened fetch.
+  // Changed remote: one ls-remote followed by one hardened fetch, updating the recorded sha.
   writeFileSync(join(repo, "moved"), "moved\n");
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-qm", "move main"]);
@@ -267,6 +269,67 @@ test("ls-remote skips fetch when main is unchanged, fetches when it moves, and f
   expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
   expect(calls.filter(args => args.includes("fetch"))).toHaveLength(1);
   await changed.close();
+
+  // Unchanged again after the move: recorded sha updated, so once more only ls-remote runs.
+  calls.length = 0;
+  const afterMove = remotes();
+  const four = await afterMove.read(repo);
+  if (!four.ok) throw new Error(four.why);
+  expect(four.remote.main).toBe(nextHead);
+  expect(calls).toHaveLength(1);
+  expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  expect(calls.filter(args => args.includes("rev-parse"))).toEqual([]);
+  expect(calls.filter(args => args.includes("fetch"))).toEqual([]);
+  await afterMove.close();
+
+  // A kept directory with no recorded sha (as after a worker start) runs rev-parse once without fetching, then caches it.
+  const coldScratch = join(dir, "evidence-cold");
+  cpSync(join(scratch, ".remote-mains"), join(coldScratch, ".remote-mains"), { recursive: true });
+  const coldCalls: (readonly string[])[] = [];
+  const coldRemotes = () => new RemoteMains(store, (file, args, options) => {
+    coldCalls.push(args);
+    return run(file, args.includes(TRUSTED) ? args.map(arg => arg === TRUSTED ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg) : args, options);
+  }, coldScratch, "");
+  const coldFirst = coldRemotes();
+  const coldOne = await coldFirst.read(repo);
+  if (!coldOne.ok) throw new Error(coldOne.why);
+  expect(coldOne.remote.main).toBe(nextHead);
+  expect(coldCalls.filter(args => args.includes("init"))).toEqual([]);
+  expect(coldCalls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  expect(coldCalls.filter(args => args.includes("rev-parse"))).toHaveLength(1);
+  expect(coldCalls.filter(args => args.includes("fetch"))).toEqual([]);
+  await coldFirst.close();
+  coldCalls.length = 0;
+  const coldSecond = coldRemotes();
+  const coldTwo = await coldSecond.read(repo);
+  if (!coldTwo.ok) throw new Error(coldTwo.why);
+  expect(coldTwo.remote.main).toBe(nextHead);
+  expect(coldCalls).toHaveLength(1);
+  expect(coldCalls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  await coldSecond.close();
+
+  // A kept directory that is discarded and re-made drops its recorded sha and falls back to rev-parse once before fetching.
+  writeFileSync(join(one.remote.gitDir, "shallow"), nextHead);
+  calls.length = 0;
+  const remade = remotes();
+  const five = await remade.read(repo);
+  if (!five.ok) throw new Error(five.why);
+  expect(five.remote.main).toBe(nextHead);
+  const fetchAt = calls.findIndex(args => args.includes("fetch"));
+  expect(fetchAt).toBeGreaterThan(0);
+  const beforeFetch = calls.slice(0, fetchAt);
+  expect(beforeFetch.filter(args => args.includes("init"))).toHaveLength(1);
+  expect(beforeFetch.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  expect(beforeFetch.filter(args => args.includes("rev-parse"))).toHaveLength(1);
+  await remade.close();
+  calls.length = 0;
+  const afterRemade = remotes();
+  const six = await afterRemade.read(repo);
+  if (!six.ok) throw new Error(six.why);
+  expect(six.remote.main).toBe(nextHead);
+  expect(calls).toHaveLength(1);
+  expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
+  await afterRemade.close();
 
   // Failing, empty and redirected ls-remote all return not-proven / moved with zero fetches.
   const cases: { name: string; out: { code: number; stdout: string; stderr: string }; expected: { ok: false; why: string; reason?: "moved" } }[] = [

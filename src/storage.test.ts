@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { STORAGE_SIZE_REFRESH_MS, StorageSizes, diskBytesAsync, duArgs, treeBytes, treeBytesAsync } from "./storage.js";
+import { STORAGE_SIZE_REFRESH_MS, StorageSizes, diskBytesAsync, duArgs, slimBytes, treeBytes, treeBytesAsync } from "./storage.js";
 
 test("pages keep answering while du runs; its sizes are read, and what it missed is walked", async () => {
   const dir = mkdtempSync(join(tmpdir(), "so-disk-"));
@@ -141,4 +141,55 @@ test("StorageSizes caches synchronously, refreshes single-flight at most every 5
   expect(measured).toEqual([]);
   expect(cache.sizeOf("/wt/b")).toBeNull();
   expect(cache.sizeOf("/wt/a")).toBe(4096);
+
+  // forget drops cached entries and removes them from the refresh list.
+  cache.forget(["/wt/a"]);
+  expect(cache.sizeOf("/wt/a")).toBeNull();
+  clock += STORAGE_SIZE_REFRESH_MS;
+  mtimes.set("/wt/a", 102);
+  measured.length = 0;
+  await cache.refresh();
+  expect(measured).toEqual([]);
+  expect(cache.sizeOf("/wt/a")).toBeNull();
+});
+
+test("slimBytes uses cached child sizes, measures uncached ones once, skips node_modules, and returns 0 on failed measure", async () => {
+  const cache = new StorageSizes({
+    now: () => 1_000,
+    stat: async () => ({ mtimeMs: 100 }),
+    measure: async path => (path === "/wt/a/dist" ? 8192 : 0),
+  });
+  cache.want(["/wt/a/dist"]);
+  await cache.refresh();
+  expect(cache.sizeOf("/wt/a/dist")).toBe(8192);
+
+  const measured: string[] = [];
+  const measure = async (path: string): Promise<number> => {
+    measured.push(path);
+    if (path === "/wt/a/build") return 4096;
+    if (path === "/wt/a/broken") throw new Error("EACCES");
+    return 1024;
+  };
+
+  // Cached child path is used without measuring.
+  expect(await slimBytes(["/wt/a/dist"], cache, measure)).toBe(8192);
+  expect(measured).toEqual([]);
+
+  // Uncached child path is measured once through the injected measure.
+  expect(await slimBytes(["/wt/a/build"], cache, measure)).toBe(4096);
+  expect(measured).toEqual(["/wt/a/build"]);
+
+  // node_modules (root or nested) reads 0 and is never measured.
+  measured.length = 0;
+  expect(await slimBytes(["/wt/a/node_modules", "/wt/a/packages/web/node_modules"], cache, measure)).toBe(0);
+  expect(measured).toEqual([]);
+
+  // Failed measure reads 0.
+  expect(await slimBytes(["/wt/a/broken"], cache, measure)).toBe(0);
+  expect(measured).toEqual(["/wt/a/broken"]);
+
+  // Combined call sums cached + uncached and skips node_modules and failed measures.
+  measured.length = 0;
+  expect(await slimBytes(["/wt/a/dist", "/wt/a/build", "/wt/a/node_modules", "/wt/a/broken"], cache, measure)).toBe(8192 + 4096);
+  expect(measured).toEqual(["/wt/a/build", "/wt/a/broken"]);
 });

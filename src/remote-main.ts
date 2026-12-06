@@ -130,6 +130,8 @@ const UNREAD = "Toolroll couldn't read the project's remote main";
 
 /** In-process turns on one private directory: its fetches (and its first check and re-make) run one at a time. */
 const turns = new Map<string, Promise<unknown>>();
+/** Last-checked `refs/toolroll/remote-main` commit per kept private directory, so an unchanged remote costs one `ls-remote`. */
+const recordedMain = new Map<string, string>();
 function inTurn<T>(dir: string, work: () => Promise<T>): Promise<T> {
   const before = turns.get(dir) ?? Promise.resolve();
   const mine = before.then(work, work);
@@ -182,26 +184,31 @@ export class RemoteMains {
   /** Nothing but fetched objects decides: a private directory that grew commondir, alternates, grafts or shallow state
    * is not trusted. */
   private clean(dir: string): boolean {
-    return !["shallow", "commondir", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => {
+    const ok = !["shallow", "commondir", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => {
       try { lstatSync(join(dir, name)); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
     });
+    if (!ok) recordedMain.delete(dir);
+    return ok;
   }
 
   /** A kept directory is used again only when it is exactly what `git init --bare` made, grown by fetches alone. */
   private async usable(dir: string): Promise<boolean> {
+    let ok = false;
     try {
       const [folder, held, entries, config, head, objects, refs] = await Promise.all([
         lstat(dirname(dir)), lstat(dir), readdir(dir), lstat(join(dir, "config")), lstat(join(dir, "HEAD")), lstat(join(dir, "objects")), lstat(join(dir, "refs")),
       ]);
-      if (!folder.isDirectory() || !held.isDirectory() || !config.isFile() || !head.isFile() || !objects.isDirectory() || !refs.isDirectory()) return false;
-      if (!entries.every(name => ALLOWED_ENTRIES.has(name))) return false;
-      if (entries.includes("packed-refs") && !(await lstat(join(dir, "packed-refs"))).isFile()) return false;
-      if (entries.includes("info") && !(await lstat(join(dir, "info"))).isDirectory()) return false;
-      if (config.size > 4096 || head.size > 256) return false;
-      const [configText, headText] = await Promise.all([readFile(join(dir, "config"), "utf8"), readFile(join(dir, "HEAD"), "utf8")]);
-      if (!/^ref: refs\/[^\x00-\x1f\x7f]+\r?\n?$/.test(headText)) return false;
-      return onlyCore(configText) && this.clean(dir);
-    } catch { return false; }
+      if (folder.isDirectory() && held.isDirectory() && config.isFile() && head.isFile() && objects.isDirectory() && refs.isDirectory()
+        && entries.every(name => ALLOWED_ENTRIES.has(name))
+        && (!entries.includes("packed-refs") || (await lstat(join(dir, "packed-refs"))).isFile())
+        && (!entries.includes("info") || (await lstat(join(dir, "info"))).isDirectory())
+        && config.size <= 4096 && head.size <= 256) {
+        const [configText, headText] = await Promise.all([readFile(join(dir, "config"), "utf8"), readFile(join(dir, "HEAD"), "utf8")]);
+        ok = /^ref: refs\/[^\x00-\x1f\x7f]+\r?\n?$/.test(headText) && onlyCore(configText) && this.clean(dir);
+      }
+    } catch { ok = false; }
+    if (!ok) recordedMain.delete(dir);
+    return ok;
   }
 
   /** The private directory for this project and URL: the kept one when it checks out, otherwise a fresh one. */
@@ -213,8 +220,14 @@ export class RemoteMains {
     try {
       const ready = await inTurn(dir, async () => {
         if (await this.usable(dir)) return true;
+        recordedMain.delete(dir);
         // The parent is ours too: a link or a file there is removed first, never followed.
-        try { if (!(await lstat(folder)).isDirectory()) await rm(folder, { recursive: true, force: true }); } catch { /* made below */ }
+        try {
+          if (!(await lstat(folder)).isDirectory()) {
+            for (const key of recordedMain.keys()) if (dirname(key) === folder) recordedMain.delete(key);
+            await rm(folder, { recursive: true, force: true });
+          }
+        } catch { /* made below */ }
         await rm(dir, { recursive: true, force: true });
         await mkdir(folder, { recursive: true });
         const made = await this.runner("git", ["init", "--quiet", "--bare", "--template=", dir],
@@ -241,16 +254,26 @@ export class RemoteMains {
       if (line === undefined) return { kind: "unread" };
       const remoteHead = line.slice(0, line.indexOf("\t"));
       if (!SHA.test(remoteHead)) return { kind: "unread" };
-      const current = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
-      if (current.code === 0 && current.stdout.trim() === remoteHead && this.clean(dir)) {
-        return { kind: "ok", main: remoteHead };
+      const known = recordedMain.get(dir);
+      if (known === remoteHead) {
+        return this.clean(dir) ? { kind: "ok", main: remoteHead } : { kind: "unread" };
+      }
+      if (known === undefined) {
+        const current = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
+        if (!this.clean(dir)) return { kind: "unread" };
+        const currentMain = current.code === 0 ? current.stdout.trim() : "";
+        if (SHA.test(currentMain)) {
+          recordedMain.set(dir, currentMain);
+          if (currentMain === remoteHead) return { kind: "ok", main: remoteHead };
+        }
       }
       const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
       if (fetched.code !== 0 && redirected(fetched.stderr)) return { kind: "moved" };
-      if (fetched.code !== 0 || !this.clean(dir)) return { kind: "unread" };
+      if (fetched.code !== 0 || !this.clean(dir)) { recordedMain.delete(dir); return { kind: "unread" }; }
       const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
       const main = resolved.code === 0 ? resolved.stdout.trim() : "";
-      if (!SHA.test(main) || !this.clean(dir)) return { kind: "unread" };
+      if (!SHA.test(main) || !this.clean(dir)) { recordedMain.delete(dir); return { kind: "unread" }; }
+      recordedMain.set(dir, main);
       return { kind: "ok", main };
     });
     if (got.kind === "moved") return { ok: false, why: REMOTE_MOVED, reason: "moved" };

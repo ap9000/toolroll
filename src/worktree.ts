@@ -35,7 +35,7 @@ import { currentMachineId, isThisMachine } from "./machine-identity.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
-import { storageSizes } from "./storage.js";
+import { slimBytes, storageSizes } from "./storage.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
@@ -985,6 +985,10 @@ export class WorktreePool {
     const drop = listed.stdout.split("\0").filter(one => one.endsWith("/")).map(one => one.slice(0, -1))
       .filter(one => { const name = one.split("/").at(-1)!; return SLIM_NAMES.includes(name) && (deps || name !== "node_modules"); });
     if (drop.length === 0) return { ok: true, dropped: [], bytes: 0 };
+    const targets = drop.map(one => join(row.path, one));
+    // Measure uncached build-output folders asynchronously before holding the checkout so the hold stays short (node_modules counts 0).
+    const bytes = await slimBytes(targets, storageSizes);
+    if (busy.has(row.path)) return { ok: false, message: `${row.path} is in use` };
     const release = reserveCheckout(this.store, row.path);
     if (release === null) return { ok: false, message: `${row.path} is in use` };
     busy.set(row.path, "removing");
@@ -995,10 +999,9 @@ export class WorktreePool {
       if (!idle(now) || !wanted(now!)) return { ok: false, message: `${row.path} is in use` };
       // Held while it slims: another process's lease sees this process in it.
       try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
-      // Read cached sizes without awaiting a disk walk while the checkout is held (0 when unknown; ledger omits 0).
-      const bytes = drop.reduce((sum, one) => sum + (storageSizes.sizeOf(join(row.path, one)) ?? 0), 0);
       this.store.forgetWorktreeSetup(row.path);
-      for (const one of drop) await rm(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
+      for (const one of targets) await rm(one, { recursive: true, force: true, maxRetries: 3 });
+      storageSizes.forget(targets);
       return { ok: true, dropped: drop, bytes };
     } finally {
       if (held) rmSync(note, { force: true });

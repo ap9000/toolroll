@@ -368,6 +368,7 @@ test("a kept checkout drops its dependencies and build output once its run ends;
 
   const done = await slimKeptCheckouts(store, pool, () => at(1000), { actor: "worker", repo });
   expect(done.slimmed.map(one => one.path).sort()).toEqual([changed, review].sort());
+  for (const one of done.slimmed) expect(one.bytes).toBeGreaterThan(0);
   for (const path of [review, changed]) {
     expect(existsSync(join(path, "node_modules"))).toBe(false);
     expect(existsSync(join(path, "dist"))).toBe(false);
@@ -383,6 +384,7 @@ test("a kept checkout drops its dependencies and build output once its run ends;
   }
   const entries = store.actionLedger({ repos: null }).filter(one => one.action === "checkout slimmed");
   expect(entries.map(one => one.taskId).sort()).toEqual(["hand-edited", "in-review"]);
+  for (const entry of entries) expect(entry.detail).toMatch(/\(about [1-9]\d*(?:\.\d+)? [KMG]B\)/);
   // Once per let-go.
   expect((await slimKeptCheckouts(store, pool, () => at(2000), { actor: "worker", repo })).slimmed).toEqual([]);
 });
@@ -396,7 +398,9 @@ test("without a setup to restore them, a kept checkout keeps its dependencies an
   writeFileSync(join(review, "node_modules", "x.js"), "1\n");
   mkdirSync(join(review, "dist"));
   writeFileSync(join(review, "dist", "x.js"), "1\n");
-  expect((await slimKeptCheckouts(store, pool, () => at(1000), { actor: "worker", repo })).slimmed).toMatchObject([{ path: review, dropped: ["dist"] }]);
+  const done = await slimKeptCheckouts(store, pool, () => at(1000), { actor: "worker", repo });
+  expect(done.slimmed).toMatchObject([{ path: review, dropped: ["dist"] }]);
+  expect(done.slimmed[0]!.bytes).toBeGreaterThan(0);
   expect(existsSync(join(review, "node_modules", "x.js"))).toBe(true);
   expect(existsSync(join(review, "dist"))).toBe(false);
 });
