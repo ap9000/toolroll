@@ -425,6 +425,7 @@ function headingOf(card: AssignmentCard, failure: BrowserTaskView["failure"]): s
 /** How the plan was approved, in one line: by whom, when and how, or the rule that approved it automatically. */
 function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): string {
   const at = shortWhen(approved.at, renderNow(), renderZone());
+  if (approved.viaLead) return `Approved by your lead for ${approved.by} · ${at}`;
   return approved.automatic ? `Approved automatically by ${approved.rule ?? "a rule"} · ${at}`
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }

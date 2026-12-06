@@ -476,6 +476,7 @@ export type ProjectSettingsView = {
     signInsUnavailable?: string | null;
   };
   flexible?: FlexibleSettingsView | undefined;
+  leadPlans?: { enabled: boolean; fastMode: boolean; canChange: boolean; changed: { by: string; at: string } | null };
 };
 
 // ---- Updates ------------------------------------------------------------------------------------------------------

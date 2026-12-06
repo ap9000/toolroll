@@ -816,7 +816,7 @@ export type StepRowFacts = {
   status: { status: { headline: string }; attempts: readonly unknown[] } | null;
   /** Builds that stopped before this one: with more than one version, the Build row's history. */
   earlier?: { attempts: readonly unknown[] } | null;
-  approved?: { by: string; at: string; automatic: boolean; rule: string | null } | null;
+  approved?: { by: string; at: string; automatic: boolean; rule: string | null; viaLead?: boolean } | null;
   approve?: { heading: string } | null;
   approval?: unknown;
   progress?: { line: string } | null;
@@ -857,7 +857,7 @@ export function stepRowsOf(view: StepRowFacts): StepRow[] | null {
       case "approve":
         if (step.state === "done") {
           const by = view.approved ?? null;
-          return { sentence: by === null ? "Approved" : by.automatic ? "Approved automatically" : `Approved by ${by.by}`, at: by?.at ?? null };
+          return { sentence: by === null ? "Approved" : by.viaLead ? `Approved by your lead for ${by.by}` : by.automatic ? "Approved automatically" : `Approved by ${by.by}`, at: by?.at ?? null };
         }
         if (step.state === "skipped") return { sentence: "No approval was asked for", at: null };
         if (here) return { sentence: step.needsYou ? "" : "Waiting for approval", at: null };

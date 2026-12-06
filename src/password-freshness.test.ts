@@ -1105,6 +1105,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>projectNetwork@51": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFallback@124": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@127": 1,
+    // Lead plan approval: Settings → Project → Build plans, fastOwnerMay("lead-config") or password (reviewed new site).
+    "src/server/settings.ts#createSettingsHandlers@1>projectLeadPlans@168": 1,
     // Solo or team: "It's just me" is a credential act from a full session, proved inside the declaration's transaction.
     "src/server/settings.ts#createSettingsHandlers@1>justMe@121>said:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectWrites@107": 1,

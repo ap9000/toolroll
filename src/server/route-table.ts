@@ -314,6 +314,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   // Fast-mode local-owner admissions (plan-v2 §Slice B #2): handlers gate on fastOwnerMay(...) and refuse in secure mode.
   "settings.project-check-access": "project-check-access",
   "settings.project-sandbox": "project-sandbox",
+  "settings.project-lead-plans": "project-lead-plans",
   "settings.models-apply": "change-models",
   "mode.confirm": "mode-sign",
   "mode.sign": "mode-sign",
@@ -864,6 +865,7 @@ post("settings", "settings.project-fallback", "/settings/project/fallback", { sc
 post("settings", "settings.project-writes", "/settings/project/writes", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-check-access", "/settings/project/check-access", { scope: "step-up", callers: ["cookie"] });
 post("settings", "settings.project-sandbox", "/settings/project/sandbox", { scope: "step-up", callers: ["cookie"] });
+post("settings", "settings.project-lead-plans", "/settings/project/lead-plans", { project: "form", callers: ["cookie"], ...approver("An approver for this project changes whether the lead approves build plans.", "/settings/project") });
 // Flexible projects (flexible.ts, slice F1): an approver of the project, from a browser. Turning it on takes a typed
 // password over exactly the terms shown (the handler proves it as a credential act); lowering and turning off are one
 // click. While interactive agent threads are off (flexible-available.ts) the handler refuses every post.

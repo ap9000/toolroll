@@ -60,6 +60,7 @@ import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
 import { taskLinkOf } from "./task-link.js";
 import { sealUnchangedPlanUnderMode } from "./plan-auto.js";
+import { approvePlanForOwner, returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { readinessRefuses, routeFromJson } from "./phase-routing.js";
 import {
   contractChangesOf,
@@ -278,6 +279,8 @@ function acquireLocked(
       // does not dispatch, CLI claim included. Live claims already taken
       // are untouched; this fences only NEW takes.
       if (!store.modeApprovalLive(taskRef, now)) {
+        // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+        returnLeadPlanToOwner(store, taskRef, now);
         return {
           ok: false as const,
           reason: "mode-ended" as const,
@@ -471,6 +474,8 @@ export function acquireIfReady(
       }
     }
     if (role !== "planner" && !approvedScope) {
+      // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+      returnLeadPlanToOwner(store, taskRef, options.now);
       return { ok: false as const, reason: "not-ready" as const, message: "the scope is not approved" };
     }
     // Capabilities are re-read inside the same transaction as the CAS, like
@@ -1528,8 +1533,10 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
     }
   }
   store.setPlanState(run.taskRef, "drafted");
-  const autoApproved = sealUnchangedPlanUnderMode(store, taskId, args.source?.sourceDigest ?? "", runId,
-    args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan, now);
+  const planEligible = args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan;
+  const autoApproved = sealUnchangedPlanUnderMode(store, taskId, args.source?.sourceDigest ?? "", runId, planEligible, now)
+    || approvePlanForOwner(store, taskId, runId, planEligible, now);
+  const approvedBasis = autoApproved ? store.getScope(taskId)?.approvalBasis ?? null : null;
   store.resetPlanStrikes(run.taskRef);
   store.finishRun(runId, { outcome: "built", reason: "plan-drafted", now });
   if (repairRun !== null) {
@@ -1540,8 +1547,12 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
       source: { run: runId },
       dedupeKey: `plan:${run.taskRef}:${runId}`,
       kind: "plan-ready",
-      ...(autoApproved ? {} : { link: taskLinkOf({ task: taskId, decide: true }) }),
-      subject: autoApproved ? `${taskId}: unchanged plan auto-approved` : `${taskId}: plan ready for review${contractChanges.length === 0 ? "" : ` — ${contractChanges.length} contract change${contractChanges.length === 1 ? "" : "s"} to check`}`,
+      ...(autoApproved || approvedBasis === "lead-for-owner" ? {} : { link: taskLinkOf({ task: taskId, decide: true }) }),
+      subject: approvedBasis === "lead-for-owner"
+        ? `${taskId}: plan approved by your lead for you`
+        : autoApproved
+          ? `${taskId}: unchanged plan auto-approved`
+          : `${taskId}: plan ready for review${contractChanges.length === 0 ? "" : ` — ${contractChanges.length} contract change${contractChanges.length === 1 ? "" : "s"} to check`}`,
       body:
         `The planner proposes: ${oneLine(plan.goal, 200)}\n` +
         (contractChanges.length === 0
@@ -1549,7 +1560,13 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
             ? ""
             : "The filed goal, exclusions, touches, and acceptance criteria are reproduced exactly.\n"
           : `It AMENDS the filed contract (${oneLine(describeContractChanges(contractChanges).join("; "), 300)})${amendment === null ? "" : ` — because: ${oneLine(amendment, 200)}`}\n`) +
-        (autoApproved ? `${store.getScope(taskId)?.approvalBasis === "grant" ? "Approved because its flow runs on its own." : "Approved under the signed operating mode."} The next build may proceed with the original terms and required quality checks.` : "Review, edit, and approve the scope — nothing builds until you do."),
+        (autoApproved
+          ? `${approvedBasis === "lead-for-owner"
+              ? "Approved by your lead for you."
+              : approvedBasis === "grant"
+                ? "Approved because its flow runs on its own."
+                : "Approved under the signed operating mode."} The next build may proceed with the original terms and required quality checks.`
+          : "Review, edit, and approve the scope — nothing builds until you do."),
     },
     now,
   );

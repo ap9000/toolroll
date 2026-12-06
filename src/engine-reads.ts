@@ -97,7 +97,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     scout: report,
     status: card === null ? null : { status: { headline: card.status.headline }, attempts: card.attempts },
     approved: scope !== null && approved && scope.approvedBy !== null && scope.approvedAt !== null
-      ? { by: scope.approvedBy, at: scope.approvedAt, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")), rule: null } : null,
+      ? { by: scope.approvedBy, at: scope.approvedAt, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")), rule: null, ...(scope.approvalBasis === "lead-for-owner" ? { viaLead: true } : {}) } : null,
     approve: null,
     plan: plannerRuns.length === 0 && ref?.plan == null ? null
       : { lead: null, by: plannerRuns[0]?.provider ?? null, at: plannerRuns.find(run => run.finishedAt !== null)?.finishedAt ?? null, planning },

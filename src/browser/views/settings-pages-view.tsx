@@ -24,6 +24,7 @@ import {
   KRadios,
   KSelect,
   KSettingsShell,
+  KSwitch,
   KSwitchInput,
   KTextarea,
 } from "../ui/kit/index.js";
@@ -1973,6 +1974,54 @@ export function ProjectSettingsPageView({
       </KSettingsSection>
 
       {renderFlexible()}
+
+      {view.leadPlans ? (
+        <KSettingsSection id="lead-plans" title="Build plans">
+          {!view.leadPlans.fastMode ? (
+            <KFormRow label="The lead approves build plans" hint="Only in Fast mode." variant="inline">
+              <KSwitch label="The lead approves build plans" on={false} onChange={() => {}} words={["On", "Off"]} disabled />
+            </KFormRow>
+          ) : !view.leadPlans.canChange ? (
+            <KFormRow label="The lead approves build plans" hint="An approver for this project can change this." variant="inline">
+              <KSwitch label="The lead approves build plans" on={view.leadPlans.enabled} onChange={() => {}} words={["On", "Off"]} disabled />
+            </KFormRow>
+          ) : view.leadPlans.enabled ? (
+            <HiddenPostForm action="/settings/project/lead-plans" id="lead-plans-form" hiddenFields={{ repo: view.repo, action: "off" }}>
+              <KFormRow
+                label="The lead approves build plans"
+                hint="Routine build plans start automatically. Releases, protected paths, and two-person rules still wait."
+                variant="inline"
+              >
+                <KSwitch
+                  label="The lead approves build plans"
+                  on={true}
+                  onChange={() => (document.getElementById("lead-plans-form") as HTMLFormElement | null)?.requestSubmit()}
+                />
+              </KFormRow>
+            </HiddenPostForm>
+          ) : (
+            <SettingsSectionForm
+              form={{
+                id: "lead-plans-form",
+                proof: "project-lead-plans",
+                action: "/settings/project/lead-plans",
+                hidden: { repo: view.repo, action: "on" },
+                save: null,
+                confirm: "Let the lead approve build plans",
+                fields: [],
+              }}
+            >
+              <KFormRow label="The lead approves build plans" hint="Build plans wait for your approval." variant="inline">
+                <KSwitch
+                  label="The lead approves build plans"
+                  on={false}
+                  onChange={() => (document.getElementById("lead-plans-form") as HTMLFormElement | null)?.requestSubmit()}
+                />
+              </KFormRow>
+            </SettingsSectionForm>
+          )}
+        </KSettingsSection>
+      ) : null}
 
       {view.builds ? (
         <KSettingsSection id="builds-at-once" title="Builds at once" state={!view.builds.canChange ? ` · Up to ${view.builds.setting}` : undefined}>
