@@ -46,14 +46,14 @@ async function dataOf(url: string, key: string, fetcher: typeof fetch, timeoutMs
 const dataIn = (answer: Answer): Record<string, unknown> | null => answer.kind === "data" ? answer.data : null;
 
 /** The account's credits window from /credits' `data`, or null. */
-export function creditsWindowOf(data: Record<string, unknown> | null): LimitWindow | null {
+function creditsWindowOf(data: Record<string, unknown> | null): LimitWindow | null {
   const total = amount(data?.["total_credits"]), used = amount(data?.["total_usage"]);
   if (total === null || used === null || total <= 0) return null;
   return { window: "credits", usedPercent: percent(used, total), windowMinutes: null, resetsAt: null, reached: false };
 }
 
 /** This key's limit window from /key's `data`, or null when the key has no limit or the figures don't hold. */
-export function keyLimitWindowOf(data: Record<string, unknown> | null): LimitWindow | null {
+function keyLimitWindowOf(data: Record<string, unknown> | null): LimitWindow | null {
   if (data === null || data["limit"] === null || data["limit"] === undefined) return null;
   const limit = amount(data["limit"]);
   if (limit === null || limit <= 0) return null;

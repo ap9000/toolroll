@@ -76,7 +76,7 @@ function subscriptionStatusPath(databaseFile: string): string {
 
 /** What OpenRouter's last usage read said about credits: they need a management key (Settings shows one line), and
  * which key read them (the refresh gate clears the Credits tile once that key is gone). */
-export type OpenRouterStatus = { creditsNeedManagementKey: boolean; observedAt: string; creditsFrom?: "management" | "key" };
+type OpenRouterStatus = { creditsNeedManagementKey: boolean; observedAt: string; creditsFrom?: "management" | "key" };
 type StoredStatus = { gemini?: GeminiSubscriptionStatus; openrouter?: OpenRouterStatus };
 
 function readStoredStatus(databaseFile: string): StoredStatus {

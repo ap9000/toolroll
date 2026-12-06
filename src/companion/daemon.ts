@@ -186,7 +186,7 @@ const CHAT_FEATURE = "chat.v1";
 const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 const CHAT_CARDS_FEATURE = "chat.cards.v1";
 /** A release card read (`release.card`) and its approval (`release.approve`, a live passkey bound to the release). */
-export const RELEASE_FEATURE = "release.v1";
+const RELEASE_FEATURE = "release.v1";
 
 /** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
@@ -213,7 +213,7 @@ const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
 /** The phone shows a result's screenshots and check output (task.result, task.result.image). */
-export const RESULT_FEATURE = "work.result.v1";
+const RESULT_FEATURE = "work.result.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
 ]);
@@ -253,15 +253,15 @@ export interface CompanionReadHandlers {
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** A release waiting for its person, as the web sheet shows it (`release.card`); absent: the phone approves releases on the Mac. */
-  releaseCard?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  releaseCard?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** Running/recent fleet tiles (`agents.live`), with PeekSummary metadata. */
   agentsLive?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** Live worktree diff while running, or sealed post-run diff once finished (`run.diff`). */
   runDiff?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** The evidence the web result shows (`task.result`: proof screenshots and check output) and one screenshot in pieces
    * (`task.result.image`); absent: both are refused as unsupported and device.hello leaves out RESULT_FEATURE. */
-  taskResult?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
-  taskResultImage?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  taskResult?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  taskResultImage?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   runWindowRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */

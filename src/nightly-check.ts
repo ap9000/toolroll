@@ -114,7 +114,7 @@ export async function refreshTrustedMains(store: Store, root: string, now: Date,
       await teardownGit(runner)(repo, ["-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", got.remote.gitDir, `+refs/toolroll/remote-main:${NIGHTLY_MAIN_REF}`]);
       if (recordTrustedMain(store, repo, got.remote.main, got.remote.url, now)) read++;
     }
-  } finally { remotes.close(); }
+  } finally { await remotes.close(); }
   return read;
 }
 

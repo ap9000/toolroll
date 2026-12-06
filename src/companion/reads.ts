@@ -62,11 +62,11 @@ export interface CompanionReadDeps {
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
 /** task.result's check output: at most this many lines, ending at the failing line, and this many bytes in all. */
-export const RESULT_CHECK_LINES = 30;
-export const RESULT_CHECK_BYTES = 16 * 1024;
+const RESULT_CHECK_LINES = 30;
+const RESULT_CHECK_BYTES = 16 * 1024;
 const RESULT_CHECK_LINE_CHARS = 400;
 /** task.result.image: the largest piece of one screenshot per read (Canvas's size), base64 well under the frame. */
-export const RESULT_IMAGE_PIECE_BYTES = 256 * 1024;
+const RESULT_IMAGE_PIECE_BYTES = 256 * 1024;
 /** taskResultOf's link to a screenshot: `/r/<run>/evidence/<artifact>`. */
 const RESULT_SCREENSHOT_URL = /^\/r\/([0-9]+)\/evidence\/([0-9]+)$/;
 /** The phone's view names: the web's own (workspace-ui.ts parseWorkView), and "done" as the web's Finished link says it. */

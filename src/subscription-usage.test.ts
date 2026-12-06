@@ -169,7 +169,7 @@ describe("subscription-usage OpenRouter keys: an uncapped key clears the old lim
   function openRouter(limit: () => number | null): { fetcher: typeof fetch; calls: Call[] } {
     const calls: Call[] = [];
     const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input), auth = String((init?.headers as Record<string, string>)["authorization"]);
+      const url = String(input), auth = String((init?.headers as Record<string, string> | undefined)?.["authorization"]);
       calls.push({ url, auth });
       if (url === OPENROUTER_CREDITS_URL) return auth === `Bearer ${MANAGEMENT}` ? Response.json({ data: { total_credits: 40, total_usage: 10 } }) : new Response("{}", { status: 403 });
       if (url === OPENROUTER_KEY_URL) return Response.json({ data: { limit: limit(), usage: 6, limit_remaining: null, limit_reset: null } });
@@ -217,7 +217,7 @@ describe("subscription-usage OpenRouter keys: an uncapped key clears the old lim
       expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(false);
       expect(readStoredGeminiStatus(databaseFile)?.topModel).toBe("Gemini 4 Neon");
       // The management key went only to /credits, the inference key only to /key; neither is in a URL or the status file.
-      expect(calls.map(one => [one.url, one.auth]).sort()).toEqual([[OPENROUTER_CREDITS_URL, `Bearer ${MANAGEMENT}`], [OPENROUTER_KEY_URL, `Bearer ${KEY}`]]);
+      expect(calls.map(one => [one.url, one.auth]).sort((x, y) => String(x).localeCompare(String(y)))).toEqual([[OPENROUTER_CREDITS_URL, `Bearer ${MANAGEMENT}`], [OPENROUTER_KEY_URL, `Bearer ${KEY}`]]);
       for (const call of calls) expect(call.url).not.toMatch(/sk-or/);
       const status = readFileSync(join(dir, ".toolroll-run", "subscription-status.json"), "utf8");
       expect(status).not.toMatch(/sk-or/);

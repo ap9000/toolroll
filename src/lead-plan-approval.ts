@@ -244,8 +244,8 @@ function leadPlanNoteText(store: Store, taskId: string): string {
 }
 
 /** How far back and how many recent lead approvals a newly opened lead thread catches up on. */
-export const LEAD_PLAN_NOTE_WINDOW_MS = 14 * 24 * 60 * 60_000;
-export const LEAD_PLAN_NOTE_LIMIT = 20;
+const LEAD_PLAN_NOTE_WINDOW_MS = 14 * 24 * 60 * 60_000;
+const LEAD_PLAN_NOTE_LIMIT = 20;
 
 /**
  * Durable delivery of lead-thread notes: the `lead plan approval` / `lead-for-owner` ledger row is the outbox.

@@ -178,13 +178,13 @@ export async function diskBytesAsync(paths: readonly string[], run: typeof duOnc
 
 /** Names a size walk never enters: `node_modules` (linked shared installs count once under Shared dependencies) and
  * private Git copies of a remote's main (remote-main.ts), never evidence of a run. */
-export function walkSkips(name: string): boolean {
+function walkSkips(name: string): boolean {
   return name === "node_modules" || name.startsWith(".remote-main-") || name === REMOTE_MAINS_FOLDER;
 }
 /** The folder under the evidence root that holds each project's private copy of its remote's main (remote-main.ts). */
 export const REMOTE_MAINS_FOLDER = ".remote-mains";
 /** How many entries one async walk looks at before answering what it has counted. */
-export const TREE_WALK_ENTRIES = 200_000;
+const TREE_WALK_ENTRIES = 200_000;
 /** How many entries between yields to the event loop. */
 const TREE_WALK_YIELD = 256;
 

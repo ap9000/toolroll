@@ -221,7 +221,7 @@ describe("watch — the loop, zero tokens idle", () => {
     const busy = vi.spyOn(supervisor, "running", "get").mockImplementation(() => hanging.running);
     const stop = vi.spyOn(supervisor, "stop").mockImplementation(hanging.stop);
     let passes = 0, followups = 0;
-    const adopt = WorktreePool.prototype.adopt;
+    const adopt = Reflect.get(WorktreePool.prototype, "adopt") as WorktreePool["adopt"];
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
       passes++;
       return adopt.apply(this, args);
@@ -310,7 +310,7 @@ describe("watch — the loop, zero tokens idle", () => {
       return exec(file, args, options);
     };
     let adopted = false;
-    const adopt = WorktreePool.prototype.adopt;
+    const adopt = Reflect.get(WorktreePool.prototype, "adopt") as WorktreePool["adopt"];
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
       const result = await adopt.apply(this, args);
       adopted = true;
@@ -446,7 +446,7 @@ describe("watch — the loop, zero tokens idle", () => {
 
     let ruleOffBeforeAdopt: boolean | null = null;
     let heldBeforeAdopt: boolean | null = null;
-    const adopt = WorktreePool.prototype.adopt;
+    const adopt = Reflect.get(WorktreePool.prototype, "adopt") as WorktreePool["adopt"];
     const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
       const check = openStore(db);
       try {
