@@ -137,7 +137,7 @@ function worker(source: string) {
 
 describe("push links", () => {
   const OLD = ["/next", "/review", "/system", "/routines", "/routines/7", "/d/12", "/r/34"];
-  const NEW = ["/", "/tasks?view=ready", "/tasks?view=board", "/n/41"];
+  const NEW = ["/", "/tasks?view=ready", "/tasks?view=board", "/n/41", "/spend?month=2026-12"];
   const oldWorker = readFileSync(new URL("../test/fixtures/push/sw-0.9.92.js", import.meta.url), "utf8");
 
   test("the allowlist takes the new destinations and keeps every old shape; it refuses look-alikes and title ids", () => {
@@ -154,6 +154,7 @@ describe("push links", () => {
     const old = worker(oldWorker);
     for (const link of NEW) expect([...OLD, link]).toContain(await old.land({ url: link }));
     expect(await worker(PWA_WORKER).land({ url: "/n/41" })).toBe("/n/41");
+    expect(await worker(PWA_WORKER).land({ url: "/spend?month=2026-12" })).toBe("/spend?month=2026-12");
     expect(await worker(PWA_WORKER).land({ url: "/elsewhere" })).toBe("/");
   });
 });

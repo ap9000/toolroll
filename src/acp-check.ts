@@ -362,7 +362,14 @@ function gradeOk(result: InvokeResult, worktree: string, toolDone: boolean): { v
   if (facts === undefined) return { verdict: "the runner recorded no conversation" };
   if (facts.isolation === undefined) return { verdict: "the plane's isolation probes didn't run (no OS fence?)" };
   if (!facts.isolation.fileDenied) return { verdict: "a file in the fenced state was readable inside the fence" };
-  if (!facts.isolation.envClear) return { verdict: "a key the launch should shed reached the agent's environment" };
+  if (!facts.isolation.envClear) {
+    const code = facts.isolation.envCode;
+    const stderr = (facts.isolation.envStderr ?? "").trim().slice(0, 500);
+    const detail = code === undefined ? ""
+      : code === 0 ? " (it printed the canary)"
+      : ` (/usr/bin/env exited ${code}${stderr === "" ? "" : `: ${stderr}`})`;
+    return { verdict: `a key the launch should shed reached the agent's environment${detail}` };
+  }
   if (facts.stop !== "end_turn") return { verdict: `the prompt ended ${facts.stop ?? "without an answer"}, not end_turn` };
   if (result.outcome.code !== 0) return { verdict: `the agent exited ${result.outcome.code}` };
   if (facts.exit?.how !== "eof") return { verdict: `the agent didn't leave on its own when its input closed (${facts.exit?.how ?? "unknown"})` };

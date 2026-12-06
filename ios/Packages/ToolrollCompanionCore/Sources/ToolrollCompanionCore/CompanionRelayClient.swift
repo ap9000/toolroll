@@ -955,13 +955,13 @@ public actor CompanionRelayClient {
     /// Terminating the stream early (the consumer stops iterating) sends CANCEL, which stops watching only.
     ///
     /// The returned stream is pulled, not pushed: credit goes back to the Mac as the consumer takes chunks (in batches
-    /// of 8), so the Mac's pacing holds and what waits here is bounded by the credit the Mac was given. At most two
-    /// watches at once (the Mac's cap); a third is refused here with `too_many_streams`.
+    /// of 8), so the Mac's pacing holds and what waits here is bounded by the credit the Mac was given. At most four
+    /// watches at once (the Mac's cap); a fifth is refused here with `too_many_streams`.
     public func watch(method: String, params: some Encodable & Sendable) throws -> AsyncThrowingStream<Data, Error> {
         let gen = generation
         guard session != nil, confirmedGeneration == gen else { throw CompanionConnectionError.closed }
         guard watches.count < CompanionWire.maxWatches, openStreams < CompanionWire.maxStreams else {
-            throw CompanionRPCError(code: CompanionRPCError.tooManyStreams, message: "Two live views are already open")
+            throw CompanionRPCError(code: CompanionRPCError.tooManyStreams, message: "Too many live views are already open")
         }
         let streamId = allocateStreamId()
         let payload = try JSONEncoder().encode(RPCRequest(method: method, params: params))

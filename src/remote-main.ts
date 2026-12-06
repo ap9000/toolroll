@@ -4,8 +4,8 @@
  * repoint origin in .git/config, and neither may complete its own task.
  *
  * The remote URL is the one captured on first admission or explicitly supplied by the owner (project-admission.ts), never the repository's
- * config. Each read fetches that URL's main into a fresh, private Git directory under Toolroll's evidence folder (which
- * the agent fence denies to builds), with no system or global config, no includes or URL rewriting, no replace
+ * config. Each read fetches that URL's main into the project's own private Git directory under Toolroll's evidence
+ * folder (which the agent fence denies to builds; kept between passes and checked before each use), with no system or global config, no includes or URL rewriting, no replace
  * objects, no hooks, no ext or file transport and only an explicit credential helper. The shared repository's objects, refs,
  * replace refs, grafts and shallow state are never read: commits enter only by fetch. A content comparison brings the
  * result's exact recorded commit in by fetch too; git checks every object against its hash.
@@ -13,8 +13,11 @@
  * Every doubt fails closed: no recorded remote, a URL that isn't allowed, a failed fetch or a remote without main all
  * read as "not proven", and the task stays for a person.
  */
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
+import { REMOTE_MAINS_FOLDER } from "./storage.js";
 import { run, type ExecResult } from "./exec.js";
 import type { BoundedOptions, BoundedResult, BoundedRunner } from "./bounded-spawn.js";
 import type { Pin } from "./remote-destination.js";
@@ -105,7 +108,7 @@ export function remoteUrlProblem(url: string): string | null {
 export type RemoteGit = (args: readonly string[]) => Promise<ExecResult>;
 export type RemoteMain = {
   url: string;
-  /** The private Git directory the read fetched into (plane-owned; gone at `close`). */
+  /** The private Git directory the read fetched into (plane-owned; kept for the next pass). */
   gitDir: string;
   /** The commit the recorded remote's main is at, as fetched just now. */
   main: string;
@@ -123,15 +126,95 @@ export const REMOTE_MOVED = "The repository moved: its address now redirects. Up
 export function redirected(stderr: string): boolean {
   return /returned error: 30[12378]\b/.test(stderr);
 }
+/** Why `RemoteMains.read` returns not-ok when a project has no recorded remote URL. */
+export const NO_RECORDED_REMOTE = "the project has no recorded remote";
 const UNREAD = "Toolroll couldn't read the project's remote main";
 
+type ReadOutcome = { kind: "ok"; main: string } | { kind: "moved" } | { kind: "unread" };
+/** In-process turns on one private directory: its fetches (and its first check and re-make) run one at a time. */
+const turns = new Map<string, Promise<unknown>>();
+/** Active `read` calls per private directory: concurrent reads with the same URL, runner and helper share one live check. */
+const inFlight = new Map<string, { url: string; runner: Runner; helper: string; promise: Promise<ReadOutcome> }>();
+/** Last-checked `refs/toolroll/remote-main` commit per kept private directory, so an unchanged remote costs one `ls-remote`. */
+const recordedMain = new Map<string, string>();
+/** Test-only reset of the process-wide `recordedMain` map (simulates a worker restart with a cold map). */
+export function forgetRecordedMains(): void {
+  recordedMain.clear();
+}
+const MAIN_FILE_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const mainFile = (dir: string): string => `${dir}.main`;
+async function removeMainFile(dir: string): Promise<void> {
+  try { await rm(mainFile(dir), { recursive: true, force: true }); } catch { /* ignore */ }
+}
+async function readMainFile(dir: string): Promise<string | null> {
+  const path = mainFile(dir);
+  try {
+    const held = await lstat(path);
+    if (!held.isFile() || held.isSymbolicLink() || held.size > 64) return null;
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > 64) return null;
+      const text = (await handle.readFile("utf8")).trim();
+      return MAIN_FILE_SHA.test(text) ? text : null;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+async function writeMainFile(dir: string, sha: string): Promise<void> {
+  const target = mainFile(dir);
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, `${sha}\n`, { mode: 0o600, flag: "wx" });
+    await rename(tmp, target);
+  } catch {
+    try { await rm(tmp, { force: true }); } catch { /* ignore */ }
+  }
+}
+function inTurn<T>(dir: string, work: () => Promise<T>): Promise<T> {
+  const before = turns.get(dir) ?? Promise.resolve();
+  const mine = before.then(work, work);
+  const settled = mine.then(() => undefined, () => undefined);
+  turns.set(dir, settled);
+  void settled.then(() => { if (turns.get(dir) === settled) turns.delete(dir); });
+  return mine;
+}
+
+/** The only config a private directory may hold: the `[core]` keys `git init --bare` writes, bare. */
+const CORE_KEYS = new Set(["repositoryformatversion", "filemode", "bare", "ignorecase", "precomposeunicode", "symlinks", "logallrefupdates"]);
+function onlyCore(config: string): boolean {
+  let bare = false;
+  for (const raw of config.split("\n")) {
+    const line = raw.trim();
+    if (line === "" || line.startsWith("#") || line.startsWith(";")) continue;
+    if (line.startsWith("[")) { if (line !== "[core]") return false; continue; }
+    const match = /^([A-Za-z]+)\s*=\s*(\S+)$/.exec(line);
+    if (match === null || !CORE_KEYS.has(match[1]!.toLowerCase())) return false;
+    const [key, value] = [match[1]!.toLowerCase(), match[2]!.toLowerCase()];
+    if (key === "repositoryformatversion" && value !== "0") return false;
+    if (key === "bare") bare = value === "true";
+  }
+  return bare;
+}
+
+/** The only top-level entries a kept private bare repository may hold. Anything else (commondir, shallow, lock files,
+ * hooks, etc.) fails validation so the directory is discarded and re-made. */
+const ALLOWED_ENTRIES = new Set(["HEAD", "config", "objects", "refs", "packed-refs", "info"]);
+
 /**
- * One pass's reads of recorded remotes. Every `read` fetches again (the pre-teardown re-check is never older than
- * the teardown); a project's private directory lasts until `close`, so a fetch after the first only brings what
- * changed. Close removes every directory.
+ * Reads of recorded remotes. Each project and recorded URL keeps one private directory under `<evidence>/.remote-mains/`
+ * between passes. Every `read` checks `refs/heads/main` with one hardened `ls-remote` first and fetches only when it
+ * differs from the copy's `refs/toolroll/remote-main` (so an unchanged remote runs no fetch, and a changed one brings
+ * only what changed). Before every read the directory is checked: a real directory (never a link), bare, holding only
+ * HEAD (`ref: refs/...`), config (core settings alone), objects, refs, optional packed-refs and info, and no commondir,
+ * alternates, grafts or shallow state; on any doubt it is removed and made again, and commits still enter only by the
+ * hardened fetch. Close drops this pass's result refs.
  */
 export class RemoteMains {
-  private readonly dirs = new Map<string, string>();
+  private readonly results = new Map<string, Set<string>>();
   constructor(private readonly store: Store, private readonly runner: Runner = run, private readonly scratch: string,
     private readonly helper: string = CREDENTIAL_HELPER) {}
 
@@ -140,54 +223,196 @@ export class RemoteMains {
       { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: FETCH_TIMEOUT_MS, maxBuffer: 512 * 1024 * 1024 });
   }
 
-  /** Nothing but fetched objects decides: a private directory that grew alternates, grafts or shallow state is
-   * not trusted. */
+  /** Nothing but fetched objects decides: a private directory that grew commondir, alternates, grafts or shallow state
+   * is not trusted. */
   private clean(dir: string): boolean {
-    return !["shallow", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => existsSync(join(dir, name)));
+    const ok = !["shallow", "commondir", join("info", "grafts"), join("objects", "info", "alternates"), join("objects", "info", "http-alternates")].some(name => {
+      try { lstatSync(join(dir, name)); return true; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOENT"; }
+    });
+    if (!ok) recordedMain.delete(dir);
+    return ok;
   }
 
-  private async dirFor(repo: string): Promise<string | null> {
-    const known = this.dirs.get(repo);
-    if (known !== undefined && existsSync(known)) return known;
+  /** A kept directory is used again only when it is exactly what `git init --bare` made, grown by fetches alone. */
+  private async usable(dir: string): Promise<boolean> {
+    let ok = false;
     try {
-      mkdirSync(this.scratch, { recursive: true });
-      const dir = mkdtempSync(join(this.scratch, ".remote-main-"));
-      this.dirs.set(repo, dir);
-      const made = await this.runner("git", ["init", "--quiet", "--bare", "--template=", dir],
-        { cwd: dir, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: 30_000 });
-      return made.code === 0 ? dir : null;
+      const [folder, held, entries, config, head, objects, refs] = await Promise.all([
+        lstat(dirname(dir)), lstat(dir), readdir(dir), lstat(join(dir, "config")), lstat(join(dir, "HEAD")), lstat(join(dir, "objects")), lstat(join(dir, "refs")),
+      ]);
+      if (folder.isDirectory() && held.isDirectory() && config.isFile() && head.isFile() && objects.isDirectory() && refs.isDirectory()
+        && entries.every(name => ALLOWED_ENTRIES.has(name))
+        && (!entries.includes("packed-refs") || (await lstat(join(dir, "packed-refs"))).isFile())
+        && (!entries.includes("info") || (await lstat(join(dir, "info"))).isDirectory())
+        && config.size <= 4096 && head.size <= 256) {
+        const [configText, headText] = await Promise.all([readFile(join(dir, "config"), "utf8"), readFile(join(dir, "HEAD"), "utf8")]);
+        ok = /^ref: refs\/[^\x00-\x1f\x7f]+\r?\n?$/.test(headText) && onlyCore(configText) && this.clean(dir);
+      }
+    } catch { ok = false; }
+    if (!ok) recordedMain.delete(dir);
+    return ok;
+  }
+
+  private dirPathFor(repo: string, url: string): { folder: string; dir: string } {
+    let real = repo;
+    try { real = realpathSync(repo); } catch { /* the key only names our own folder */ }
+    const folder = join(this.scratch, REMOTE_MAINS_FOLDER);
+    const dir = join(folder, createHash("sha256").update(`${real}\u0000${url}`).digest("hex").slice(0, 32));
+    return { folder, dir };
+  }
+
+  /** The private directory for this project and URL: the kept one when it checks out, otherwise a fresh one. */
+  private async dirFor(repo: string, url: string): Promise<string | null> {
+    const { folder, dir } = this.dirPathFor(repo, url);
+    try {
+      const ready = await inTurn(dir, async () => {
+        if (await this.usable(dir)) return true;
+        recordedMain.delete(dir);
+        // The parent is ours too: a link or a file there is removed first, never followed.
+        try {
+          if (!(await lstat(folder)).isDirectory()) {
+            for (const key of recordedMain.keys()) if (dirname(key) === folder) recordedMain.delete(key);
+            await rm(folder, { recursive: true, force: true });
+          }
+        } catch { /* made below */ }
+        await removeMainFile(dir);
+        await rm(dir, { recursive: true, force: true });
+        await mkdir(folder, { recursive: true });
+        const made = await this.runner("git", ["init", "--quiet", "--bare", "--template=", dir],
+          { cwd: folder, envAllowlist: ENV_ALLOWLIST, env: ENV, timeoutMs: 30_000 });
+        return made.code === 0 && await this.usable(dir);
+      });
+      return ready ? dir : null;
     } catch { return null; }
+  }
+
+  private async fetchMain(repo: string, url: string): Promise<ReadOutcome> {
+    const dir = await this.dirFor(repo, url);
+    if (dir === null) return { kind: "unread" };
+    return inTurn(dir, async (): Promise<ReadOutcome> => {
+      if (!await this.usable(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+      const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"]);
+      if (peek.code !== 0 && redirected(peek.stderr)) return { kind: "moved" };
+      if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+      if (peek.code !== 0) return { kind: "unread" };
+      const line = peek.stdout.split(/\r?\n/).find(one => one.endsWith("\trefs/heads/main"));
+      if (line === undefined) return { kind: "unread" };
+      const remoteHead = line.slice(0, line.indexOf("\t"));
+      if (!SHA.test(remoteHead)) return { kind: "unread" };
+      let known = recordedMain.get(dir);
+      if (known === undefined) {
+        const saved = await readMainFile(dir);
+        if (saved !== null) {
+          recordedMain.set(dir, saved);
+          known = saved;
+        }
+      }
+      if (known === remoteHead) {
+        if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+        return { kind: "ok", main: remoteHead };
+      }
+      if (known === undefined) {
+        const current = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
+        if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+        const currentMain = current.code === 0 ? current.stdout.trim() : "";
+        if (SHA.test(currentMain)) {
+          recordedMain.set(dir, currentMain);
+          if (currentMain === remoteHead) {
+            await removeMainFile(dir);
+            await writeMainFile(dir, currentMain);
+            return { kind: "ok", main: remoteHead };
+          }
+        }
+      }
+      recordedMain.delete(dir);
+      await removeMainFile(dir);
+      const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
+      if (fetched.code !== 0 && redirected(fetched.stderr)) return { kind: "moved" };
+      if (fetched.code !== 0 || !this.clean(dir)) { recordedMain.delete(dir); await removeMainFile(dir); return { kind: "unread" }; }
+      const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
+      const main = resolved.code === 0 ? resolved.stdout.trim() : "";
+      if (!SHA.test(main) || !this.clean(dir)) { recordedMain.delete(dir); await removeMainFile(dir); return { kind: "unread" }; }
+      recordedMain.set(dir, main);
+      await writeMainFile(dir, main);
+      return { kind: "ok", main };
+    });
   }
 
   async read(repo: string): Promise<RemoteMainRead> {
     const url = this.store.projectRemote(repo);
-    if (url === null) return { ok: false, why: "the project has no recorded remote" };
+    if (url === null) return { ok: false, why: NO_RECORDED_REMOTE };
     const problem = remoteUrlProblem(url);
     if (problem !== null) return { ok: false, why: problem };
-    const dir = await this.dirFor(repo);
-    if (dir === null) return { ok: false, why: UNREAD };
-    const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
-    if (fetched.code !== 0 && redirected(fetched.stderr)) return { ok: false, why: REMOTE_MOVED, reason: "moved" };
-    if (fetched.code !== 0 || !this.clean(dir)) return { ok: false, why: UNREAD };
-    const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
-    const main = resolved.stdout.trim();
-    if (resolved.code !== 0 || !SHA.test(main)) return { ok: false, why: UNREAD };
+    const { dir } = this.dirPathFor(repo, url);
+    let got: ReadOutcome;
+    const existing = inFlight.get(dir);
+    if (existing !== undefined && existing.url === url && existing.runner === this.runner && existing.helper === this.helper) {
+      got = await existing.promise;
+    } else {
+      const started = this.fetchMain(repo, url);
+      if (existing === undefined) {
+        inFlight.set(dir, { url, runner: this.runner, helper: this.helper, promise: started });
+        void started.then(
+          () => { if (inFlight.get(dir)?.promise === started) inFlight.delete(dir); },
+          () => { if (inFlight.get(dir)?.promise === started) inFlight.delete(dir); },
+        );
+      }
+      got = await started;
+    }
+    if (got.kind === "moved") return { ok: false, why: REMOTE_MOVED, reason: "moved" };
+    if (got.kind === "unread") return { ok: false, why: UNREAD };
+    const main = got.main;
     const git: RemoteGit = args => this.exec(dir, args);
     const bring = async (from: string, head: string): Promise<boolean> => {
       if (!SHA.test(head)) return false;
       if ((await git(["cat-file", "-e", `${head}^{commit}`])).code === 0) return true;
       // The one local fetch: from the project path Toolroll registered (never a URL), for this exact hash-checked commit.
       if (!isAbsolute(from)) return false;
-      const got = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", from, `+${head}:refs/toolroll/results/${head}`], "always");
-      return got.code === 0 && this.clean(dir) && (await git(["cat-file", "-e", `${head}^{commit}`])).code === 0;
+      const ref = `refs/toolroll/results/${head}`;
+      const brought = this.results.get(dir) ?? new Set<string>();
+      brought.add(ref);
+      this.results.set(dir, brought);
+      const fetched = await inTurn(dir, () => this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", from, `+${head}:${ref}`], "always"));
+      return fetched.code === 0 && this.clean(dir) && (await git(["cat-file", "-e", `${head}^{commit}`])).code === 0;
     };
     return { ok: true, remote: { url, gitDir: dir, main, git, bring } };
   }
 
-  close(): void {
-    for (const dir of this.dirs.values()) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* the next pass makes its own */ } }
-    this.dirs.clear();
+  /** The directories stay for the next pass; only the result refs this pass brought go. */
+  async close(): Promise<void> {
+    const results = [...this.results];
+    this.results.clear();
+    for (const [dir, refs] of results) {
+      try {
+        await inTurn(dir, async () => { for (const ref of refs) await this.exec(dir, ["update-ref", "-d", ref]); });
+      } catch { /* a result ref left behind is only a name for objects already checked */ }
+    }
   }
+}
+
+/** Leftover per-pass folders from before the kept directories: `.remote-main-XXXXXX` straight under the evidence root. */
+const LEFTOVER = /^\.remote-main-[A-Za-z0-9]{6}$/;
+/**
+ * Remove up to `limit` leftover `.remote-main-*` folders straight under `root` that were last changed before
+ * `olderThan` (the worker's start: nothing this process made). Async throughout; a link, a file, a newer folder or any
+ * other name is never touched, and nothing is followed.
+ */
+export async function sweepRemoteMainLeftovers(root: string, olderThan: Date, limit: number): Promise<string[]> {
+  let names: string[];
+  try { names = await readdir(root); } catch { return []; }
+  const removed: string[] = [];
+  for (const name of names.sort()) {
+    if (removed.length >= limit) break;
+    if (!LEFTOVER.test(name)) continue;
+    const path = join(root, name);
+    try {
+      const held = await lstat(path);
+      if (held.isSymbolicLink() || !held.isDirectory() || held.mtimeMs >= olderThan.getTime()) continue;
+      await rm(path, { recursive: true, force: true });
+      removed.push(path);
+    } catch { /* the next pass looks again */ }
+  }
+  return removed;
 }
 
 // ---- the code map's own read: pinned, depth 1, bounded (docs/plans/code-map.md §1) ---------------------------------

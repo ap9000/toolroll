@@ -81,8 +81,6 @@ export function earlierVersionsWords(active: number, running: number): string | 
 /** An in-place plan edit that would change the agent's permissions: thrown to roll the save back. */
 export class PermissionsWouldChange extends Error {}
 
-/** Evidence kinds in plain words, for the signed criteria in Details. */
-export const EVIDENCE_PLAIN: Record<string, string> = { check: "the project check", screenshot: "screenshots", "changed-path": "changed files", "manual-review": "your own check" };
 /** The kinds a requirement's "How we'll know" picker offers, in the order it lists them (#19). */
 const HOW_WE_KNOW = ["check", "screenshot", "changed-path", "manual-review"] as const;
 
@@ -215,7 +213,7 @@ export function autoReleaseWords(auto: { kind: "checking" | "approved"; candidat
     : `Checking automatically: approves itself once CI and the release check pass on ${auto.candidate.slice(0, 7)}`;
 }
 
-export const whenText = (iso: string): string => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+const whenText = (iso: string): string => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 
 /** " (password remembered from 10:42)" when the approval stood on a remembered password or sign-in; nothing otherwise. */
 export function approvalProofWords(proof: { method: string; at: string } | null | undefined): string {
@@ -340,16 +338,6 @@ export function statusActionHref(status: DisplayStatus, taskId: string, runId: n
 }
 
 
-/** A plan is stored as inert Markdown for portability into the builder
- * brief, but the console renders its known structure as a useful control
- * surface. Historical free-form plans keep their safe plain-text fallback. */
-export const MILESTONE_STATE_WORDS: Record<MilestoneState, string> = {
-  pending: "Pending",
-  current: "In progress",
-  completed: "Completed",
-  blocked: "Blocked",
-};
-
 
 /** One plan revision, its document verified before a byte renders — the
  * same verify-then-read discipline as `planViewOf`, just carrying the
@@ -375,7 +363,7 @@ export type RevisionDocView = {
 
 export type PlanRevisionLedgerView = { current: RevisionDocView | null; pending: RevisionDocView | null; history: RevisionDocView[] };
 
-export type MilestoneProgressView = { id: string; description: string; state: MilestoneState; note: string | null };
+export type MilestoneProgressView = { id: string; description: string; state: MilestoneState; note: string | null; planned?: true };
 
 /** The revision batch a task's approval screen restates, or the named reason it cannot. */
 export type RevisionView =
@@ -413,9 +401,12 @@ export function taskOf(store: Store, decision: Decision): string {
 }
 
 /** How an approved plan was approved, for the status box's terms line: by whom and how, or the rule that approved it. */
-export function approvedKitOf(scope: Scope, approval: { approved: true; at: string; by: string } | { approved: false }, proof: { method: string; at: string } | null): { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string } | null {
+export function approvedKitOf(scope: Scope, approval: { approved: true; at: string; by: string } | { approved: false }, proof: { method: string; at: string } | null): { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string; viaLead?: boolean } | null {
   if (!approval.approved) return null;
   const basis = scope.approvalBasis ?? null;
+  if (basis === "lead-for-owner") {
+    return { by: approval.by, at: approval.at, automatic: false, rule: null, how: "", version: scope.digest.slice(0, 12), viaLead: true };
+  }
   const rule = basis === "mode" ? "your operating mode for this project" : basis === "grant" ? "its flow, which runs on its own" : basis === "schedule" ? "the schedule you approved"
     : basis === "auto-green" || basis === "auto-check" ? "this project’s release approval (CI and the release check passed)" : basis === "carried" ? "the release approval it came with" : null;
   const how = approvalProofWords(proof).replace(/^ \(|\)$/g, "");

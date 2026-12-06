@@ -80,7 +80,7 @@ function canonical(path: string): string[] {
 }
 
 /** The root `located` runs from inside of, if any (its working folder first, then its executable). */
-export function rootOf(located: Located | undefined, roots: readonly SweepRoot[]): SweepRoot | null {
+function rootOf(located: Located | undefined, roots: readonly SweepRoot[]): SweepRoot | null {
   if (located === undefined) return null;
   for (const at of [located.cwd, located.exe]) {
     if (at === undefined || at === "") continue;

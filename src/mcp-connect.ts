@@ -15,11 +15,12 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { basename } from "node:path";
-import { LOCAL_APPS, addToolTo, catalogTool, localAppOf, projectToolsOf, readToolSecrets, renewingSignIn, setToolSecrets, testToolOf, type ProjectTool, type ToolSpec } from "./project-tools.js";
+import { LOCAL_APPS, addToolTo, catalogTool, localAppOf, projectToolsOf, readToolSecrets, renewingSignIn, RUN_SIGN_IN_WAIT_MS, setToolSecretsAsync, testToolOf, type ProjectTool, type ToolSpec } from "./project-tools.js";
 import type { Store } from "./store.js";
 import { envValue } from "./names.js";
 import { readAuthorizationServer, readProtectedResource, readRegistration, readTokenResponse, type TokenResponse } from "./contracts/integration-metadata.js";
-import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, TOKEN_URL, readScope, scopeList } from "./oauth-run-token.js";
+import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, RenewalLate, TOKEN_URL, readScope, revokeAccessToken, scopeList } from "./oauth-run-token.js";
+import { SecretLockBusy } from "./tool-secret-store.js";
 
 export { readScope, scopeList };
 
@@ -202,6 +203,8 @@ export function researchToolsOf(tools: readonly ProjectTool[], launched: Readonl
 /** Where a service sends the person back after they sign in. */
 export const CONNECT_CALLBACK = "/settings/tools/connected";
 const VISIT_MS = 15 * 60_000, RENEW_RETRY_MS = 5 * 60_000;
+/** How long a connection waits for a renewal in flight: longer than a renewal turn's deadline (1.5 times a run's wait), so it always comes after. */
+const CONNECT_WAIT_MS = Math.ceil(RUN_SIGN_IN_WAIT_MS * 1.5) + 5_000;
 const renewTried = new Map<string, number>();
 
 type Fetch = typeof fetch;
@@ -365,8 +368,16 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
   }
   // The grant: what the answer says, or what was asked for when it says nothing; never one from an earlier sign-in.
   const granted = body.scopeSaid ? scopeList(body.scope) : scopeList(visit.scope ?? null);
-  setToolSecrets(visit.repo, spec.name, { [ACCESS]: tokens.access, [CLIENT]: visit.clientId, [TOKEN_URL]: visit.token, [RESOURCE]: visit.resource, [GRANTED]: granted?.join(" ") ?? "", [REVOKE_URL]: visit.revoke ?? "", [REFRESH]: "",
-    ...(tokens.refresh === null ? {} : { [REFRESH]: tokens.refresh }), ...(tokens.expires === null ? {} : { [EXPIRES]: tokens.expires }), ...(visit.clientSecret === null ? {} : { [CLIENT_SECRET]: visit.clientSecret }) }, home);
+  const values = { [ACCESS]: tokens.access, [CLIENT]: visit.clientId, [TOKEN_URL]: visit.token, [RESOURCE]: visit.resource, [GRANTED]: granted?.join(" ") ?? "", [REVOKE_URL]: visit.revoke ?? "", [REFRESH]: "",
+    ...(tokens.refresh === null ? {} : { [REFRESH]: tokens.refresh }), ...(tokens.expires === null ? {} : { [EXPIRES]: tokens.expires }), ...(visit.clientSecret === null ? {} : { [CLIENT_SECRET]: visit.clientSecret }) };
+  // Saved in the renewals' own line and lock, after any renewal in flight has saved or been cut off, so a renewal of
+  // the earlier sign-in never lands over this one (a save that outlives its turn is dropped: setToolSecretsAsync).
+  try {
+    await renewingSignIn(visit.repo, spec.name, home, async () => { await setToolSecretsAsync(visit.repo, spec.name, values, home); }, { waitMs: CONNECT_WAIT_MS });
+  } catch (error) {
+    if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
+    return { ok: false, said: `${service.label} is busy renewing its sign-in. Connect again in a moment.` };
+  }
   // The success line names the project it went to: the page and chat may be looking at another.
   const to = basename(visit.repo);
   if (options.test === false) return { ok: true, said: `${service.label} is connected to ${to}.` };
@@ -376,7 +387,7 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
 }
 
 /** Keep connected services signed in: any token expiring within ten minutes is refreshed (the worker's pass, and before a subagent's call). */
-export async function refreshConnections(store: Store, repos: readonly string[], now: Date, options: { fetcher?: Fetch; home?: string | undefined } = {}): Promise<{ refreshed: number; problems: string[] }> {
+export async function refreshConnections(store: Store, repos: readonly string[], now: Date, options: { fetcher?: Fetch; home?: string | undefined; signInWaitMs?: number } = {}): Promise<{ refreshed: number; problems: string[] }> {
   const fetcher = options.fetcher ?? fetch, home = options.home;
   const report = { refreshed: 0, problems: [] as string[] };
   for (const repo of repos) for (const tool of projectToolsOf(store, repo)) {
@@ -389,26 +400,41 @@ export async function refreshConnections(store: Store, repos: readonly string[],
     if (now.getTime() - (renewTried.get(key) ?? 0) < RENEW_RETRY_MS) continue;
     renewTried.set(key, now.getTime());
     // Renewed one at a time with a run's own sign-in, across Toolroll's processes: a rotated refresh token is never used twice.
-    const problem = await renewingSignIn(repo, tool.name, home, async () => {
+    let problem: string | false | null;
+    try {
+    problem = await renewingSignIn(repo, tool.name, home, async turn => {
       const latest = readToolSecrets(repo, tool.name, home);
       if (!latest[REFRESH] || !latest[TOKEN_URL] || !latest[CLIENT]) return null;
       try {
-        const answer = await fetcher(latest[TOKEN_URL], { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
+        const answer = await fetcher(latest[TOKEN_URL], { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.any([turn.signal, AbortSignal.timeout(15_000)]),
           body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: latest[REFRESH], client_id: latest[CLIENT], ...(latest[CLIENT_SECRET] === undefined ? {} : { client_secret: latest[CLIENT_SECRET] }), ...(latest[RESOURCE] === undefined ? {} : { resource: latest[RESOURCE] }) }) });
         const body = readTokenResponse(await answer.json());
         if (body === null) return `${tool.name}: couldn't reach it to renew its sign-in`;
         const tokens = tokensFrom(body, now.getTime());
         if (!answer.ok || tokens.access === null) return `${tool.name}: its sign-in ran out; connect it again on the Tools page`;
+        // An access token this pass got but doesn't keep is revoked where the sign-in says how, never left to run out.
+        const drop = () => { void revokeAccessToken(latest, tokens.access!, { fetcher }); };
+        // Past its deadline the lock is another turn's: a late answer never overwrites a newer saved sign-in.
+        if (!turn.held()) { drop(); return `${tool.name}: its sign-in didn't renew in time; it is tried again on a later pass`; }
         // A refresh carries the same grant or a narrower one, and says so when it changes; said badly, it is unknown.
-        // Not saved (a locked keychain): the saved sign-in stays as it was, and this says so.
-        try { setToolSecrets(repo, tool.name, { [ACCESS]: tokens.access, ...(tokens.refresh === null ? {} : { [REFRESH]: tokens.refresh }), ...(tokens.expires === null ? {} : { [EXPIRES]: tokens.expires }),
-          ...(body.scopeSaid ? { [GRANTED]: scopeList(body.scope)?.join(" ") ?? "" } : {}) }, home); }
-        catch { return `${tool.name}: its renewed sign-in couldn't be saved; check that the keychain is unlocked`; }
+        // Saved only over the refresh token it spent: a save that outlives the turn never lands over a reconnection.
+        // Not saved (a locked keychain, one that doesn't answer): the saved sign-in stays as it was, and this says so.
+        let saved: "saved" | "superseded";
+        try { saved = await setToolSecretsAsync(repo, tool.name, { [ACCESS]: tokens.access, ...(tokens.refresh === null ? {} : { [REFRESH]: tokens.refresh }), ...(tokens.expires === null ? {} : { [EXPIRES]: tokens.expires }),
+          ...(body.scopeSaid ? { [GRANTED]: scopeList(body.scope)?.join(" ") ?? "" } : {}) }, home, { expectRefresh: latest[REFRESH] }); }
+        catch { drop(); return `${tool.name}: its renewed sign-in couldn't be saved; check that the keychain is unlocked`; }
+        // Connected again meanwhile: that sign-in stands, and there was nothing to renew.
+        if (saved === "superseded") { drop(); return null; }
         return false;
       } catch {
         return `${tool.name}: couldn't reach it to renew its sign-in`;
       }
-    });
+    }, options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs });
+    } catch (error) {
+      // A renewal past its deadline, or another process's lock held too long: said, and the pass goes on.
+      if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
+      problem = `${tool.name}: its sign-in didn't renew in time; it is tried again on a later pass`;
+    }
     if (typeof problem === "string") { report.problems.push(problem); continue; }
     if (problem === false) { renewTried.delete(key); report.refreshed++; }
   }

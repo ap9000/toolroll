@@ -1957,6 +1957,9 @@ public actor ToolrollClient {
 
     /// File a task and say which one it is: the id comes from the page the filing landed on; nil when the console
     /// didn't say (a remote workspace answers through the CLI, which names no page).
+    /// A local filing always sends `plain`: without it the console may answer a Just code filing with its in-place
+    /// Build-this offer, which the Mac can't show, so nothing would be filed. With it the task is filed and keeps the
+    /// person's choice (`plan-first` only for Plan first; its absence means planning is skipped), as the remote CLI does.
     public func fileTask(title: String, project: String?, body: String, planFirst: Bool) async throws -> (message: String, taskId: String?) {
         if !transport.isLocalSession {
             var argv = ["task", "add", title]
@@ -1968,9 +1971,9 @@ public actor ToolrollClient {
         var fields = [
             ("title", title),
             ("planning-policy", "choice"),
+            ("plain", "1"),
         ]
         if planFirst {
-            fields.append(("plain", "1"))
             fields.append(("plan-first", "1"))
         }
         if let project, !project.isEmpty {
@@ -2246,6 +2249,8 @@ public actor ToolrollClient {
             let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
             var r = try makeRequest(path: "/live\(query)", accept: "text/event-stream")
             r.timeoutInterval = 3600
+            // Named frames: a `hello` first and a `tick` every 15 s, so a dead stream is told from a quiet one.
+            r.setValue("1", forHTTPHeaderField: "x-toolroll-live")
             return r
         }
         let urlSession = self.session
@@ -2492,6 +2497,10 @@ public actor ToolrollClient {
 public enum SSEParser {
     public static func parseFrame(event: String, data: String) -> LiveSignal? {
         if event == "reload" { return .reload }
+        if event == "hello" { return .hello }
+        if event == "tick" { return .tick }
+        // A room's proof failed and it was the stream's last: the server says so before it closes.
+        if event == "ended" { return .ended }
         guard let jsonData = data.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any]
         else {
@@ -2499,6 +2508,7 @@ public enum SSEParser {
         }
         let room = obj["room"] as? String ?? "home"
         if event == "change" { return .change(room: room) }
+        if event == "gone" { return .gone(room: room) }
         if event == "turn" {
             if let live = parseLiveLeadTurn(room: room, obj: obj) {
                 return .leadTurn(room: room, turn: live)

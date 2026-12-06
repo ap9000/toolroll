@@ -25,7 +25,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Database, Statement, Store } from "./store.js";
-import { writesSoFar } from "./sqlite-telemetry.js";
+import { currentTurn, dataVersionThisTurn, setRequestReads, writesSoFar } from "./sqlite-telemetry.js";
 import { statementEffect } from "./workspace-revision.js";
 
 /** How long one request keeps reading the projection it read first (wall clock, between its own reads). */
@@ -172,6 +172,10 @@ export function readerOf(store: Store): Store {
   if (savingFor.has(store)) return store;
   return workReadsOf(store)?.store ?? store;
 }
+setRequestReads({
+  reader: store => readerOf(store as unknown as Store) as unknown as typeof store,
+  base: store => (savingFor.get(store as unknown as Store) as unknown as typeof store | undefined) ?? store,
+});
 
 /** This request's work reads on `store`'s connection, proved current; null outside a request's reads. */
 export function workReadsOf(given: Store): WorkReads | null {
@@ -259,21 +263,15 @@ function forgetRanked(db: Database, connection: Connection, key: string): void {
   release(db, held.slot);
 }
 
-/** The event loop's turn: it moves once the synchronous code that asked has run (a microtask), so the code after any
- * await is a new turn. */
-let turn = 0, turning = false;
-function currentTurn(): number {
-  if (!turning) { turning = true; queueMicrotask(() => { turning = false; turn++; }); }
-  return turn;
-}
 
 /** The database as it stands: this process's write count (no statement) and the file's data version (read once per
  * turn, or anew with `exact`). Null when the version can't be read (nothing is then reused). */
 function stampOf(db: Database, connection: Connection, exact = false): string | null {
   const now = currentTurn();
   if (exact || connection.version === null || connection.version.turn !== now) {
-    try { connection.version = { turn: now, value: String(db.prepare("PRAGMA data_version").get()?.["data_version"]) }; }
-    catch { connection.version = null; return null; }
+    const value = dataVersionThisTurn(db, exact);
+    if (value === null) { connection.version = null; return null; }
+    connection.version = { turn: now, value };
   }
   return `${writesSoFar()}:${connection.version.value}`;
 }
@@ -293,12 +291,17 @@ function reset(db: Database, connection: Connection, stamp: string | null): void
   connection.stamp = stamp;
 }
 
-/** A read whose answer depends on nothing but the database: a plain SELECT (or WITH … SELECT) with no clock, random or
- * change counter in it. */
-function pureRead(sql: string): boolean {
+/** A statement that only reads: a plain SELECT (or WITH … SELECT) that writes nothing. Running one never changes what
+ * another read returns, so it never drops saved answers, even when its own answer can't be saved (readOnly, not pureRead). */
+function readOnly(sql: string): boolean {
   const text = sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "");
-  return /^(?:SELECT|WITH)\b/i.test(text) && statementEffect(text).kind === "none"
-    && !/'now'|\b(?:random|randomblob|changes|total_changes|last_insert_rowid|data_version)\b/i.test(text);
+  return /^(?:SELECT|WITH)\b/i.test(text) && statementEffect(text).kind === "none";
+}
+
+/** A read whose answer depends on nothing but the database: a read-only statement with no clock, random or change
+ * counter in it. Only these are answered from memory. */
+function pureRead(sql: string): boolean {
+  return readOnly(sql) && !/'now'|\b(?:random|randomblob|changes|total_changes|last_insert_rowid|data_version)\b/i.test(sql);
 }
 
 function keyOf(sql: string, method: string, params: unknown[]): string | null {
@@ -330,8 +333,11 @@ function savingHandle(db: Database, connection: Connection): Database {
       const saved = (method: "get" | "all") => (...params: unknown[]): unknown => {
         const key = saving ? keyOf(sql, method, params) : null;
         if (key === null) {
-          if (!pureRead(sql)) forgetAll();
-          try { return statement[method](...params); } finally { if (!pureRead(sql)) forgetAll(); }
+          // A read that only can't be saved (a clock or change counter in it, an unkeyable parameter) changes nothing:
+          // saved answers stand. Anything that may write drops them, before and after it runs.
+          if (readOnly(sql)) return statement[method](...params);
+          forgetAll();
+          try { return statement[method](...params); } finally { forgetAll(); }
         }
         // Proved before every reuse: a write since the answer was saved drops it (and every other).
         prove(db, connection);
@@ -349,8 +355,8 @@ function savingHandle(db: Database, connection: Connection): Database {
           if (property === "run" || property === "iterate") {
             const method = Reflect.get(target, property, target) as (...params: unknown[]) => unknown;
             return (...params: unknown[]) => {
-              if (property === "run" || !pureRead(sql)) forgetAll();
-              try { return method.apply(target, params); } finally { if (property === "run" || !pureRead(sql)) forgetAll(); }
+              if (property === "run" || !readOnly(sql)) forgetAll();
+              try { return method.apply(target, params); } finally { if (property === "run" || !readOnly(sql)) forgetAll(); }
             };
           }
           const value: unknown = Reflect.get(target, property, target);

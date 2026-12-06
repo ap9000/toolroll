@@ -27,7 +27,7 @@ import { cleanTerminalLine } from "./terminal-text.js";
 import { ciName, ciWords, refusalOf, releaseCiOf, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 // The CI reading and the refusals live in release-refusal.ts, so scope.ts approve() can read them without a cycle.
-export { ciWords, releaseApprovalRefusal, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
+export { ciWords, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -242,7 +242,58 @@ export function noteReleaseStopped(store: Store, input: { taskId: string; step: 
   });
 }
 
-// ---- the terminal -------------------------------------------------------------------------------------------------
+// ---- the terminal and the phone -----------------------------------------------------------------------------------
+
+/** The change list's heading, in the sheet's and the CLI's words (the list couldn't be read is said, never hidden). */
+function changesHeading(card: ReleaseApprovalCard): string {
+  const id = card.seal.identity;
+  const changes = card.card.changes;
+  return changes.commits === null
+    ? `What changed couldn't be read${changes.why === undefined ? "" : ` (${changes.why})`}.`
+    : changes.baseline === null ? `Pull request #${id.pr}'s commits (${changes.commits.length}):` : `Changes since the last verified release (${changes.baseline.slice(0, 7)}), ${changes.commits.length}:`;
+}
+
+/** The coordinator stopped: approving alone won't run it again. */
+function stoppedWords(card: ReleaseApprovalCard): string | null {
+  return card.stopped === null ? null : `The release isn't running (it stopped at ${card.stopped.step}). After you approve, run \`toolroll release ${card.seal.identity.branch}\`.`;
+}
+
+/** What a paired phone shows of a release card (companion `release.card`): the sheet's own fields and words, every
+ * line control-free. `digest` is the card digest `release.approve` and the challenge are checked against. Display only. */
+export type ReleaseCardView = {
+  taskId: string;
+  version: string;
+  pr: number;
+  branch: string;
+  commit: string;
+  ci: { words: string; state: ReleaseCiSnapshot["state"] | "unread" };
+  changes: { heading: string; commits: { sha: string; subject: string }[] | null };
+  /** What approving does, visible before consent. */
+  consequence: string[];
+  stopped: string | null;
+  refusal: string | null;
+  approved: { by: string; at: string } | null;
+  digest: string;
+};
+
+export function releaseCardView(card: ReleaseApprovalCard): ReleaseCardView {
+  const id = card.seal.identity;
+  const clean = (text: string): string => cleanTerminalLine(text);
+  return {
+    taskId: card.taskId,
+    version: clean(id.packageVersion),
+    pr: id.pr,
+    branch: clean(id.branch),
+    commit: id.approvedSha,
+    ci: { words: clean(ciWords(card.ci, id.approvedSha)), state: card.ci?.state ?? "unread" },
+    changes: { heading: clean(changesHeading(card)), commits: card.card.changes.commits === null ? null : card.card.changes.commits.map(one => ({ sha: one.sha, subject: clean(one.subject) })) },
+    consequence: releaseConsequence(card).map(clean),
+    stopped: card.stopped === null ? null : clean(`The release isn't running (it stopped at ${card.stopped.step}). After you approve, start it again on your Mac.`),
+    refusal: card.refusal === null ? null : clean(card.refusal),
+    approved: card.approved,
+    digest: card.digest,
+  };
+}
 
 /** The card as the CLI prints it, every line control-free (src/terminal-text.ts). */
 export function releaseCardLines(card: ReleaseApprovalCard): string[] {
@@ -253,11 +304,9 @@ export function releaseCardLines(card: ReleaseApprovalCard): string[] {
     `Commit ${id.approvedSha}`,
     ciWords(card.ci, id.approvedSha),
     ...releaseConsequence(card),
-    ...(card.stopped === null ? [] : [`The release isn't running (it stopped at ${card.stopped.step}). After you approve, run \`toolroll release ${id.branch}\`.`]),
+    ...(stoppedWords(card) === null ? [] : [stoppedWords(card)!]),
     "",
-    changes.commits === null
-      ? `What changed couldn't be read${changes.why === undefined ? "" : ` (${changes.why})`}.`
-      : changes.baseline === null ? `Pull request #${id.pr}'s commits (${changes.commits.length}):` : `Changes since the last verified release (${changes.baseline.slice(0, 7)}), ${changes.commits.length}:`,
+    changesHeading(card),
     ...(changes.commits ?? []).map(one => `  ${one.sha.slice(0, 7)} ${one.subject}`),
     "",
     "Every term:",

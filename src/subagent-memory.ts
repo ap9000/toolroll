@@ -25,7 +25,8 @@ export const MEMORY_CHARS = 300;
 export const MEMORY_CAP = 300;
 /** Approvals in a row of one action before the subagent suggests loosening its rule. */
 const SUGGEST_AFTER = 5;
-export const ACCEPT = "accept", DISMISS = "dismiss";
+export const ACCEPT = "accept";
+const DISMISS = "dismiss";
 
 type Done = { ok: true; said: string } | { ok: false; said: string };
 

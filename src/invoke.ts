@@ -519,7 +519,7 @@ export async function invokeAgent(
   const acpCheckRequest = isAcpProvider(spec.provider) && acpCheckAsk !== null ? store.acpCheckAdmitting(acpCheckAsk.requestId, acpCheckAsk.step, runId, clock()) : null;
   const acpCheckLaunch = acpCheckRequest?.launchJson == null ? null : launchFromJson(acpCheckRequest.launchJson);
   /** The plane's own isolation reading for a check's first step (below, before spawn); null when none was asked. */
-  let acpIsolation: { fileDenied: boolean; envClear: boolean } | null = null;
+  let acpIsolation: NonNullable<NonNullable<import("./provider.js").ParsedEnvelope["acp"]>["isolation"]> | null = null;
   /** What starts the agent, and who the handshake must say it is (unknown, for a check: the check learns it). */
   const acpLaunch = acpAttestation !== null ? acpAttestation.launch : acpCheckLaunch;
   if (!isAcpProvider(spec.provider) && acpCheckAsk !== null) throw new Error("only an ACP agent is checked");
@@ -967,7 +967,7 @@ export async function invokeAgent(
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
     // One ACP conversation: the brief, the sealed model, its auth method (when needed), optional resume session, and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -1031,6 +1031,8 @@ export async function invokeAgent(
       acpIsolation = {
         fileDenied: read.code !== 0 && !read.stdout.includes(acpCheckAsk.isolation.fileCanary),
         envClear: env.code === 0 && !env.stdout.includes(acpCheckAsk.isolation.envValue),
+        envCode: env.code,
+        envStderr: env.stderr.trim().slice(0, 500),
       };
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
@@ -1662,13 +1664,15 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       if (store.unfencedAgentsAllowed()) { store.stampRunCheckAccess(runId, "unsandboxed"); stampLaunch(store, [runId], unfencedStamp()); return inner(file, args, options); }
       return { code: 1, stdout: "", stderr: `${noConfinementWords("the build's commands", "they didn't run")}\n`, timedOut: false, notFound: false };
     }
+    const localMode = localModeOn(store);
+    const unsandboxed = access === "unsandboxed" && !localMode;
     const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
-      if (access === "unsandboxed" && !localModeOn(store)) {
+      if (unsandboxed) {
         stampLaunch(store, [runId], unfencedStamp());
         return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
@@ -1734,13 +1738,15 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
     }
     const databaseFile = store.databaseFile();
     if (databaseFile === null) { stampLaunch(store, stampRuns, unfencedStamp()); return inner(file, args, options); }
+    const localMode = localModeOn(store);
+    const unsandboxed = access === "unsandboxed" && !localMode;
     const own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-")));
     try {
       const temp = join(own, "tmp");
       mkdirSync(temp, { mode: 0o700 });
       // Not sandboxed (check-access.ts): the project's checks are trusted by the whole instance, as before 0.9.66. Never
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
-      if (access === "unsandboxed" && !localModeOn(store)) {
+      if (unsandboxed) {
         stampLaunch(store, stampRuns, unfencedStamp());
         return await inner(file, args, { ...options, env: { ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
       }
@@ -2035,7 +2041,7 @@ function stampLaunch(store: Store, runs: readonly number[], stamp: CheckStamp): 
 }
 
 /** The digest of a launch's whole fence (its denied paths and grants, canonical), as stamped on its run (C11). */
-export function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
+function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
   return createHash("sha256").update(`toolroll:fence:${canonicalJson({ fence: [...fence], grants: grants as unknown as Record<string, unknown> })}`).digest("hex").slice(0, 32);
 }
 

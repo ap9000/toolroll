@@ -421,6 +421,17 @@ test("MO1: the local owner changes a waiting task's planner and builder (agent=p
   expect(world.store.getScope("mo1")!.digest).toBe(before);
 });
 
+test("MO1: the local owner's task page offers the agents controls, with no sign-in in the way", async () => {
+  opusConfigured(world);
+  proposed(world, "mo1-page");
+  const page = await world.send("/t/mo1-page", "GET", { accept: "text/html", cookie: mac.cookie, "x-toolroll-client": "terminal" });
+  expect(page.status).toBe(200);
+  expect(page.body).toContain('class="agents-change"');
+  expect(page.body).toContain("Change agents");
+  expect(page.body).not.toContain("to change agents for this task");
+  expect(page.body).not.toContain("data-builder-password");
+});
+
 test("MO1: a pick is refused in words, with nothing changed: a stale or missing digest, an unconfigured model, review, a size or clear edit, an unknown when", async () => {
   opusConfigured(world);
   proposed(world, "mo1-refused");

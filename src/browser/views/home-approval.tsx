@@ -25,7 +25,7 @@ import { FormToken, PlanSheet } from "../ui/index.js";
 export const SELECTION_SETTLE_MS = 150;
 
 /** The task's chat, where changes to a plan are asked for. */
-export const taskChatHref = (taskId: string): string => `/chat?task=${encodeURIComponent(taskId)}`;
+const taskChatHref = (taskId: string): string => `/chat?task=${encodeURIComponent(taskId)}`;
 
 type Shown = { phase: "reading" } | { phase: "shown"; snapshot: ApprovalSnapshot | null; sensitive: boolean } | { phase: "unread" };
 type Said = { tone: "refused" | "words" | "checking"; text: string } | null;

@@ -5,7 +5,8 @@
  *  1. `mintRead`: a header-less read of the task page as data, as the task page's own load does. It is the only read
  *     that mints an approval nonce, so a nonce is minted once per press, for exactly the plan on screen.
  *  2. `postInPlace`: one POST to the approve route with `x-toolroll-act: in-place`, carrying the form token, that nonce,
- *     the digest of the plan on screen, the rebuild it names (if any) and `return=next`. Never a password.
+ *     the digest of the plan on screen, the rebuild it names (if any), the card's note (if any) and `return=next`.
+ *     Never a password.
  *
  * The server's proofs are the route's own and unchanged; the header only asks for the answer as a named outcome.
  * Anything that is not that exact answer is "elsewhere" (the task page loads as a document), and no answer at all is
@@ -112,12 +113,15 @@ const OUTCOMES: readonly ApprovalOutcome[] = ["approved", "vote", "approved-not-
 
 /**
  * Step 2 of a press: one POST to the snapshot's approve route, asking for the answer in place. The body is exactly the
- * form token, the nonce step 1 minted, the snapshot's digest and rebuild, and `return=next`: there is no password field.
+ * form token, the nonce step 1 minted, the snapshot's digest and rebuild, the decision card's note when one was typed,
+ * and `return=next`: there is no password field. The server files the note in the approval's own transaction.
  */
-export async function postInPlace(snapshot: Pick<ApprovalSnapshot, "action" | "digest" | "rebuild">, csrf: string, nonce: string,
+export async function postInPlace(snapshot: Pick<ApprovalSnapshot, "action" | "digest" | "rebuild"> & { note?: string }, csrf: string, nonce: string,
   fetcher: typeof fetch = fetch): Promise<InPlaceAnswer> {
   const body = new URLSearchParams({ csrf, nonce, digest: snapshot.digest });
   if (snapshot.rebuild !== null) body.set("rebuild", snapshot.rebuild);
+  const note = snapshot.note?.trim() ?? "";
+  if (note !== "") body.set("note", note);
   body.set("return", "next");
   let response: Response;
   try {

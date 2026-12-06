@@ -12,9 +12,11 @@ import { use, useEffect, useState, type ComponentType } from "react";
 import { lazyPartsOf, type LazyPart } from "../browser-lazy-parts.js";
 import { KNotice } from "./ui/kit/index.js";
 import { TOAST_EVENT, type ToastAsk } from "./toast.js";
+import { whenHydrated } from "./render-env.js";
 
 const loaders = {
   views: () => import("./views/bundle.js"),
+  "more-views": () => import("./views/more-views.js"),
   task: () => import("./views/task-view.js"),
   settings: () => import("./views/settings-view.js"),
   flows: () => import("./views/flows-extra-view.js"),
@@ -75,11 +77,11 @@ export const TaskDetails = lazily("task", "TaskDetails");
 export const ResultView = lazily("result", "ResultView");
 export const SelectedResult = lazily("result", "SelectedResult");
 export const WorkspaceResult = lazily("result", "WorkspaceResult");
-export const ProjectsView = lazily("views", "ProjectsView");
+export const ProjectsView = lazily("more-views", "ProjectsView");
 export const FlowView = lazily("flow", "FlowView");
-export const AgentsView = lazily("views", "AgentsView");
+export const AgentsView = lazily("more-views", "AgentsView");
 export const LiveGrid = lazily("agents-live", "LiveGrid");
-export const SearchView = lazily("views", "SearchView");
+export const SearchView = lazily("more-views", "SearchView");
 export const SettingsView = lazily("settings", "SettingsView");
 export const CapsView = lazily("settings", "CapsView");
 export const PeopleView = lazily("settings", "PeopleView");
@@ -142,9 +144,11 @@ export function Toaster() {
   const [Host, setHost] = useState<ComponentType | null>(null);
   useEffect(() => {
     let live = true;
-    // Asked for in a task of its own, after the commit that hydrates the page (whose effects say it is drawn): never
-    // on a first visit's critical path, rather than racing the page's rendered event to get there.
-    const host = new Promise(resolve => setTimeout(resolve, 0)).then(() => import("./ui/sonner.js"));
+    // Asked for in a task of its own once the page has hydrated in full (whenHydrated: the root and every Suspense
+    // boundary the server drew), so it never lands on a first visit's critical path. Its own root commit is too early:
+    // a page's view hydrates in its boundary a few tasks later, and on a heavy page (Settings: models) the toasts'
+    // chunk started first, one request more before the page's rendered event.
+    const host = new Promise(resolve => whenHydrated(() => setTimeout(resolve, 0))).then(() => import("./ui/sonner.js"));
     void host.then(module => { if (live) setHost(() => module.Toaster); }, () => undefined);
     const show = (event: Event) => {
       const asked = (event as CustomEvent<ToastAsk>).detail;

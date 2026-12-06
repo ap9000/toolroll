@@ -37,6 +37,7 @@ import { cleanLiveText, HIDDEN_LINE } from "./live-records.js";
 import { keyShaped } from "./agent-thread/session.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
+import { shownRunCostUsd } from "./reported-usage.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 
 /** A run that is the task's delivered result (task-views.ts runIsTaskResult): a finished build or investigation. */
@@ -97,7 +98,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     scout: report,
     status: card === null ? null : { status: { headline: card.status.headline }, attempts: card.attempts },
     approved: scope !== null && approved && scope.approvedBy !== null && scope.approvedAt !== null
-      ? { by: scope.approvedBy, at: scope.approvedAt, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")), rule: null } : null,
+      ? { by: scope.approvedBy, at: scope.approvedAt, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")), rule: null, ...(scope.approvalBasis === "lead-for-owner" ? { viaLead: true } : {}) } : null,
     approve: null,
     plan: plannerRuns.length === 0 && ref?.plan == null ? null
       : { lead: null, by: plannerRuns[0]?.provider ?? null, at: plannerRuns.find(run => run.finishedAt !== null)?.finishedAt ?? null, planning },
@@ -332,10 +333,10 @@ export function waitingForTasks(store: Store, taskIds: readonly string[], now: D
   return out;
 }
 
-/** Who ran a step's latest run, when its runs started and ended, and their recorded cost together. Runs are newest first. */
-function runFacts(runs: readonly Run[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
+/** Who ran a step's latest run, when its runs started and ended, and their cost together (an API-key run's priced spend, reported-usage.ts shownRunCostUsd). Runs are newest first. */
+export function runFacts(runs: readonly Run[]): Pick<StepCard, "agent" | "startedAt" | "latestStartedAt" | "finishedAt" | "costUsd" | "runs"> {
   const latest = runs[0] ?? null;
-  const costs = runs.map(run => run.costUsd).filter((one): one is number => typeof one === "number" && Number.isFinite(one));
+  const costs = runs.map(shownRunCostUsd).filter((one): one is number => typeof one === "number" && Number.isFinite(one));
   return {
     agent: latest === null ? null : { provider: latest.provider, model: latest.modelReported ?? latest.model ?? null },
     startedAt: runs.at(-1)?.startedAt ?? null,

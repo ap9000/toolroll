@@ -70,7 +70,7 @@ export default function tempRoot(project?: { vitest?: { _tmpDir?: unknown } }, o
 function shortTempParent(): string {
   let parent = tmpdir();
   const launch = dirname(parent);
-  if (basename(parent) === "tmp" && /^so-cmd-[\w]+$/.test(basename(launch))) {
+  if (basename(parent) === "tmp" && /^so-(?:cmd|check)-[\w]+$/.test(basename(launch))) {
     try { accessSync(launch, constants.W_OK); parent = launch; } catch { /* stay in the temp folder */ }
   }
   if (process.platform === "darwin" && parent.startsWith("/private/var/")) {

@@ -519,7 +519,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (task === null || ref === null || ref.repo === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
       return refuse(response, who, 404, "There's no page at this address.", "/");
     }
-    return redirectGet(response, taskHref(task));
+    const scope = store.getScope(task);
+    const row = store.getTask(task);
+    const waitingPlan = ref.plan === "drafted" && scope !== null && !approvalOf(scope).approved && row !== null && row.state !== "cancelled";
+    return redirectGet(response, waitingPlan ? taskLinkOf({ task, decide: true }) : taskHref(task));
   }
 
 
@@ -606,7 +609,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const ref = store.lookupRef(one.id);
       return ref === null ? [] : store.runsFor(ref.id).filter(run => resultRunAdmissible(one.id, run, readProject)).map(run => run.id);
     }));
-    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack });
+    const decide = url.searchParams.has("decide") && url.searchParams.get("decide") !== "0" && url.searchParams.get("decide") !== "false";
+    return taskScreen(response, who, shown, null, 200, undefined, undefined, url.searchParams.get("edit") === "plan", { tab, result, admissible, recordPack, decide });
   }
 
   // v103: a task's evidence pack, as a printable page or JSON (the whole family, sealed ledger entries included).
@@ -2239,6 +2243,18 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             : personPlanAgain(store, taskId, who.name, planForm.get("incident"), planForm.get("source"), now);
           return again.ok ? redirect(response, taskHref(taskId)) : taskScreen(response, who, taskId, again.message, again.status);
         }
+        // Plan it differently (web decision card): a note on an unapproved, drafted, unclaimed task files a steer note
+        // and restarts planning, mirroring companion/work.ts task.replan. Nothing authorizes the new plan.
+        const replanNote = planForm.get("note");
+        if (replanNote !== null) {
+          if (who.via !== "cookie") return refuse(response, who, 403, "asking for a new plan with a note is a browser session's act");
+          if (who.role !== "approver") return taskScreen(response, who, taskId, "your login can watch — asking for a new plan is an approver's act", 403);
+          if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
+          // The draft the card showed (its approval-form digest), checked against the current draft inside the transaction.
+          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now, planForm.get("digest"), planViewOf);
+          if (!replanned.ok) return taskScreen(response, who, taskId, replanned.message, replanned.status);
+          return redirect(response, taskHref(taskId));
+        }
         // Local-owner slice 2: the laptop's local owner asks on its own road, bound to the planning source it read.
         if (who.via === "cookie" && who.authority === "local-owner") {
           const asked = localOwnerPlan(store, taskId, planForm.get("source"), now);
@@ -2595,6 +2611,15 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           }
           return taskScreen(response, who, taskId, message, status);
         };
+        // The decision card's "Anything to add?": a password approval submits the card's form natively, so the note rides
+        // this post; the one-click path sends it beside its digest and nonce. Checked before any proof is spent: a note that
+        // won't store approves nothing. The release sheet has no note.
+        const typedNote = sheet ? "" : (body.get("note") ?? "").trim();
+        const checkedNote = typedNote === "" ? null : validateNote(typedNote);
+        if (checkedNote !== null && !checkedNote.ok) {
+          return approvalProblem("refused", `your note won't store, so nothing was approved: ${checkedNote.problem}`, 400);
+        }
+        const approvalNote = checkedNote?.note ?? null;
         const approvingRef = store.lookupRef(taskId);
         if (approvingRef?.plan === "requested") {
           return approvalProblem(
@@ -2647,12 +2672,29 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         }
         // A re-check is spent only if this yes is kept (sealed, or a protected-work vote recorded).
         // Read again inside the seal's transaction: what the form showed is still what it would approve, then the yes.
-        const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => store.transact(() =>
-          formDigestNow() !== digest ? { ok: false as const, reason: "changed" as const } : approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey))),
+        // The note is filed in the same transaction as a kept yes (transact nests), before any rebuild requeue or claim, so
+        // the build that starts reads it. A note that doesn't file undoes the yes: the transaction rolls back whole, no
+        // re-check is spent, and the answer says so in words.
+        const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => { try { return store.transact(() => {
+          if (formDigestNow() !== digest) return { ok: false as const, reason: "changed" as const };
+          const kept = approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey);
+          const unsaved = kept.ok && approvalNote !== null ? fileApprovalNote(store, who, taskId, approvalNote, now) : null;
+          if (unsaved !== null) throw new ApprovalNoteRefused(unsaved);
+          return kept;
+        }); } catch (error) {
+          if (!(error instanceof ApprovalNoteRefused)) throw error;
+          return { ok: false as const, reason: "note-refused" as const, problem: error.problem };
+        } }),
           result => !result.ok && !(result.reason === "second-approver" && !result.already));
         if (!approved.ok) {
+          if (approved.reason === "note-refused") {
+            return approvalProblem("refused", `Not approved: your note couldn't be saved (${approved.problem}). Change or remove the note and approve again.`, 400);
+          }
           // v102: a first yes on protected work is recorded, not refused — the page says who else is needed.
-          if (approved.reason === "second-approver") return approvalProblem("vote", gateWords({ verdict: "vote", have: approved.have, need: 2, already: approved.already }), 200);
+          if (approved.reason === "second-approver") {
+            const voted = gateWords({ verdict: "vote", have: approved.have, need: 2, already: approved.already });
+            return approvalProblem("vote", approvalNote === null ? voted : `${voted} Your note wasn't saved: a note is filed once the task is approved.`, 200);
+          }
           if (approved.reason === "policy") return approvalProblem("refused", approved.message, 403);
           const status = approved.reason === "changed" || approved.reason === "unrouted" ? 409 : 403;
           return approvalProblem("refused", approveRefusalWords(approved.reason), status);
@@ -4058,7 +4100,7 @@ const LOCAL_ROUTE_REFUSED_FIELDS = ["size", "risky", "clear-phase", "provider", 
  * route takes is refused here in words, never ignored. The form is read strictly; the writer (local-owner-acts.ts
  * localOwnerChangeAgents) proves the person, the task, the plan, the configured choice and the approval in one write.
  */
-export function localOwnerRoute(store: Store, taskId: string, body: { get(name: string): string | null; has(name: string): boolean }, now: Date):
+function localOwnerRoute(store: Store, taskId: string, body: { get(name: string): string | null; has(name: string): boolean }, now: Date):
   { ok: true; words: string } | { ok: false; status: number; message: string } {
   if (LOCAL_ROUTE_REFUSED_FIELDS.some(field => body.has(field))) return { ok: false, status: 400, message: "Only the planner's or the builder's model can be changed here." };
   const phase = body.get("phase");
@@ -4534,4 +4576,76 @@ function consoleWebAuthnTarget(request: IncomingMessage): { rpId: string; expect
   if (hostname === "") return null;
   const rpId = hostname === PASSKEY_RP_ID || hostname.endsWith(`.${PASSKEY_RP_ID}`) ? PASSKEY_RP_ID : hostname;
   return { rpId, expectedOrigin: parsed.origin };
+}
+
+const STALE_REPLAN_WORDS = "This plan changed while the card was open. Nothing was sent back: reopen the card to read the current plan.";
+
+/** Plan it differently from the web decision card (appended last to preserve function ordinals in password-freshness.test.ts). */
+function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date, sawDigest: string | null, planViewOf: (taskRef: number) => { sha256: string } | null): { ok: true } | { ok: false; status: number; message: string } {
+  const checked = validateNote(rawNote);
+  if (!checked.ok) return { ok: false, status: 400, message: checked.problem };
+  if (scanForSecrets(checked.note).length > 0) return { ok: false, status: 400, message: "That note looks like it contains a secret or token. Remove it and try again." };
+  try {
+    return withActor({ account: who.name, lead: false }, () => store.transact((): { ok: true } | { ok: false; status: number; message: string } => {
+      const account = store.accountOf(who.name);
+      if (account === null || account.revokedAt !== null || account.role !== "approver") {
+        return { ok: false, status: 403, message: "your login is no longer an approver" };
+      }
+      const liveRef = store.lookupRef(taskId);
+      const taskRow = store.getTask(taskId);
+      if (liveRef === null || taskRow === null) return { ok: false, status: 404, message: "no such task" };
+      if (taskRow.state === "running" || store.hasLiveClaim(liveRef.id, now)) {
+        return { ok: false, status: 409, message: "This task is running. Only an unstarted task can be replanned." };
+      }
+      if (taskRow.state === "done" || taskRow.state === "cancelled") {
+        return { ok: false, status: 409, message: "This task has already ended." };
+      }
+      if (taskRow.state !== "queued" || store.runsFor(liveRef.id).some(run => run.role === "builder")) {
+        return { ok: false, status: 409, message: "This task has already started. Only an unstarted task can be replanned." };
+      }
+      const scope = store.getScope(taskId);
+      if (scope !== null && approvalOf(scope).approved) {
+        return { ok: false, status: 409, message: "This task is already approved. Only an unapproved task can be replanned." };
+      }
+      if (liveRef.plan !== "drafted" && liveRef.plan !== null) {
+        return { ok: false, status: 409, message: "This plan changed. Refresh and try again." };
+      }
+      // The note answers the draft the card showed: a draft replaced since (new plan, scope edit, changed summary) gets
+      // nothing filed and nothing restarted. A post without the digest is refused the same way.
+      // Computed the same way as the approve route's form digest: the scope, the plan beside it and the approval summary.
+      const currentDigest = scope === null ? null : approvalFormDigest(scope.digest, planViewOf(liveRef.id)?.sha256 ?? null, approvalSummaryFor(store, taskId, now)?.key ?? null);
+      if (sawDigest === null || sawDigest === "" || currentDigest === null || sawDigest !== currentDigest) {
+        return { ok: false, status: 409, message: STALE_REPLAN_WORDS };
+      }
+      const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), checked.note, now), now, checked.note);
+      if (!filed.ok) return { ok: false, status: 409, message: "Couldn't save the note for the planner." };
+      if (liveRef.plan === null) {
+        const asked = store.requestPlan(liveRef.id, now);
+        if (!asked.ok) throw Object.assign(new Error(`Couldn't request a new plan: ${asked.reason}.`), { replanStatus: 409 });
+      } else if (!store.restartPlanning(liveRef.id, now)) {
+        throw Object.assign(new Error("This plan changed. Refresh and try again."), { replanStatus: 409 });
+      }
+      store.recordAction({ at: now.toISOString(), actor: who.name, repo: liveRef.repo, taskId, runId: null, action: "plan sent back", outcome: "requested", source: "work", detail: "web decision card" });
+      return { ok: true };
+    }));
+  } catch (error) {
+    const message = error instanceof Error && "replanStatus" in error ? error.message : "Couldn't restart planning. Nothing changed.";
+    return { ok: false, status: 409, message };
+  }
+}
+
+/** The decision card's note, filed with the approval it rode in on (web decision card): the same steer door as the task
+ * page's note, recorded as typed by its person. Called inside the approval's transaction after a kept yes; answers the
+ * words for a note that didn't file (null when it did); the caller then rolls the yes back. Appended last to preserve
+ * function ordinals in password-freshness.test.ts. */
+function fileApprovalNote(store: Store, who: Who, taskId: string, note: string, now: Date): string | null {
+  const filed = typedSteer(store, who, () => store.fileSteerNote(taskId, verifiedAuthor(who.name), note, now), now, note);
+  if (filed.ok) return null;
+  return filed.reason === "invalid-note" ? (filed.problem ?? "that note will not store") : filed.reason === "task-finished" ? "this task is already finished" : "no such task";
+}
+
+/** Thrown inside the approval transaction when its note did not file, so the yes rolls back with it (web decision card). */
+class ApprovalNoteRefused extends Error {
+  readonly problem: string;
+  constructor(problem: string) { super(problem); this.problem = problem; }
 }

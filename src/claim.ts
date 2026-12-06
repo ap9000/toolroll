@@ -58,7 +58,9 @@ import type { ParsedDecision, Problem } from "./decision.js";
 import { digestOf } from "./scope.js";
 import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
+import { taskLinkOf } from "./task-link.js";
 import { sealUnchangedPlanUnderMode } from "./plan-auto.js";
+import { approvePlanForOwner, returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { readinessRefuses, routeFromJson } from "./phase-routing.js";
 import {
   contractChangesOf,
@@ -277,6 +279,8 @@ function acquireLocked(
       // does not dispatch, CLI claim included. Live claims already taken
       // are untouched; this fences only NEW takes.
       if (!store.modeApprovalLive(taskRef, now)) {
+        // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+        returnLeadPlanToOwner(store, taskRef, now);
         return {
           ok: false as const,
           reason: "mode-ended" as const,
@@ -470,6 +474,8 @@ export function acquireIfReady(
       }
     }
     if (role !== "planner" && !approvedScope) {
+      // A lead approval the current settings no longer cover goes back to the owner; this refusal commits with it.
+      returnLeadPlanToOwner(store, taskRef, options.now);
       return { ok: false as const, reason: "not-ready" as const, message: "the scope is not approved" };
     }
     // Capabilities are re-read inside the same transaction as the CAS, like
@@ -731,7 +737,7 @@ export type Finalized = {
  *
  * Every ending passes the same fence, in the same order: the run is this lease's open attempt of the right role (a
  * caller defect otherwise, thrown); a stop that applies to it wins — the attempt is sealed as interrupted instead
- * (except the endings that ARE a stop or a service hand-back); then the claim is released by a compare-and-swap only the
+ * (except the ending that IS a stop); then the claim is released by a compare-and-swap only the
  * live, unsuperseded lease wins. A lease the world moved past writes nothing but its own run's fenced refusal (the
  * stop and hand-back endings still end their run, touching no task state), and a retry of an ending the same lease
  * already made answers as a duplicate where that ending allows it. Only then does the ending's own effect run —
@@ -1122,20 +1128,25 @@ function sealInterrupted(store: Store, leaseId: string, args: InterruptedSeal): 
 export type InterruptedSeal = { runId: number; taskId: string; stopRun: number; message?: string; committed?: boolean; now: Date };
 
 /**
- * Hand an attempt back because the SERVICE stopped (its builder is
+ * Hand an attempt back because the SERVICE stopped (its worker is
  * stopping or restarting), not because anyone stopped the task: one fenced
- * transaction releases the claim as `interrupted`, ends the run (and every
- * open run it owns) as `failed` / `interrupted` — the words dead-runner
- * recovery writes, so the next attempt inherits the preserved work in the
- * same checkout exactly as after a crash — and returns the task to the
- * queue with no strike, no backoff and no hold, so the next builder pass
- * resumes it. A lease the world moved past still ends the run, touching no
- * task state.
+ * transaction checks `interruptIfStopped` first (so a person's stop still
+ * wins on every role — builder, planner, scout), otherwise releases the
+ * claim as `interrupted`, ends the run (and every open run it owns) as
+ * `failed` / `interrupted` — the words dead-runner recovery writes, so the
+ * next attempt inherits any preserved work in the same checkout — and
+ * returns the task to the queue with no strike, no backoff, no hold, and no
+ * `run_stop` row, so the next pass resumes it. A lease the world moved past
+ * still ends the run, touching no task state.
  */
 function sealHandBack(store: Store, leaseId: string, args: HandBackSeal): HandBackFinalize {
   const { runId, taskId, now } = args;
   const db = store.handle;
   openAttempt(store, leaseId, runId, "a hand-back");
+  // THE STOP FENCE (v52): a person's stop wins over a service hand-back on
+  // every role, inside this same fenced transaction.
+  const stopped = interruptIfStopped(store, { leaseId, runId, taskId, now });
+  if (stopped !== null) return { ok: false as const, reason: "stopped" as const, stopRun: stopped.stopRun, requeued: stopped.requeued };
   // A lease the world moved past still ends its run as interrupted — that IS the honest ending — touching no task state.
   const fenced = !releaseAs(store, leaseId, "interrupted", now);
   if (args.message.trim() !== "") store.recordOutcomeFacts(runId, { handoff: args.message });
@@ -1152,7 +1163,9 @@ function sealHandBack(store: Store, leaseId: string, args: HandBackSeal): HandBa
 }
 
 export type HandBackSeal = { runId: number; taskId: string; message: string; now: Date };
-export type HandBackFinalize = { ok: true; requeued: boolean; fenced: boolean };
+export type HandBackFinalize =
+  | { ok: true; requeued: boolean; fenced: boolean }
+  | { ok: false; reason: "stopped"; stopRun: number; requeued: boolean };
 
 /**
  * THE STOP FENCE at settlement (v52): when a stop applies to the run —
@@ -1527,8 +1540,10 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
     }
   }
   store.setPlanState(run.taskRef, "drafted");
-  const autoApproved = sealUnchangedPlanUnderMode(store, taskId, args.source?.sourceDigest ?? "", runId,
-    args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan, now);
+  const planEligible = args.source !== undefined && filed !== null && contractChanges.length === 0 && amendment === null && verifiedPlan;
+  const autoApproved = sealUnchangedPlanUnderMode(store, taskId, args.source?.sourceDigest ?? "", runId, planEligible, now)
+    || approvePlanForOwner(store, taskId, runId, planEligible, now);
+  const approvedBasis = autoApproved ? store.getScope(taskId)?.approvalBasis ?? null : null;
   store.resetPlanStrikes(run.taskRef);
   store.finishRun(runId, { outcome: "built", reason: "plan-drafted", now });
   if (repairRun !== null) {
@@ -1539,7 +1554,12 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
       source: { run: runId },
       dedupeKey: `plan:${run.taskRef}:${runId}`,
       kind: "plan-ready",
-      subject: autoApproved ? `${taskId}: unchanged plan auto-approved` : `${taskId}: plan ready for review${contractChanges.length === 0 ? "" : ` — ${contractChanges.length} contract change${contractChanges.length === 1 ? "" : "s"} to check`}`,
+      ...(autoApproved || approvedBasis === "lead-for-owner" ? {} : { link: taskLinkOf({ task: taskId, decide: true }) }),
+      subject: approvedBasis === "lead-for-owner"
+        ? `${taskId}: plan approved by your lead for you`
+        : autoApproved
+          ? `${taskId}: unchanged plan auto-approved`
+          : `${taskId}: plan ready for review${contractChanges.length === 0 ? "" : ` — ${contractChanges.length} contract change${contractChanges.length === 1 ? "" : "s"} to check`}`,
       body:
         `The planner proposes: ${oneLine(plan.goal, 200)}\n` +
         (contractChanges.length === 0
@@ -1547,7 +1567,13 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
             ? ""
             : "The filed goal, exclusions, touches, and acceptance criteria are reproduced exactly.\n"
           : `It AMENDS the filed contract (${oneLine(describeContractChanges(contractChanges).join("; "), 300)})${amendment === null ? "" : ` — because: ${oneLine(amendment, 200)}`}\n`) +
-        (autoApproved ? `${store.getScope(taskId)?.approvalBasis === "grant" ? "Approved because its flow runs on its own." : "Approved under the signed operating mode."} The next build may proceed with the original terms and required quality checks.` : "Review, edit, and approve the scope — nothing builds until you do."),
+        (autoApproved
+          ? `${approvedBasis === "lead-for-owner"
+              ? "Approved by your lead for you."
+              : approvedBasis === "grant"
+                ? "Approved because its flow runs on its own."
+                : "Approved under the signed operating mode."} The next build may proceed with the original terms and required quality checks.`
+          : "Review, edit, and approve the scope — nothing builds until you do."),
     },
     now,
   );

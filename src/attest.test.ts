@@ -80,21 +80,27 @@ describe("the probe and its cache", () => {
     expect((outcome as { executable: string }).executable).toBe(statSync(executable) && (outcome as { executable: string }).executable);
   });
 
-  test("out of range refuses with both versions in words", async () => {
+  test("out of range refuses with installed version, supported span, and install command", async () => {
     fakeGemini("0.58.1");
     onPath();
     const outcome = await attestProvider("gemini", "gemini");
     expect(outcome).toMatchObject({ ok: false, version: "0.58.1" });
-    expect((outcome as { problem: string }).problem).toContain("0.58.1");
-    expect((outcome as { problem: string }).problem).toContain("0.57.0");
+    const problem = (outcome as { problem: string }).problem;
+    expect(problem).toContain("installed gemini 0.58.1 is outside this build's attested range");
+    expect(problem).toContain("0.57.x (0.57.0 up to, not including, 0.58.0)");
+    expect(problem).toContain("toolroll models update gemini");
+    expect(problem).toContain("npm install -g @google/gemini-cli@0.57");
   });
 
-  test("a prerelease answer refuses as not-a-plain-release", async () => {
-    fakeGemini("0.59.0-nightly.20260826.g64b5b79a6");
-    onPath();
-    const outcome = await attestProvider("gemini", "gemini");
-    expect(outcome).toMatchObject({ ok: false });
-    expect((outcome as { problem: string }).problem).toContain("plain releases");
+  test("prerelease and malformed answers refuse as not-a-plain-release", async () => {
+    for (const raw of ["0.59.0-nightly.20260826.g64b5b79a6", "v0.57.0"]) {
+      resetAttestationCache();
+      fakeGemini(raw);
+      onPath();
+      const outcome = await attestProvider("gemini", "gemini");
+      expect(outcome).toMatchObject({ ok: false });
+      expect((outcome as { problem: string }).problem).toContain("plain releases");
+    }
   });
 
   test("not installed refuses in words — never a throw", async () => {

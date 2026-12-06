@@ -164,6 +164,9 @@ describe("the lead checks before it speaks", () => {
     if (!opened.ok) throw new Error(opened.reason);
     store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: LEAD_FOLLOW_MESSAGE }, at);
     expect(store.leadAskState(asked, at).state).toBe("open");
+    // Older saved automatic crew-update rows (previous prompt wording) stay excluded too.
+    store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work." }, at);
+    expect(store.leadAskState(asked, at).state).toBe("open");
     const answer = store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "Signup" }, at);
     expect(store.leadAskState(asked, at).state).toBe("answered");
     // Once retention removed the reply that asked and the answer, the question reads expired, never open again.
@@ -172,7 +175,7 @@ describe("the lead checks before it speaks", () => {
     expect(store.leadAskState(asked, at).state).toBe("expired");
   });
 
-  test("c2: a question is open, then answered or expired; its rows never block a purge of the turn or the reply", () => {
+  test("c2: a question is open, then answered or expired; its rows never block a purge of the turn or the reply", async () => {
     const thread = store.openLeadThread("alex", who.ceilingDigest, T0).thread;
     store.mintLeadSession({ approver: "alex", approverGeneration: who.generation, credentialKey: "k", ceilingMicrousd: 5_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, T0);
     const session = store.activeLeadSession("alex")!;
@@ -195,7 +198,7 @@ describe("the lead checks before it speaks", () => {
     store.setRetentionPeriod("chat", 30, "alex", T0);
     const later = new Date(T0.getTime() + 40 * 86_400_000);
     const recent = asked(later);
-    const swept = sweepRetention(store, join(dir, "evidence"), later);
+    const swept = (await sweepRetention(store, join(dir, "evidence"), later));
     expect(swept.counts.find(one => one.kind === "chat")?.count).toBe(2);
     expect(store.handle.prepare("SELECT turn FROM lead_ask ORDER BY turn").all().map(row => Number(row["turn"]))).toEqual([recent]);
     expect(store.leadAskState(old, later).state).toBe("expired");

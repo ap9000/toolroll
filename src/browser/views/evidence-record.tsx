@@ -17,7 +17,7 @@ const webLink = (url: string): ReactNode => /^https:\/\/[^\s"'<>]+$/.test(url) ?
 const detailShown = (detail: string): string => detail.length <= 300 ? detail : `${detail.slice(0, 299)}…`;
 const filerWords = (who: EvidencePack["versions"][number]["filedBy"]): string => who === null || who.name === null ? "automation" : who.kind === "person" ? who.name : `${who.name} (${who.kind})`;
 const BASIS_WORDS: Record<NonNullable<NonNullable<EvidencePack["versions"][number]["scope"]>["approved"]>["basis"], string> = {
-  person: "", mode: " (operating mode)", flow: " (the flow runs on its own)", lead: " (the lead, not a person)", schedule: " (standing order)",
+  person: "", mode: " (operating mode)", flow: " (the flow runs on its own)", lead: " (the lead, not a person)", "lead-for-owner": "", schedule: " (standing order)",
   carried: " (carried from their release approval)", unknown: " (no person's proof on record)",
 };
 const stateChip = (state: string): ReactNode =>
@@ -63,7 +63,7 @@ export function EvidenceRecordParts({ pack }: { pack: EvidencePack }) {
         if (scope.acceptance.length) rows.push(["Requirements", <ol className="h-ol">{scope.acceptance.map(one => <li key={one.id}>{one.statement}</li>)}</ol>]);
         if (scope.budgetUsd !== null) rows.push(["Budget", usd(scope.budgetUsd)]);
         if (scope.writtenBy.length) rows.push(["Plan written by", [...new Set(scope.writtenBy.map(one => one.author))].join(", ")]);
-        rows.push(["Approved", approved === null ? "Not approved" : <>{approved.by}{BASIS_WORDS[approved.basis]} · {at(approved.at)}{approved.current ? "" : " · the plan changed after this"}</>]);
+        rows.push(["Approved", approved === null ? "Not approved" : approved.basis === "lead-for-owner" ? <>Approved by your lead for {approved.by} · {at(approved.at)}{approved.current ? "" : " · the plan changed after this"}</> : <>{approved.by}{BASIS_WORDS[approved.basis]} · {at(approved.at)}{approved.current ? "" : " · the plan changed after this"}</>]);
         if (approvals.length > 1) rows.push(["Approvals", <>{approvals.map((one, i) => <span key={`${one.approver}-${one.at}`}>{i > 0 ? <br /> : null}{one.approver} · {at(one.at)}</span>)}</>]);
         rows.push(["Plan version", shortHash(scope.digest)]);
       }

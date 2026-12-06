@@ -6,7 +6,6 @@
 import { attributes, html, joinHtml, postForm, type AttributeValue, type Html, type HtmlValue } from "../html.js";
 import { projectName } from "../project.js";
 import {
-  SIGNUP_NAME,
   SIGNUP_PASSWORD_MIN,
   type InviteTerms,
   type JoinProblem,
@@ -38,8 +37,6 @@ ${options.hint ? html`<p class="k-hint" id="${options.id}-hint">${options.hint}<
 }
 
 export {
-  SIGNUP_NAME,
-  SIGNUP_PASSWORD_MIN,
   type InviteTerms,
   type JoinProblem,
   type PasswordSetProblem,

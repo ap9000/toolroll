@@ -15,25 +15,23 @@ import {
 } from "./telegram-chat.js";
 
 export {
-  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS, BRIDGE_LEASE_MS, DELIVERY_CLAIM_MS,
+  TOKEN_ENV, TOKEN_ENVS, PAIRING_TTL_MS,
   telegramHookSecret, telegramPushUrl, pushedByTelegram,
   type TokenSource, loadBotToken, saveBotToken, clearBotToken, redactToken, scrub,
-  type TelegramTransport, type TelegramUpload, termsUpload, createTransport,
+  type TelegramTransport, type TelegramUpload, createTransport,
   networkFence, networkFenceLine, multipartOf, hashPairingCode, mintPairingCode,
-  type InlineButton,
 } from "./telegram-api.js";
 
 export {
   CONVERSATION_CLAIM_MS, CONVERSATION_WAIT_MAX_AGE_MS,
   PART_RETRY_MS, PART_CAP,
   type TelegramReadProjects, type TelegramConversationOptions, type BridgeReport,
-  telegramConversationRepos, resolveTelegramLead, tooLongText, whichTaskText, replyContextFor,
-  NO_PHONE_LINK, NO_TASK_LINK, proposalLink, confirmedLink, proposalPreview, proposalOutcomeText,
-  handoffCardText, confirmedCardText, TELEGRAM_ACTION_PARITY, parityGaps,
-  type PhoneLink, type ResolvedLead, type ParitySupport,
+  replyContextFor,
+  NO_PHONE_LINK, NO_TASK_LINK, confirmedLink, proposalPreview,
+  confirmedCardText, TELEGRAM_ACTION_PARITY, parityGaps,
   teamCommand, teamRequestId, PAIR_FIRST,
   telegramRequestId, mintCardTokens, splitParts,
-  processTelegramConversations, deliverTelegramOutbox, deliverTelegramTeam,
+  deliverTelegramTeam,
 } from "./telegram-chat.js";
 
 export const MAX_POLL_SECONDS = 25;
@@ -161,6 +159,8 @@ export async function followBridge(
     push?: { url: string; secret: string } | null;
     pushCheckMs?: number;
     deliveryCheckMs?: number;
+    /** Tests: the pause after a poll cycle that sent and answered nothing (default FOLLOW_IDLE_FLOOR_MS, 1 s). */
+    idleFloorMs?: number;
   },
 ): Promise<FollowReport> {
   const clock = options.clock ?? (() => new Date());
@@ -336,7 +336,7 @@ export async function followBridge(
       failures = 0;
 
       const took = Date.now() - startedAt;
-      const floor = pushing() ? PUSH_IDLE_MS : FOLLOW_IDLE_FLOOR_MS;
+      const floor = pushing() ? PUSH_IDLE_MS : options.idleFloorMs ?? FOLLOW_IDLE_FLOOR_MS;
       if (!signal.aborted && report.deliveryWake !== true && report.sent === 0 && report.answered === 0 && (report.chatAnswered ?? 0) === 0 && took < floor) {
         await (pushing() ? idle(floor - took) : wait(floor - took));
       }

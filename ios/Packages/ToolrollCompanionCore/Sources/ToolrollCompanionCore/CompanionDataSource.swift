@@ -18,6 +18,10 @@ public protocol CompanionDataSource: Sendable {
     func watchRun(run: Int, cursor: String?) async throws -> AsyncThrowingStream<LiveRecord, Error>
     /// Live records for `file` (`main` or `sub`).
     func watchRun(run: Int, cursor: String?, file: LiveStreamFile?) async throws -> AsyncThrowingStream<LiveRecord, Error>
+    /// The main log and the helpers' on one watch (`file: "all"`, Macs that list `watches.v2`): each record says which.
+    func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error>
+    /// `workspace.events` (Macs that list `workspace.events.v1`): the console's room stream, one event per room change.
+    func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error>
 
     // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
     func agentsLive() async throws -> LiveFleetResponse
@@ -95,6 +99,12 @@ public protocol CompanionDataSource: Sendable {
     /// Unchanged lines a hunk hides, read at the result's commit.
     func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
 
+    // MARK: Result evidence (work.result.v1, CompanionResultEvidence.swift)
+    /// `task.result`: the result run's proof screenshots and check output (`run` nil: the task's current result).
+    func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence
+    /// `task.result.image`: one screenshot of that run, read in pieces and checked against its digest.
+    func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data
+
     // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
     // Requirements, not only extension methods: the app calls them through `any CompanionDataSource`, and an
     // extension-only method would always run the "Update Toolroll on your Mac" default.
@@ -151,6 +161,14 @@ public protocol CompanionDataSource: Sendable {
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
     func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
+
+    // MARK: Releases (release.v1, CompanionRelease.swift)
+    /// `release.card`: the release as the Mac's release sheet shows it, with its card digest.
+    func releaseCard(task: String) async throws -> ReleaseCard
+    /// A live challenge for exactly the card read (never the unlocked window).
+    func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse
+    /// `release.approve`: the card digest and the live passkey bound to that release.
+    func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
@@ -172,6 +190,14 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live fleet status.")
     }
 
+    func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error> {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to watch helpers on one stream.")
+    }
+
+    func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live updates.")
+    }
+
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
     }
@@ -186,6 +212,14 @@ public extension CompanionDataSource {
 
     func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to resume paused tasks.")
+    }
+
+    func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
+    }
+
+    func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
     }
 }
 
@@ -340,6 +374,25 @@ public struct LiveCompanionSource: CompanionDataSource {
         return Self.decodeRecords(raw)
     }
 
+    private struct RunAllParams: Encodable, Sendable {
+        let run: String
+        let file = "all"
+        let cursor: String?
+        let subCursor: String?
+    }
+
+    public func watchRunAll(run: Int, cursor: String?, subCursor: String?) async throws -> AsyncThrowingStream<TaggedLiveRecord, Error> {
+        let raw = try await client.watch(method: "run.watch.subscribe", params: RunAllParams(run: String(run), cursor: cursor, subCursor: subCursor))
+        return TaggedLiveRecord.decodeStream(raw)
+    }
+
+    private struct RoomsParams: Encodable, Sendable { let rooms: [String] }
+
+    public func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        let raw = try await client.watch(method: "workspace.events", params: RoomsParams(rooms: rooms))
+        return LiveRoomEvent.decodeStream(raw)
+    }
+
     public func agentsLive() async throws -> LiveFleetResponse {
         try await client.call("agents.live", params: EmptyParams())
     }
@@ -358,6 +411,29 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         try await client.call("task.resume", params: Self.taskIdParams(id: id))
+    }
+
+    private struct ResultParams: Encodable, Sendable {
+        let task: String
+        let run: String?
+    }
+
+    private struct ResultImageParams: Encodable, Sendable {
+        let task: String
+        let run: String
+        let artifact: Int
+        let offset: Int
+        let length: Int
+    }
+
+    public func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        try await client.call("task.result", params: ResultParams(task: task, run: run.map(String.init)))
+    }
+
+    public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        try await ResultImageAssembler.assemble { offset in
+            try await client.call("task.result.image", params: ResultImageParams(task: task, run: String(run), artifact: artifact, offset: offset, length: ResultImageAssembler.pieceBytes), as: ResultImagePiece.self)
+        }
     }
 
     private struct EmptyParams: Encodable, Sendable {}
@@ -379,6 +455,43 @@ public struct LiveCompanionSource: CompanionDataSource {
         let note: String?
         let publish: Bool?
         let forceFresh: Bool?
+    }
+
+    private struct ReleaseCardParams: Encodable, Sendable {
+        let task: String
+    }
+
+    private struct ReleaseChallengeParams: Encodable, Sendable {
+        let verb = "approve"
+        let task: String
+        let cardDigest: String
+        let forceFresh = true
+    }
+
+    private struct ReleaseApproveParams: Encodable, Sendable {
+        let task: String
+        let cardDigest: String
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion
+    }
+
+    public func releaseCard(task: String) async throws -> ReleaseCard {
+        let response: ReleaseCardResponse = try await client.call("release.card", params: ReleaseCardParams(task: task))
+        return response.card
+    }
+
+    public func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: Self.releaseChallengeParams(task: task, cardDigest: cardDigest))
+    }
+
+    public func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse {
+        try await client.call("release.approve", params: ReleaseApproveParams(task: task, cardDigest: cardDigest, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
+    }
+
+    /// The release challenge params exactly as sent.
+    static func releaseChallengeParams(task: String, cardDigest: String) -> some Encodable & Sendable {
+        ReleaseChallengeParams(task: task, cardDigest: cardDigest)
     }
 
     private struct ApproveParams: Encodable, Sendable {
@@ -1070,5 +1183,15 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         try await Task.sleep(for: latency)
         return TaskPauseResumeResult(ok: true, id: id, paused: false, resumed: true)
+    }
+
+    public func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        try await Task.sleep(for: latency)
+        return try CompanionDemoResult.evidence(task: task)
+    }
+
+    public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        try await Task.sleep(for: latency)
+        return try CompanionDemoResult.image(artifact: artifact)
     }
 }

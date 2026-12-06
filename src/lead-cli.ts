@@ -2,7 +2,7 @@ import { cardPlainOf, isCardProposal } from "./chat-card.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { passwordFreeOwner } from "./task-outcome-cli.js";
 import { parseFeedbackImage } from "./result-review.js";
-import { configureLeadFollow, leadFollowStatus } from './lead-follow.js';
+import { carryLeadFollow, configureLeadFollow, leadFollowStatus } from './lead-follow.js';
 import { closedQuestionWords } from "./decision.js";
 /**
  * `toolroll chat` (mate arc §6): the same thread the console shows,
@@ -235,6 +235,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     say("The projects you named differ from the open conversation's, so it ended. Starting a new one.");
     session = null;
   }
+  let startedSession = false;
   if (session === null) {
     const ceilingUsd = direct ? (input.ceilingUsd ?? 5) : 0;
     if (direct && (!Number.isFinite(ceilingUsd) || ceilingUsd <= 0 || ceilingUsd > 1_000)) return refuse("usage", "--ceiling-usd is a dollar amount between 0 and 1000", LEAD_CLI_EXIT.usage);
@@ -246,6 +247,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     );
     session = store.getLeadSession(id);
     if (session === null) return refuse("failed", "A new conversation couldn't be started. Try again.", LEAD_CLI_EXIT.failed);
+    startedSession = true;
     if (!direct && input.ceilingUsd !== undefined) say("the supplied --ceiling-usd value is ignored for membership usage");
     say(`lead conversation started: ${direct ? `up to ${money(ceilingMicrousd)}` : "subscription usage (no dollar limit)"} over ${repos.map(one => projectName(one)).join(", ")} — live until you end it`);
     if (direct) say(`(the weekly chat limit, ${money(config.weeklyCeilingMicrousd)}, still applies)`);
@@ -257,6 +259,8 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     if (!configureLeadFollow(store, who, session, thread, input.follow, now)) return refuse("standing", "Conversation access changed.");
     say(leadFollowStatus(store, who.name).detail);
     emit({ ok: true, follow: leadFollowStatus(store, who.name) });
+  } else if (startedSession) {
+    carryLeadFollow(store, who, session, thread, true, now);
   }
 
   const pendingProposals = (): LeadProposal[] => store.listLeadProposals(thread.id, ["pending"]);

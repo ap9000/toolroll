@@ -378,7 +378,7 @@ function fill(value: unknown, values: Record<string, string>): unknown {
 const NEED_WORDS: Record<string, string> = {
   github: "GitHub, through the gh command signed in on this computer", linear: "A Linear key", openrouter: "An OpenRouter key, for its Sort zones", email: "Email, set up in Settings → Email",
 };
-export function needWords(need: string): string {
+function needWords(need: string): string {
   const [kind, name] = need.includes(":") ? [need.slice(0, need.indexOf(":")), need.slice(need.indexOf(":") + 1)] : [need, ""];
   return NEED_WORDS[need] ?? (kind === "secret" ? `A saved secret called ${name}` : kind === "tool" ? `The ${name} tool (Settings → Tools)` : kind === "subagent" ? `A subagent called ${name}` : kind === "script" ? `The ${name} script` : need);
 }

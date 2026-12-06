@@ -19,7 +19,11 @@ import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
-import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf } from "../engine-reads.js";
+import { createHash } from "node:crypto";
+import { assignmentChecksForRun } from "../assignment.js";
+import { readVerifiedArtifact } from "../evidence.js";
+import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
+import { lastErrorLineOf } from "../workspace-projection.js";
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
@@ -27,14 +31,16 @@ import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
+import { runLiveCommands, type Artifact, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
+import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
+import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
 const CompanionReadError = EngineError;
@@ -53,9 +59,20 @@ export interface CompanionReadDeps {
   toolrollVersion: string;
   /** How often a watch re-reads a run with no bus wake-up (ms). */
   watchPollMs?: number;
+  /** The console's room stream (server/live.ts deviceStream) for workspace.events; absent: the route is unsupported. */
+  joinLive?: (principal: PairedDevicePrincipal, device: LiveDevice, rooms: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void) =>
+    { ok: true; close: () => void } | { ok: false; code: string; message: string };
 }
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
+/** task.result's check output: at most this many lines, ending at the failing line, and this many bytes in all. */
+const RESULT_CHECK_LINES = 30;
+const RESULT_CHECK_BYTES = 16 * 1024;
+const RESULT_CHECK_LINE_CHARS = 400;
+/** task.result.image: the largest piece of one screenshot per read (Canvas's size), base64 well under the frame. */
+const RESULT_IMAGE_PIECE_BYTES = 256 * 1024;
+/** taskResultOf's link to a screenshot: `/r/<run>/evidence/<artifact>`. */
+const RESULT_SCREENSHOT_URL = /^\/r\/([0-9]+)\/evidence\/([0-9]+)$/;
 /** The phone's view names: the web's own (workspace-ui.ts parseWorkView), and "done" as the web's Finished link says it. */
 const WORK_VIEWS = new Map([["all", "all"], ["needs-you", "needs-you"], ["running", "running"], ["queued", "queued"], ["ready", "ready"], ["completed", "completed"], ["done", "completed"]]);
 const MAX_CURSOR = 4_096;
@@ -146,6 +163,70 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     // Re-proved after the read (a narrowed account or a run gone from view gets nothing it read).
     runInView(runParam);
     return { run, window };
+  }
+
+  /** The result run task.result and task.result.image read: the task in view, the run one of its results in view
+   * (task.diff's own admission). */
+  function resultRunInView(params: Record<string, unknown>): { family: TaskFamily; run: Run | null } {
+    const runParam = stringParam(params, "run");
+    if (runParam !== null && !RUN_ID.test(runParam)) refuse("invalid_params", "run must be a run id");
+    const family = familyInView(params);
+    const { run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
+    return { family, run };
+  }
+
+  /** The screenshots the web's result shows for this run (taskResultOf: verified proof screenshots), with their
+   * artifact rows. Only these artifacts are ever served by task.result.image. */
+  function resultScreenshotsOf(family: TaskFamily, run: Run): Array<{ caption: string; path: string; artifact: Artifact }> {
+    const artifacts = store.artifactsFor(run.id);
+    return taskResultOf(store, runtime.evidenceRoot, family, run).screenshots.flatMap(shot => {
+      const match = RESULT_SCREENSHOT_URL.exec(shot.url);
+      if (match === null || Number(match[1]) !== run.id) return [];
+      const artifact = artifacts.find(one => one.id === Number(match[2]) && one.run === run.id && one.kind === "screenshot");
+      return artifact === undefined ? [] : [{ caption: shot.caption, path: shot.path, artifact }];
+    });
+  }
+
+  /** The run's check as the result's Checks section reads it (status, exit and command from its receipt), with the
+   * saved check log's failing lines: a bounded block ending at the line the check failed on (lastErrorLineOf), the line
+   * the result page's failure links to. Null when the run saved no check at all. */
+  function resultChecksOf(run: Run) {
+    const checks = assignmentChecksForRun(store, runtime.evidenceRoot, run.id, runtime.clock());
+    const artifacts = store.artifactsFor(run.id);
+    const logArtifact = checks.logArtifactId !== null
+      ? artifacts.find(one => one.id === checks.logArtifactId && one.kind === "check-log") ?? null
+      : [...artifacts].reverse().find(one => one.kind === "check-log") ?? null;
+    let text: string | null = null;
+    if (logArtifact !== null) {
+      try {
+        const read = readVerifiedArtifact(runtime.evidenceRoot, logArtifact);
+        text = read.ok ? read.content.toString("utf8") : null;
+      } catch { text = null; }
+    }
+    const exitMatch = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
+    const logExit = exitMatch === null ? null : Number(exitMatch[1]);
+    const recorded = checks.status === "passed" || checks.status === "failed";
+    if (!recorded && text === null && checks.command === null) return null;
+    // As explainAttempt reads a failure: the receipt's, else the saved log's own exit line.
+    const status = recorded ? checks.status : logExit === null ? checks.status : logExit === 0 ? "passed" : "failed";
+    const exitCode = checks.exitCode ?? logExit;
+    const command = checks.command ?? (text === null ? null : /^\$ (.+)$/m.exec(text)?.[1] ?? null);
+    let lines: Array<{ line: number; text: string }> = [];
+    let cut = false;
+    const found = text !== null && status === "failed" ? lastErrorLineOf(text) : null;
+    if (text !== null && found !== null) {
+      const first = Math.max(1, found.line - RESULT_CHECK_LINES + 1);
+      cut = first > 1;
+      lines = text.split("\n").slice(first - 1, found.line).map((one, index) => {
+        if (one.length > RESULT_CHECK_LINE_CHARS) cut = true;
+        return { line: first + index, text: one.length > RESULT_CHECK_LINE_CHARS ? `${one.slice(0, RESULT_CHECK_LINE_CHARS)}…` : one };
+      });
+      // Within the byte bound: the oldest lines go first; the failing line always stays.
+      let bytes = lines.reduce((sum, one) => sum + Buffer.byteLength(one.text, "utf8") + 1, 0);
+      while (bytes > RESULT_CHECK_BYTES && lines.length > 1) { bytes -= Buffer.byteLength(lines.shift()!.text, "utf8") + 1; cut = true; }
+      while (lines.length > 1 && lines[0]!.text.trim() === "") lines.shift();
+    }
+    return { status, exitCode, command, detail: recorded ? checks.detail ?? null : null, failingLine: found?.line ?? null, lines, cut };
   }
 
   return {
@@ -272,11 +353,77 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return phoneDiffPart(checkEngineResponse("resultDiffFile", one), part);
     }),
 
+    // work.result.v1: the evidence the web's result shows (proof screenshots and the check's output) for one result run.
+    taskResult: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task", "run"]);
+      const { family, run } = resultRunInView(params);
+      const answer = run === null
+        ? { version: ENGINE_API_VERSION, task: family.root.id, run: null, screenshots: [], checks: null }
+        : {
+          version: ENGINE_API_VERSION,
+          task: family.root.id,
+          run: run.id,
+          screenshots: resultScreenshotsOf(family, run).map(one => ({
+            artifact: one.artifact.id,
+            caption: one.caption,
+            path: one.path,
+            mime: /validated jpeg\)/.test(one.artifact.capture) ? "image/jpeg" : "image/png",
+            size: one.artifact.bytesStored,
+          })),
+          checks: resultChecksOf(run),
+        };
+      // Re-proved after the read: a task or run gone from view sends nothing it read.
+      resultRunInView(params);
+      return answer;
+    }),
+
+    taskResultImage: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task", "run", "artifact", "offset", "length"]);
+      const artifactParam = params["artifact"], offset = params["offset"] ?? 0, length = params["length"] ?? RESULT_IMAGE_PIECE_BYTES;
+      if (typeof artifactParam !== "number" || !Number.isSafeInteger(artifactParam) || artifactParam < 1) refuse("invalid_params", "artifact must be a screenshot id");
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) refuse("invalid_params", "offset must be a whole number");
+      if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1 || length > RESULT_IMAGE_PIECE_BYTES) {
+        refuse("invalid_params", `length must be a whole number from 1 to ${RESULT_IMAGE_PIECE_BYTES}`);
+      }
+      if (stringParam(params, "run") === null) refuse("invalid_params", "run is required");
+      const { family, run } = resultRunInView(params);
+      // Only a screenshot the web's result lists for this same run; anything else reads as missing.
+      const shot = run === null ? undefined : resultScreenshotsOf(family, run).find(one => one.artifact.id === artifactParam);
+      if (shot === undefined) refuse("not_found", "No such screenshot.");
+      let read: ReturnType<typeof readVerifiedArtifact>;
+      try { read = readVerifiedArtifact(runtime.evidenceRoot, shot.artifact); } catch { read = { ok: false, problem: "unreadable" }; }
+      if (!read.ok) refuse("not_found", "No such screenshot.");
+      const total = read.content.length;
+      if (offset > total || (offset === total && total > 0)) refuse("invalid_params", "offset is past the end");
+      const data = read.content.subarray(offset, Math.min(total, offset + length));
+      resultRunInView(params);
+      return {
+        artifact: shot.artifact.id,
+        mime: read.content[0] === 0xff ? "image/jpeg" : "image/png",
+        digest: createHash("sha256").update(read.content).digest("hex"),
+        offset,
+        length: data.length,
+        total,
+        data: data.toString("base64"),
+      };
+    }),
+
     // Gate 1: the phone reads approval terms from its step cards (stepCardsOf, the web's own source). This route stays
     // on the allowlist for a later gate and answers that there is nothing to take here.
     taskApprovalRead: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params);
       return { version: ENGINE_API_VERSION, task: family.current.id, key: null, digest: null, nonce: null, terms: [], problem: "Approve on your Mac." };
+    }),
+
+    // A release waiting for its person: the same card the web sheet shows (release-approval.ts releaseApprovalCard), and
+    // the card digest release.approve is checked against. A task that isn't a release waiting for approval: not_found.
+    releaseCard: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task"]);
+      const family = familyInView(params);
+      if (family.current.repo === null || !store.accountCanAccess(principal.accountName, family.current.repo)) refuse("not_found", "No such task.");
+      const built = releaseApprovalCard(store, family.current.id);
+      if (!built.ok) refuse("not_found", "This isn't a release waiting for approval.");
+      return { version: ENGINE_API_VERSION, card: releaseCardView(built.card) };
     }),
 
     agentsLive: (principal, params) => asDevice(principal, () => {
@@ -374,13 +521,23 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     runWatchSubscribe: (principal, params, emit, end) => {
       // Admitted once now; every tick re-proves the device, the account and the run before anything is emitted.
-      let cursor: string | null;
+      // `file: "all"`: the main log and the helpers' on one watch (each record names its `file`), so watching a build
+      // takes one of the phone's watches, not two; `cursor` is the main log's, `subCursor` the helpers'.
       let runParam: string | null;
-      let file: "main" | "sub";
+      let files: Array<{ file: "main" | "sub"; cursor: string | null }>;
+      let tagged = false;
       try {
         runParam = runIdParam(params, "run");
-        cursor = stringParam(params, "cursor");
-        file = liveFileParam(params);
+        const cursor = stringParam(params, "cursor");
+        if (params["file"] === "all") {
+          const subCursor = stringParam(params, "subCursor");
+          if (subCursor !== null && subCursor.length > MAX_CURSOR) refuse("invalid_cursor", "Start again.");
+          files = [{ file: "main", cursor }, { file: "sub", cursor: subCursor }];
+          tagged = true;
+        } else {
+          if (params["subCursor"] !== undefined) refuse("invalid_params", "subCursor needs file all");
+          files = [{ file: liveFileParam(params), cursor }];
+        }
         if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
         inContext(principal, () => runInView(runParam));
       } catch (error) {
@@ -393,28 +550,35 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         if (reading) { again = true; return; }
         reading = true;
         try {
-          // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
-          if (!stands(principal)) { stop(); end?.("denied"); return; }
-          const read = inContext(principal, () => {
-            try { return runWindowOf(runParam, file, cursor); } catch { return null; }
-          });
-          if (read === null) { stop(); end?.("denied"); return; }
-          const window = read.window;
-          if (window !== null && window.ok) {
-            cursor = window.cursor;
-            for (const record of window.records) {
-              if (closed) return;
-              if (!stands(principal)) { stop(); end?.("denied"); return; }
-              emit(Buffer.from(JSON.stringify(record), "utf8"));
+          let finished = false, drained = true;
+          for (const one of files) {
+            // Lost standing or sight of the run: the watch ends as refused, and nothing it queued is sent.
+            if (!stands(principal)) { stop(); end?.("denied"); return; }
+            const read = inContext(principal, () => {
+              try { return runWindowOf(runParam, one.file, one.cursor); } catch { return null; }
+            });
+            if (read === null) { stop(); end?.("denied"); return; }
+            const window = read.window;
+            if (window !== null && window.ok) {
+              one.cursor = window.cursor;
+              for (const record of window.records) {
+                if (closed) return;
+                if (!stands(principal)) { stop(); end?.("denied"); return; }
+                emit(Buffer.from(JSON.stringify(tagged ? { ...record, file: one.file } : record), "utf8"));
+              }
+              if (window.more) drained = false;
             }
+            finished = read.run.finishedAt !== null;
           }
           // The run is over and everything it wrote has been sent: END, then stop.
-          if (read.run.finishedAt !== null && (window === null || !window.ok || !window.more)) { stop(); end?.(); }
+          if (finished && drained) { stop(); end?.(); }
         } finally {
           reading = false;
           if (again && !closed) { again = false; queueMicrotask(tick); }
         }
       };
+      // A run's log is a file the worker appends to, not a database write: the bus wakes this on every write (a step,
+      // a finish), and the poll is what hears the log grow between them.
       const timer = setInterval(tick, deps.watchPollMs ?? 2_000);
       timer.unref?.();
       const unsubscribeBus = deps.subscribeBus?.(() => tick()) ?? (() => {});
@@ -426,6 +590,31 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }
       queueMicrotask(tick);
       return { ok: true, unsubscribe: stop };
+    },
+
+    /** The room stream (server/live.ts deviceStream): `{ rooms: ["workspace", "task:<id>", "agent:<run>", "summary",
+     * "chat" | "chat?task=<id>"] }`, admitted as GET /live admits a page's rooms, for this device's account. Records
+     * name a room and what happened (`change`, `gone`), or say `reload` / `tick`; never content. */
+    workspaceEvents: (principal, params, emit, end) => {
+      if (deps.joinLive === undefined) return { ok: false, code: "unsupported", message: "Live updates aren't available on this Mac." };
+      const rooms = params["rooms"];
+      if (Object.keys(params).some(key => key !== "rooms") || !Array.isArray(rooms) || !rooms.every(one => typeof one === "string" && one.length <= 1_024)) {
+        return { ok: false, code: "invalid_params", message: "rooms must be a list of room names" };
+      }
+      if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
+      let joined: { close: () => void } | null = null, ended = false;
+      const device: LiveDevice = { name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
+      const result = deps.joinLive(principal, device, rooms as string[], record => {
+        if (!ended) emit(Buffer.from(JSON.stringify(record), "utf8"));
+      }, () => {
+        if (ended) return;
+        ended = true;
+        // Every room went (a lost standing says `gone` first): the phone hears END once those went out.
+        end?.();
+      });
+      if (!result.ok) return result;
+      joined = result;
+      return { ok: true, unsubscribe: () => { ended = true; joined?.close(); } };
     },
   };
 }

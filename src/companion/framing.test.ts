@@ -4,7 +4,7 @@
 import { expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { CompanionStreamGuard, encodeFrame, FrameType, GlobalBufferBudget, LiveWatchBuffer, MAX_DAEMON_BUFFERED_BYTES, MAX_SESSION_BUFFERED_BYTES, PACING_PER_CONNECTION, PACING_PER_HOSTED_LINK, REQUEST_ASSEMBLY_DEADLINE_MS, TokenBucket, decodeFrame } from "./framing.js";
+import { CompanionStreamGuard, encodeFrame, FrameType, GlobalBufferBudget, LiveWatchBuffer, MAX_CONCURRENT_WATCH_STREAMS, MAX_DAEMON_BUFFERED_BYTES, MAX_SESSION_BUFFERED_BYTES, PACING_PER_CONNECTION, PACING_PER_HOSTED_LINK, REQUEST_ASSEMBLY_DEADLINE_MS, TokenBucket, decodeFrame } from "./framing.js";
 
 test("a unary response's bytes are charged to the phone's budget and the daemon's until its stream closes", () => {
   const budget = new GlobalBufferBudget();
@@ -70,6 +70,17 @@ test("a watch record too big for one frame is dropped and reported as a cut", ()
   expect(buffer.push(Buffer.alloc(70_000)).accepted).toBe(false);
   const out = buffer.drainAvailable();
   expect(JSON.parse(out[0]!.toString("utf8"))).toEqual({ k: "cut", dropped: 1 });
+});
+
+test("four watches at once (a build, the lead chat, the room stream and one more); a fifth is refused and its stream closed", () => {
+  const guard = new CompanionStreamGuard(new GlobalBufferBudget());
+  expect(MAX_CONCURRENT_WATCH_STREAMS).toBe(4);
+  for (let n = 0; n < 5; n++) expect(guard.ingestRequestFrame({ type: FrameType.REQ, streamId: n * 2 + 1, seq: 0, payload: Buffer.from("{}") }).ok).toBe(true);
+  for (let n = 0; n < 4; n++) expect(guard.promoteToWatchStream(n * 2 + 1)).toEqual({ ok: true });
+  expect(guard.promoteToWatchStream(9)).toMatchObject({ ok: false, code: "too_many_streams" });
+  guard.closeStream(1);
+  expect(guard.ingestRequestFrame({ type: FrameType.REQ, streamId: 11, seq: 0, payload: Buffer.from("{}") }).ok).toBe(true);
+  expect(guard.promoteToWatchStream(11)).toEqual({ ok: true });
 });
 
 test("frames round-trip", () => {

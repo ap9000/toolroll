@@ -6,7 +6,9 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -201,6 +203,72 @@ describe("the phone's reads, as its account", () => {
     expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: big.lines.length }, (_, index) => index + 1));
   });
 
+  test("a result's evidence for the phone: both screenshots, the failed check's command, exit and failing line; only that run's screenshots are served", async () => {
+    const png = (fill: number, size: number) => {
+      const head = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+      head.writeUInt32BE(13, 8); head.write("IHDR", 12, "ascii"); head.writeUInt32BE(390, 16); head.writeUInt32BE(844, 20);
+      return Buffer.concat([head, Buffer.alloc(size, fill)]);
+    };
+    const before = png(1, 300_000), after = png(2, 400);
+    const shotOf = (run: number, name: string, bytes: Buffer) => storeEvidence(store, evidenceRoot, run, "screenshot", `${name}.png`, bytes, `agent-claimed screenshot at evidence/${name}.png (validated png)`, T0);
+    const beforeId = shotOf(visibleRun, "before", before), afterId = shotOf(visibleRun, "after", after);
+    const log = ["$ npm test", "--- stdout ---", ...Array.from({ length: 40 }, (_, n) => `ok ${n + 1} totals`), "--- stderr ---",
+      "FAIL src/totals.test.ts > rounds half up", "AssertionError: expected 10.04 to be 10.05", "(exit 1)", ""].join("\n");
+    const logId = storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from(log), "npm test (exit 1)", T0, { captureStatus: "failed" });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+
+    const result = await reads.taskResult!(principal, { task: "t-mine" }) as {
+      run: number; screenshots: Array<{ artifact: number; caption: string; mime: string; size: number }>;
+      checks: { status: string; exitCode: number; command: string; failingLine: number; lines: Array<{ line: number; text: string }>; cut: boolean };
+    };
+    expect(result.run).toBe(visibleRun);
+    expect(result.screenshots).toEqual([
+      { artifact: beforeId, caption: "evidence/before.png", path: "evidence/before.png", mime: "image/png", size: before.length },
+      { artifact: afterId, caption: "evidence/after.png", path: "evidence/after.png", mime: "image/png", size: after.length },
+    ]);
+    expect(result.checks).toMatchObject({ status: "failed", exitCode: 1, command: "npm test", cut: true });
+    expect(result.checks.lines.at(-1)).toEqual({ line: result.checks.failingLine, text: "AssertionError: expected 10.04 to be 10.05" });
+    expect(result.checks.lines.length).toBeLessThanOrEqual(30);
+    expect(result.checks.lines.map(one => one.text)).toContain("FAIL src/totals.test.ts > rounds half up");
+    // The phone's Swift decoder reads this same answer (CompanionResultEvidenceTests), with its ids fixed.
+    const fixture = join(import.meta.dirname, "../../test/fixtures/companion-work-result.json");
+    const shown = { ...result, task: "t-mine", run: 2, screenshots: result.screenshots.map((one, index) => ({ ...one, artifact: 11 + index })) };
+    if (process.env["TOOLROLL_WRITE_FIXTURES"] === "1") writeFileSync(fixture, `${JSON.stringify(shown, null, 2)}\n`);
+    expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
+
+    // The larger screenshot in pieces joins back to its stored bytes, and every piece fits the unary frame.
+    const pieces: Buffer[] = [];
+    for (let offset = 0; ;) {
+      const piece = await reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: beforeId, offset }) as { data: string; length: number; total: number; digest: string };
+      expect(Buffer.byteLength(JSON.stringify({ ok: true, result: piece }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+      pieces.push(Buffer.from(piece.data, "base64"));
+      offset += piece.length;
+      if (offset >= piece.total) { expect(piece.digest).toBe(createHash("sha256").update(before).digest("hex")); break; }
+    }
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(Buffer.concat(pieces).equals(before)).toBe(true);
+
+    // Another run's screenshot, a non-screenshot artifact of this run, and an unseen task all read as missing.
+    const otherRun = runOf(place("t-other", repo), "c");
+    const otherShot = shotOf(otherRun, "elsewhere", png(3, 100));
+    const hiddenShot = shotOf(hiddenRun, "hidden", png(4, 100));
+    const missing = { code: "not_found", message: "No such screenshot." };
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: otherShot }))).toEqual(missing);
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: logId }))).toEqual(missing);
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: hiddenShot }))).toEqual(missing);
+    const noTask = { code: "not_found", message: "No such task." };
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-hidden", run: String(hiddenRun), artifact: hiddenShot }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-hidden" }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-nowhere" }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
+  });
+
+  test("a result with nothing saved sends no screenshots and no checks", async () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });
+  });
+
   test("bad parameters and cursors are refused with their own codes; hello names exactly its documented fields", async () => {
     expect(await refusal(() => reads.taskSteps(principal, {}))).toMatchObject({ code: "invalid_params" });
     expect(await refusal(() => reads.taskSteps(principal, { task: 7 }))).toMatchObject({ code: "invalid_params" });
@@ -214,5 +282,92 @@ describe("the phone's reads, as its account", () => {
     const hello = await reads.deviceHello(principal) as Record<string, unknown>;
     expect(Object.keys(hello).sort()).toEqual(["account", "deviceId", "toolroll", "version", "workspaceId", "workspaceLabel"]);
     expect(hello).toMatchObject({ account: "bea", deviceId: "dev_bea", workspaceId: principal.workspaceId });
+  });
+});
+
+describe("workspace.events: the console's room stream for the phone", () => {
+  type Record = { k: string; room?: string };
+  /** The records a stream has sent, and a wait for one: the requirement's own 2 s is the ceiling, the record the fact. */
+  function listen(rooms: string[]) {
+    const records: Record[] = [];
+    const ends: string[] = [];
+    const waiters = new Set<() => void>();
+    const sub = reads.workspaceEvents!(principal, { rooms }, raw => { records.push(JSON.parse(raw.toString("utf8")) as Record); for (const w of [...waiters]) w(); },
+      reason => { ends.push(reason ?? "done"); for (const w of [...waiters]) w(); });
+    const until = (found: () => boolean): Promise<void> => new Promise((resolve, reject) => {
+      if (found()) { resolve(); return; }
+      const check = () => { if (found()) { waiters.delete(check); clearTimeout(timer); resolve(); } };
+      const timer = setTimeout(() => { waiters.delete(check); reject(new Error(`not within 2 s: ${JSON.stringify(records)}`)); }, 2_000); // guard: bound the 2 s delivery requirement itself; the record arriving is the fact waited on
+      waiters.add(check);
+    });
+    return { sub, records, ends, until };
+  }
+
+  test("a store write reaches the phone within 2 s with no poll, naming only the room", async () => {
+    const watch = listen(["workspace", "task:t-mine"]);
+    expect(watch.sub.ok).toBe(true);
+    // Joining says where each room stands (as a page's join does).
+    await watch.until(() => watch.records.filter(one => one.k === "change").length >= 2);
+    const before = watch.records.length;
+    store.createTask({ id: "t-new", title: "Something new" }, new Date());
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));
+    // Never content: a room and what happened, nothing else.
+    for (const one of watch.records) expect(Object.keys(one).sort()).toEqual(one.k === "tick" || one.k === "reload" ? ["k"] : ["k", "room"]);
+    if (watch.sub.ok) watch.sub.unsubscribe();
+  });
+
+  test("a revoked iPhone hears gone and the stream ends; a hidden task's room and rooms the phone has no screen for are refused", async () => {
+    expect(reads.workspaceEvents!(principal, { rooms: ["task:t-hidden"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["task:t-nothing"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["flow:1"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace", "workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: [] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace"], extra: 1 }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    const watch = listen(["workspace", "task:t-mine"]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.length >= 2);
+    revokePairedDeviceRecord(store.handle, "dev_bea", new Date(), "removed");
+    await watch.until(() => watch.ends.length > 0);
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => a.localeCompare(b))).toEqual(["task:t-mine", "workspace"]);
+    expect(watch.ends).toEqual(["done"]);
+    // And a retired phone can't open one.
+    expect(reads.workspaceEvents!(principal, { rooms: ["workspace"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "standing_revoked" });
+  });
+
+  test("a task the phone can't have says gone for that room only: the rest of the stream opens and a later write still arrives", async () => {
+    const watch = listen(["workspace", "task:t-deleted", "task:t-hidden"]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.some(one => one.k === "change" && one.room === "workspace"));
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => a.localeCompare(b))).toEqual(["task:t-deleted", "task:t-hidden"]);
+    const before = watch.records.length;
+    store.createTask({ id: "t-later", title: "Later" }, new Date());
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));
+    expect(watch.ends).toEqual([]);
+    if (watch.sub.ok) watch.sub.unsubscribe();
+    // More runs than a phone streams at once is a bad ask, not a gone.
+    expect(reads.workspaceEvents!(principal, { rooms: ["agent:1", "agent:2", "agent:3", "agent:4", "agent:5"] }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+  });
+
+  test("a run's log that grows with no store write reaches every agent room within 2 s, several runs on one stream", async () => {
+    const second = runOf(place("t-second", repo), "c");
+    const watch = listen(["workspace", `agent:${visibleRun}`, `agent:${second}`]);
+    expect(watch.sub.ok).toBe(true);
+    await watch.until(() => watch.records.filter(one => one.k === "change").length >= 3);
+    mkdirSync(liveDir(evidenceRoot), { recursive: true, mode: 0o700 });
+    const before = watch.records.length;
+    appendFileSync(liveLogPath(evidenceRoot, second), `${JSON.stringify({ k: "say", t: ["building"] })}\n`);
+    await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === `agent:${second}`));
+    const helpers = watch.records.length;
+    appendFileSync(liveSubLogPath(evidenceRoot, visibleRun), `${JSON.stringify({ k: "say", t: ["helping"] })}\n`);
+    await watch.until(() => watch.records.slice(helpers).some(one => one.k === "change" && one.room === `agent:${visibleRun}`));
+    if (watch.sub.ok) watch.sub.unsubscribe();
+  });
+
+  test("one run watch carries the main log and the helpers' (file: all); a helper cursor alone is refused", () => {
+    const sub = reads.runWatchSubscribe!(principal, { run: String(visibleRun), file: "all" }, () => {}, () => {});
+    expect(sub.ok).toBe(true);
+    if (sub.ok) sub.unsubscribe();
+    expect(reads.runWatchSubscribe!(principal, { run: String(visibleRun), subCursor: "x" }, () => {}, () => {})).toMatchObject({ ok: false, code: "invalid_params" });
+    expect(reads.runWatchSubscribe!(principal, { run: String(hiddenRun), file: "all" }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
   });
 });

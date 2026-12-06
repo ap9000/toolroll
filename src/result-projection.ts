@@ -371,7 +371,7 @@ export type TaskPullRequest = { taskId: string; view: PullRequestView | null; of
   /** The same pull request as the shared status's detail row reads it. */
   fact?: PullRequestFact | null };
 
-export const PHASE_WORDS: Record<string, string> = {
+const PHASE_WORDS: Record<string, string> = {
   "agent-running": "agent working",
   "validating-handoff": "checking the handoff",
   "correcting-proof": "correcting its report",
@@ -411,7 +411,7 @@ export function incidentWords(kind: string): string {
   return INCIDENT_WORDS[kind] ?? "something went wrong — the run records have the detail";
 }
 
-export const EVIDENCE_WORDS: Record<string, string> = {
+const EVIDENCE_WORDS: Record<string, string> = {
   diff: "Diff",
   status: "Build status",
   "park-payload": "Question record",
@@ -429,13 +429,6 @@ export const EVIDENCE_WORDS: Record<string, string> = {
   "plan-contract": "Your request",
   "review-context": "Review context",
 };
-
-/** Byte counts as people read them. */
-export function humanBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 export function evidenceWords(kind: string): string {
   return EVIDENCE_WORDS[kind] ?? "a stored record";

@@ -53,7 +53,7 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   // Slice 3: stopping a trial of a cheaper model only lowers (proveRuleDoor checks this exact act).
   "trial-stop",
   // The code map (docs/plans/code-map.md §5): on or off for one project only, the same kind of setting as the default
-  // agent. Never a refresh, and never the end of a holdout (code-map-acts.ts refuses those by name).
+  // agent. Never a refresh (no act exists for one).
   "code-map-switch",
   // Global skill library (v186): a solo owner manages library skills, GitHub bundles, per-project opt-outs, and local
   // tool folder sync without a password ceremony.
@@ -127,6 +127,7 @@ export const LOCAL_OWNER_ACTS = Object.freeze([
   "flexible-sign-in-check",
   "flexible-sign-in-clear",
   "project-flexible",
+  "project-lead-plans",
   // The Mac app's Project Settings (codex-os-fence.md, 2026-11-22): what a project's builds may reach (local services,
   // hosts, open or not) and whether its builds' shell commands show live. Each takes the password typed into the sheet
   // now (LOCAL_PASSWORD_ACTS); the handlers' own credential checks are unchanged.
@@ -347,9 +348,8 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   suggestion_not_now: "dismiss-suggestion",
   // Stopping a trial only lowers (the rule door checks this exact act).
   trial_stop: "trial-stop",
-  // On or off for one project; never the end of a holdout.
+  // On or off for one project.
   code_map_switch: "code-map-switch",
-  code_map_holdout_end: null,
   scope_approve: "approve-plan",
   result_accept: "complete-task",
   task_cancel: "stop-run",

@@ -174,6 +174,7 @@ export const CONSOLE_FORMS = {
   projectWrites: formContract("POST /settings/project/writes", ["repo", "writes", "password"]),
   projectCheckAccess: formContract("POST /settings/project/check-access", ["repo", "level", "confirm-open", "password"]),
   projectSandbox: formContract("POST /settings/project/sandbox", ["repo", "read-deny", "mach", "password"]),
+  projectLeadPlans: formContract("POST /settings/project/lead-plans", ["repo", "action", "password"]),
   projectDelete: formContract("POST /settings/project/delete", ["repo", "name", "step", "password"]),
   policy: formContract("POST /settings/policy", ["password", "provider", "models", "tools", "ceiling"]),
   approval: formContract("POST /settings/approval", ["repo", "password", "protect", "paths", "not_requester"]),
@@ -243,7 +244,7 @@ export const CONSOLE_FORMS = {
   projectsSelect: formContract("POST /projects/select", ["path", "return"]),
   projectsRemove: formContract("POST /projects/remove", ["repo"]),
   projectsOpen: formContract("POST /projects/open", ["path", "return", "via", "password"]),
-  codeMap: formContract("POST /settings/project/code-map, /settings/project/code-map/holdout", ["repo", "on"]),
+  codeMap: formContract("POST /settings/project/code-map", ["repo", "on"]),
   codeMapRefresh: formContract("POST /projects/<project>/map/refresh", []),
   tasksFast: formContract("POST /tasks/fast", ["preview", "digest"]),
   keepGrown: formContract("POST /t/<id>/keep-grown", []),
@@ -331,14 +332,16 @@ export const CONSOLE_FORMS = {
   // Local-owner slice 3: the build and approved plan the page read (`run`, `digest`), read only for the laptop's local owner.
   taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest"]),
   // Local-owner slice 2: the planning source the page read (planner-source.ts), read only for the laptop's local owner.
-  taskPlan: formContract("POST /t/<task>/plan", ["source", "incident"]),
+  // `note`: optional guidance from the decision card ("Plan it differently") to restart planning on an unapproved draft;
+  // `digest`: the approval-form digest of the draft that card showed, refused when the current draft differs.
+  taskPlan: formContract("POST /t/<task>/plan", ["source", "incident", "note", "digest"]),
   taskFollowUp: formContract("POST /t/<task>/follow-up", ["index"]),
   taskPlanEdit: formContract("POST /t/<task>/plan-edit", ["saw-plan", "plan-document"]),
   taskRevision: formContract("POST /t/<task>/accept-revision|reject-revision", ["revision-id", "token"]),
   taskCancel: formContract("POST /t/<task>/cancel", ["reason", "state", "run"]),
   taskRoute: formContract("POST /t/<task>/route", ["size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
   taskScope: formContract("POST /t/<task>/scope", ["sawDigest", "permission-mode", "quality-mode", "budget-usd", "budget-microusd", "requirement", "requirement-new", "requirement-how", "requirement-new-how", "goal-brief", "goal", "not", "touches", "acceptance"]),
-  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey"]),
+  taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey", "note"]),
   releasePasskeyChallenge: formContract("POST /t/<task>/release/passkey/challenge", ["digest"]),
   releasePushPhone: formContract("POST /t/<task>/release/push-phone", ["digest"]),
   releaseStart: formContract("POST /release/start", ["repo", "version", "branch", "full"]),

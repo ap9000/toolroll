@@ -26,7 +26,7 @@
  * Caches that depend on the key (the lead's catalogue, Settings → Models' list) are keyed by its identity, so a key
  * written by another process (the CLI) is noticed on the next read.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { credentialKeyOf } from "./converse.js";
@@ -47,6 +47,53 @@ export function readOpenRouterKey(input: { home?: string; env?: Env } = {}): Ope
   if (stored !== null) return { key: stored, source: "stored" };
   const fromEnv = (input.env ?? process.env)[OPENROUTER_KEY_ENV];
   return fromEnv !== undefined && fromEnv.trim() !== "" ? { key: fromEnv.trim(), source: "environment" } : null;
+}
+
+/**
+ * The optional OpenRouter management key: OpenRouter answers GET /api/v1/credits (the account's prepaid credits) only
+ * for a management key, so the plan-limits view reads credits with it (openrouter-usage.ts). It is used for nothing
+ * else: no run, chat or model list. Kept like the other keys: the 0600 file keys/openrouter-management under the
+ * configured home, saved with `toolroll keys set openrouter-management` (piped or --key-file), falling back to the
+ * environment (OPENROUTER_MANAGEMENT_KEY). Never logged, put in an argv or URL, or stored in the database.
+ */
+export const OPENROUTER_MANAGEMENT = "openrouter-management";
+export const OPENROUTER_MANAGEMENT_ENV = "OPENROUTER_MANAGEMENT_KEY";
+export const openRouterManagementKeyFile = (home: string = homedir()): string => join(keysDir(home), OPENROUTER_MANAGEMENT);
+
+/** The management key: the stored file, then the environment. Null when neither is set or the file isn't a key. */
+export function readOpenRouterManagementKey(input: { home?: string; env?: Env } = {}): string | null {
+  try {
+    const stored = readFileSync(openRouterManagementKeyFile(input.home), "utf8").trim();
+    if (plausibleKey(stored)) return stored;
+  } catch { /* none stored */ }
+  const fromEnv = (input.env ?? process.env)[OPENROUTER_MANAGEMENT_ENV]?.trim() ?? "";
+  return fromEnv !== "" ? fromEnv : null;
+}
+
+/** Saves the management key (0600). Refuses what doesn't look like a key; nothing is written then. */
+export function saveOpenRouterManagementKey(value: string, home: string = homedir()): { ok: true } | { ok: false; reason: "implausible" } {
+  const trimmed = value.trim();
+  if (!plausibleKey(trimmed)) return { ok: false, reason: "implausible" };
+  mkdirSync(keysDir(home), { recursive: true, mode: 0o700 });
+  const file = openRouterManagementKeyFile(home);
+  writeFileSync(file, trimmed, { mode: 0o600 });
+  // An existing file keeps its old mode through writeFileSync: restate it.
+  chmodSync(file, 0o600);
+  return { ok: true };
+}
+
+/** Forgets the stored management key. False when none was stored (an environment variable, if set, still applies). */
+export function forgetOpenRouterManagementKey(home: string = homedir()): boolean {
+  const file = openRouterManagementKeyFile(home);
+  if (!existsSync(file)) return false;
+  rmSync(file, { force: true });
+  return true;
+}
+
+/** What a surface may say about the management key: whether it is stored, and when — never the value. */
+export function openRouterManagementKeyStatus(home: string = homedir()): { set: boolean; updatedAt: string | null } {
+  try { return { set: true, updatedAt: statSync(openRouterManagementKeyFile(home)).mtime.toISOString() }; }
+  catch { return { set: false, updatedAt: null }; }
 }
 
 /** Where the key's copies live: the configured home, and the folder beside the database where the lead kept its old

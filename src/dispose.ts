@@ -28,7 +28,7 @@ import {
 import { bodyHashOf, publicationBody } from "./publish.js";
 import { modeTermsFromJson } from "./modes.js";
 import { evidenceRoot, readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
-import { queueBuildReview } from "./build-review.js";
+import { queueBuildReview, regateAttempt } from "./build-review.js";
 import { followBuiltRun } from "./check-repair.js";
 import { homedir } from "node:os";
 import type { BuildResult } from "./builder.js";
@@ -142,10 +142,15 @@ const STANDALONE_BROKE_REASONS = new Set([
 ]);
 
 /** A committed build whose approved check passed gets the project's one
- * automatic review when its review switch is on (build-review.ts). No-change
+ * automatic review when its review switch is on (build-review.ts). So does a
+ * regate whose check passed on the prepared candidate, though it settles as
+ * no-change: its review stands in for the fresh build's. Other no-change
  * results and failed checks go straight to the person, as before. */
 export function maybeRequestAutoReview(store: Store, repo: string, runId: number, committed: boolean, noChange: boolean, now: Date, root = evidenceRoot(homedir())): void {
-  if (!committed || noChange) return;
+  if (!committed || noChange) {
+    const run = store.getRun(runId);
+    if (run === null || !regateAttempt(store, run)) return;
+  }
   queueBuildReview(store, repo, runId, root, now);
 }
 
@@ -377,9 +382,13 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
   // A stop no operator asked for is the SERVICE stopping (the fence above
   // already settled every task stop): hand the attempt back, never strike it.
-  if (result.reason === "stopped" && policy === "tick" && leaseId !== undefined && store.getRun(runId)?.role === "builder") {
-    const handed = finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: result.message, now: clock() });
-    return { kind: "handed-back", requeued: handed.requeued };
+  if (result.reason === "stopped" && policy === "tick" && leaseId !== undefined) {
+    const role = store.getRun(runId)?.role;
+    if (role === "builder" || role === "scout") {
+      const handed = finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: result.message, now: clock() });
+      if (!handed.ok) return { kind: "stopped", stopRun: handed.stopRun, requeued: handed.requeued };
+      return { kind: "handed-back", requeued: handed.requeued };
+    }
   }
 
   if (TICK_FAILURE_REASONS.has(result.reason)) {
@@ -469,7 +478,6 @@ function disposeBuildOutcomeLocked(context: DisposeContext, result: BuildResult)
 
 /** How long a task waits after the storage check couldn't finish before it tries again on its own. */
 const STORAGE_RETRY_MS = 10 * 60_000;
-export { STORAGE_HOLD_PREFIX };
 
 /**
  * The storage HOLD: the check couldn't finish, so no launch can be fenced
@@ -477,7 +485,7 @@ export { STORAGE_HOLD_PREFIX };
  * who allowed access in Privacy & Security needn't do more), and "Try again"
  * (unhold) lifts it at once. One message per task an hour, with the words.
  */
-export function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
+function holdForStorage(store: Store, args: { taskRef: number; taskId: string; message: string }, now: Date): void {
   store.holdOwned({ taskRef: args.taskRef, ownerKind: "backoff", ownerId: `storage:${args.taskRef}`, reason: `${STORAGE_HOLD_PREFIX}${args.message}`, until: new Date(now.getTime() + STORAGE_RETRY_MS) }, now);
   store.enqueueNotification(
     {
@@ -594,8 +602,9 @@ function unrelatedGateFailure(store: Store, evidenceRoot: string, failure: { rec
 /**
  * Run the approved gate again on the SAME commit (v70): a new attempt whose
  * prepared candidate is the last attempt's head. The machine checks the
- * commit out (no agent), seals a fresh diff, receipt and proof, and the
- * ordinary review follows. Used by `task regate` (an operator's yes) and by
+ * commit out (no agent), seals a fresh diff, receipt and proof. When that
+ * check passes and the project's review switch is on, the one automatic review
+ * is queued for the new attempt (build-review.ts regateAttempt). Used by `task regate` (an operator's yes) and by
  * the automatic single rerun after a failure the change did not cause.
  */
 export type RegateRefusal = "no-task" | "no-attempt" | "accepted-result" | "published" | "claimed" | "not-approved" | "not-rejected";

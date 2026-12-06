@@ -522,7 +522,7 @@ export function installNavigation(next: InPlaceHost): () => void {
   document.addEventListener("pointerdown", stay, true);
   document.addEventListener("keydown", stay, true);
   document.addEventListener("scroll", onScroll, { capture: true, passive: true });
-  const stopPrefetch = installPrefetch(aheadOf);
+  const stopPrefetch = installPrefetch(aheadOf, page => { void next.ready?.(page); });
   return () => {
     if (host === next) host = null;
     callOff();

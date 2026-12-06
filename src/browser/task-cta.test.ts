@@ -452,3 +452,79 @@ test("an unsaved change in the plan's own text editor takes Approve away, with w
   act(() => { text.value = "Steps as drafted"; text.dispatchEvent(new Event("input", { bubbles: true })); });
   expect(buttons()).toContain("Approve and start");
 });
+
+/** The web decision card (`/t/<id>?decide=1`) for a one-click plan, on the same approve snapshot as the box. */
+const decideView = () => viewOf(cardOf("Needs you", null), { approve: oneClick(), decide: {
+  decision: { question: "Approve the listings dedupe?", from: null, summary: ["Dedupe the listings."], planSteps: 3, planFiles: 2,
+    agents: { plan: null, build: null, review: null }, estimateMinutes: null, risk: { reach: "low", undo: "low", proof: "low", secrets: "low" },
+    unusual: [], recommended: "approve", waiting: { index: 1, total: 2 } },
+  approve: oneClick(), cancel: null, planAction: "/t/t-1/plan" } });
+const card = () => host.querySelector<HTMLElement>("[data-decision-card]")!;
+const typeNote = (words: string) => act(() => {
+  const field = card().querySelector<HTMLTextAreaElement>("[data-decide-note]")!;
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, words);
+  field.dispatchEvent(new Event("input", { bubbles: true }));
+});
+const pressCardApprove = () => act(() => [...card().querySelectorAll<HTMLButtonElement>("button")].find(one => one.textContent === "Approve and build")!.click());
+
+test("decision card, one click: Approve and build sends its note in the one approve post, with the exact digest, and no follow-up", async () => {
+  const calls = stubPosts(() => inPlaceAnswer("approved", "Approved."));
+  show(decideView());
+  typeNote("  Keep the old route working too.  ");
+  pressCardApprove();
+  await settled(); await settled();
+  expect(calls.map(one => `${one.method} ${one.url}`)).toEqual(["GET /t/t-1?format=workspace", "POST /t/t-1/approve"]);
+  expect([...new URLSearchParams(postsOf(calls)[0]!.body)]).toEqual([["csrf", "csrf"], ["nonce", FRESH], ["digest", D1], ["note", "Keep the old route working too."], ["return", "next"]]);
+  expect(card().textContent).toContain("Approved.");
+  await settled();
+  expect(postsOf(calls)).toHaveLength(1);
+});
+
+test("decision card, one click: a refused approval keeps the note on the card to change, says why, and approves again", async () => {
+  let answer = () => inPlaceAnswer("refused", "Not approved: your note couldn't be saved (that note will not store). Change or remove the note and approve again.", 400);
+  const calls = stubPosts(() => answer());
+  show(decideView());
+  typeNote("Keep the old route.");
+  pressCardApprove();
+  await settled(); await settled();
+  expect(card().textContent).toContain("Not approved: your note couldn't be saved (that note will not store). Change or remove the note and approve again.");
+  expect(card().querySelector<HTMLTextAreaElement>("[data-decide-note]")!.value).toBe("Keep the old route.");
+  answer = () => inPlaceAnswer("approved", "Approved.");
+  typeNote("Keep the old route, please.");
+  pressCardApprove();
+  await settled(); await settled();
+  expect(postsOf(calls).map(one => new URLSearchParams(one.body).get("note"))).toEqual(["Keep the old route.", "Keep the old route, please."]);
+  expect(card().textContent).toContain("Approved.");
+});
+
+test("decision card: an unsaved plan edit takes Approve and build off the card, with why, and a press that races the edit sends nothing", async () => {
+  const calls = stubPosts(() => inPlaceAnswer("approved", "Approved."));
+  const view = decideView();
+  show({ ...view, plan: { lead: "Add subtract.", by: null, at: null, planning: false, key: "editor", docEditor: { action: "/t/t-1/plan-edit", sawPlan: "1", document: "Steps as drafted" } } });
+  const buttons = () => [...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent);
+  expect(buttons()).toContain("Approve and build");
+  const text = host.querySelector<HTMLTextAreaElement>('#plan-edit textarea[name="plan-document"]')!;
+  act(() => { text.value = "Steps as drafted, and one more"; text.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(buttons()).not.toContain("Approve and build");
+  expect(buttons()).toContain("Back to the edit");
+  expect(card().textContent).toContain("You have unsaved changes to the plan.");
+  // Undone: Approve and build is back.
+  act(() => { text.value = "Steps as drafted"; text.dispatchEvent(new Event("input", { bubbles: true })); });
+  expect(buttons()).toContain("Approve and build");
+  // The text changes and the press lands before the card hears of it: refused in place at press time, nothing posted.
+  text.value = "Steps as drafted, changed again";
+  pressCardApprove();
+  await settled(); await settled();
+  expect(postsOf(calls)).toEqual([]);
+  expect(card().textContent).toContain("Save or cancel your edit first: approving now would approve the plan as it was. Nothing changed.");
+});
+
+test("decision card: Plan it differently sends the digest of the draft it showed, and a refusal offers Reload", async () => {
+  const calls = stubPosts(() => new Response("<html></html>", { status: 409, headers: { "content-type": "text/html" } }));
+  show(decideView());
+  typeNote("Split it.");
+  act(() => card().querySelector<HTMLButtonElement>("[data-decide-replan]")!.click());
+  await settled(); await settled();
+  expect(postsOf(calls).map(one => [...new URLSearchParams(one.body)])).toEqual([[["csrf", "csrf"], ["note", "Split it."], ["digest", D1]]]);
+  expect([...card().querySelectorAll<HTMLButtonElement>("button")].map(one => one.textContent)).toEqual(["Reload"]);
+});

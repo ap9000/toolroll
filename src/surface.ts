@@ -583,9 +583,9 @@ const REMOTE_NO: readonly string[] = [
   // Earned rules (results routing): the project's own results, and its rules' doors, with this machine's sign-in; a
   // remote token never changes which models run (the rule door refuses it in the write too).
   "models suggestions", "models accept", "models dismiss", "models turn-off", "models keep", "models try", "models stop",
-  // The code map's switch, holdout and report: this machine's sign-in, never a token's (code-map-acts.ts refuses one in
+  // The code map's switch and report: this machine's sign-in, never a token's (code-map-acts.ts refuses one in
   // the write too).
-  "map on", "map off", "map holdout end", "map report",
+  "map on", "map off", "map report",
   // Your own interactive agent threads: the console on this machine holds them; never a token's.
   "thread list", "thread show", "thread end", "thread remove", "thread ship", "thread save",
   // Publication and release.

@@ -34,7 +34,7 @@ const WRAPPER_CAP_BYTES = 262_144; // the provider response body
 const ENVELOPE_CAP_BYTES = 65_536; // the assistant text inside it
 export const REPLY_CAP_BYTES = 32_768;
 const MAX_PROPOSALS = 3;
-export const MAX_DEPTH = 6;
+const MAX_DEPTH = 6;
 export const MAX_OUTPUT_TOKENS = 2_048;
 export const TURN_WALL_CLOCK_MS = 240_000;
 

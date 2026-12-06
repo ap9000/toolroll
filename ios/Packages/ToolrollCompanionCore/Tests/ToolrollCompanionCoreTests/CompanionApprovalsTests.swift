@@ -20,10 +20,42 @@ private final class ScriptedApprovals: CompanionDataSource, @unchecked Sendable 
     private var minted = 0
     private let freshApproved: Bool
 
-    init(freshApproved: Bool = false, challenges: [Result<Void, Error>] = [], submits: [Result<Void, Error>]) {
+    private var releaseApproves: [Result<Void, Error>]
+    private var _releaseDigests: [String] = []
+
+    init(freshApproved: Bool = false, challenges: [Result<Void, Error>] = [], submits: [Result<Void, Error>], releaseApproves: [Result<Void, Error>] = []) {
         self.freshApproved = freshApproved
         self.challenges = challenges
         self.submits = submits
+        self.releaseApproves = releaseApproves
+    }
+
+    /// The card digest each release call carried, in order.
+    var releaseDigests: [String] { lock.withLock { _releaseDigests } }
+
+    func releaseCard(task: String) async throws -> ReleaseCard {
+        record(Sent(method: "release.card", key: nil, fresh: nil, forceFresh: nil, hasAssertion: false))
+        return releaseCardFixture(digest: "card-2")
+    }
+
+    func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse {
+        record(Sent(method: "approval.challenge", key: nil, fresh: nil, forceFresh: true, hasAssertion: false))
+        lock.withLock { _releaseDigests.append(cardDigest) }
+        return ApprovalChallengeResponse(
+            challenge: "release-challenge", rpId: "toolroll.dev", allowCredentials: [], userVerification: "required",
+            verb: "approve", wording: "Approve release 0.9.144 (abc1234)", expiresAt: "2026-12-06T10:00:00Z", freshApproved: false
+        )
+    }
+
+    func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse {
+        record(Sent(method: "release.approve", key: idempotencyKey, fresh: false, forceFresh: nil, hasAssertion: true))
+        let next: Result<Void, Error> = lock.withLock {
+            _releaseDigests.append(cardDigest)
+            _submittedChallenges.append(challenge)
+            return releaseApproves.isEmpty ? .success(()) : releaseApproves.removeFirst()
+        }
+        try next.get()
+        return TaskApproveResponse(ok: true, approved: true, task: task)
     }
 
     var sent: [Sent] { lock.withLock { _sent } }
@@ -82,6 +114,54 @@ private final class ScriptedApprovals: CompanionDataSource, @unchecked Sendable 
     func chatRead(thread: ChatThread) async throws -> PhoneChat { throw CancellationError() }
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult { throw CancellationError() }
     func watchChat(thread: ChatThread) async throws -> AsyncThrowingStream<ChatWatchRecord, Error> { throw CancellationError() }
+}
+
+private func releaseCardFixture(digest: String, stopped: String? = nil) -> ReleaseCard {
+    ReleaseCard(
+        taskId: "release-0.9.144", version: "0.9.144", pr: 563, branch: "release-0.9.144", commit: "abc1234def5678abc1234def5678abc1234def56",
+        ci: .init(words: "GitHub CI passed on abc1234.", state: "passed"), changes: .init(heading: "Pull request #563's commits (1):", commits: [.init(sha: "abc1234def", subject: "Release 0.9.144")]),
+        consequence: ["Approving runs the release check on abc1234, then deploys, merges, tags and publishes once GitHub CI and the check pass."],
+        stopped: stopped, refusal: nil, approved: nil, digest: digest
+    )
+}
+
+@Test("a stopped release's approval says to start it again on the Mac, never that the check starts")
+func releaseConfirmationWhenStopped() {
+    let approved = TaskApproveResponse(ok: true, approved: true)
+    let stopped = releaseCardFixture(digest: "card-1", stopped: "The release isn't running (it stopped at check). After you approve, start it again on your Mac.")
+    #expect(ReleaseApprovalCopy.confirmation(approved, card: stopped) == "Release approved · start it again on your Mac")
+    #expect(ReleaseApprovalCopy.confirmation(approved, card: releaseCardFixture(digest: "card-1")) == "Release approved · the release check starts")
+}
+
+@Test("a release: challenge for the card digest, then the passkey, then release.approve with the same digest; never task.approve")
+func releaseApprovalCallOrder() async throws {
+    let source = ScriptedApprovals(submits: [])
+    var asked: [String] = []
+    let outcome = try await ReleaseApprovalRunner.run(releaseCardFixture(digest: "card-1"), source: source, idempotencyKey: "key-r") { challenge in
+        asked.append(challenge.challenge)
+        return assertion
+    }
+    guard case .approved(let response) = outcome else { Issue.record("expected approved"); return }
+    #expect(response.approved)
+    #expect(source.sent.map(\.method) == ["approval.challenge", "release.approve"])
+    #expect(source.sent.first?.forceFresh == true)
+    #expect(asked == ["release-challenge"])
+    #expect(source.releaseDigests == ["card-1", "card-1"])
+    #expect(source.submittedChallenges == ["release-challenge"])
+}
+
+@Test("a release the Mac refuses as changed: nothing approved, the card is read again and shown")
+func releaseChangedReadsTheCardAgain() async throws {
+    let source = ScriptedApprovals(submits: [], releaseApproves: [.failure(CompanionRPCError(code: "changed", message: "This release changed while you were reading it. Read it again."))])
+    let outcome = try await ReleaseApprovalRunner.run(releaseCardFixture(digest: "card-1"), source: source) { _ in assertion }
+    #expect(outcome == .changed(releaseCardFixture(digest: "card-2")))
+    #expect(source.sent.map(\.method) == ["approval.challenge", "release.approve", "release.card"])
+}
+
+@Test("the on-your-Mac refusal never reads as a changed plan")
+func releaseOnMacIsNotChanged() {
+    let failure = ApprovalCopy.failure(code: "refused", message: "Approve this release on your Mac.", verb: .approve)
+    #expect(failure.kind == .failed)
 }
 
 private let assertion = WebAuthnAssertion(credentialId: "Y3JlZA", clientDataJSON: "e30", authenticatorData: "AA", signature: "AA", userHandle: "dQ")
@@ -405,6 +485,14 @@ func appLockMethod() {
     #expect(method(window: 0) == .deviceOwner(.macAsksEveryTime))
     #expect(method(registered: false) == .deviceOwner(.noPasskey))
     #expect(method(supports: false) == .deviceOwner(.macCantUnlock))
+}
+
+@Test("unlocking on write: off asks nothing on open, and leaving keeps the socket no longer than the Mac's grace")
+func unlockOnWrite() {
+    #expect(AppLockPolicy.method(enabled: false, paired: true, demo: false, reachable: true, alwaysAsk: false, passkeyRegistered: true,
+                                 macWindow: 15, chosenMinutes: nil, macSupportsUnlock: true) == AppUnlockMethod.none)
+    #expect(AppLockPolicy.backgroundDisconnectGrace > .zero)
+    #expect(AppLockPolicy.backgroundDisconnectGrace <= .seconds(120))
 }
 
 @Test("unlock lengths: only those the Mac allows; the Mac's window by default")

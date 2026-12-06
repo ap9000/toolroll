@@ -10,8 +10,8 @@ import { isVerificationReceipt, verificationEvidence } from "./verification-evid
 import { quickVerifyKey, runCheckLevel, setProjectCheckLevel } from "./check-levels.js";
 import { setProjectBatchChecks } from "./batch-policy.js";
 import { followUpChecksOf, fullCheckGate } from "./result-follow-ups.js";
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { agentExitWords, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
+import { describe, test, expect, beforeEach, afterAll, afterEach, vi } from "vitest";
+import { agentExitWords, BRANCH_REREAD_DELAYS_MS, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
 import { routeDigestOf } from "./phase-routing.js";
 import { openStore, verifiedAuthor, type Store } from "./store.js";
 import { register, retireRunnerIfCurrent } from "./runner.js";
@@ -23,7 +23,7 @@ import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
 import { agentTurnHistory, openAgentQuestions } from "./agent-board.js";
 import { createHash as sha } from "node:crypto";
 import { fakePid } from "../test/fake-pid.js";
-import { runClaudeStreamJsonl, STREAM_INPUT, type RunOptions } from "./exec.js";
+import { PIPES_HELD_NOTE, runClaudeStreamJsonl, STREAM_INPUT, type ExecResult, type RunOptions } from "./exec.js";
 import { fileURLToPath } from "node:url";
 
 const FAKE_CLAUDE = fileURLToPath(new URL("../test/fake-claude-stream.mjs", import.meta.url));
@@ -61,7 +61,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
@@ -100,6 +100,29 @@ beforeEach(() => {
 const runId = 0;
 
 const freshWorktree = (): string => mkdtempSync(join2(tmpdir2(), "no-wt-"));
+
+/** Real git in a directory, as the tests' own fixture commands (not the builder's) run it. */
+const gitIn = (dir: string) => (...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: {
+  ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x",
+} }).trim();
+/** Base repositories several tests start from. Each is made with real git once, on first use, and copied into the
+ * current test's own worktree, so every test still gets a fresh repository of its own; `make` returns facts
+ * (commit ids) the tests read back. */
+const templates = new Map<string, { path: string; facts: Record<string, string> }>();
+function fromTemplate(name: string, make: (git: (...args: string[]) => string, dir: string) => Record<string, string> | void): Record<string, string> {
+  let made = templates.get(name);
+  if (made === undefined) {
+    const path = mkdtempSync(join2(tmpdir2(), `so-builder-template-${name}-`));
+    made = { path, facts: make(gitIn(path), path) ?? {} };
+    templates.set(name, made);
+  }
+  cpSync(made.path, wt, { recursive: true });
+  return made.facts;
+}
+afterAll(() => {
+  for (const one of templates.values()) rmSync(one.path, { recursive: true, force: true });
+  templates.clear();
+});
 
 /** The agent's side of the terminal handoff: read the DONE name from the brief, write the file. */
 const conclude = (
@@ -242,16 +265,19 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, '.gitignore'), '.evidence/\nnode_modules/\n');
-    writeSync2(join2(wt, 'package.json'), '{"dependencies":{"base":"1"}}\n');
-    writeSync2(join2(wt, 'package-lock.json'), 'base lock\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base'); const base = sh('rev-parse', 'HEAD');
-    sh('checkout', '-q', '-b', 'prepared');
     const manifest = '{"dependencies":{"candidate-only":"2"}}\n';
-    writeSync2(join2(wt, 'package.json'), manifest); writeSync2(join2(wt, 'package-lock.json'), 'candidate lock\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'candidate'); const candidate = sh('rev-parse', 'HEAD');
-    sh('checkout', '-q', '-b', 'feat/a', base);
+    const { base, candidate } = fromTemplate('prepared', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, '.gitignore'), '.evidence/\nnode_modules/\n');
+      writeSync2(join2(dir, 'package.json'), '{"dependencies":{"base":"1"}}\n');
+      writeSync2(join2(dir, 'package-lock.json'), 'base lock\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base'); const base = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'prepared');
+      writeSync2(join2(dir, 'package.json'), manifest); writeSync2(join2(dir, 'package-lock.json'), 'candidate lock\n');
+      git('add', '.'); git('commit', '-q', '-m', 'candidate'); const candidate = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'feat/a', base);
+      return { base, candidate };
+    }) as { base: string; candidate: string };
     propose(store, { taskId: 't-1', goal: 'Check the exact prepared commit', candidate, now: T0 });
     approve(store, 't-1', 'alex', T0, store.getScope('t-1')!.digest, approverToken); claimIt();
     const setup = store.setWorktreeSetup({ repo: REPO, command: 'npm ci', timeoutMs: 60_000, approvedBy: 'alex' }, T0);
@@ -296,11 +322,13 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, '.gitignore'), '.evidence/\n');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme-evidence-ignored', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, '.gitignore'), '.evidence/\n');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(2048, 1)]);
     const buildingAgent: Runner = async (file, args, options) => {
@@ -329,10 +357,12 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const plantingAgent: Runner = async (file, args, options) => {
       mkdirSync(join2(wt, 'src'), { recursive: true }); writeSync2(join2(wt, 'src', 'guard.ts'), 'export const guard = true;\n');
@@ -354,10 +384,12 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const plantingAgent: Runner = async (file, args, options) => {
       mkdirSync(join2(wt, 'src'), { recursive: true }); writeSync2(join2(wt, 'src', 'guard.ts'), 'export const guard = true;\n');
@@ -427,6 +459,13 @@ describe("the builder's gates", () => {
     if (receipt.ok) expect(JSON.parse(receipt.bytes!)).toMatchObject({ run: second.runId, head: savedHead, command: { command: "final-check" }, result: { configured: true, ran: true, exitCode: 0 } });
     expect(store.artifactsFor(second.runId).filter(isVerificationReceipt)).toHaveLength(1);
     expect(store.handle.prepare("SELECT note FROM run_note WHERE run = ?").all(second.runId as number).some(row => String(row["note"]).includes("no agent ran"))).toBe(true);
+    // Its check passed on the prepared candidate: settled as disposal does, it gets the one automatic review a fresh build would.
+    const { maybeRequestAutoReview } = await import("./dispose.js");
+    store.setReviewSwitch(REPO, true, "alex", T0);
+    const finished = result.ok && result.parked === undefined ? result : null;
+    store.finishRun(second.runId as number, { outcome: finished?.noChange === true ? "no-change" : "built", committed: finished?.committed === true, now: T0 });
+    for (let i = 0; i < 2; i++) maybeRequestAutoReview(store, REPO, second.runId as number, finished?.committed === true, finished?.noChange === true, T0, join2(wt, ".evidence"));
+    expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").all(second.runId as number)).toEqual([{ state: "pending" }]);
   });
 
   test("a prepared candidate that is not a commit here, or does not descend from the base, refuses before anything moves (v69)", async () => {
@@ -561,6 +600,74 @@ describe("the builder's gates", () => {
     const result = await build(store, request());
 
     expect(result).toMatchObject({ ok: true, committed: true });
+  });
+
+  // Runs 3636 and admission-rule-v2 build 7: `rev-parse --abbrev-ref HEAD` exited 0 with nothing on stdout (git does
+  // that when HEAD is ambiguous, or its second ref lookup races a ref rewrite) and a finished build ended "moved-branch
+  // … now on ". An unreadable branch is a git failure in git's words; only a branch actually read, and different, moved.
+  describe("an empty or unreadable branch read is a git failure, never moved-branch", () => {
+    const AMBIGUOUS = "error: refname 'HEAD' is ambiguous";
+    /** The gates' happy git, but the n-th branch read (1: before the agent) answers as `nth` says. */
+    const branchReads = (nth: (n: number) => ExecResult | null) => {
+      const asked = { count: 0 };
+      const runner: Runner = async (file, args, options) => {
+        if (args.includes("--abbrev-ref")) { asked.count++; const odd = nth(asked.count); if (odd !== null) return odd; }
+        return git(file, args, options);
+      };
+      return { runner, asked };
+    };
+    const emptyAmbiguous: ExecResult = { ...OK, stdout: "", stderr: `${AMBIGUOUS}\n` };
+
+    test("after the agent: every read empty (exit 0) ends 'git' with git's stderr, asked again before giving up", async () => {
+      claimIt(); approveScope();
+      const { runner, asked } = branchReads(n => n === 1 ? null : emptyAmbiguous);
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining(AMBIGUOUS) });
+      expect(result).not.toMatchObject({ reason: "moved-branch" });
+      expect(asked.count).toBe(1 + 1 + BRANCH_REREAD_DELAYS_MS.length);
+    });
+
+    test("before the agent: an empty read with no stderr ends 'git', never wrong-branch, and nothing runs", async () => {
+      claimIt(); approveScope();
+      agentCalls.length = 0;
+      const { runner } = branchReads(() => ({ ...OK, stdout: "\n" }));
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining("git printed no branch (exit 0)") });
+      expect(agentCalls).toHaveLength(0);
+    });
+
+    test("one empty read, then the right branch: the build commits", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 2 ? emptyAmbiguous : null);
+      expect(await build(store, request({ git: runner }))).toMatchObject({ ok: true, committed: true });
+    });
+
+    test("a branch actually read and different still ends moved-branch", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 1 ? null : { ...OK, stdout: "feat/b\n" });
+      expect(await build(store, request({ git: runner }))).toMatchObject({ ok: false, reason: "moved-branch", message: expect.stringContaining("is now on feat/b") });
+    });
+
+    test("a read whose output was closed early (heldOutput) is unreadable, whatever it printed", async () => {
+      claimIt(); approveScope();
+      const { runner } = branchReads(n => n === 1 ? null : { ...OK, stdout: "feat/b\n", stderr: PIPES_HELD_NOTE, heldOutput: true });
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining(PIPES_HELD_NOTE.slice(0, 40)) });
+    });
+
+    test("an empty HEAD re-read (exit 0) ends 'git', never moved-head", async () => {
+      claimIt(); approveScope();
+      let heads = 0;
+      const runner: Runner = async (file, args, options) => {
+        if (args.includes("rev-parse") && !args.includes("--abbrev-ref") && args.at(-1) === "HEAD") {
+          heads++;
+          return { ...OK, stdout: heads === 1 ? `${"a".repeat(40)}\n` : "" };
+        }
+        return git(file, args, options);
+      };
+      const result = await build(store, request({ git: runner }));
+      expect(result).toMatchObject({ ok: false, reason: "git", message: expect.stringContaining("git printed no commit (exit 0)") });
+    });
   });
 
   test("the dispatch stamps the run's check level and its checks' own network, before any command runs (check-access.ts)", async () => {
@@ -1415,7 +1522,7 @@ describe("what the builder does afterwards", () => {
       if (args.includes("rev-parse")) {
         // Base reads one sha; the post-agent recheck reads another.
         asked++;
-        return { ...OK, stdout: asked > 1 ? "def456\n" : "abc123\n" };
+        return { ...OK, stdout: asked > 1 ? `${"def456".padEnd(40, "0")}\n` : "abc123\n" };
       }
       return { ...OK, stdout: "" };
     });
@@ -2100,6 +2207,8 @@ describe("the pulse", () => {
     let prompt = "", settings: { hooks?: { PostToolUse?: { hooks: { command: string }[] }[] } } | null = null, liveDuringRun: number | null = null, mailedKey: string | null = null;
     const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await sleep(5); expect(done()).toBe(true); };
     const req = request("lease-a", {
+      // Mailing and the read mark ride steering's own tick; a short one keeps both, without the default half-second waits.
+      steerTickMs: 20,
       agent: (async (_file, args, options) => {
         prompt = args[args.indexOf("-p") + 1] ?? "";
         settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "null");
@@ -2159,7 +2268,8 @@ describe("the pulse", () => {
       // The lease pulse never beats during this build: delivery rides steering's own tick.
       pulseMs: 60_000,
       steerTickMs: 20,
-      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "1500", FAKE_DONE_AFTER: "1" }, event => {
+      // The brief's step runs 1.5 s; the step that answers the folded note, 0.1 s.
+      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "1500,100", FAKE_DONE_AFTER: "1" }, event => {
         if (event["type"] === "assistant" && filedAt === 0) {
           liveInput = store.liveInputRun(taskRef, new Date());
           filedAt = Date.now();
@@ -2203,7 +2313,8 @@ describe("the pulse", () => {
     const req = request("lease-a", {
       pulseMs: 60_000,
       steerTickMs: 20,
-      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "8000", FAKE_DONE_AFTER: "1" }, event => {
+      // The brief's turn would run 8 s; the turn the next note starts, 0.1 s.
+      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "8000,100", FAKE_DONE_AFTER: "1" }, event => {
         if (typeof event["session_id"] === "string") sessions.add(event["session_id"]);
         if (event["type"] === "assistant" && !paused) {
           paused = true;
@@ -4873,10 +4984,12 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, token);
     acquire(store, taskRef, "builder-1", { token: tok("builder-1"), now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "test-lease" });
     evidence = mkdtempSync(join2(tmpdir2(), "so-no-handoff-ev-"));
-    sh("init", "-q", "-b", "main"); sh("config", "user.name", "t"); sh("config", "user.email", "t@x");
-    writeSync2(join2(wt, "names.ts"), "export const name = \"old\";\n");
-    sh("add", "."); sh("commit", "-q", "-m", "base");
-    sh("checkout", "-q", "-b", "feat/a");
+    fromTemplate("names", (git, dir) => {
+      git("init", "-q", "-b", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@x");
+      writeSync2(join2(dir, "names.ts"), "export const name = \"old\";\n");
+      git("add", "."); git("commit", "-q", "-m", "base");
+      git("checkout", "-q", "-b", "feat/a");
+    });
   });
 
   afterEach(() => { everySettledCheckHasFacts(store); store.close(); });

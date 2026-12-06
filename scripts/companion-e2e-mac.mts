@@ -45,6 +45,8 @@ const { verifyApproverStanding } = await import("../src/principal.js");
 type VerifiedApprover = import("../src/principal.js").VerifiedApprover;
 const { fileTaskProposal } = await import("../src/proposal.js");
 const { register } = await import("../src/runner.js");
+const { storeEvidence } = await import("../src/evidence.js");
+const { sealVerificationReceipt } = await import("../src/verification-evidence.js");
 const { addApprover, approve, propose } = await import("../src/scope.js");
 const { createDecisionServer } = await import("../src/serve.js");
 const { openStore } = await import("../src/store.js");
@@ -135,6 +137,34 @@ fileTaskProposal(store, { id: "empty-state-copy", title: "Improve the payouts em
 propose(store, { taskId: "empty-state-copy", goal: "Say what payouts are and how to send the first one.", touches: ["src/payouts/"], acceptance: [{ id: "c1", statement: "The empty state explains payouts", how: null, evidence: ["manual-review"] }], now: ago(59) });
 fileTaskProposal(store, { id: "tidy-footer", title: "Tidy the footer links", repo, filedVia: "cli", planning: "skip" }, ago(70));
 const second = building("speed-up-exports", "Speed up CSV exports", 15);
+// 9. A finished result to review: two proof screenshots, a failed check, and a saved diff to comment on.
+const reviewed = building("payout-totals", "Show totals in the payouts list", 25);
+{
+  const head = "a".repeat(40);
+  store.stampRun(reviewed.run, { scopeDigest: reviewed.digest, baseRevision: "b".repeat(40) });
+  store.recordOutcomeFacts(reviewed.run, { headRevision: head, handoff: "The payouts list shows a total row under the last payout." });
+  store.finishRun(reviewed.run, { outcome: "built", committed: true, now: ago(10) });
+  release(store, reviewed.lease, ago(10));
+  store.setTaskState("payout-totals", "done", ago(10));
+  store.saveProofVerdict(reviewed.run, "verified", [], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "pass", detail: [], answered: [], review: null }] as never, "verified");
+  store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 300_000, approvedBy: name }, ago(600));
+  const log = ["$ npm test", "--- stdout ---", " ✓ src/payouts/list.test.ts (12 tests)", " ✓ src/payouts/format.test.ts (6 tests)", "--- stderr ---",
+    " FAIL src/payouts/totals.test.ts > the total rounds half up", "AssertionError: expected '$1,204.04' to be '$1,204.05'", "(exit 1)", ""].join("\n");
+  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "failed" });
+  sealVerificationReceipt(store, evidenceRoot, reviewed.run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 1 }, ago(10));
+  // Plain sample images (the journey checks they are listed and load, not what they show).
+  const png = (fill: number): Buffer => {
+    const header = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
+    header.writeUInt32BE(13, 8); header.write("IHDR", 12, "ascii"); header.writeUInt32BE(390, 16); header.writeUInt32BE(844, 20);
+    return Buffer.concat([header, Buffer.alloc(400, fill)]);
+  };
+  for (const [index, shot] of ["evidence/payouts-before.png", "evidence/payouts-after.png"].entries()) {
+    storeEvidence(store, evidenceRoot, reviewed.run, "screenshot", `shot-${index}.png`, png(index + 1), `agent-claimed screenshot at ${shot} (validated png)`, ago(10));
+  }
+  const patch = "diff --git a/src/payouts/totals.ts b/src/payouts/totals.ts\n--- a/src/payouts/totals.ts\n+++ b/src/payouts/totals.ts\n@@ -1,3 +1,4 @@\n export function total(payouts) {\n-  return payouts.reduce((sum, one) => sum + one.amount, 0);\n+  const cents = payouts.reduce((sum, one) => sum + Math.round(one.amount * 100), 0);\n+  return cents / 100;\n }\n";
+  storeEvidence(store, evidenceRoot, reviewed.run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(10), { captureStatus: "ok" });
+}
 
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo]);
@@ -179,7 +209,7 @@ server.listen(port, "127.0.0.1", () => {
   const bound = typeof address === "object" && address !== null ? address.port : port;
   const line = JSON.stringify({ url: `http://127.0.0.1:${bound}`, name, password, tasks: {
     reversible: "pick-retry-policy", irreversible: "drop-legacy-table", held: "migrate-billing", failed: "fix-flaky-refund", planStopped: "plan-invoices-v2",
-    live: "harden-webhooks", stopped: "rotate-api-keys", approve: "empty-state-copy", liveRun: live.run, cards: shown,
+    live: "harden-webhooks", stopped: "rotate-api-keys", approve: "empty-state-copy", reviewed: "payout-totals", liveRun: live.run, cards: shown,
   } });
   writeFileSync(join(dir, "mac.json"), `${line}\n`, { mode: 0o600 });
   process.stdout.write(`${line}\n`);

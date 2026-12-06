@@ -194,21 +194,38 @@ export function CheckProgressLine({ progress, id = "check-progress" }: { progres
   return <p id={id} className="check-progress mono" data-check-progress="" data-final={state} role="status" aria-live="polite">{progress.line}</p>;
 }
 
-export function MilestoneProgressCard({ milestones, className }: { milestones: readonly MilestoneProgressView[] | null | undefined; className?: string }) {
+/**
+ * Milestone progress: a section of the focused task (FocusTaskCard already contains it) or of a thread entry, not a
+ * card of its own. A second card box here read as a copy of the task card nested inside it, so it follows the
+ * src/design/SYSTEM.md list rule instead: rows between hairlines under a heading, never cards.
+ */
+export function MilestoneProgress({ milestones, planned, className }: { milestones: readonly MilestoneProgressView[] | null | undefined; planned?: boolean; className?: string }) {
   if (milestones == null || milestones.length === 0) return null;
-  const completed = milestones.filter(one => one.state === "completed").length;
-  return <section className={cn("card milestone-progress", className)}>
+  const isPlanned = planned === true || milestones.every(one => one.planned === true);
+  const completed = isPlanned ? 0 : milestones.filter(one => one.state === "completed").length;
+  return <section className={cn("milestone-progress", isPlanned && "milestone-plan", className)} data-milestone-plan={isPlanned ? "" : undefined}>
     <div className="milestone-progress-head">
-      <div><span className="eyebrow">live execution</span><h2>Build progress</h2></div>
-      <span className="milestone-progress-count">{completed} of {milestones.length} complete</span>
+      <div>
+        {!isPlanned && <span className="eyebrow">live execution</span>}
+        <h2>{isPlanned ? "Plan" : "Build progress"}</h2>
+      </div>
+      {!isPlanned && <span className="milestone-progress-count">{completed} of {milestones.length} complete</span>}
     </div>
-    <ul className="milestone-list">
-      {milestones.map((one, index) => <li key={index} className={`milestone milestone-${one.state}`}>
-        <span className="milestone-badge">{MILESTONE_STATE_WORDS[one.state]}</span> {one.description}
-        {one.note !== null && <> <span className="meta">— {one.note}</span></>}
-      </li>)}
-    </ul>
-    <p className="meta milestone-progress-note">Live checkpoints from the agent.</p>
+    {isPlanned ? (
+      <ol className="milestone-plan-list">
+        {milestones.map((one, index) => <li key={index}>{one.description}</li>)}
+      </ol>
+    ) : (
+      <>
+        <ul className="milestone-list">
+          {milestones.map((one, index) => <li key={index} className={`milestone milestone-${one.state}`}>
+            <span className="milestone-badge">{MILESTONE_STATE_WORDS[one.state]}</span> {one.description}
+            {one.note !== null && <> <span className="meta">— {one.note}</span></>}
+          </li>)}
+        </ul>
+        <p className="meta milestone-progress-note">Live checkpoints from the agent.</p>
+      </>
+    )}
   </section>;
 }
 
@@ -618,7 +635,7 @@ export function FocusTaskCard({ focus, className }: { focus: BrowserFocusTask; c
           : <div className="task-chat-agents"><span className="meta">{focus.agentsStrip.summary}</span> <a href={`/t/${encodeURIComponent(focus.agentsStrip.taskId)}#agents`}>Change</a></div>
       )}
     </div>
-    <MilestoneProgressCard milestones={focus.milestoneProgress} />
+    <MilestoneProgress milestones={focus.milestoneProgress} />
     {focus.planRevisions !== null && <PlanRevisionLedgerCard ledger={focus.planRevisions} />}
     {approval !== null && (approval.folded
       ? <details className="task-secondary-approval"><summary>Updated approval terms</summary>{approvalBody}</details>

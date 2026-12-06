@@ -228,6 +228,34 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     });
   });
 
+  test("a budget alert opens its month on Spend, through the same line rule as web push", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, sandbox: false });
+    const requests: ApnsRequest[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store,
+      config: { keyId: DEFAULT_APNS_KEY_ID, teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value,
+      probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => {
+        requests.push(req);
+        return { status: 200, apnsId: `id-${requests.length}`, reason: null };
+      },
+    });
+    nowRef.value += 1_000;
+    store.enqueueNotification(
+      { dedupeKey: "budget:2026-12:80", kind: "budget-alert", subject: "Spend", body: "80% of the monthly budget", pushClass: "attention", link: "/spend?month=2026-12" },
+      new Date(nowRef.value),
+    );
+    const report = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
+    expect(report.apns).toMatchObject({ sent: 1 });
+    expect(JSON.parse(requests[0]!.body)).toMatchObject({ url: "/spend?month=2026-12" });
+  });
+
   test("at Mac holds alert; answering before flush produces zero buzz; locking Mac flushes held alert", async () => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
     const { dir, store, engine, pair } = setupHarness(nowRef);

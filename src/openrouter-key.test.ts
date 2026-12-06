@@ -12,7 +12,8 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanTempDirs, mkTempDir } from "./agent-thread/_test-kit.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
 import { keyFileFor, keysDir } from "./keys.js";
-import { adoptLeadOpenRouterKey, forgetOpenRouterKey, keepOpenRouterKey, openRouterCredentialKey, openRouterKeyConflict, readOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
+import { adoptLeadOpenRouterKey, forgetOpenRouterKey, forgetOpenRouterManagementKey, keepOpenRouterKey, openRouterCredentialKey, openRouterKeyConflict, openRouterManagementKeyFile, openRouterManagementKeyStatus, readOpenRouterKey, readOpenRouterManagementKey, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
+import { createCliWorld } from "../test/cli-world.js";
 import { openStore, type Store } from "./store.js";
 
 const dirs: string[] = [];
@@ -241,4 +242,59 @@ test("a failed legacy deletion reports its location and a restart never adopts t
   expect(adoptLeadOpenRouterKey(null, { home, configDir, env: {} })).toEqual({ conflict: false });
   expect(readOpenRouterKey({ home, env: {} })).toBeNull();
   expect(existsSync(leadFile)).toBe(true);
+});
+
+describe("the optional management key (credits only): stored 0600, the environment as fallback, `keys set|clear|status`", () => {
+  const MANAGEMENT = "sk-or-v1-manage-3333333333333333333333";
+  const cli = createCliWorld({ prefix: "or-mgmt-" });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  test("save, read and forget under the configured home at 0600; an implausible key writes nothing; the environment is the fallback", () => {
+    const { home } = world();
+    expect(readOpenRouterManagementKey({ home, env: {} })).toBeNull();
+    expect(saveOpenRouterManagementKey("not a key", home)).toEqual({ ok: false, reason: "implausible" });
+    expect(existsSync(openRouterManagementKeyFile(home))).toBe(false);
+    expect(saveOpenRouterManagementKey(`  ${MANAGEMENT}\n`, home)).toEqual({ ok: true });
+    expect(openRouterManagementKeyFile(home)).toBe(join(keysDir(home), "openrouter-management"));
+    expect(mode(openRouterManagementKeyFile(home))).toBe(0o600);
+    expect(readFileSync(openRouterManagementKeyFile(home), "utf8")).toBe(MANAGEMENT);
+    // A loosened file is tightened again on the next save.
+    fs.chmodSync(openRouterManagementKeyFile(home), 0o644);
+    saveOpenRouterManagementKey(MANAGEMENT, home);
+    expect(mode(openRouterManagementKeyFile(home))).toBe(0o600);
+    expect(readOpenRouterManagementKey({ home, env: { OPENROUTER_MANAGEMENT_KEY: ENV } })).toBe(MANAGEMENT);
+    expect(openRouterManagementKeyStatus(home).set).toBe(true);
+    // It is not the inference key: neither one reads the other.
+    expect(readOpenRouterKey({ home, env: {} })).toBeNull();
+    expect(forgetOpenRouterManagementKey(home)).toBe(true);
+    expect(forgetOpenRouterManagementKey(home)).toBe(false);
+    expect(readOpenRouterManagementKey({ home, env: { OPENROUTER_MANAGEMENT_KEY: ` ${ENV} ` } })).toBe(ENV);
+    expect(readOpenRouterManagementKey({ home, env: { OPENROUTER_MANAGEMENT_KEY: "  " } })).toBeNull();
+  });
+
+  test("`keys set openrouter-management` takes --key-file, saves 0600 and never prints the key; status shows it; clear removes it", async () => {
+    const { home } = world();
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENROUTER_MANAGEMENT_KEY", "");
+    const keyFile = join(cli.dir, "key.txt");
+    writeFileSync(keyFile, `${MANAGEMENT}\n`, { mode: 0o600 });
+    expect(await cli.run(["keys", "set", "openrouter-management", "--key-file", keyFile, "--json"])).toBe(0);
+    expect(cli.payload()).toMatchObject({ ok: true, provider: "openrouter-management" });
+    expect(cli.out()).not.toContain(MANAGEMENT);
+    expect(mode(openRouterManagementKeyFile(home))).toBe(0o600);
+    expect(readOpenRouterManagementKey({ home, env: {} })).toBe(MANAGEMENT);
+    // The inference key is untouched.
+    expect(existsSync(keyFileFor("openrouter", home))).toBe(false);
+    expect(await cli.run(["keys", "status", "--json"])).toBe(0);
+    expect(cli.payload().openrouterManagement).toMatchObject({ envName: "OPENROUTER_MANAGEMENT_KEY", set: true, ambient: false });
+    expect(cli.out()).not.toContain(MANAGEMENT);
+    // It has no mode and no live check: those refuse.
+    expect(await cli.run(["keys", "verify", "openrouter-management", "--json"])).not.toBe(0);
+    writeFileSync(keyFile, "two words\n");
+    expect(await cli.run(["keys", "set", "openrouter-management", "--key-file", keyFile, "--json"])).not.toBe(0);
+    expect(readOpenRouterManagementKey({ home, env: {} })).toBe(MANAGEMENT);
+    expect(await cli.run(["keys", "clear", "openrouter-management", "--json"])).toBe(0);
+    expect(cli.payload()).toMatchObject({ ok: true, cleared: true });
+    expect(existsSync(openRouterManagementKeyFile(home))).toBe(false);
+  });
 });

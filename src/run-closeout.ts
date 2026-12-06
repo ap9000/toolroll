@@ -22,7 +22,7 @@ import { localWitnessSql, type Store, type WorktreeRow } from "./store.js";
 import { sleep as defaultSleep } from "./sleep.js";
 
 /** How long a process has after SIGTERM before SIGKILL. */
-export const STOP_GRACE_MS = 10_000;
+const STOP_GRACE_MS = 10_000;
 /** `ps` reports age in whole seconds: a process born this close after the run saw its pid is still that process. */
 const BIRTH_SLACK_MS = 2_000;
 

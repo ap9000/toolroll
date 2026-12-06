@@ -72,6 +72,7 @@ import {
 } from "./planner-source.js";
 import { canonicalJsonUndefinedAsNull } from "./canonical-json.js";
 import { agentSaidTail } from "./agent-said.js";
+import { stopRequestedFor, stopWords } from "./task-control.js";
 
 const GIT = "git";
 const AGENT_ENV_DENYLIST: readonly string[] = [...TELEGRAM_TOKEN_ENVS, ...LEAD_TOKEN_ENVS];
@@ -109,6 +110,8 @@ export type PlanRequest = {
   hostProbe?: ProcessProbe;
   adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
   git?: Runner;
+  /** The watch/service stop signal: a service stop hands the planning attempt back without a strike. */
+  shouldStop?: () => boolean;
   /** Answered questions from earlier planning rounds, for the brief. */
   answers?: readonly { question: string; choice: string; note: string | null }[];
   /** The filed request this attempt plans for (contract handoff, task 1):
@@ -943,6 +946,15 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
   };
 
   try {
+    if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+      cleanup(worktree, [mailbox, planFile]);
+      return {
+        ok: false,
+        kind: "failure",
+        reason: "stopped",
+        message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
+      };
+    }
     const invoked = await invokeAgent(
       store,
       request.runId,
@@ -952,7 +964,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         brief: (() => {
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
-          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), undefined, clock()) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured);
+          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured);
         })(),
         maxTurns,
         // Claude's built-in `plan` permission mode diverts writes into its
@@ -998,6 +1010,16 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
       },
     );
+
+    if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+      quarantineMailboxes(worktree, root, request.runId);
+      return {
+        ok: false,
+        kind: "failure",
+        reason: "stopped",
+        message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
+      };
+    }
 
     const firstProof = await proveAfterInvocation();
     if (firstProof !== null) return firstProof;
@@ -1091,6 +1113,15 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     const parentStamp = parentRoute === null ? null : { routeDigest: parentRoute.routeDigest, phase: parentRoute.phase, provider: parentRoute.provider, model: parentRoute.model, chosen: parentRoute.chosen };
 
     for (let correction = 0; correction < STRUCTURED_REPAIR_ATTEMPTS && sessionId !== null; correction += 1) {
+      if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+        quarantineMailboxes(worktree, root, request.runId);
+        return {
+          ok: false,
+          kind: "failure",
+          reason: "stopped",
+          message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
+        };
+      }
       const beforeRepair = heartbeat(store, request.leaseId, clock());
       if (!beforeRepair.ok) {
         return { ok: false, kind: "failure", reason: "fenced", message: "the lease was superseded before structured repair" };
@@ -1167,6 +1198,17 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       } catch (error) {
         store.finishRun(correctionRun, { outcome: "failed", reason: "agent", now: clock() });
         return { ok: false, kind: "failure", reason: "agent", message: error instanceof Error ? error.message : String(error) };
+      }
+
+      if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+        quarantineMailboxes(worktree, root, request.runId);
+        store.finishRun(correctionRun, { outcome: "failed", reason: "interrupted", now: clock() });
+        return {
+          ok: false,
+          kind: "failure",
+          reason: "stopped",
+          message: stopWords(store, request.runId, worktree, "Toolroll stopped while this task was planning — the task is back in the queue and will continue on the next pass."),
+        };
       }
 
       const repairProof = await proveAfterInvocation();

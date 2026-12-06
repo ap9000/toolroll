@@ -36,7 +36,7 @@ import {
   callCoordinatorTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type Json,
 } from "./mcp-core.js";
 
-export { LEGACY, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN } from "./mcp-core.js";
+export { LEGACY, MODERN } from "./mcp-core.js";
 
 export type McpIo = {
   onLine: (handler: (line: string) => void) => void;

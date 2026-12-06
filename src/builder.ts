@@ -610,6 +610,50 @@ function commandRunner(store: Store, runId: number, profile: ExecutionProfile, i
   return fencedCommands(store, runId, launchWritesOf(profile), inner, undefined, access, network ?? undefined, launchSandboxOf(profile), customEvidenceRoot);
 }
 
+export type InlineCheckLaunch = {
+  store: Store;
+  runId: number;
+  profile: ExecutionProfile;
+  runner: Runner;
+  file: string;
+  args: readonly string[];
+  cwd: string;
+  timeoutMs: number;
+  taskBase: string;
+  now?: () => Date;
+  evidenceRoot?: string | null;
+  envAllowlist?: readonly string[];
+  env?: Readonly<Record<string, string | undefined>>;
+  stdin?: string;
+  beforeSpawn?: () => boolean;
+  onSpawn?: (pid: number) => void;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+};
+
+/**
+ * Run one inline build verification command through the exact runner, fence, isolated database, process custody,
+ * and environment policy `runVerification` uses (exported so harness tests exercise the real inline-check launch).
+ */
+export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult> {
+  const clock = launch.now ?? (() => new Date());
+  const runner = witnessedRunner(launch.store, launch.runId, clock, commandRunner(launch.store, launch.runId, launch.profile, launch.runner, launch.evidenceRoot ?? null));
+  return runWithIsolatedDatabase(runner, launch.file, launch.args, {
+    cwd: launch.cwd,
+    timeoutMs: launch.timeoutMs,
+    processGroup: true,
+    owner: runOwnerTag(launch.store, launch.runId),
+    ...(launch.beforeSpawn === undefined ? {} : { beforeSpawn: launch.beforeSpawn }),
+    ...(launch.onSpawn === undefined ? {} : { onSpawn: launch.onSpawn }),
+    envAllowlist: launch.envAllowlist ?? setupEnvAllowlistFor(launch.store),
+    env: { ...launch.env, TOOLROLL_TASK_BASE: launch.taskBase },
+    omitEnv: SETUP_ENV_DENYLIST,
+    ...(launch.stdin === undefined ? {} : { stdin: launch.stdin }),
+    ...(launch.onStdout === undefined ? {} : { onStdout: launch.onStdout }),
+    ...(launch.onStderr === undefined ? {} : { onStderr: launch.onStderr }),
+  });
+}
+
 /** A build's checks' level and network: its approval's level as this platform can give it (sign-ins sealed before
  * run sandboxed while sign-ins are off, and the run is stamped with that, what actually ran), and under sign-ins the network its
  * approval sealed less its agent's own provider hosts (never its checks'). */
@@ -1117,13 +1161,12 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
 
   // And git is asked what branch is actually checked out there, because the
   // branch the caller named and the branch on disk are two different claims.
-  const head = await git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], {
-    cwd: worktree,
-  });
-  if (head.code !== 0) {
-    return { ok: false, reason: "git", message: `could not read the branch in ${worktree}` };
+  // An empty or unreadable answer is git failing (readBranch), never "on a different branch".
+  const head = await readBranch(git, worktree);
+  if (!head.ok) {
+    return { ok: false, reason: "git", message: `could not read the branch in ${worktree}: ${head.why}` };
   }
-  const actual = head.stdout.trim();
+  const actual = head.branch;
 
   // The well-known names are necessary but not sufficient: a repository whose
   // default branch is `production` or `stable` is exactly as unprotectable by
@@ -1704,7 +1747,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   if (repairTranscriptFallbackRun !== null) {
     store.addRunNote(request.runId, "Toolroll", NO_SESSION_RESUME_NOTE, clock());
   }
-  const briefText = repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase, clock()) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
+  const briefText = repositoryInstructions + standingDirectionsContext + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context'), contextBase) + deliverCodeMap(store, request.runId, clock()) + lessonContext + brief(
     scope as Scope,
     branch,
     mailbox,
@@ -2986,23 +3029,28 @@ async function settleProof(
       // The check runs under the stop watch (v52), owned by this run.
       const result: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
-        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return runWithIsolatedDatabase(witnessedRunner(store, runId, now, commandRunner(store, runId, captured.effective.profile, verifyRunner, root)), verifyShell.file, verifyShell.args, {
-        cwd: worktree,
-        timeoutMs: loadWatch?.limitMs ?? configured.timeoutMs,
-        processGroup: true,
-        owner: runOwnerTag(store, runId),
-        beforeSpawn: () => !stopRequestedFor(store, runId, request.shouldStop),
-        onSpawn: pid => {
-          request.onProviderSpawn?.(pid);
-          if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
-        },
-        envAllowlist: checkEnvAllowlist,
-        env: { TOOLROLL_TASK_BASE: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision },
-        omitEnv: SETUP_ENV_DENYLIST,
-        ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
-        onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
-        onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
-      }).finally(() => loadWatch?.attemptEnded()); });
+        : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return launchInlineCheck({
+          store,
+          runId,
+          profile: captured.effective.profile,
+          runner: verifyRunner,
+          file: verifyShell.file,
+          args: verifyShell.args,
+          cwd: worktree,
+          timeoutMs: loadWatch?.limitMs ?? configured.timeoutMs,
+          taskBase: wholeChangeBaseOf(store, request.taskRef, captured.branch) ?? captured.baseRevision,
+          now,
+          evidenceRoot: root,
+          envAllowlist: checkEnvAllowlist,
+          beforeSpawn: () => !stopRequestedFor(store, runId, request.shouldStop),
+          onSpawn: pid => {
+            request.onProviderSpawn?.(pid);
+            if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
+          },
+          ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
+          onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
+          onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
+        }).finally(() => loadWatch?.attemptEnded()); });
       if (missing !== null) unstartedChecks.set(result, missing);
       if (!streamed.stdout) checkProgress.feed(result.stdout, "stdout");
       if (!streamed.stderr) checkProgress.feed(result.stderr, "stderr");
@@ -3597,22 +3645,63 @@ function proveLeaseNow(captured: CapturedBuild): BuildResult | null {
   return null;
 }
 
+/** How long a branch read that came back unreadable waits before it is asked again (two re-reads, then it's a "git" ending). */
+export const BRANCH_REREAD_DELAYS_MS: readonly number[] = [100, 300];
+
+/** A branch name as `rev-parse --abbrev-ref` prints it: one line, no whitespace or control characters, nothing git's
+ * check-ref-format refuses (`HEAD`, a detached checkout, passes: it is a real answer, and a real move). */
+function plausibleBranchName(name: string): boolean {
+  return name !== "" && !/[\s\x00-\x1f\x7f~^:?*[\\]/.test(name) && !name.includes("..") && !name.includes("@{")
+    && !name.startsWith("-") && !name.startsWith("/") && !name.endsWith("/") && !name.endsWith(".") && !name.endsWith(".lock");
+}
+
+/**
+ * Which branch a checkout is on, or why that couldn't be read. Only a clean answer counts: exit 0, output not cut
+ * short (heldOutput) and exactly one plausible branch name. Anything else is asked again (BRANCH_REREAD_DELAYS_MS) and
+ * then is a git failure in git's own words. It is never a "different branch": runs 3636 and admission-rule-v2 build 7
+ * ended as moved-branch "now on " from an empty read of a checkout that hadn't moved.
+ *
+ * Why exit 0 can come with no branch (reproduced on git 2.50.1): builtin/rev-parse.c show_rev resolves HEAD, then
+ * looks its name up a second time (repo_dwim_ref) to shorten it. When that second lookup finds the name ambiguous (a
+ * `refs/heads/HEAD` exists) git writes "error: refname 'HEAD' is ambiguous" to stderr, prints nothing and exits 0. When
+ * it finds no ref (a concurrent ref rewrite: sibling builds delete branches and pack refs through the shared refs and
+ * packed-refs the git view links) it prints nothing, says nothing and exits 0. In run() (exec.ts) the one exit-0 path
+ * that can lose output is a held pipe closed after exit (drainPipesAfterExit), which it flags as heldOutput; the
+ * buffer limit, encoding, fence wrapper, transient-spawn retry and the view's restore() never turn output into "".
+ */
+async function readBranch(git: Runner, cwd: string, delays: readonly number[] = BRANCH_REREAD_DELAYS_MS): Promise<{ ok: true; branch: string } | { ok: false; why: string }> {
+  let why = "";
+  for (let attempt = 0; ; attempt++) {
+    const read = await git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], { cwd });
+    const lines = read.stdout.split("\n").map(line => line.trim()).filter(line => line !== "");
+    if (read.code === 0 && read.heldOutput !== true && lines.length === 1 && plausibleBranchName(lines[0]!)) return { ok: true, branch: lines[0]! };
+    why = read.code !== 0 || read.heldOutput === true || read.stderr.trim() !== ""
+      ? gitFailureWords(read)
+      : lines.length === 0 ? "git printed no branch (exit 0)" : "git printed something that isn't a branch name (exit 0)";
+    const delay = delays[attempt];
+    if (delay === undefined) return { ok: false, why };
+    await new Promise(settle => setTimeout(settle, delay));
+  }
+}
+
+/** A commit id as `rev-parse HEAD` prints it. */
+const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+
 /** The branch and HEAD laws, read again: null when both hold, else the ending. */
 async function proveBranchAndHead(captured: CapturedBuild): Promise<BuildResult | null> {
   const { git, worktree, branch, baseRevision } = captured;
   // And the branch is re-read, because the agent had half an hour alone with
   // a git checkout and its word about staying put is not evidence either.
-  const after = await git(GIT, ["--no-optional-locks", "rev-parse", "--abbrev-ref", "HEAD"], {
-    cwd: worktree,
-  });
-  if (after.code !== 0) {
-    return { ok: false, reason: "git", message: `could not re-read the branch in ${worktree}` };
+  // Only a branch actually read, and different, is a move; a read that said nothing is git failing (readBranch).
+  const after = await readBranch(git, worktree);
+  if (!after.ok) {
+    return { ok: false, reason: "git", message: `could not re-read the branch in ${worktree}: ${after.why}` };
   }
-  if (after.stdout.trim() !== branch) {
+  if (after.branch !== branch) {
     return {
       ok: false,
       reason: "moved-branch",
-      message: `${worktree} was on ${branch} and is now on ${after.stdout.trim()} — nothing commits from a branch the agent moved to`,
+      message: `${worktree} was on ${branch} and is now on ${after.branch} — nothing commits from a branch the agent moved to`,
     };
   }
 
@@ -3622,9 +3711,15 @@ async function proveBranchAndHead(captured: CapturedBuild): Promise<BuildResult 
   // and none of it is accepted from here.
   const headNow = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
   if (headNow.code !== 0) {
-    return { ok: false, reason: "git", message: `could not re-read HEAD in ${worktree}` };
+    return { ok: false, reason: "git", message: `could not re-read HEAD in ${worktree} (${gitFailureWords(headNow)})` };
   }
-  if (headNow.stdout.trim() !== baseRevision) {
+  // The same rule for HEAD: a read cut short, or one that isn't a commit id, is git failing, never a move.
+  const headRead = headNow.stdout.trim();
+  if (headNow.heldOutput === true || (headRead !== baseRevision && !OBJECT_ID.test(headRead))) {
+    const why = headNow.heldOutput === true || headNow.stderr.trim() !== "" ? gitFailureWords(headNow) : headRead === "" ? "git printed no commit (exit 0)" : "git printed something that isn't a commit id (exit 0)";
+    return { ok: false, reason: "git", message: `could not re-read HEAD in ${worktree}: ${why}` };
+  }
+  if (headRead !== baseRevision) {
     return {
       ok: false,
       reason: "moved-head",

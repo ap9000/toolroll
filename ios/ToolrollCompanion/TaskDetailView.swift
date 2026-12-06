@@ -20,6 +20,7 @@ struct TaskDetailView: View {
     @State private var decisionNote = ""
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var showRetryNoteSheet = false
+    @State private var showReleaseChanges = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.dismiss) private var dismiss
@@ -59,7 +60,10 @@ struct TaskDetailView: View {
     }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
-    private var hasDecisionCard: Bool { steps.value?.waitingTerms?.decision != nil }
+    private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
+    /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
+    private var isRelease: Bool { steps.value?.waitingTerms != nil && steps.value?.approveAlwaysAsks == .release }
+    private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -67,7 +71,7 @@ struct TaskDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if !hasDecisionCard {
                         statusLine
-                        Text(title)
+                        Text(isRelease ? (releaseCard?.title ?? title) : title)
                             .font(.system(size: 26, weight: .semibold))
                             .tracking(-0.5)
                             .foregroundStyle(ToolrollTheme.ink)
@@ -85,7 +89,9 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
-                    if let cards = steps.value, let terms = cards.waitingTerms {
+                    if isRelease {
+                        releaseContent
+                    } else if let cards = steps.value, let terms = cards.waitingTerms {
                         decideContent(terms: terms, cards: cards)
                     } else if let question = activeQuestion, next == .answerQuestion {
                         questionContent(question)
@@ -98,6 +104,10 @@ struct TaskDetailView: View {
                         subtitleLine
                         nowSection(cards)
                         if case .watchLive = next { stepsCard(cards) }
+                        // A finished result that isn't ready (its check failed) still shows what it saved.
+                        if cards.liveRun == nil, cards.latestRun != nil {
+                            ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
+                        }
                         changesSection.id("changes")
                         historySection(cards)
                     }
@@ -157,12 +167,19 @@ struct TaskDetailView: View {
             #endif
         }
         .task(id: taskId) {
+            // The stream joins this task's room while it is on show; a timed read runs only while the stream is down.
+            appState.focusLiveTask(taskId)
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(15))
+                try? await Task.sleep(for: appState.fallbackPoll(legacy: 15))
                 guard !Task.isCancelled else { return }
-                if appState.canAutoRefresh { await appState.loadTask(taskId, quiet: true) }
+                if appState.needsTimedRefresh { await appState.loadTask(taskId, quiet: true) }
             }
         }
+        .onChange(of: appState.liveTaskTicks[taskId]) { _, _ in
+            guard appState.canAutoRefresh else { return }
+            Task { await appState.loadTask(taskId, quiet: true) }
+        }
+        .onDisappear { appState.unfocusLiveTask(taskId) }
         .onChange(of: taskId) { _, _ in
             decisionNote = ""
             showFullPlan = false
@@ -967,6 +984,9 @@ struct TaskDetailView: View {
             RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Accepting")
         }
         let blockers = cards.review?.accept?.blockers ?? []
+        // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
+        // arrives), so it shows once.
+        let passed = blockers.isEmpty ? checksLine(cards) : nil
         if !blockers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Label(blockers.count == 1 ? "1 problem to know about" : "\(blockers.count) problems to know about", systemImage: "exclamationmark.circle")
@@ -979,10 +999,8 @@ struct TaskDetailView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        } else if let checks = checksLine(cards) {
-            Label(checks, systemImage: "checkmark.circle")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(ToolrollTheme.success)
+        } else if let passed, cards.review?.run == nil {
+            PassedChecksLabel(text: passed)
         }
         if let changed = whatChanged(cards) {
             VStack(alignment: .leading, spacing: 6) {
@@ -997,6 +1015,9 @@ struct TaskDetailView: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+        }
+        if let run = cards.review?.run {
+            ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed)
         }
     }
 
@@ -1296,7 +1317,7 @@ struct TaskDetailView: View {
                 if let notice { NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve) }
                 switch next {
                 case .approvePlan:
-                    approveDock
+                    if isRelease { releaseDock } else { approveDock }
                 case .answerQuestion:
                     if let question = activeQuestion {
                         questionDock(question)
@@ -1539,6 +1560,112 @@ struct TaskDetailView: View {
             caption("Queues another attempt under the same approved plan.")
         } else {
             handoffBar("Unblock on your Mac")
+        }
+    }
+
+    // MARK: Release
+
+    /// The release card as the Mac's sheet shows it: commit, pull request, CI, what approving does (visible before the
+    /// passkey), and the changes on demand. Without `release.v1` the dock says to approve it on the Mac.
+    @ViewBuilder
+    private var releaseContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let card = releaseCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: "Commit \(card.shortCommit) · PR #\(card.pr)")
+                        .font(.footnote.monospaced().weight(.medium))
+                        .foregroundStyle(ToolrollTheme.muted)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: card.ci.state == "passed" ? "checkmark.circle" : card.ci.state == "failed" ? "xmark.circle" : "clock")
+                            .font(.footnote)
+                            .foregroundStyle(card.ci.state == "failed" ? ToolrollTheme.dangerInk : ToolrollTheme.muted)
+                            .accessibilityHidden(true)
+                        Text(verbatim: card.ci.words)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(card.ci.state == "failed" ? ToolrollTheme.dangerInk : ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array((card.consequence + [card.stopped].compactMap { $0 }).enumerated()), id: \.offset) { _, line in
+                        Text(verbatim: line)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(ToolrollTheme.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let refusal = card.refusal {
+                        Text(verbatim: refusal)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.dangerInk)
+                            .padding(11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else if let approved = card.approved {
+                        Text(verbatim: "Approved by \(approved.by)")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
+
+                DisclosureGroup(isExpanded: $showReleaseChanges) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: card.changes.heading)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(card.changes.commits ?? [], id: \.self) { commit in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(verbatim: String(commit.sha.prefix(7)))
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                Text(verbatim: commit.subject)
+                                    .font(.footnote)
+                                    .foregroundStyle(ToolrollTheme.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Text(card.changes.commits.map { "Changes (\($0.count))" } ?? "Changes")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .tint(ToolrollTheme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .card()
+            } else if appState.supportsReleaseApproval, !appState.releaseCardsUnavailable.contains(taskId) {
+                HStack { Spacer(); ProgressView(); Spacer() }
+                    .padding(.vertical, 24)
+            }
+        }
+        .task(id: "\(taskId)#\(appState.refreshTick)#release") { await appState.loadReleaseCard(taskId) }
+    }
+
+    @ViewBuilder
+    private var releaseDock: some View {
+        if let card = releaseCard, appState.supportsReleaseApproval, card.canApprove {
+            if appState.isOffline {
+                pausedBar
+            } else if needsPasskeySetup {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                Button {
+                    Task { if await appState.approveRelease(card) { actionSuccessCount += 1 } }
+                } label: {
+                    actionLabel(ReleaseApprovalCopy.action, glyph: true)
+                }
+                .modifier(PrimaryStyle(deliberate: true))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                caption(AlwaysAsksReason.release.caption)
+            }
+        } else if !appState.supportsReleaseApproval || (releaseCard == nil && appState.releaseCardsUnavailable.contains(taskId)) {
+            handoffBar(ReleaseApprovalCopy.onMac)
         }
     }
 
@@ -2194,5 +2321,319 @@ extension String {
             return String(dropLast())
         }
         return self
+    }
+}
+
+// MARK: - Result evidence (work.result.v1)
+
+/// Screenshots read in this app session, by pairing, result and screenshot (a few at a time; cleared with the Mac).
+@MainActor
+final class ResultImages {
+    static let shared = ResultImages()
+    private var images: [String: UIImage] = [:]
+    private var order: [String] = []
+
+    static func key(scope: String?, task: String, run: Int, artifact: Int) -> String { "\(scope ?? "-")\u{0}\(task)#\(run)#\(artifact)" }
+
+    func image(_ key: String) -> UIImage? { images[key] }
+
+    func keep(_ image: UIImage, for key: String) {
+        if images[key] == nil { order.append(key) }
+        images[key] = image
+        while order.count > 16 { images[order.removeFirst()] = nil }
+    }
+
+    func clear() {
+        images.removeAll()
+        order.removeAll()
+    }
+}
+
+/// What the web's result shows besides the change: its proof screenshots and its check's output. Shown only when the
+/// Mac sends them; nothing at all when it doesn't (an older Mac) or the result saved neither.
+struct ResultEvidenceSection: View {
+    let appState: CompanionAppState
+    let task: String
+    /// The result run under review; nil: the task's current result, as the Mac picks it.
+    let run: Int?
+    /// The task's latest result run: a retry that ends in another result reads that one's evidence.
+    let latestRun: Int?
+    /// The review's "All 42 checks passed": said here, as the check's openable row once its output arrives.
+    var passedSummary: String?
+
+    @State private var evidence: TaskResultEvidence?
+    @State private var viewing: ResultScreenshot?
+
+    private var scope: String? { appState.chatScope }
+
+    var body: some View {
+        Group {
+            let shots = evidence?.screenshots ?? []
+            if ResultEvidenceDisplay.showsChecks(evidence) || passedSummary != nil || !shots.isEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    if let checks = evidence?.checks {
+                        ResultCheckDisclosure(checks: checks, title: ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary))
+                    } else if let passedSummary {
+                        PassedChecksLabel(text: passedSummary)
+                    }
+                    if !shots.isEmpty {
+                        screenshots(shots)
+                    }
+                }
+            }
+        }
+        .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence)) {
+            // Another result: nothing of the last one's stays on screen while this one loads.
+            evidence = nil
+            viewing = nil
+            guard appState.supportsResultEvidence else { return }
+            // A failed read shows nothing extra: the result's own review stays as it is.
+            evidence = try? await appState.resultEvidence(task: task, run: run, scope: scope)
+        }
+        .fullScreenCover(item: $viewing) { shot in
+            if let shown = evidence?.run {
+                ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: evidence?.screenshots ?? [shot], start: shot)
+            }
+        }
+    }
+
+    private func screenshots(_ shots: [ResultScreenshot]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel("Screenshots")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(shots) { shot in
+                        Button { viewing = shot } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ResultShotImage(appState: appState, task: task, run: evidence?.run ?? run ?? 0, scope: scope, shot: shot, fit: .fill)
+                                    .frame(width: 132, height: 200)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
+                                Text(verbatim: shot.caption)
+                                    .font(.caption)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(width: 132, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Screenshot: \(shot.caption)")
+                        .accessibilityHint("Opens it full screen")
+                        .accessibilityAddTraits(.isImage)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One screenshot, read once and kept for the session; a spinner while it loads, and a retry when it can't be read.
+struct ResultShotImage: View {
+    let appState: CompanionAppState
+    let task: String
+    let run: Int
+    let scope: String?
+    let shot: ResultScreenshot
+    var fit: ContentMode = .fit
+
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
+
+    var body: some View {
+        ZStack {
+            ToolrollTheme.raised
+            if let image = image ?? ResultImages.shared.image(key) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+            } else if failed {
+                Button { failed = false; attempt += 1 } label: {
+                    Label("Try again", systemImage: "arrow.clockwise").font(.caption)
+                }
+                .foregroundStyle(ToolrollTheme.muted)
+                .accessibilityLabel("Couldn't load this screenshot. Try again")
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: "\(key)#\(attempt)") {
+            guard image == nil else { return }
+            if let kept = ResultImages.shared.image(key) { image = kept; return }
+            do {
+                let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+                guard let decoded = UIImage(data: data) else { failed = true; return }
+                ResultImages.shared.keep(decoded, for: key)
+                image = decoded
+            } catch {
+                if !(error is CancellationError) { failed = true }
+            }
+        }
+    }
+}
+
+/// A result's screenshots full screen: swipe between them, pinch or double-tap to zoom.
+struct ResultScreenshotViewer: View {
+    let appState: CompanionAppState
+    let task: String
+    let run: Int
+    let scope: String?
+    let shots: [ResultScreenshot]
+    let start: ResultScreenshot
+
+    @State private var current: Int = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            TabView(selection: $current) {
+                ForEach(shots) { shot in
+                    VStack(spacing: 12) {
+                        ZoomableShot {
+                            ResultShotImage(appState: appState, task: task, run: run, scope: scope, shot: shot)
+                        }
+                        Text(verbatim: shot.caption)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 28)
+                    }
+                    .tag(shot.artifact)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: shots.count > 1 ? .automatic : .never))
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .onAppear { current = start.artifact }
+    }
+}
+
+/// Pinch to zoom (1×–4×), drag while zoomed, double-tap to zoom in or back.
+private struct ZoomableShot<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var scale: CGFloat = 1
+    @State private var settled: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var dragged: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content()
+            .scaleEffect(scale)
+            .offset(offset)
+            .gesture(
+                MagnifyGesture()
+                    .onChanged { value in scale = min(4, max(1, settled * value.magnification)) }
+                    .onEnded { _ in
+                        settled = scale
+                        if scale == 1 { offset = .zero; dragged = .zero }
+                    }
+                    .simultaneously(with: DragGesture()
+                        .onChanged { value in
+                            guard scale > 1 else { return }
+                            offset = CGSize(width: dragged.width + value.translation.width, height: dragged.height + value.translation.height)
+                        }
+                        .onEnded { _ in dragged = offset })
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    let zoomed = scale > 1
+                    scale = zoomed ? 1 : 2
+                    settled = scale
+                    if zoomed { offset = .zero; dragged = .zero }
+                }
+            }
+            .padding(.horizontal, 12)
+            .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// "All 42 checks passed", from the Checks step, when the Mac sent no check output to open.
+struct PassedChecksLabel: View {
+    let text: String
+
+    var body: some View {
+        Label(text, systemImage: "checkmark.circle")
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(ToolrollTheme.success)
+    }
+}
+
+/// The check's output, collapsed to one line that says how it went; open, its command and the lines up to the one it
+/// failed on (the whole log is on the Mac).
+struct ResultCheckDisclosure: View {
+    let checks: ResultCheckOutput
+    /// Its one line ("Check failed · exit 1", or the review's "All 42 checks passed").
+    var title: String?
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 10) {
+                if let command = checks.command {
+                    Text(verbatim: "$ \(command)")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let exit = checks.exitLine {
+                    Text(verbatim: exit)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                if !checks.lines.isEmpty {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if checks.cut {
+                                Text("Earlier lines are on your Mac.")
+                                    .font(.caption)
+                                    .foregroundStyle(ToolrollTheme.subtle)
+                                    .padding(.bottom, 4)
+                            }
+                            ForEach(checks.lines, id: \.line) { line in
+                                let failing = line.line == checks.failingLine
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Text(verbatim: "\(line.line)")
+                                        .foregroundStyle(ToolrollTheme.subtle)
+                                        .frame(minWidth: 30, alignment: .trailing)
+                                        .accessibilityHidden(true)
+                                    Text(verbatim: line.text.isEmpty ? " " : line.text)
+                                        .foregroundStyle(failing ? ToolrollTheme.dangerInk : ToolrollTheme.body)
+                                        .fontWeight(failing ? .semibold : .regular)
+                                        .fixedSize()
+                                }
+                                .font(.caption.monospaced())
+                            }
+                        }
+                        .padding(10)
+                        .textSelection(.enabled)
+                    }
+                    .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(checks.lines.map(\.text).joined(separator: "\n"))
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            Label(title ?? checks.label, systemImage: checks.failed ? "xmark.circle" : checks.status == "passed" ? "checkmark.circle" : "circle.dashed")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
+        }
+        .tint(ToolrollTheme.muted)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        .accessibilityHint("Shows the check's output")
     }
 }

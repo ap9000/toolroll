@@ -13,13 +13,14 @@ import { saveSlackCredentials } from "./slack-api.js";
 import { mintApiToken } from "./api-tokens.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { leadTimeoutNotice, type Store } from "./store.js";
+import { LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, leadTimeoutNotice, openStore, type Store } from "./store.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
 import { leadFailureText } from "./lead.js";
+import { leadFollowStatus } from "./lead-follow.js";
 import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { TeamLeads } from './team-leads.js';
 import { installFilingSizer } from "./task-sizing.js";
@@ -370,7 +371,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
-  const post = (cookie: string, path: string, fields: Record<string, string>) =>
+  const post = (cookie: string, path: string, fields: Record<string, string> | [string, string][]) =>
     w.post(path, cookie, fields);
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 200; i++) {
@@ -1156,6 +1157,34 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(workspace.controls?.startedAt).toBeDefined();
   });
 
+  test("the start form's follow field: no field keeps the default, follow=no turns it off, a later follow=yes turns it on", async () => {
+    const cookie = await login();
+    const before = await page(cookie);
+    const csrf = csrfFrom(before);
+    // The form always sends follow=no and, ticked, also follow=yes; a first-time owner sees the box ticked.
+    expect(before).toContain('<input type="hidden" name="follow" value="no"/>');
+    expect(before).toContain('<input type="checkbox" name="follow" checked="" value="yes"/>');
+    const start = async (follow: [string, string][]) => {
+      expect((await post(cookie, "/chat/mate/mint", [["csrf", csrf], ["ceiling-usd", "5"], ["token", approverToken], ...follow])).status).toBe(303);
+      expect(store.activeLeadSession("alex")).not.toBeNull();
+      return leadFollowStatus(store, "alex").enabled;
+    };
+    // A first-time owner who sends no follow field gets an enabled grant.
+    expect(await start([])).toBe(true);
+    // Only an explicit follow=no turns it off on the new conversation.
+    expect(await start([["follow", "no"]])).toBe(false);
+    // No field after that keeps the carried off, and the form now shows the box unticked.
+    expect(await start([])).toBe(false);
+    await post(cookie, "/chat/mate/end", { csrf });
+    expect(await page(cookie)).toContain('<input type="checkbox" name="follow" value="yes"/>');
+    // An explicit on wins over the earlier off, whichever order the fields arrive in.
+    expect(await start([["follow", "no"], ["follow", "yes"]])).toBe(true);
+    expect(await start([["follow", "no"]])).toBe(false);
+    expect(await start([["follow", "yes"]])).toBe(true);
+    expect(await start([["follow", "yes"], ["follow", "no"]])).toBe(true);
+    expect(await start([])).toBe(true);
+  });
+
   test("a Start card on web chat: Review and start opens the whole terms; I confirm this exact action files, approves and marks one small task and wakes the builder", async () => {
     const dropSizer = installFilingSizer(async () => ({ size: "small", risky: false, reason: "one word" })); sizingOn(store);
     try {
@@ -1469,6 +1498,196 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.raw().prepare("SELECT provider, reserved_microusd, settled_microusd FROM chat_turn WHERE mate_turn = ?").get(turn?.id)).toEqual({ provider: "codex-subscription", reserved_microusd: 0, settled_microusd: 0 });
   });
 
+  test("blank Settings save removes the subscription cap, and switching subscription (0) to direct API defaults to 50", async () => {
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+    // Start with an explicit subscription cap of 25, then save with daily-turns blank to remove it.
+    await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "25", token: approverToken });
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
+    const cleared = await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "", token: approverToken });
+    expect(cleared.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+    const settingsHtml = await (await fetch(url("/settings/lead"), { headers: { cookie } })).text();
+    expect(settingsHtml).toContain("no daily limit");
+    expect(settingsHtml).toContain("Blank means no limit on a membership; 50 on a direct API.");
+    expect(settingsHtml).not.toContain("up to 0 turns");
+
+    // Web form refuses "off" (takes blank or 1-1000 only).
+    const offRes = await post(cookie, "/chat/config", { csrf, provider: "codex-subscription", model: "default", "daily-turns": "off", token: approverToken });
+    expect(offRes.status).toBe(303);
+    expect(decodeURIComponent(offRes.headers.get("location") ?? "")).toContain("daily turns");
+
+    // Switching from an uncapped subscription (0) to a direct API via /settings/lead/on (from /chat) yields 50, never 0.
+    const switchedOn = await post(cookie, "/settings/lead/on", { csrf, agent: "anthropic-api", return: "/chat" });
+    expect(switchedOn.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Switching back to subscription (0) and then to direct API via /engine/lead/provider also yields 50, never 0.
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const apiSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "anthropic-api" }),
+    });
+    expect(apiSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Blank daily-turns on a direct API form save defaults to 50.
+    await post(cookie, "/chat/config", { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "25", "daily-turns": "", token: approverToken });
+    expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Saving Settings → Lead after switching from anthropic-api (50) to claude-subscription with blank daily-turns stores no limit (0).
+    const switchedToSub = await post(cookie, "/chat/config", { csrf, provider: "claude-subscription", model: "default", "weekly-usd": "", "daily-turns": "", token: approverToken });
+    expect(switchedToSub.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0 });
+  });
+
+  test("switching from direct API (50) to a subscription drops the API cap, while an opted-in subscription cap carries between subscriptions", async () => {
+    const notFound = { code: 127, stdout: "", stderr: "", timedOut: false, notFound: true };
+    await w.boot({
+      clock: () => clockNow,
+      repo: repoDir,
+      admittedRepos: () => admittedRepos,
+      chatEnv: { ANTHROPIC_API_KEY: "sk-test-key" },
+      connectionProbe: (async (file: string) =>
+        file === "codex"
+          ? { code: 0, stdout: "Logged in using ChatGPT\n", stderr: "", timedOut: false, notFound: false }
+          : file === "claude"
+            ? { code: 0, stdout: JSON.stringify({ loggedIn: true }), stderr: "", timedOut: false, notFound: false }
+            : notFound) as never,
+    });
+    base = w.base;
+    server = w.server;
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+
+    // Start from direct API with its default 50-turn spend guard.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+
+    // Switching to a subscription through /settings/lead/on (from /chat) drops the API cap to 0.
+    const onSwitch = await post(cookie, "/settings/lead/on", { csrf, agent: "codex-subscription", return: "/chat" });
+    expect(onSwitch.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+
+    // Reset to direct API with 50; switching through /engine/lead/provider also saves 0.
+    store.setChatConfig({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 }, "alex", T0);
+    const engineSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "codex-subscription" }),
+    });
+    expect(engineSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+
+    // An opted-in subscription cap (25) carries when switching between subscriptions.
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 25, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const subEngineSwitch = await fetch(url("/engine/lead/provider"), {
+      method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ csrf, provider: "claude-subscription" }),
+    });
+    expect(subEngineSwitch.status).toBe(200);
+    expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 25 });
+
+    // Same preservation through /settings/lead/on (from /chat).
+    const subOnSwitch = await post(cookie, "/settings/lead/on", { csrf, agent: "codex-subscription", return: "/chat" });
+    expect(subOnSwitch.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
+  });
+
+  test("server startup lifts a pre-release subscription lead at the old default 50 to 0 once, demo stores included, and preserves a typed Settings 50 across restarts", async () => {
+    const seedOldSubscription50 = (target: Store) => {
+      target.handle
+        .prepare("INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, 'claude-subscription', 'default', 50, 0, 0, 0, ?, 'alex')")
+        .run(T0.toISOString());
+    };
+
+    const upgraded = openStore(":memory:");
+    try {
+      seedOldSubscription50(upgraded);
+      const s = createDecisionServer({
+        store: upgraded,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s.close();
+      expect(upgraded.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 0 });
+      const entries = upgraded.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted");
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ actor: "system", source: "policy", action: "lead turn limit lifted", detail: "subscription, was the old default 50" });
+    } finally { upgraded.close(); }
+
+    const demo = openStore(":memory:");
+    try {
+      demo.recordInstallationFact("demo", "1", T0);
+      seedOldSubscription50(demo);
+      const s = createDecisionServer({
+        store: demo,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s.close();
+      // Follow-up finding (src/serve.ts:1480): an upgraded demo store is lifted too, with its one ledger entry.
+      expect(demo.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 0 });
+      expect(demo.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(1);
+      expect(demo.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("claude-subscription");
+    } finally { demo.close(); }
+
+    const fresh = openStore(":memory:");
+    try {
+      const added = addApprover(fresh, "alex", T0);
+      if (!added.ok) throw new Error("bootstrap failed");
+      const first = createDecisionServer({
+        store: fresh,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      await new Promise<void>(resolve => first.listen(0, "127.0.0.1", resolve));
+      const addr = first.address();
+      if (typeof addr !== "object" || addr === null) throw new Error("no address");
+      const freshBase = `http://127.0.0.1:${addr.port}`;
+      try {
+        const signedIn = await fetch(`${freshBase}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: added.token }), redirect: "manual" });
+        expect(signedIn.status).toBe(303);
+        const freshCookie = (signedIn.headers.get("set-cookie") ?? "").split(";")[0] as string;
+        const settingsHtml = await (await fetch(`${freshBase}/settings/lead`, { headers: { cookie: freshCookie } })).text();
+        const freshCsrf = csrfFrom(settingsHtml);
+        const saved = await fetch(`${freshBase}/chat/config`, {
+          method: "POST",
+          headers: { cookie: freshCookie, origin: freshBase },
+          body: new URLSearchParams({ csrf: freshCsrf, provider: "claude-subscription", model: "default", "daily-turns": "50", token: added.token }),
+          redirect: "manual",
+        });
+        expect(saved.status).toBe(303);
+        expect(fresh.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 50 });
+      } finally {
+        first.closeAllConnections();
+        await new Promise<void>(resolve => first.close(() => resolve()));
+      }
+
+      const restarted = createDecisionServer({
+        store: fresh,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      restarted.close();
+      expect(fresh.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 50 });
+      expect(fresh.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
+    } finally { fresh.close(); }
+  });
+
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {
     const cookie = await login();
     const csrf = await mint(cookie);
@@ -1727,7 +1946,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     subscriptionAnswers.push({ text: "On it.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
     const fields = { csrf, task: "a", message: "What is left on this task?", request: "f".repeat(32), "request-session": "0" };
     const both = await Promise.all([sendJson(cookie, fields), sendJson(cookie, fields)]);
-    expect(both.map(one => one.status).sort()).toEqual([202, 202]);
+    expect(both.map(one => one.status).sort((a, b) => a - b)).toEqual([202, 202]);
     await settle();
     // And a retry after it settled.
     expect((await sendJson(cookie, fields)).status).toBe(202);

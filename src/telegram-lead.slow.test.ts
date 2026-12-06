@@ -13,11 +13,11 @@ import { notifyPeople } from "./flow-people.js";
 import { sizingOn } from "../test/sizing-on.js";
 import { SUBAGENT_TEMPLATES } from "./subagents.js";
 import { replyToAsker } from "./subagent-desk.js";
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, afterAll, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LEAD_ASK_TTL_MS, openStore, type Store, type TelegramBinding } from "./store.js";
@@ -2619,6 +2619,21 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       vi.stubEnv(TOKEN_ENV, "");
       saveBotToken(join(dir, "telegram-token"), `${BOT}:${"x".repeat(25)}`);
     };
+    /** The follower's pause after a poll cycle that sent nothing, 1 s in production: each reply here waited it out once
+     * (twice for the long-poll fence). No assertion depends on its length, and every send still happens between polls. */
+    const quickFollower = { telegramIdleFloorMs: 20 };
+    /** A repository on `main` with one empty commit, copied from one made per file rather than two git spawns per use. */
+    let mainTemplate: string | null = null;
+    const initMain = async (into: string) => {
+      if (mainTemplate === null) {
+        const made = realpathSync(mkdtempSync(join(tmpdir(), "so-telegram-main-")));
+        await exec("git", ["init", "-q", "-b", "main"], { cwd: made });
+        await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: made });
+        mainTemplate = made;
+      }
+      cpSync(mainTemplate, into, { recursive: true });
+    };
+    afterAll(() => { if (mainTemplate !== null) rmSync(mainTemplate, { recursive: true, force: true }); });
     const operate = (argv: string[], lines: string[]) =>
       runOperate(argv[0]!, argv.slice(1), line => lines.push(line), { databaseFile: file, now, telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner, clock: () => now } });
 
@@ -2695,8 +2710,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(script.texts()).toEqual(["Nothing is waiting on you."]);
       // The watch (what `up` runs per project): its embedded follower carries the conversation too, and its
       // phone links must name the console this process co-hosts — the stated --public-url — or not exist.
-      await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
-      await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: repo });
+      await initMain(repo);
       const runnerToken = register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: new Date() }).token;
       task("z");
       store.close();
@@ -2713,7 +2727,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
           return at !== -1 && script.sends().length > at + 1 && observer.listTelegramConversations(BOT).filter(one => one.state === "done").length === update - 1;
         };
         const code = await runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(dir, "pool"), "--public-url", publicUrl, "--for", "60000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"],
-          line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, shouldStop: answered }).finally(() => observer.close());
+          line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, upSeams: quickFollower, shouldStop: answered }).finally(() => observer.close());
         expect(code, lines.join("\n")).toBe(EXIT.ok);
         expect(script.texts().at(-2), lines.join("\n")).toBe(text);
         return urlButtons(script.sends().at(-1));
@@ -2731,8 +2745,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       // between polls. The wire here refuses exactly that: any send while a getUpdates is in flight fails like fetch did.
       stub();
       await saveRepos(join(dir, "repos.json"), [repo]);
-      await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
-      await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: repo });
+      await initMain(repo);
       const runnerToken = register(store, { name: "builder-1", host: "test", capacity: 9, repos: [repo], now: new Date() }).token;
       store.close();
       let polling = 0;
@@ -2761,7 +2774,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       const observer = openStore(file);
       const done = () => observer.listTelegramConversations(BOT).some(one => one.state === "done" || one.state === "failed");
       const code = await runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(dir, "pool"), "--for", "60000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"],
-        line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: fenced, leadSeams: { subscriptionRunner: runner }, shouldStop: done }).finally(() => observer.close());
+        line => lines.push(line), { databaseFile: file, now: new Date(), telegramTransport: fenced, leadSeams: { subscriptionRunner: runner }, upSeams: quickFollower, shouldStop: done }).finally(() => observer.close());
       expect(code, lines.join("\n")).toBe(EXIT.ok);
       expect(besidePoll, lines.join("\n")).toEqual([]);
       expect(script.texts()).toEqual(["Toolroll 0.9.9: lighter tests, shared dependencies, a clear Needs you."]);
@@ -2776,7 +2789,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       script.updates.push([textUpdate(3, "and the one before?")]);
       const told = () => script.texts().some(text => text.startsWith("I couldn't"));
       expect(await runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", join(dir, "pool"), "--for", "60000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000"],
-        () => {}, { databaseFile: file, now: new Date(), telegramTransport: fenced, leadSeams: { subscriptionRunner: runner }, shouldStop: told })).toBe(EXIT.ok);
+        () => {}, { databaseFile: file, now: new Date(), telegramTransport: fenced, leadSeams: { subscriptionRunner: runner }, upSeams: quickFollower, shouldStop: told })).toBe(EXIT.ok);
       expect(script.texts().at(-1)).toBe("I couldn't answer that just now: Telegram didn't accept my reply. Ask again, or open the console.");
       store = openStore(file);
       expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "queued", outcome: "delivering" });
@@ -2788,10 +2801,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       stub();
       const second = join(dir, "second");
       mkdirSync(second);
-      for (const one of [repo, second]) {
-        await exec("git", ["init", "-q", "-b", "main"], { cwd: one });
-        await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: one });
-      }
+      for (const one of [repo, second]) await initMain(one);
       await saveRepos(join(dir, "repos.json"), [repo, second]);
       writeFileSync(join(dir, "up-login.txt"), `alex ${token}\n`, { mode: 0o600 });
       store.close();
@@ -2807,7 +2817,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       const port = await freePort();
       let ended = false;
       const running = runOperate("up", ["--repo", repo, "--repo", second, "--port", String(port), "--for", "60000"], line => lines.push(line),
-        { databaseFile: file, telegramTransport: traced, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {} } }).finally(() => { ended = true; });
+        { databaseFile: file, telegramTransport: traced, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {}, ...quickFollower } }).finally(() => { ended = true; });
       try {
         const deadline = Date.now() + 30_000;
         while (!ended && !observer.listTelegramConversations(BOT).some(one => one.state === "done" || one.state === "failed") && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
@@ -2828,8 +2838,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       // Oct 2: deploys over 0.9.11 stopped the service, every pid was gone, and orders.db.coding.sqlite still named the
       // killed `up` as its owner: the stop waited behind the Telegram follower's turn and launchd killed it first.
       stub();
-      await exec("git", ["init", "-q", "-b", "main"], { cwd: repo });
-      await exec("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"], { cwd: repo });
+      await initMain(repo);
       await saveRepos(join(dir, "repos.json"), [repo]);
       writeFileSync(join(dir, "up-login.txt"), `alex ${token}\n`, { mode: 0o600 });
       store.close();
@@ -2839,15 +2848,17 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       script.updates.push([textUpdate(2, "how do things stand?")]);
       const lines: string[] = [];
       const port = await freePort();
+      // An `up` that ends before the turn starts (one that refused to start) ends the wait at once, not at the deadline.
+      let ended = false;
       const running = runOperate("up", ["--repo", repo, "--port", String(port), "--for", "600000"], line => lines.push(line),
-        { databaseFile: file, telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {} } });
+        { databaseFile: file, telegramTransport: script.transport, leadSeams: { subscriptionRunner: runner }, upSeams: { terminal: false, env: {}, ...quickFollower } }).finally(() => { ended = true; });
       const owner = () => {
         const catalog = new DatabaseSync(`${file}.coding.sqlite`, { readOnly: true });
         try { return catalog.prepare("SELECT token, pid, native_pid, clean FROM coding_owner").get(); } finally { catalog.close(); }
       };
       try {
-        const deadline = Date.now() + 30_000;
-        while (requests.length === 0 && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+        // Waits on the fact (the turn's request arrived, or up ended), never a fixed sleep.
+        await vi.waitFor(() => { if (!ended && requests.length === 0) throw new Error("no turn yet"); }, { timeout: 30_000, interval: 20 });
         expect(requests, lines.join("\n")).toHaveLength(1);
         expect(owner()).toMatchObject({ token: expect.stringMatching(/^.{36}$/), pid: process.pid });
         const stoppedAt = Date.now();

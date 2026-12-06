@@ -3,6 +3,7 @@
 import { afterEach, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -140,6 +141,30 @@ test("saved answers are copies, and a write through the saving store forgets the
     // A write the saving store never saw (the store itself) is found on the next proof.
     store.setTaskState("b", "cancelled", now);
     expect(workReadsOf(store)!.store.getTask("b")!.state).toBe("cancelled");
+  });
+});
+
+test("a read that only can't be saved (a change counter in it) keeps every saved answer; a write still drops them", () => {
+  const store = world();
+  const sqlite = createRequire(import.meta.url)("node:sqlite") as { StatementSync: { prototype: Record<string, (...args: unknown[]) => unknown> } };
+  let statements = 0;
+  const originals = (["run", "get", "all", "iterate"] as const).map(name => [name, sqlite.StatementSync.prototype[name]!] as const);
+  const counting = <T>(run: () => T): T => {
+    for (const [name, original] of originals) sqlite.StatementSync.prototype[name] = function (this: unknown, ...args: unknown[]) { statements++; return original.apply(this, args); };
+    try { return run(); } finally { for (const [name, original] of originals) sqlite.StatementSync.prototype[name] = original; }
+  };
+  withWorkReads(() => {
+    const saving = workReadsOf(store)!.store;
+    expect(saving.getTask("a")!.title).toBe("task a");
+    // Owner mode's own check (0.9.135) is such a read. It used to drop every saved answer, so each later read went to the
+    // database again: a task page built its facts three times and the Result tab ran ~1,000 statements instead of ~630.
+    expect(Number(saving.handle.prepare("SELECT total_changes() AS n").get()?.["n"])).toBeGreaterThanOrEqual(0);
+    statements = 0;
+    expect(counting(() => saving.getTask("a")!.title)).toBe("task a");
+    expect(statements).toBe(0);
+    // A write, even one the saving store never saw, is still read at once.
+    store.setTaskState("a", "cancelled", now);
+    expect(saving.getTask("a")!.state).toBe("cancelled");
   });
 });
 

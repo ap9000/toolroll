@@ -40,7 +40,8 @@ const CARRY_ON = "Carry on";
 const CALLS_PER_VISIT = 12;
 const TURNS_PER_RUN = 8;
 /** The two answers an ask-first call offers; words instead tell the subagent what to do. */
-export const APPROVE = "approve", DENY = "deny";
+const APPROVE = "approve";
+export const DENY = "deny";
 
 export type SubagentOutcome = { state: "passed" | "failed" | "retry" | "waiting"; said: string; log?: string; decisionJson?: string; nextAt?: string };
 

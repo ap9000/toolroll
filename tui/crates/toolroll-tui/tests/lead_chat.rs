@@ -422,8 +422,11 @@ async fn end_to_end_fake_engine_chat_send_proposal_and_sse_turn() {
                     "steps": []
                 }),
             );
+            // The stream's hello (Up) comes first; the turn is what this waits for.
             if let Ok(sig) = rx.try_recv() {
-                return sig;
+                if sig != LiveSignal::Up {
+                    return sig;
+                }
             }
             tokio::task::yield_now().await;
         }

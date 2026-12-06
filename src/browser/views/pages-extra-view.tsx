@@ -2180,12 +2180,13 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
             <input type="hidden" name="return" value={view.mint.returnTo} />
             <div className="mate-terms">
               {view.mint.subscription ? (
-                <span className="meta">Uses your {view.mint.providerLabel} membership · no dollar limit · daily turn limits apply</span>
+                <span className="meta">Uses your {view.mint.providerLabel} membership · no dollar limit · {view.dailyTurns > 0 ? "daily turn limits apply" : "no daily limit"}</span>
               ) : (
                 <label>Spend up to <span className="inline-field">$<input type="text" name="ceiling-usd" inputMode="decimal" defaultValue="5" style={{ width: "5rem" }} /></span> <span className="meta">(weekly chat ceiling {view.mint.weeklyCeilingWords} still applies)</span></label>
               )}
             </div>
-            <label className="arm"><input type="checkbox" name="follow" value="yes" /> Let the lead follow crew updates</label>
+            <input type="hidden" name="follow" value="no" />
+            <label className="arm"><input type="checkbox" name="follow" value="yes" defaultChecked={view.mint.follow} /> Let the lead follow crew updates</label>
             <KButton variant="primary" type="submit" label="Start chat" />
           </PostForm>
         </div>
@@ -2197,7 +2198,7 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
         <summary>Model &amp; limits<span className="meta">{view.subscription ? "membership" : view.provider}</span></summary>
         <div className="chat-budget">
           <span className="mono">{view.provider} · {view.model}</span>
-          <span>{view.turnsToday} / {view.dailyTurns} turns today</span>
+          <span>{view.dailyTurns > 0 ? `${view.turnsToday} / ${view.dailyTurns} turns today` : `${view.turnsToday} turns today · no daily limit`}</span>
           {view.subscription ? <span>membership login · no dollar limit</span> : <span>this week {view.weeklySpentWords} of {view.weeklyCeilingWords}</span>}
         </div>
       </details>

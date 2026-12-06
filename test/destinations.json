@@ -130,6 +130,7 @@
     "control.connection": {"kind":"page","path":"/control/connection"},
     "chat.action": {"kind":"ceremony","path":"/chat/action/1","why":"a chat proposal's review: exact terms minted for one approval, confirmed on its own document"},
     "settings.models": {"kind":"page","path":"/settings/models"},
+    "settings.models-menus": {"kind":"data","path":"/settings/models/menus","what":"the Models page's per-role model menus, fetched on More agents (JSON)"},
     "settings.tools": {"kind":"page","path":"/settings/tools"},
     "settings.project": {"kind":"page","path":"/settings/project"},
     "settings.approval": {"kind":"page","path":"/settings/approval"},

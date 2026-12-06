@@ -1,7 +1,7 @@
 /** Central shared-conversation execution. Queue delivery is independent from
  * task completion; idle passes never call a model. */
 import { createHash, randomUUID } from 'node:crypto';
-import { briefly, type Store, type SubscriptionChatProviderId } from './store.js';
+import { briefly, chatDailyCapReached, resolveChatDailyTurns, type Store, type SubscriptionChatProviderId } from './store.js';
 import { deliverTeamUpdates, startTeamUpdates } from './team-updates.js';
 import type { WorkspaceRevision } from './workspace-revision.js';
 import { workIndexPage } from './work-index.js';
@@ -49,7 +49,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     if(!reason&&live&&session){
       const price=priceForConfig(live.config),minimum=isDirectChatProvider(live.config.provider)&&price?leadWorstCaseForPrice(price,0,{steps:1}):0;
       if(latched)reason='A previous chat cost is unconfirmed. Open Settings to inspect it.';
-      else if(used>=live.config.dailyTurns)reason='The daily chat limit is reached. Queued messages are saved.';
+      else if(chatDailyCapReached(used,resolveChatDailyTurns(live.config.provider,live.config.dailyTurns)))reason='The daily chat limit is reached. Queued messages are saved.';
       else if(session.ceilingMicrousd-session.spentMicrousd<minimum)reason='This conversation has used its chat allowance. Queued messages are saved.';
       else if(live.config.weeklyCeilingMicrousd-weekly<minimum)reason='The weekly chat limit is reached. Queued messages are saved.';
     }

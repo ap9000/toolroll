@@ -57,7 +57,7 @@ import { readVerifiedArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
-import { configureLeadFollow,leadFollowStatus } from '../lead-follow.js';
+import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { leadActivity } from "../lead-voice.js";
 import { limitsView } from "../settings-data.js";
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
@@ -79,6 +79,7 @@ parseResultTab
 } from "../result-review.js";
 import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession } from "../store.js";
 import {
+resolveChatDailyTurns,
 type Store
 } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
@@ -403,6 +404,7 @@ export function createChatHandlers(
       coordinatorDecisions: decisionsFor(store, coordinatorRows),
       now,
       returnTo: focusTask === null ? "/chat" : taskChatHref(focusTask.id),
+      followDefault: leadFollowStartDefault(store, who.name),
     });
     const fallbackSensitive = enabled.ok && ((!isSubscriptionChatProvider(enabled.config.provider) && who.role === "approver") || fallbackView.candidates.length > 0);
     return sendScreen(
@@ -726,7 +728,7 @@ export function createChatHandlers(
     const requestedModel = (body.get("model") ?? "").trim();
     const weeklyText = (body.get("weekly-usd") ?? "").trim();
     const weekly = Number(weeklyText);
-    const daily = (body.get("daily-turns") ?? "").trim() === "" ? 50 : Number(body.get("daily-turns"));
+    const dailyText = (body.get("daily-turns") ?? "").trim();
     if (
       provider !== "anthropic-api" &&
       provider !== "openrouter-api" &&
@@ -738,6 +740,7 @@ export function createChatHandlers(
       return redirect(response, chatRefusal(back, "pick a chat provider"));
     }
     const subscription = isSubscriptionChatProvider(provider);
+    const daily = dailyText === "" ? resolveChatDailyTurns(provider) : (/^\d+$/.test(dailyText) ? Number(dailyText) : NaN);
     const model = requestedModel === "" && subscription ? "default" : requestedModel;
     if (!validModelId(model)) {
       return redirect(response, chatRefusal(back, "the model id must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes"));
@@ -768,8 +771,10 @@ export function createChatHandlers(
     if (!subscription && (!Number.isFinite(weekly) || weekly <= 0)) {
       return redirect(response, chatRefusal(back, "the weekly ceiling is a positive dollar amount — chat without one is unbounded, not configured"));
     }
-    if (!Number.isInteger(daily) || daily <= 0 || daily > 1_000) {
-      return redirect(response, chatRefusal(back, "daily turns is a whole number between 1 and 1000"));
+    if (dailyText !== "" && (!Number.isInteger(daily) || daily <= 0 || daily > 1_000)) {
+      return redirect(response, chatRefusal(back, subscription
+        ? "daily turns is a whole number between 1 and 1000, or leave blank for no limit"
+        : "daily turns is a whole number between 1 and 1000"));
     }
     store.setChatConfig(
       {
@@ -806,7 +811,12 @@ export function createChatHandlers(
     const token = body.get("token") ?? "";
     const verified = token === "" ? verifyApproverStanding(store, who.name, who.session.generation, managedRepos()) : verifyApproverByPassword(store, who.name, token, managedRepos());
     if (!verified.ok) return redirect(response, chatReturnWithSaid(back, token === "" ? "Your access changed. Sign in again to start chat." : "That password did not match."));
-    startLeadConversation(who, verified.who, enabled, ceilingUsd, body.get("follow") === "yes", now);
+    // The start form always posts follow=no and, when the box is ticked, also follow=yes. Any yes is an explicit on
+    // that wins over an earlier off; only no is an explicit off; no field at all keeps the default (on for a
+    // first-time owner, otherwise the owner's carried choice).
+    const follows = body.getAll("follow");
+    const follow = follows.includes("yes") ? "explicit-on" : follows.includes("no") ? "explicit-off" : true;
+    startLeadConversation(who, verified.who, enabled, ceilingUsd, follow, now);
     return redirect(response, back);
   }
   async function leadFollow(ctx: HandlerContext): Promise<void> {
@@ -1202,7 +1212,7 @@ export function createChatHandlers(
         }
         const scope = chatScopeOf(focusTask, chatProject);
         // The start and its record are one write: a retry finds it, and never starts a second conversation.
-        const started = startLeadConversation(who, principal, enabled, 0, false, now, scope, sentRequest ?? undefined);
+        const started = startLeadConversation(who, principal, enabled, 0, true, now, scope, sentRequest ?? undefined);
         leadSession = store.activeLeadSession(who.name, enabled.credentialKey);
         if (leadSession === null || leadSession.id !== started) return said(409, "This conversation changed. Reload it before sending your message.");
         startedHere = true;
@@ -1384,7 +1394,7 @@ export function createChatHandlers(
           provider: enabled.config.provider,
           model: enabled.config.model,
           reservedMicrousd: reserved,
-          dailyTurns: enabled.config.dailyTurns,
+          dailyTurns: resolveChatDailyTurns(enabled.config.provider, enabled.config.dailyTurns),
           weeklyCeilingMicrousd: enabled.config.weeklyCeilingMicrousd,
           deadlineMs: TURN_WALL_CLOCK_MS + 10_000,
         },
@@ -2029,6 +2039,7 @@ function chatFallbackViewData(data: {
   coordinatorDecisions: Map<number, Decision>;
   now: Date;
   returnTo: string;
+  followDefault: boolean;
 }): BrowserChatFallbackView {
   const heading = data.focusTask === null ? "Chat" : data.focusTask.title;
   if (!data.enabled.ok) {
@@ -2085,6 +2096,7 @@ function chatFallbackViewData(data: {
       providerLabel: providerName(config.provider),
       weeklyCeilingWords: chatMoney(config.weeklyCeilingMicrousd),
       returnTo: data.returnTo,
+      follow: data.followDefault,
     },
     coordinatorProposals: data.canManage
       ? data.coordinatorRows.map(one => coordinatorProposalData(one, data.now, data.coordinatorDecisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, data.returnTo))

@@ -30,7 +30,7 @@ import { basename, dirname, join } from "node:path";
 import { isDeployed } from "./deploy-phase.js";
 import { taskBranches } from "./names.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
-import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytes, diskBytesAsync, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
+import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, storageSizes, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, type WorktreePool } from "./worktree.js";
 
@@ -433,14 +433,12 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   const refresh = () => { statuses = taskStatuses(store, now()); if (days !== null) facts = idleFacts(store); };
   const sizes = new Map<string, number>();
   const wanted = (row: WorktreeRow, fresh: boolean): boolean => {
-    // Right before a checkout goes, where its task stands is read afresh, and its size taken for the ledger.
-    // `spare`: live work uses it (storage-sweep.ts), asked at both looks.
+    // Right before a checkout goes, where its task stands is read afresh, and its cached size taken for the ledger
+    // without awaiting a disk walk. `spare`: live work uses it (storage-sweep.ts), asked at both looks.
     if (fresh) refresh();
     const go = mayGo(row);
     if (go && fresh) {
-      sizes.set(row.path, diskBytes([row.path]).get(row.path) ?? 0);
-      // du can be slow. The reservation excludes a concurrent checkout lease, and this last read also catches
-      // an open run/claim or task change that arrived while size was measured in the sweep child.
+      sizes.set(row.path, storageSizes.sizeOf(row.path) ?? 0);
       refresh();
       return mayGo(row) && !(idle.has(row.path) && options.idle?.occupied(row.path) === true);
     }
@@ -497,7 +495,7 @@ export async function slimKeptCheckouts(store: Store, pool: WorktreePool, now: (
 
 /** Throw away a checkout kept for its changes, on purpose; its branch stays. In the ledger. */
 export async function discardCheckout(store: Store, pool: WorktreePool, path: string, now: Date, actor: string): Promise<{ ok: true; bytes: number } | { ok: false; message: string }> {
-  const bytes = existsSync(path) ? diskBytes([path]).get(path) ?? 0 : 0;
+  const bytes = existsSync(path) ? (await diskBytesAsync([path])).get(path) ?? 0 : 0;
   const done = await pool.discardChanges(path);
   if (!done.ok) return done;
   const taskId = done.row.taskRef === null ? null : store.externalIdFor(done.row.taskRef);

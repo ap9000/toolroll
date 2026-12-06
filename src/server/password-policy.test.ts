@@ -55,6 +55,8 @@ const COOKIE_ONLY_POSTS = [
   'settings.release-approval-send',
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).
   'settings.project-flexible',
+  // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks fastOwnerMay("lead-config") or password).
+  'settings.project-lead-plans',
   // Quiet page visits (docs/plans/get-side-effects.md): asking this computer's agent CLIs again, listing GitHub
   // repositories, from the person's own page.
   'lead.check', 'projects.github-list',

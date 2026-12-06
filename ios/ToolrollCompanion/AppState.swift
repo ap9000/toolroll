@@ -87,6 +87,20 @@ final class CompanionAppState {
     private(set) var lastUpdated: Date?
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
+    /// The room stream (`workspace.events`) is open: screens read on its events and don't poll.
+    private(set) var liveStreamUp = false
+    /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
+    private(set) var liveWorkTick = 0
+    /// Bumped per task when its room changed: that task's screen re-reads it quietly.
+    private(set) var liveTaskTicks: [String: Int] = [:]
+    /// The task on screen, whose room the stream joins.
+    @ObservationIgnored private var liveFocusTask: String?
+    /// The running runs (Running), whose rooms the stream joins: a run's log grows with no workspace write.
+    @ObservationIgnored private var liveRuns: [Int] = []
+    /// A pushed run change reads the fleet once at a time: changes heard meanwhile are one more read after it.
+    @ObservationIgnored private var liveFleetReading = false
+    @ObservationIgnored private var liveFleetAgain: Set<Int> = []
+    @ObservationIgnored private var liveEventsTask: Task<Void, Never>?
     var pairingError: String?
     /// The title over `pairingError`: each way a pairing can end reads differently.
     private(set) var pairingErrorTitle = "Pairing didn't finish"
@@ -119,6 +133,10 @@ final class CompanionAppState {
     private(set) var actionInFlight = false
     /// What the last approval on each task said, shown in that task's dock only (one confirmation, or why it failed).
     private(set) var taskNotices: [String: TaskNotice] = [:]
+    /// The release card the Mac showed for a release task (`release.card`), by task.
+    private(set) var releaseCards: [String: ReleaseCard] = [:]
+    /// Release tasks whose card couldn't be read (the dock then says to approve on the Mac).
+    private(set) var releaseCardsUnavailable: Set<String> = []
     /// The one approval failure that interrupts: the outcome isn't known.
     var outcomeUnknownMessage: String?
     /// Passkey setup and lock feedback, shown in Settings only.
@@ -239,6 +257,9 @@ final class CompanionAppState {
     /// The next automatic reconnect while the Mac can't be reached (2, 5, 15, then every 30 seconds).
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var retryAttempt = 0
+    /// The socket close after leaving, held for a short grace so a quick app switch reads on at once.
+    @ObservationIgnored private var pendingDisconnect: Task<Void, Never>?
+    @ObservationIgnored private var disconnectBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let localNetwork = LocalNetworkFlag()
 
@@ -249,6 +270,8 @@ final class CompanionAppState {
     @ObservationIgnored private var debugFrozen = false
     /// DEBUG-only: JSON fields laid over a task's step cards (protected work, an exception), keyed by task.
     @ObservationIgnored private var debugPatches: [String: [String: Any]] = [:]
+    /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
+    @ObservationIgnored private var debugFailedChecks: Set<String> = []
     #endif
 
     private var isDebugFrozen: Bool {
@@ -277,7 +300,7 @@ final class CompanionAppState {
         deviceName = UserDefaults.standard.string(forKey: Self.deviceNameKey)
             ?? CompanionDeviceName.defaultName(identifier: CompanionDeviceName.currentIdentifier(), fallback: UIDevice.current.model)
         alwaysAsk = UserDefaults.standard.bool(forKey: Self.alwaysAskKey)
-        unlockOnOpen = UserDefaults.standard.object(forKey: Self.unlockOnOpenKey) as? Bool ?? true
+        unlockOnOpen = UserDefaults.standard.object(forKey: Self.unlockOnOpenKey) as? Bool ?? false
         let minutes = UserDefaults.standard.integer(forKey: Self.unlockMinutesKey)
         unlockMinutes = minutes > 0 ? minutes : nil
         needsOrder = UserDefaults.standard.string(forKey: Self.needsOrderKey).flatMap(NeedsOrder.init(rawValue:)) ?? .newest
@@ -498,6 +521,7 @@ final class CompanionAppState {
         }
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionChatBookStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        CompanionDiffDraftStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CanvasImageCache.standard().delete(scope: mac.scope)
         macSnapshots[mac.id] = nil
         publishSurfaces()
@@ -772,6 +796,7 @@ final class CompanionAppState {
         consoleUrl = hello.consoleUrl
         macFeatures = hello.features ?? []
         connection = .connected
+        restartLiveEvents()
         Task { await self.refreshPasskeyStatus() }
         if macFeatures?.contains(PushFeature.registerFlag) == true {
             CompanionPushCoordinator.shared.requestAuthorizationAndRegister()
@@ -783,6 +808,7 @@ final class CompanionAppState {
     /// theirs.
     private func becomeTerminal(_ state: CompanionConnectionState) {
         cancelRetry()
+        stopLiveEvents()
         connectTask = nil
         connectedPath = nil
         if let id = activeMacID, let mac = pairings.mac(id) {
@@ -791,6 +817,7 @@ final class CompanionAppState {
         }
         leadChat.forget()
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
         connection = state
@@ -877,6 +904,8 @@ final class CompanionAppState {
     func handleForeground() async {
         let wasActive = isActive
         isActive = true
+        // Back within the grace: the socket is still open, so the checks below find it alive.
+        cancelPendingDisconnect()
         if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
@@ -890,22 +919,65 @@ final class CompanionAppState {
         // A lock still owed from leaving. Covered: the unlock sends it first.
         if lockState == .open { await payOwedLock() }
         refreshOtherMacs()
+        if liveEventsTask == nil { restartLiveEvents() }
     }
 
-    /// Keep everything on screen; just close the socket. The next foreground reconnects quietly.
+    /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next
+    /// foreground finds it open, or reconnects quietly.
     func handleBackground() async {
         isActive = false
+        stopLiveEvents()
         lifecycle += 1
         leadChat.background()
         cancelRetry()
         if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen { writeSnapshot(record: record) }
         guard !isDemoMode, pairing == .idle else { return }
         await lockOnLeave()
-        // Reads in flight fail with `closed` and keep their last good state (see failurePhase). A connect still in
-        // flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of joining it.
+        // A connect still in flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of
+        // joining it. Once the socket closes, reads in flight fail with `closed` and keep their last good state (see
+        // failurePhase).
         connectEpoch += 1
         connectTask = nil
-        await disconnectAllNow()
+        disconnectAfterGrace()
+    }
+
+    /// Leaving: close every Mac's socket after `AppLockPolicy.backgroundDisconnectGrace` (the Mac's LEAVE_LOCK_GRACE_MS),
+    /// so a quick app switch reads on without reconnecting. Only the socket waits; the approvals window already ended
+    /// (lockOnLeave). Foreground cancels it; iOS ending the background time closes it at once.
+    private func disconnectAfterGrace() {
+        cancelPendingDisconnect()
+        guard !isActive else { return }
+        let life = lifecycle
+        disconnectBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Close connection") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingDisconnect?.cancel()
+                self.pendingDisconnect = nil
+                if !self.isActive, life == self.lifecycle { self.disconnectAll() }
+                self.endDisconnectBackgroundTask()
+            }
+        }
+        pendingDisconnect = Task { [weak self] in
+            try? await Task.sleep(for: AppLockPolicy.backgroundDisconnectGrace)
+            guard let self, !Task.isCancelled else { return }
+            if !self.isActive, life == self.lifecycle { await self.disconnectAllNow() }
+            // Came back (or left again) while closing: that newer lifecycle owns the pending close now.
+            guard !Task.isCancelled else { return }
+            self.pendingDisconnect = nil
+            self.endDisconnectBackgroundTask()
+        }
+    }
+
+    private func cancelPendingDisconnect() {
+        pendingDisconnect?.cancel()
+        pendingDisconnect = nil
+        endDisconnectBackgroundTask()
+    }
+
+    private func endDisconnectBackgroundTask() {
+        guard disconnectBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(disconnectBackgroundTask)
+        disconnectBackgroundTask = .invalid
     }
 
     // MARK: Fetching
@@ -984,9 +1056,94 @@ final class CompanionAppState {
         isDemoMode || isDebugFrozen || macFeatures?.contains(WorkFeature.v2Flag) == true
     }
 
+    /// Whether this Mac sends a result's screenshots and check output (`work.result.v1`); an older Mac shows nothing new.
+    var supportsResultEvidence: Bool {
+        usesDemoData || macFeatures?.contains(ResultEvidenceFeature.flag) == true
+    }
+
+    /// `task.result` for the review on screen, from the Mac `scope` names (refused once another Mac is on screen).
+    func resultEvidence(task: String, run: Int?, scope: String?) async throws -> TaskResultEvidence {
+        #if DEBUG
+        if isDebugFrozen, debugFailedChecks.contains(task) { return try CompanionDemoResult.evidence(task: task, failedCheck: true) }
+        #endif
+        return try await chatFetch(scope: scope) { try await $0.taskResult(task: task, run: run) }
+    }
+
+    /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
+    func resultImage(task: String, run: Int, artifact: Int, scope: String?) async throws -> Data {
+        try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
+    }
+
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
     var supportsChatCards: Bool {
         isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.cardsFeature) == true
+    }
+
+    /// Whether this Mac approves releases from the iPhone (`release.v1`: `release.card` and `release.approve`). The demo
+    /// has none: a release there says to approve it on the Mac.
+    var supportsReleaseApproval: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(ReleaseApprovalCopy.feature) == true
+    }
+
+    /// Reads the release card for a release task (only on a Mac that serves it). A failed read keeps the last card.
+    func loadReleaseCard(_ task: String) async {
+        guard supportsReleaseApproval else { return }
+        let started = epoch
+        do {
+            let card = try await fetch { try await $0.releaseCard(task: task) }
+            guard started == epoch else { return }
+            releaseCards[task] = card
+            releaseCardsUnavailable.remove(task)
+        } catch {
+            guard started == epoch, releaseCards[task] == nil else { return }
+            releaseCardsUnavailable.insert(task)
+        }
+    }
+
+    /// Approves exactly the release card on screen: a challenge for its digest, a live passkey, then `release.approve`.
+    /// A card the Mac refuses as changed is replaced by the one read again, with the notice; nothing was approved.
+    @discardableResult
+    func approveRelease(_ card: ReleaseCard) async -> Bool {
+        guard !actionInFlight else { return false }
+        let task = card.taskId
+        setNotice(nil, for: task)
+        outcomeUnknownMessage = nil
+        guard canRunActions, supportsReleaseApproval else {
+            setNotice(.init(kind: .failed, text: canRunActions ? "\(ReleaseApprovalCopy.onMac)." : "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
+            return false
+        }
+        let ticket = sessions.ticket()
+        guard let session = sessions.current(ticket) else { return false }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let outcome = try await ReleaseApprovalRunner.run(card, source: session.source) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: false)
+            }
+            guard isCurrent(ticket, session) else { return false }
+            switch outcome {
+            case .approved(let response):
+                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response, card: card), at: Date()), for: task, clearAfter: .seconds(8))
+                await refreshAfterAction(task)
+                await loadReleaseCard(task)
+                return true
+            case .changed(let fresh):
+                releaseCards[task] = fresh
+                setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
+                return false
+            }
+        } catch {
+            guard isCurrent(ticket, session) else { return false }
+            await refreshAfterAction(task)
+            await loadReleaseCard(task)
+            guard isCurrent(ticket, session), let failure = ApprovalCopy.failure(error, verb: .approve) else { return false }
+            switch failure.kind {
+            case .changed: setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
+            case .outcomeUnknown: outcomeUnknownMessage = failure.message
+            case .failed: setNotice(.init(kind: .failed, text: failure.message), for: task)
+            }
+            return false
+        }
     }
 
     private func noteSuccess() {
@@ -1139,6 +1296,124 @@ final class CompanionAppState {
         return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
     }
 
+    /// Whether this Mac carries a run's main log and its helpers' on one watch (`watches.v2`).
+    var supportsCombinedWatch: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.watchesFlag) == true
+    }
+
+    /// The run's recent records from both logs and one live stream after them (`file: "all"`): watching a build takes
+    /// one of the Mac's watches, so the Lead tab's chat watch fits beside it.
+    func openWatchAll(run: Int) async throws -> (main: [LiveRecord], sub: [LiveRecord], stream: AsyncThrowingStream<TaggedLiveRecord, Error>) {
+        guard let ticket = sessions.ticket() else { throw OfflineError() }
+        let main = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .main) }
+        // A run without helpers (or one on another computer) has no helpers' window: the watch still opens.
+        let sub = try? await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .sub) }
+        let mainCursor = main.window.cursor, subCursor = sub?.window.cursor
+        let stream = try await fetch(ticket) { try await $0.watchRunAll(run: run, cursor: mainCursor, subCursor: subCursor) }
+        return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, stream)
+    }
+
+    // MARK: Live updates (workspace.events)
+
+    /// Whether this Mac pushes room events (`workspace.events.v1`). Without them, screens keep their own timers.
+    var supportsLiveEvents: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
+    }
+
+    /// How long a screen waits between timed reads: slowly where the Mac pushes changes (the timer only runs while the
+    /// stream is down), as before where it doesn't.
+    func fallbackPoll(legacy seconds: Double) -> Duration {
+        supportsLiveEvents ? LiveEventsPolicy.fallbackPoll : .seconds(seconds)
+    }
+
+    /// Whether a screen's timed read should run now: never while the room stream is up.
+    var needsTimedRefresh: Bool { canAutoRefresh && !liveStreamUp }
+
+    /// The task screen on show (nil when it closes): the stream joins its room, so its changes are pushed.
+    func focusLiveTask(_ task: String?) {
+        guard liveFocusTask != task else { return }
+        liveFocusTask = task
+        if liveEventsTask != nil || task != nil { restartLiveEvents() }
+    }
+
+    /// A task screen closed: its room is left, unless another task's screen took over meanwhile.
+    func unfocusLiveTask(_ task: String) {
+        if liveFocusTask == task { focusLiveTask(nil) }
+    }
+
+    /// One stream for the Mac on screen, opened again whenever its rooms change; none while in the background, in the
+    /// demo, or on a Mac that doesn't push.
+    private func restartLiveEvents() {
+        stopLiveEvents()
+        guard supportsLiveEvents, isActive, isConnectedState, let ticket = sessions.ticket() else { return }
+        let gen = epoch
+        // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
+        let loop = LiveEventsLoop(
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false),
+            open: { [weak self] rooms in
+                guard let self else { throw CancellationError() }
+                return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
+            },
+            onState: { [weak self] up in await self?.liveStateChanged(up, gen: gen) },
+            onRefresh: { [weak self] target in await self?.liveRefresh(target, gen: gen) })
+        liveEventsTask = Task { await loop.run() }
+    }
+
+    private func stopLiveEvents() {
+        liveEventsTask?.cancel()
+        liveEventsTask = nil
+        liveStreamUp = false
+    }
+
+    private func openLiveEvents(ticket: MacSessions.Ticket, rooms: [String], gen: Int) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
+        guard gen == epoch, isActive, isConnectedState else { throw OfflineError() }
+        return try await fetch(ticket) { try await $0.workspaceEvents(rooms: rooms) }
+    }
+
+    private func liveStateChanged(_ up: Bool, gen: Int) {
+        guard gen == epoch, liveEventsTask != nil else { return }
+        liveStreamUp = up
+    }
+
+    /// A pushed event: read again only what it names.
+    private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
+        guard gen == epoch, isActive else { return }
+        switch target {
+        case .work: liveWorkTick += 1
+        case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
+        case .task(let id): liveTaskTicks[id, default: 0] += 1
+        case .chat: break // The Lead tab's chat watch already follows its conversation.
+        case .everything: refreshTick += 1
+        }
+    }
+
+    /// The running runs changed (a fleet read): the stream opens again with their rooms (the newest that fit), only when
+    /// that set differs.
+    private func noteLiveRuns(_ tiles: [LiveFleetTile]) {
+        let runs = Array(Set(tiles.filter { $0.isActive && $0.runId > 0 }.map(\.runId)).sorted(by: >).prefix(LiveEventsPolicy.maxRunRooms))
+        guard runs != liveRuns else { return }
+        liveRuns = runs
+        if liveEventsTask != nil { restartLiveEvents() }
+    }
+
+    /// A run's room changed: read the fleet (and that run's live diff, if one is on show), not the Work lists.
+    private func readLiveRun(_ run: Int) async {
+        guard !liveFleetReading else { liveFleetAgain.insert(run); return }
+        liveFleetReading = true
+        defer { liveFleetReading = false }
+        var runs: Set<Int> = [run]
+        while !runs.isEmpty {
+            let gen = epoch
+            await loadLiveFleet(quiet: true)
+            guard gen == epoch else { liveFleetAgain = []; return }
+            for one in runs where cache.liveRunDiffs[one]?.value != nil {
+                if let task = cache.liveFleet.first(where: { $0.runId == one })?.taskId { await loadLiveRunDiff(runId: one, taskId: task, quiet: true) }
+            }
+            runs = liveFleetAgain
+            liveFleetAgain = []
+        }
+    }
+
     /// Loads `agents.live` fleet tiles for Running cards and Long-Press Peek (gracefully ignored on older Macs).
     func loadLiveFleet(quiet: Bool = true) async {
         guard !isOffline else { return }
@@ -1154,6 +1429,7 @@ final class CompanionAppState {
                 byTask[tile.taskId] = tile
             }
             cache.liveFleetByTask = byTask
+            noteLiveRuns(response.tiles)
             noteSuccess()
         } catch {
             if !quiet { /* Fall back gracefully to work.rows */ }
@@ -2059,9 +2335,12 @@ final class CompanionAppState {
         connectTask = nil
         retire(mac)
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        releaseCards = [:]
+        releaseCardsUnavailable = []
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
@@ -2128,6 +2407,7 @@ final class CompanionAppState {
         cancelRetry()
         connectTask = nil
         sessions.activate(mac)
+        stopLiveEvents()
         activeMacID = mac.id
         pairings.setActive(mac.id)
         syncMacs()
@@ -2136,11 +2416,14 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        releaseCards = [:]
+        releaseCardsUnavailable = []
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
         preparedCards = []
         DiffReviews.shared.clear()
+        ResultImages.shared.clear()
         liveCache = CompanionCache()
         lastUpdated = nil
         localNetworkDenied = false
@@ -2416,6 +2699,14 @@ final class CompanionAppState {
                 taskNotices[task] = TaskNotice(kind: .changed, text: ApprovalCopy.changedMessage(.approve), shownTerms: shown)
             default:
                 taskNotices[task] = TaskNotice(kind: .failed, text: "Your Mac couldn't verify that passkey. Try again, or add a new passkey in Settings.")
+            }
+        case "failed-check" where parts.count >= 2:
+            // failed-check:<task> — the demo result with a failing check, its Checks step saying so too.
+            debugFailedChecks.insert(parts[1])
+            if let steps = try? CompanionDemoFixtures.steps(task: parts[1]), let data = try? JSONEncoder().encode(steps),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var cards = object["cards"] as? [[String: Any]] {
+                for index in cards.indices where cards[index]["key"] as? String == "checks" { cards[index]["sentence"] = "1 of 42 checks failed" }
+                debugPatches[parts[1], default: [:]]["cards"] = cards
             }
         case "protected" where parts.count >= 2:
             debugPatches[parts[1], default: [:]]["passkey"] = [

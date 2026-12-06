@@ -843,8 +843,10 @@ export type ScopeAuthor = "mate" | "coordinator" | "scout" | "lead";
 /** `auto-check` / `auto-green`: a release task the plane approved itself under the project's "Approve automatically when
  * checks pass" (docs/plans/auto-approve-green.md) — `auto-check` lets its check run, `auto-green` is the release
  * approval once CI and that check passed. Only release-auto.ts writes them; neither is ever a person's. */
-export type ApprovalBasis = "password" | "mode" | "chat" | "grant" | "schedule" | "lead" | "carried" | "auto-check" | "auto-green";
-export const APPROVAL_BASES: readonly ApprovalBasis[] = ["password", "mode", "chat", "grant", "schedule", "lead", "carried", "auto-check", "auto-green"];
+/** `lead-for-owner`: delegated approval of a routine build plan by the owner's lead in Fast mode (lead-plan-approval.ts);
+ * approvedBy is the owner, never a person's approval for releases, deploy gates, or protected-result counters. */
+export type ApprovalBasis = "password" | "mode" | "chat" | "grant" | "schedule" | "lead" | "lead-for-owner" | "carried" | "auto-check" | "auto-green";
+export const APPROVAL_BASES: readonly ApprovalBasis[] = ["password", "mode", "chat", "grant", "schedule", "lead", "lead-for-owner", "carried", "auto-check", "auto-green"];
 
 export type Approval =
   | { approved: true; at: string; by: string }
@@ -1996,6 +1998,7 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
   if (scope.approvedDigest !== scope.digest) return { ok: false, why: "the approval is for different scope text" };
   const basis = scope.approvalBasis ?? null;
   if (basis === "lead") return { ok: false, why: "approved by the lead, not by a person" };
+  if (basis === "lead-for-owner") return { ok: false, why: "approved by your lead, not by a person" };
   if (basis === "auto-check" || basis === "auto-green") return { ok: false, why: "approved automatically, not by a person" };
   if (basis !== "password" && basis !== "chat") return { ok: false, why: `approved by ${basis === null ? "an unknown road" : basis === "grant" ? "a flow" : basis}, not by a person` };
   const origin = sealOriginOf(store, taskId, scope.approvedBy, scope.approvedDigest, scope.approvedAt);

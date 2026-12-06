@@ -9,7 +9,8 @@ import { PROJECT_SANDBOX_DEFAULT, sandboxOf, type ProjectSandbox } from "./proje
 import type { FencePolicy } from "./agent-fence.js";
 import type { ChatMessageOutcome } from "./chat-message-states.js";
 import { FAST_PROJECT_NETWORK_DEFAULT, networkFromValue, PROJECT_NETWORK_DEFAULT, projectNetworkFromValue, runNetworkFromValue, type NetworkProfile, type ProjectNetwork, type RunNetworkRecord } from "./egress.js";
-import { ownerMode } from "./owner-mode.js";
+import { ownerMode, ownerModeSetting } from "./owner-mode.js";
+import { deliverPendingLeadPlanNotes, leadPlanApprovalSetting, leadPlanEvidenceMatches, leadPlanSealStillStands, leadPlanWithinSavedSettings, withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
 import { fullAccessProfile, isAcpProvider } from "./acp-agents.js";
 import { piBillingOf } from "./pi-build.js";
 import { ACP_CONFORMANCE_VERSION, launchFromJson, type AcpLaunch } from "./acp-attest.js";
@@ -17,9 +18,10 @@ import { reclaimDatabase } from "./database-reclaim.js";
 import { adoptPluginBundles, pluginBundlesShapeProblem, V197_STEPS } from "./plugin-bundles-schema.js";
 import { acpCheckRepoShapeProblem, adoptAcpCheckRepo, V198_STEPS } from "./acp-check-repo-schema.js";
 import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-schema.js";
-import { adoptRunHostSchema, runHostShapeProblem, V200_STEPS } from "./run-host-schema.js";
+import { adoptRunHostSchema, runHostShapeProblem, V203_STEPS } from "./run-host-schema.js";
 import { inspectRunHost } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
+import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
 import { codeMapRemoteChanged, forgetCodeMap } from "./code-map-store.js";
 import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReading } from "./check-stamp.js";
@@ -41,7 +43,7 @@ import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
 import { isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
-import { instrumentDatabase, measureWriteWait } from "./sqlite-telemetry.js";
+import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
 import { tuneConnection } from "./db-tuning.js";
 import { trackWorkspaceWrites } from "./workspace-revision.js";
 import type { DecisionOption } from "./contracts/decision.js";
@@ -250,7 +252,9 @@ export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
-export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work.";
+export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
+/** Earlier automatic crew-update prompt text, kept so older rows are still excluded as owner answers (leadAskState). */
+const PREVIOUS_LEAD_FOLLOW_MESSAGE = "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work.";
 
 export type BackupSettings = { enabled: boolean; everyHours: number; keep: number; folder: string | null };
 export const DEFAULT_BACKUP_SETTINGS: BackupSettings = { enabled: true, everyHours: 24, keep: 7, folder: null };
@@ -288,11 +292,15 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 200;
+export const SCHEMA_VERSION = 203;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number];
+/** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
+const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
+const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203]);
+/** v201 and v202 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1019,6 +1027,11 @@ export type Run = {
   tokensIn: number | null;
   tokensOut: number | null;
   costUsd: number | null;
+  /** How run_spend fixed this run's billing and its priced amount in micro-dollars (runsFor only; absent elsewhere). An
+   * API-key run's priced amount is its real spend even when the provider reported no cost (reported-usage.ts
+   * shownRunCostUsd). */
+  spendBilling?: Billing | null;
+  spendMicrousd?: number | null;
   /** v129: the agent's turns where its provider reports them (Claude's num_turns); null when unknown. */
   agentTurns?: number | null;
   /** v140: the exact model the provider itself reported (reported-usage.ts; several joined by " + "); null when unknown. */
@@ -1597,7 +1610,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? runHostShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1643,6 +1656,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("plugin-bundles", adoptPluginBundles, pluginBundlesShapeProblem, true);
   runStep("acp-check-repo", adoptAcpCheckRepo, acpCheckRepoShapeProblem, true);
   runStep("fast-owner", adoptFastOwner, fastOwnerShapeProblem, true);
+  runStep("limit-samples", adoptLimitSamples, limitSampleShapeProblem);
   runStep("run-crash-recoveries", adoptRunHostSchema, runHostShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
@@ -3288,7 +3302,7 @@ export class Store {
    * approved profile — one UPDATE, no re-resolution, so what is sealed is
    * exactly what the signed digest was bound to. Returns false when the
    * scope vanished mid-ceremony. */
-  sealScopeApproval(taskId: string, by: string, now: Date, mutation: Mutation = {}, basis?: { kind: "mode" | "chat" | "grant" | "schedule" | "auto-check" | "auto-green"; modeDigest: string;
+  sealScopeApproval(taskId: string, by: string, now: Date, mutation: Mutation = {}, basis?: { kind: "mode" | "chat" | "grant" | "schedule" | "auto-check" | "auto-green" | "lead-for-owner"; modeDigest: string;
     /** A chat seal of a deploy gate: the release card it came from (chat-management.md §0a.5). A chat seal of a task
      * filed from outside text: `terms`, and the digest of every word the card showed (chat-terms.ts). */
     card?: "release" | "terms" | "shown"; cardDigest?: string;
@@ -3320,7 +3334,20 @@ export class Store {
         // this wall. The promise to the operator is a fresh password
         // ceremony that shows WHO asked; only `basis: password` seals it.
         let personReadTerms = false;
+        const leadForOwner = basis?.kind === "lead-for-owner";
         if (basis !== undefined) {
+          let leadRepo: string | null = null;
+          if (leadForOwner) {
+            // Delegated build-plan approval by the owner's lead: Fast mode with a live single owner, matching owner,
+            // project setting on, and a matching evidence row for this exact task, owner and digest.
+            const mode = ownerModeSetting(this, now);
+            if (mode.mode !== "fast" || mode.owner === null || mode.owner !== by) return false;
+            const refRow = this.getOne("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
+            leadRepo = refRow === undefined || refRow["repo"] == null ? null : String(refRow["repo"]);
+            if (leadRepo === null || !leadPlanApprovalSetting(this, leadRepo, now).enabled) return false;
+            const workingDigest = this.getOne("SELECT digest FROM task_scope WHERE task_id = ?", taskId)?.["digest"];
+            if (typeof workingDigest !== "string" || !leadPlanEvidenceMatches(this, taskId, basis.modeDigest, by, workingDigest)) return false;
+          }
           // A PERSON'S YES IN CHAT TO EVERY WORD (owner's decision, docs/plans/toolroll-cards.md): a chat seal carrying the
           // words its card showed, with the digest kept when the card was made, is a person who read them, as the
           // ceremony is. Nothing automatic (a mode, a grant, a schedule) ever gets through the walls below.
@@ -3331,8 +3358,12 @@ export class Store {
           // THE MATE QUARANTINE (mate arc, ruling 2): a scope a confirmed
           // lead proposal wrote is model-authored text; mode coverage never
           // seals it. Only the password ceremony — which shows the operator
-          // every word — approves it.
-          const writtenByLead = this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('mate','coordinator','scout')", taskId);
+          // every word — approves it. Exception: `lead-for-owner` in Fast mode
+          // with a single owner admits `proposed_via = 'mate'` (the owner's own
+          // lead's filings), while still refusing `coordinator` and `scout`.
+          const writtenByLead = leadForOwner
+            ? this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('coordinator','scout')", taskId)
+            : this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('mate','coordinator','scout')", taskId);
           if (writtenByLead !== undefined && !personReadTerms) return false;
           // THE OUTSIDE-REQUEST QUARANTINE (youiyoux-intake.ts): a task filed from a youiyoux change request is text
           // anyone who can write the project's folder wrote, so only a person who read every word of it approves it.
@@ -3347,18 +3378,24 @@ export class Store {
           if (basis.kind !== "chat" && issueImported(this, taskId)) return false;
           // CHECK ACCESS (v132, check-access.ts): a scope whose checks reach beyond the fence (sign-ins, or no sandbox at
           // all) seals only on a person's own yes to those terms: the ceremony, or a chat card that showed every word —
-          // never a mode, a grant, a plain chat tap or a carry.
+          // never a mode, a grant, a plain chat tap or a carry. Operator decision 41 ("match-project — within saved
+          // settings"): `lead-for-owner` passes only when no wider than the project's saved checkAccess and machLookup.
+          // The same comparison runs again at every moment of use (leadPlanSealStillStands).
           const profileText = this.getOne("SELECT profile_json FROM task_scope WHERE task_id = ?", taskId)?.["profile_json"];
-          let sealedAccess: unknown;
-          // SANDBOX WIDENINGS (v133, project-sandbox.ts): extra macOS services seal, likewise,
-          // only on a person's own yes to exactly them.
-          let sandboxWidened = false;
-          try {
-            const stored = typeof profileText === "string" ? JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null : null;
-            sealedAccess = stored?.profile?.["checkAccess"];
-            sandboxWidened = stored?.profile?.["machLookup"] !== undefined;
-          } catch { sealedAccess = "unreadable"; }
-          if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) return false;
+          if (leadForOwner) {
+            if (leadRepo === null || !leadPlanWithinSavedSettings(this, leadRepo, profileText)) return false;
+          } else {
+            let sealedAccess: unknown;
+            // SANDBOX WIDENINGS (v133, project-sandbox.ts): extra macOS services seal, likewise,
+            // only on a person's own yes to exactly them (or `lead-for-owner` within saved projectSandbox).
+            let sandboxWidened = false;
+            try {
+              const stored = typeof profileText === "string" ? JSON.parse(profileText) as { profile?: Record<string, unknown> | null } | null : null;
+              sealedAccess = stored?.profile?.["checkAccess"];
+              sandboxWidened = stored?.profile?.["machLookup"] !== undefined;
+            } catch { sealedAccess = "unreadable"; }
+            if ((sealedAccess !== undefined || sandboxWidened) && !personReadTerms) return false;
+          }
         }
         // SEPARATION OF DUTIES (v102), enforced in the primitive so no road
         // around it exists: a project's rules can refuse the requester, and
@@ -3402,6 +3439,7 @@ export class Store {
         // with the release card's evidence (its act and card digest), never through the plain plan card or a generic
         // one. Read from the raw row, so a terms column that doesn't parse is a deploy gate too.
         const deployGate = (typeof working["candidate"] === "string" && working["candidate"] !== "") || working["release_terms_json"] != null || working["release_check_json"] != null;
+        if (leadForOwner && deployGate) return false;
         // A RELEASE CHECK PURPOSE (v138) and RELEASE TERMS (release-once.md): shared release-authority boundary
         // (plan-v2 §Slice B #4, Codex review finding 1). Every person seal of a release scope requires a live,
         // exact-action passkey witness consumed inside this transaction — never a chat tap, password, session, CLI or
@@ -3504,6 +3542,8 @@ export class Store {
                             ? "Checking automatically: it approves itself once CI and the release check pass."
                           : basis.kind === "auto-green"
                             ? "Approved automatically: CI and the release check passed."
+                          : basis.kind === "lead-for-owner"
+                            ? `Approved by your lead for ${lifecycleWords(by, 40)}. A connected builder can take it next.`
                           : "Approved automatically under the operating mode. A connected builder can take it next.",
                   link: chatControlHref("task", taskId),
                 },
@@ -3543,7 +3583,12 @@ export class Store {
     // A release task (release-once.md): the whole live-release predicate, beyond what the SQL can say.
     const external = this.getOne("SELECT external_id FROM task_ref WHERE id = ? AND backend = 'built-in'", taskRef);
     if (external === undefined) return true;
-    const live = liveReleaseOf(this, String(external["external_id"]), "dispatch", now);
+    const taskId = String(external["external_id"]);
+    const scope = this.getScope(taskId);
+    // A lead-for-owner seal stands only while Fast mode, the owner, the project setting, the approval rules and the
+    // organisation policy still allow it (lead-plan-approval.ts).
+    if (scope !== null && scope.approvedAt !== null && scope.approvalBasis === "lead-for-owner" && !leadPlanSealStillStands(this, taskId, now)) return false;
+    const live = liveReleaseOf(this, taskId, "dispatch", now);
     return !live.applies || live.ok;
   }
 
@@ -3575,7 +3620,9 @@ export class Store {
   /** The full account row for identity checks (v29): hash, role,
    * generation, revocation — one read, no inference. */
   accountOf(name: string): { credentialHash: string; passwordSet: boolean; role: "approver" | "viewer"; generation: number; revokedAt: string | null; projects: ProjectAccess } | null {
-    const row = this.db
+    // Asked on many checks per request (every admission, every row's access): read through the request's saved reads
+    // (work-reads.ts), which reuse an answer only while nothing was written since, so a request reads each account once.
+    const row = throughRequestReads(this).handle
       .prepare("SELECT credential_hash, password_set, role, generation, revoked_at, projects_json FROM approver WHERE name = ?")
       .get(name);
     if (row === undefined) return null;
@@ -3893,6 +3940,15 @@ export class Store {
       // Protected work is always a person's: a flow here (or building here) stops running on its own, and its queued
       // approvals are withdrawn (flow-unattended.ts). The dispatch belts check the rules again for any race.
       if (isProtectedWork(next, [])) endUnattendedGrants(this, { repo }, by, "project protected", now);
+      // A queued, unclaimed plan the lead approved for the owner that these rules now refuse (a protected path it
+      // touches, a protected project, the requester rule) goes back to the owner (lead-plan-approval.ts).
+      withdrawLeadPlanApprovals(this, {
+        repo,
+        reason: "This project's approval rules changed. Approve this plan before it builds.",
+        by,
+        now,
+        only: taskId => !leadPlanSealStillStands(this, taskId, now),
+      });
       // A project that now needs two people can't be Flexible: its terms end here (flexible.ts).
       endLapsedFlexible(this, { repo }, by, now);
     });
@@ -7826,10 +7882,23 @@ export class Store {
     });
   }
 
+  /** Save the lead's chat provider and limits. Every write by this release records
+   * `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (INSERT OR IGNORE) so a cap saved by this release counts as a recorded
+   * choice and settles the one-time upgrade lift. */
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
-    this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
-                (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
-                excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+    const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
+    if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
+      throw new Error(`chat_config.daily_turns must be a non-negative integer (got ${config.dailyTurns})`);
+    }
+    if (direct && config.dailyTurns === 0) {
+      throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
+    }
+    this.transact(() => {
+      this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
+                  (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
+                  excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+      this.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "saved-by-this-release", now);
+    });
   }
 
   getChatConfig(): ChatConfig | null {
@@ -7873,7 +7942,8 @@ export class Store {
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      // A direct API provider never runs uncapped: a 0 (or invalid) cap passed here still means its 50-turn default.
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), resolveChatDailyTurns(args.provider, args.dailyTurns))) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
@@ -9483,6 +9553,10 @@ export class Store {
   recordProviderLimits(reading: LimitReading, now: Date): void {
     this.transact(() => {
       if (reading.billing !== undefined) this.recordProviderBilling(reading.provider, reading.billing, now);
+      // Windows the provider said no longer exist lose their latest reading (a window read in this same reading wins);
+      // their sample history stays.
+      const read = new Set(reading.windows.map(one => one.window));
+      for (const gone of new Set(reading.cleared ?? [])) if (!read.has(gone)) this.runSql("DELETE FROM provider_limit WHERE provider = ? AND window = ?", reading.provider, gone);
       if (reading.windows.length === 0) return;
       const names = reading.windows.map(one => one.window);
       if (reading.partial !== true) this.runSql(`DELETE FROM provider_limit WHERE provider = ? AND window NOT IN (${names.map(() => "?").join(", ")})`, reading.provider, ...names);
@@ -9490,6 +9564,21 @@ export class Store {
         ON CONFLICT(provider, window) DO UPDATE SET used_percent = excluded.used_percent, window_minutes = excluded.window_minutes, resets_at = excluded.resets_at,
           reached = excluded.reached, plan = COALESCE(excluded.plan, provider_limit.plan), observed_at = excluded.observed_at`);
       for (const one of reading.windows) put.run(reading.provider, one.window, one.usedPercent, one.windowMinutes, one.resetsAt, one.reached ? 1 : 0, reading.plan, now.toISOString());
+      // v200: the same reading, appended to each window's time series (forecasts read how fast a window fills). An
+      // unchanged reading under 5 minutes after the last is skipped (Claude reports every turn), and samples older than
+      // 90 days go, so the series stays bounded.
+      const at = now.toISOString(), since = new Date(now.getTime() - LIMIT_SAMPLE_SAME_MS).toISOString();
+      const last = this.db.prepare("SELECT used_percent, window_minutes, resets_at, reached, observed_at FROM provider_limit_sample WHERE provider = ? AND window = ? ORDER BY observed_at DESC, id DESC LIMIT 1");
+      const sample = this.db.prepare("INSERT INTO provider_limit_sample (provider, window, used_percent, window_minutes, resets_at, reached, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      const prune = this.db.prepare("DELETE FROM provider_limit_sample WHERE provider = ? AND window = ? AND observed_at < ?");
+      const cutoff = new Date(now.getTime() - LIMIT_SAMPLE_KEEP_MS).toISOString();
+      for (const one of reading.windows) {
+        const before = last.get(reading.provider, one.window);
+        const unchanged = before !== undefined && Number(before["used_percent"]) === one.usedPercent && optNum(before["window_minutes"]) === one.windowMinutes
+          && optStr(before["resets_at"]) === one.resetsAt && bool(before["reached"]) === one.reached && String(before["observed_at"]) > since && String(before["observed_at"]) <= at;
+        if (!unchanged) sample.run(reading.provider, one.window, one.usedPercent, one.windowMinutes, one.resetsAt, one.reached ? 1 : 0, at);
+        prune.run(reading.provider, one.window, cutoff);
+      }
     });
   }
 
@@ -9661,7 +9750,9 @@ export class Store {
   }
 
   /** Newest first, because the question is almost always "what just happened". */
-  runsFor(taskRef: number): Run[] { return this.mapAll("SELECT * FROM run WHERE task_ref = ? ORDER BY id DESC", readRun, taskRef); }
+  runsFor(taskRef: number): Run[] {
+    return this.mapAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", readRun, taskRef);
+  }
 
   /** One page of runs, newest first, strictly before the cursor — id order. */
   listRunsBefore(cursor: number | null, limit: number, repo: string | null = null): (Run & { taskId: string })[] {
@@ -11117,7 +11208,12 @@ export class Store {
       } else if (live !== undefined) return { thread: readLeadThread(live), ceilingChanged: false };
       const inserted = this.runSql("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)", approver, ceilingDigest, now.toISOString(), scope.kind, key);
       const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
-      return { thread: readLeadThread(row as Record<string, unknown>), ceilingChanged };
+      const thread = readLeadThread(row as Record<string, unknown>);
+      // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
+      // A task's own thread catches up on that task's approval only.
+      if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
+      else if (scope.kind === "task") deliverPendingLeadPlanNotes(this, approver, thread.id, now, scope.key);
+      return { thread, ceilingChanged };
     });
   }
 
@@ -11984,7 +12080,7 @@ export class Store {
     const asking = this.getOne("SELECT MAX(id) AS id FROM lead_message WHERE thread = ? AND turn = ? AND role = 'assistant'", ask.thread, turn);
     if (asking === undefined || asking["id"] === null) return { state: "expired" };
     const owner = String(this.getLeadTurn(turn)!.approver);
-    const later = this.getOne(`SELECT 1 AS hit FROM lead_message m LEFT JOIN mate_turn t ON t.id = m.turn LEFT JOIN team_message tm ON tm.message = m.id WHERE m.thread = ? AND m.role = 'operator' AND m.id > ? AND m.text <> ? AND COALESCE(tm.author, t.approver, ?) = ? LIMIT 1`, ask.thread, Number(asking["id"]), LEAD_FOLLOW_MESSAGE, owner, owner);
+    const later = this.getOne(`SELECT 1 AS hit FROM lead_message m LEFT JOIN mate_turn t ON t.id = m.turn LEFT JOIN team_message tm ON tm.message = m.id WHERE m.thread = ? AND m.role = 'operator' AND m.id > ? AND m.text NOT IN (?, ?) AND COALESCE(tm.author, t.approver, ?) = ? LIMIT 1`, ask.thread, Number(asking["id"]), LEAD_FOLLOW_MESSAGE, PREVIOUS_LEAD_FOLLOW_MESSAGE, owner, owner);
     if (later !== undefined) return { state: "answered" };
     if (new Date(ask.createdAt).getTime() + LEAD_ASK_TTL_MS <= now.getTime()) return { state: "expired" };
     return { state: "open", ask };
@@ -12109,7 +12205,7 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
@@ -12780,15 +12876,18 @@ export class Store {
   }
 
   /**
-   * THE STOP REQUEST (v52): one exact, still-open attempt, recorded
-   * durably with who asked and when BEFORE any process is signalled. The
-   * transaction proves the run is this task's, is still open, holds the
-   * task's CURRENT live claim (a reviewer's synthetic lease counts through
-   * its open outcome alone), and has admitted no publication — an external request
-   * in flight is never recalled by a stop, and the words say so. The
-   * stop's hold rides the same write, owned by this run, so nothing
-   * automatic retries the task while it is paused; a repeated request
-   * finds its own row and answers the same, never a second stop.
+   * THE STOP REQUEST (v52): records a PERSON'S stop only (never a service
+   * stop or worker restart — those hand back via `sealHandBack` or recover via
+   * `settleVanished`, writing neither `run_stop` nor an `ownerKind: "stop"`
+   * hold, so only a person's stop ever reads as "Paused by a person").
+   * One exact, still-open attempt, recorded durably with who asked and when
+   * BEFORE any process is signalled. The transaction proves the run is this
+   * task's, is still open, holds the task's CURRENT live claim (a reviewer's
+   * synthetic lease counts through its open outcome alone), and has admitted
+   * no publication — an external request in flight is never recalled by a stop,
+   * and the words say so. The stop's hold rides the same write, owned by this
+   * run, so nothing automatic retries the task while it is paused; a repeated
+   * request finds its own row and answers the same, never a second stop.
    */
   requestRunStop(args: { runId: number; taskRef: number; by: string; via: StopVia }, now: Date,): | { ok: true; stop: RunStop; repeated: boolean } | { ok: false; reason: "no-run" | "wrong-task" | "finished" | "not-live" | "publication"; detail: string } {
     return this.transact(() => {
@@ -14086,6 +14185,9 @@ export class Store {
       this.runSql(`INSERT INTO project_check_access (repo, level, updated_at, updated_by) VALUES (?, ?, ?, ?) ON CONFLICT (repo) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, repo, level, now.toISOString(), by);
       const after = this.projectCheckAccess(repo);
       this.recordPolicy(by, repo, "check access", before, after, now);
+      // A queued, unclaimed plan the lead approved for the owner that is now wider than the saved check access goes back
+      // to the owner (lead-plan-approval.ts). The dispatch belts check the saved settings again for any race.
+      withdrawLeadPlanApprovals(this, { repo, reason: "This project's check access changed. Approve this plan before it builds.", by, now, only: taskId => !leadPlanSealStillStands(this, taskId, now) });
       return { before, after };
     });
   }
@@ -14128,6 +14230,8 @@ export class Store {
       const after = this.projectSandbox(repo);
       const words = (one: ProjectSandbox) => `read-deny ${one.readDeny.length === 0 ? "none" : one.readDeny.join(",")}; mach ${one.machLookup.length === 0 ? "none" : one.machLookup.join(",")}`;
       this.recordPolicy(by, repo, "sandbox", words(before), words(after), now);
+      // Likewise a queued lead approval that uses a macOS service the project no longer allows (lead-plan-approval.ts).
+      withdrawLeadPlanApprovals(this, { repo, reason: "This project's sandbox settings changed. Approve this plan before it builds.", by, now, only: taskId => !leadPlanSealStillStands(this, taskId, now) });
       return { before, after };
     });
   }
@@ -14221,6 +14325,7 @@ function readRun(row: Record<string, unknown>): Run {
            tokensOut: optNum(row["tokens_out"]), agentTurns: optNum(row["agent_turns"]), modelReported: optStr(row["model_reported"]), costUsd: optNum(row["cost_usd"]),
            headRevision: optStr(row["head_revision"]), handoff: optStr(row["handoff"]), phase: strOr(row["phase"], RUN_PHASES), authMode: strOr(row["auth_mode"], AUTH_MODES),
            terminalClass: optStr(row["terminal_class"]) as TerminalClass | null, planRevision: optNum(row["plan_revision"]), authorityDigest: optStr(row["authority_digest"]),
+           ...("spend_billing" in row ? { spendBilling: row["spend_billing"] === "api-key" || row["spend_billing"] === "subscription" ? row["spend_billing"] : null, spendMicrousd: optNum(row["spend_microusd"]) } : {}),
          };
 }
 
@@ -17703,4 +17808,76 @@ export function rebindAdoptedRunClaim(
     }
     return true;
   });
+}
+
+/** Whether a daily chat turn cap has been reached: 0 means no daily limit. Appended to keep ordinals stable. */
+export function chatDailyCapReached(used: number, cap: number): boolean {
+  return cap > 0 && used >= cap;
+}
+
+/** Resolve the daily turn cap for a chat provider: subscription providers default to 0 (no limit) when unset; direct
+ * API providers never inherit 0 and default to 50. Appended to keep ordinals stable. */
+export function resolveChatDailyTurns(provider: ChatProviderId, current?: number | null): number {
+  if (provider === "anthropic-api" || provider === "openrouter-api") {
+    return typeof current === "number" && Number.isInteger(current) && current > 0 ? current : 50;
+  }
+  return typeof current === "number" && Number.isInteger(current) && current >= 0 ? current : 0;
+}
+
+/** Carry a prior chat daily turn cap across a provider switch without letting a direct API spend guard cap a subscription. Appended to keep ordinals stable. */
+export function carriedChatDailyTurns(target: ChatProviderId, current: { provider: ChatProviderId; dailyTurns: number } | null): number {
+  if (target === "anthropic-api" || target === "openrouter-api") {
+    return resolveChatDailyTurns(target, current?.dailyTurns);
+  }
+  const fromSubscription = current !== null && current.provider !== "anthropic-api" && current.provider !== "openrouter-api";
+  return resolveChatDailyTurns(target, fromSubscription ? current.dailyTurns : undefined);
+}
+
+/** Installation fact recording that the one-time upgrade lift of the old 50-turn subscription default has run. */
+export const LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT = "subscription-turn-default-lifted";
+
+/** One-time upgrade: lift an existing subscription lead chat_config row saved before this release whose daily_turns is
+ * the old automatic default (50) to 0 (no limit), leaving any other subscription value and every direct API row
+ * untouched. Every chat_config write by this release goes through `Store.setChatConfig`, which counts as a recorded
+ * choice and settles the step via `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (so an explicit 50 saved before the first
+ * start is never erased). Appended to keep ordinals stable. */
+export function liftOldSubscriptionTurnDefault(store: Store, now: Date): boolean {
+  return store.transact(() => {
+    if (store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT) !== null) return false;
+    const cur = store.getChatConfig();
+    const isSubscription = cur !== null && (
+      cur.provider === "claude-subscription" ||
+      cur.provider === "codex-subscription" ||
+      cur.provider === "gemini-subscription" ||
+      cur.provider === "grok-subscription"
+    );
+    if (isSubscription && cur.dailyTurns === 50) {
+      const changed = store.handle.prepare("UPDATE chat_config SET daily_turns = 0, updated_at = ?, updated_by = 'system' WHERE id = 1 AND daily_turns = 50").run(now.toISOString());
+      if (Number(changed.changes) === 1) {
+        store.recordAction({
+          at: now.toISOString(),
+          actor: "system",
+          repo: null,
+          taskId: null,
+          runId: null,
+          action: "lead turn limit lifted",
+          outcome: "changed",
+          source: "policy",
+          detail: "subscription, was the old default 50",
+        });
+        store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, cur.provider, now);
+        return true;
+      }
+    }
+    store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "unchanged", now);
+    return false;
+  });
+}
+
+/** v200: one window's recorded readings since `since` (inclusive), oldest first: the series a forecast reads. */
+export function providerLimitSamples(store: Store, provider: string, window: string, since: Date): (LimitWindow & { provider: string; observedAt: string })[] {
+  return store.handle.prepare("SELECT * FROM provider_limit_sample WHERE provider = ? AND window = ? AND observed_at >= ? ORDER BY observed_at, id").all(provider, window, since.toISOString()).map(row => ({
+    provider: String(row["provider"]), window: String(row["window"]), usedPercent: Number(row["used_percent"]),
+    windowMinutes: optNum(row["window_minutes"]), resetsAt: optStr(row["resets_at"]), reached: bool(row["reached"]), observedAt: String(row["observed_at"]),
+  }));
 }

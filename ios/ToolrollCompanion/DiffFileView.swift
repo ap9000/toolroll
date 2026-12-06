@@ -84,7 +84,7 @@ struct DiffFileView: View {
         _route = State(initialValue: route)
     }
 
-    private var review: DiffReview { DiffReviews.shared.review(task: route.task, run: route.run) }
+    private var review: DiffReview { DiffReviews.shared.review(task: route.task, run: route.run, app: appState) }
     private var state: DiffReview.FileState { review.state(route.file) }
     private var list: ResultDiff? {
         if route.isLiveRun, let live = appState.liveRunDiff(route.run).value {

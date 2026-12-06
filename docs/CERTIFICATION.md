@@ -40,6 +40,45 @@ separate opt-in checks; a passing unit suite does not claim they were executed.
 The records below describe earlier releases and their former workflow. Their
 review-stage results remain historical; they are not current certification.
 
+## Gemini CLI 0.60.0 attestation (2026-12-05)
+
+**Outcome: not established. The attested range stays 0.57.0 up to, not
+including, 0.58.0** (`ATTESTATIONS.gemini` in `src/attest.ts`). Gemini 0.60.x
+is still refused. The refusal names the installed version and the supported
+0.57.x span, says `toolroll models update gemini` cannot downgrade, and gives
+`npm install -g @google/gemini-cli@0.57`.
+
+These are the 0.57.0 steps (spikes S1–S4 cited in `src/provider.ts`) run
+against the real installed binary inside the build fence. The machine was macOS
+26.5.2 arm64 with Node 22.22.0, and the binary was
+`~/.nvm/versions/node/v22.22.0/lib/node_modules/@google/gemini-cli/bundle/gemini.js`
+(package `0.60.0`). The binary was called directly because the gateway refuses
+0.60.0 before it spawns anything. Every run happened in a disposable folder,
+with `GEMINI_API_KEY` unset and a 15–30 s limit. All runs except the fence run
+used a disposable `HOME`, and none changed `~/.gemini`.
+
+| Step | Command (abridged) | Result | Verdict |
+|---|---|---|---|
+| Version | `gemini --version` | exit 0, `0.60.0` | pass |
+| Dialect argv | `gemini --help` | Lists `-p`, `--skip-trust`, `-o/--output-format` (`stream-json`), `--approval-mode` (`auto_edit`, `yolo`), `-m`, `--session-id`, `-r/--resume` | pass |
+| S2 trust, untrusted folder, no `--skip-trust` | `gemini -p … -o stream-json --approval-mode auto_edit` | exit 41. stderr: `Approval mode overridden to "default" because the current folder is not trusted.`, then the sign-in message | **differs**: 0.57.0 refused an untrusted folder in headless mode. 0.60.0 lowers the approval mode and carries on. The dialect always sends `--skip-trust`, but this change needs review before 0.60 can be attested |
+| S2 trust, `--skip-trust` | `… --skip-trust --session-id <uuid>` | exit 41, no override line, stdout empty. stderr: `Please set an Auth method … GEMINI_API_KEY, GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_GENAI_USE_GCA` | flag accepted; turn could not run |
+| S1 fresh turn and resume by session id | `… --resume <uuid> -m gemini-2.5-flash` | exit 42, `Error resuming session: No previous sessions found for this project.` The fresh turn never signed in, so no session existed | could not run |
+| S3 real-bytes `stream-json` capture | (needs an answered turn) | no stream events: stdout was empty on every run | could not run |
+| Refusal as a value (no sign-in) | the runs above | Each run exited non-zero (41 or 42) with stderr words and no `init` event, so the required terminal contract cannot read it as success | pass at the binary level; success and error-status results not observed |
+| Fence (real `HOME`, `~/.gemini` read-only) | `… --skip-trust …` | exit 41 in about 2 s with the sign-in message; no hang | pass for this run (build #3494 saw a hang over 8 s here) |
+| S4 credential environment | (needs a signed-in turn and a tool call) | not observed | could not run |
+
+**Why the turns could not run:** no Gemini sign-in was reachable from the
+fenced build. `GEMINI_API_KEY` was empty, `~/.gemini` had no
+`oauth_creds.json` or auth type, and `~/.gemini` is read-only inside the fence.
+
+**To widen later:** rerun these steps on 0.60.x with a Gemini sign-in. Record
+S1 resume, an S3 real-bytes capture (a `REAL BYTES (… gemini 0.60.0)` case in
+`src/exec.test.ts`), an error-status result and S4. Also decide whether the
+untrusted-folder change matters while `--skip-trust` is always sent. Widen only
+to a separate 0.60.x span, so the untested 0.58 and 0.59 releases stay refused.
+
 ## Contract handoff integration (2026-09-12 UTC)
 
 Runtime source `1b3a2ba` passed the full regression suite (132 files, 2,507

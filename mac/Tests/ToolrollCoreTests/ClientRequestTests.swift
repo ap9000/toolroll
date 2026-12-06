@@ -33,6 +33,30 @@ struct ClientRequestTests {
         #expect(payload["argv"] as? [String] == ["task", "add", "Fix remote filing", planFirst ? "--plan" : "--just-code"])
     }
 
+    @Test("Local filing files the task and keeps Just code or Plan first", arguments: [true, false])
+    func localFilingKeepsPlanningChoice(planFirst: Bool) async throws {
+        let server = StubServer { _, _ in .done("Filed.") }
+        let (client, _) = client(server)
+        let reply = try await client.fileTask(title: "Fix local filing", project: "/repo", body: "Keep the choice.", planFirst: planFirst)
+        #expect(reply.message == "Filed.")
+        #expect(server.requests.count == 1)
+        let planning: [(String, String)] = planFirst ? [("plan-first", "1")] : []
+        expectFormAct(server.requests[0], path: "/tasks/add", fields:
+            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1")] + planning
+            + [("repo", "/repo"), ("goal", "Keep the choice.")])
+    }
+
+    @Test("Local title-only filing still sends the planning choice", arguments: [true, false])
+    func localTitleOnlyFiling(planFirst: Bool) async throws {
+        let server = StubServer { _, _ in .done("Filed.") }
+        let (client, _) = client(server)
+        _ = try await client.fileTask(title: "Fix local filing", project: nil, body: "", planFirst: planFirst)
+        #expect(server.requests.count == 1)
+        let planning: [(String, String)] = planFirst ? [("plan-first", "1")] : []
+        expectFormAct(server.requests[0], path: "/tasks/add", fields:
+            [("title", "Fix local filing"), ("planning-policy", "choice"), ("plain", "1")] + planning)
+    }
+
     private func client(_ server: StubServer) -> (ToolrollClient, Int) {
         let port = StubRegistry.register(server)
         return (ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session()), port)

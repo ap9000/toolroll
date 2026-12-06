@@ -15,6 +15,99 @@ Updates take minutes instead of an hour on a busy install, and running agents st
 **Fixed**
 - Claimed-but-unstarted runs (no live process) no longer hold up updates or pending stops, transient SQLite busy writes retry with backoff, crashed run hosts cap automatic recovery at 2 retries, and updates record every descendant process under the service before checking ownership.
 
+## 0.9.146 — 2026-12-07
+
+Restarts no longer drop work: builds stopped by a worker restart pick up where they left off.
+
+### New
+- Work stopped by a worker restart or update resumes on its own after the restart, instead of waiting as "stopped
+  unexpectedly" for you to retry it.
+- Live updates reach the phone and the terminal app from the console's one room stream; they fall back to slow reads
+  only while the stream is down.
+
+### Changed
+- New plan and build checkouts start from the current trusted main on the remote, not from the project's local main,
+  so a merged release is the base right away. Your own checkout and local main are never written.
+- Results still waiting for their automatic review show as "Waiting for review", not "Needs you".
+
+### Fixed
+- Phone release approval, lead-approved plans and the chat turn limit: review follow-ups from 0.9.145.
+
+0.9.145 was not published; its changes, listed below, ship in this release.
+
+## 0.9.145 — 2026-12-06
+
+Restarts get going in about a minute, the lead approves routine plans for you, and the iPhone catches up with the web.
+
+### New
+- In Fast mode the lead approves routine build plans for you ("Approved by your lead for you"); releases, protected
+  paths and outside text still wait for you. Settings → Project → Build plans.
+- Phone results show their screenshots and check output, and review drafts survive a restart. (docs/companion-app.md)
+- Usage: real API spend, OpenRouter credit and limit forecasts on Settings → Spend.
+
+### Changed
+- A worker restart dispatches its first agent within about a minute; landed-work and checkout cleanup run afterwards in
+  the background, and an unchanged remote costs one git command.
+- The iPhone opens straight to your work; Face ID is asked only when you approve something.
+- Subscription chats have no daily turn limit by default; a limit you set is kept. Settings → Chat.
+
+### Fixed
+- Releases can be approved from the iPhone: **Approve release** takes a passkey tap bound to the exact card shown, not a
+  changed-plan loop. Older iPhone apps say **Approve this release on your Mac**. (docs/companion-app.md)
+- Tool sign-in renewals: reconnecting during a renewal is what's saved, late tokens are revoked, keychain saves no
+  longer block.
+- Settings and Spend load with 6 critical requests again; milestone progress is a section, not a nested card.
+
+## 0.9.144 — 2026-12-06
+
+### Fixed
+- Builds no longer sit "running" with no agent when a connected tool's sign-in renewal hangs. Each renewal now has a deadline; a build waits at most 20 seconds for a tool's sign-in, then starts without that tool and says why on the run. A build that stopped waiting gives up its place, an answer that arrives too late saves nothing over your sign-in, and a token minted too late is revoked at once. (#562)
+
+## 0.9.143 — 2026-12-06
+
+The worker stops being killed mid-build, routing picks a runnable agent every time, and plan-ready notifications open a decision card.
+
+**Fixed**
+- The worker no longer freezes while measuring and slimming kept checkouts, so its supervisor stops killing it (and every
+  running build with it).
+- Routing never discards a valid alternate agent; a phase borrows another's candidates only when it has none of its own.
+- Fenced checks pass inside a build's own quick check (the nested sandbox no longer blocks the tools it needs), and a
+  file created later in an allowed folder stays unreadable to the agent.
+
+**New**
+- Tapping a "plan ready" notification opens a decision card: approve, or plan it differently, right there; approving is
+  off while the plan has unsaved edits.
+- The lead notices stalls by itself: crew updates are on by default for a first-time owner and carried across chats.
+
+**Changed**
+- Faster builder, storage-sweep and telegram-lead slow tests.
+
+## 0.9.142 — 2026-12-06
+
+Updates finish on their own, finished builds are never thrown away, and Work and Settings load lighter.
+
+**Fixed**
+- `toolroll update` no longer refuses in a loop when the console didn't release the coding workspace: the update now
+  records every process under the service, the console included.
+- A finished build is no longer failed as "moved to another branch" when one branch read comes back empty.
+- The Mac app files a "Just code" task instead of silently doing nothing.
+- `toolroll task regate` queues the review it promises, and only for the exact commit it checked.
+
+**Changed**
+- Work and its board load their own code only, and Settings → Models shows each role's current choice first with the
+  rest of the menus on "More agents": all three pages are back under their speed budgets.
+- The automatic reviewer files its non-blocking findings on a revision as one follow-up task instead of another round.
+- Gemini CLI 0.60 is refused with the exact downgrade command (0.57.x stays the attested range).
+- Small fixes: the phone budget-alert link, code-map admission, task help and stale records.
+
+## 0.9.141 — 2026-12-06
+
+The Result tab and the engine views read each fact once per request again.
+
+**Fixed**
+- The Result tab runs about half the database reads it did since 0.9.135 (1,011 → 524 per load in the wire world),
+  and the step cards, result files, live session and thread views are back under their read budgets.
+
 ## 0.9.140 — 2026-12-06
 
 No spawned helper can hold a chat thread or flow hostage, and reviews send work back only for what matters.

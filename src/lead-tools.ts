@@ -35,6 +35,7 @@ import { feedbackImageProblem } from "./result-actions.js";
 import { readChatResult, reviewInputProblem, type ReviewSnapshot } from "./chat-review.js";
 import { RESULT_IMAGES_PER_TURN_CAP, selectResultImages, type ResultImagePick } from "./chat-evidence.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl, type ChatControl } from "./chat-controls.js";
+import { taskLinkOf } from "./task-link.js";
 import { LIMITS } from "./decision.js";
 import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction } from "./chat-task-actions.js";
 /**
@@ -930,7 +931,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (!plan.ok) return { ok: true, body: { offered: false, task: current, why: plan.why, control: "approval" } };
       if (!pairedHere || !paired) return { ok: true, body: { offered: false, task: current, why: pairedHere ? "Your chat isn't paired for decisions." : "Buttons go to your paired chat; here, approve it on its card.", control: "approval" } };
       ctx.store.enqueueNotification({ dedupeKey: `plan-ready:${current}:ask:${stamp}`, kind: "plan-ready", recipient: ctx.who.name, subject: `${current}: plan ready for review`,
-        body: "Approve it here, or open it to edit first.", source: { taskRef: ctx.store.lookupRef(current)!.id } }, ctx.now);
+        body: "Approve it here, or open it to edit first.", link: taskLinkOf({ task: current, decide: true }), source: { taskRef: ctx.store.lookupRef(current)!.id } }, ctx.now);
       return { ok: true, body: { offered: true, item: `plan for ${current}`, task: current, shown: "Approve & start follows your reply in this chat; the owner's two taps approve it" } };
     },
   },

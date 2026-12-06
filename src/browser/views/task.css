@@ -282,11 +282,12 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
 .execution-proof li::marker { content: "✓  "; color: var(--so-info); }
 .execution-plan-compact { gap: .55rem; margin-top: .4rem; }
 .execution-plan-compact .execution-support { grid-template-columns: 1fr; }
+.milestone-progress { margin: var(--so-space-md) 0; }
 .milestone-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .milestone-progress-head h2 { margin: .15rem 0 0; }
 .milestone-progress-count { flex: none; padding: .28rem .58rem; border: 1px solid var(--so-line); border-radius: 999px; color: var(--so-muted); background: color-mix(in srgb, var(--so-raised) 45%, transparent); font-size: .7rem; font-weight: 600; }
-.milestone-list { list-style: none; margin: .75rem 0 0; padding: 0; display: grid; gap: .4rem; }
-.milestone { display: flex; align-items: baseline; gap: .5rem; padding: .5rem .65rem; border: 1px solid var(--so-line); border-radius: calc(0.625rem - 3px); background: color-mix(in srgb, var(--so-paper) 74%, transparent); overflow-wrap: anywhere; }
+.milestone-list { list-style: none; margin: var(--so-space-md) 0 0; padding: 0; border-bottom: 1px solid var(--so-line); }
+.milestone { display: flex; align-items: baseline; gap: var(--so-space-sm); padding: var(--so-space-sm) 0; border-top: 1px solid var(--so-line); overflow-wrap: anywhere; }
 .milestone-badge { display: inline-flex; align-items: center; gap: .35rem; flex: none; padding: .08rem .45rem; border: 1px solid var(--so-line); border-radius: 999px; color: var(--so-muted); background: color-mix(in srgb, var(--so-raised) 36%, transparent); font-size: .67rem; font-weight: 600; letter-spacing: .01em; }
 .milestone-badge::before { content: ""; width: .38rem; height: .38rem; border-radius: 999px; background: color-mix(in srgb, var(--so-muted) 55%, transparent); }
 .milestone-current .milestone-badge { color: var(--so-ink); }
@@ -294,6 +295,9 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
 .milestone-completed .milestone-badge::before { background: var(--so-success); }
 .milestone-blocked .milestone-badge::before { background: var(--so-neutral-ink); }
 .milestone-progress-note { margin: .7rem .1rem 0; }
+.milestone-plan-list { margin: .65rem 0 0; padding-left: 1.35rem; display: grid; gap: .4rem; font-size: 13px; line-height: 1.5; color: var(--so-ink); }
+.milestone-plan-list li { padding-left: .15rem; overflow-wrap: anywhere; }
+.milestone-plan-list li::marker { color: var(--so-muted); font: 500 12px var(--so-font-mono); }
 .plan-revision-pending { margin-top: .85rem; padding: .85rem .9rem; border: 1px solid var(--so-line); border-radius: calc(0.625rem - 2px); background: color-mix(in srgb, var(--so-info-soft) 30%, transparent); }
 .plan-revision-pending h3 { margin: .15rem 0 .35rem; font-size: 1rem; letter-spacing: -.02em; }
 .plan-revision-pending > p { margin: .3rem 0; }
@@ -318,7 +322,7 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
   .execution-support { grid-template-columns: 1fr; }
   .milestone-progress-head { align-items: center; }
   .milestone-progress-count { padding-inline: .48rem; }
-  .milestone { align-items: flex-start; padding: .55rem; }
+  .milestone { align-items: flex-start; }
   .plan-revision-pending form { display: flex; width: 100%; }
   .plan-revision-pending form + form { margin-left: 0; margin-top: .4rem; }
   .plan-revision-pending button { width: 100%; }
@@ -704,4 +708,54 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .so-overview-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
 @media (prefers-reduced-motion: reduce) {
   .so-overview-check-spinner { animation: none; }
+}
+
+/* ---------- Web decision card (/t/<id>?decide=1, option B Infinitary-style, Signal tokens only) ---------- */
+.so-decide-card { margin: 0; }
+.so-decide-card .k-slot-text:empty { display: none; }
+.so-decide-head { display: grid; gap: var(--so-space-sm); width: 100%; min-width: 0; }
+.so-decide-top { display: flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm) 10px; }
+.so-decide-waiting { font-size: 12px; }
+.so-decide-from { font-size: 12px; }
+.so-decide-head .so-decide-question { margin: 0; font: 600 18px/1.35 var(--so-font-sans); letter-spacing: -0.015em; color: var(--so-ink); overflow-wrap: anywhere; }
+.so-decide-body { display: grid; gap: var(--so-space-md); min-width: 0; }
+.so-decide-overview { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--so-space-lg); align-items: start; }
+.so-decide-overview--risk-only { grid-template-columns: minmax(0, 1fr); }
+.so-task-page [data-decision-card] .so-decide-summary { margin: 0; padding-left: 18px; list-style: disc; display: grid; gap: 6px; font-size: 13.5px; line-height: 1.5; color: var(--so-ink); }
+.so-task-page [data-decision-card] .so-decide-summary li { overflow-wrap: anywhere; }
+.so-task-page [data-decision-card] .so-risk-chart { list-style: none; margin: 0; padding: 10px var(--so-space-md); display: grid; gap: 7px; min-width: 196px; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); }
+.so-risk-row { display: grid; grid-template-columns: 52px auto 46px; align-items: center; gap: var(--so-space-sm); font-size: 12px; line-height: 1.3; }
+.so-risk-label { color: var(--so-muted); font-weight: 500; }
+.so-risk-meter { display: inline-grid; grid-template-columns: repeat(3, 14px); gap: 3px; align-items: center; }
+.so-risk-step { display: block; height: 6px; border-radius: var(--so-radius-full); background: var(--so-line); }
+.so-risk-step--low { background: var(--so-muted); }
+.so-risk-step--medium { background: var(--so-neutral-ink); }
+.so-risk-step--high { background: var(--so-ink); }
+.so-risk-word { color: var(--so-ink); font-weight: 500; text-align: right; }
+.so-task-page [data-decision-card] .so-decide-unusual { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); overflow: hidden; }
+.so-task-page [data-decision-card] .so-decide-unusual li { display: flex; align-items: flex-start; gap: var(--so-space-sm); padding: var(--so-space-sm) var(--so-space-md); color: var(--so-ink); font-size: 13px; font-weight: 500; line-height: 1.45; overflow-wrap: anywhere; }
+.so-task-page [data-decision-card] .so-decide-unusual li + li { border-top: 1px solid var(--so-line); }
+.so-decide-unusual .k-i { flex: none; margin-top: 2px; color: var(--so-ink); }
+.so-task-page [data-decision-card] .so-decide-note .k-textarea { max-width: none; min-height: 52px; }
+.so-decide-details { padding-top: 2px; }
+.so-decide-details-body { display: grid; gap: var(--so-space-md); padding-top: var(--so-space-md); }
+.so-decide-meta { margin: 0; }
+.so-decide-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; width: 100%; }
+.so-decide-act { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.so-task-page [data-decision-card] .so-decide-confirm { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm); padding: 6px 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-md); background: var(--so-raised); }
+.so-decide-confirm-text { font-size: 12.5px; font-weight: 500; color: var(--so-ink); }
+@media (max-width: 760px) {
+  .so-decide-body { gap: var(--so-phone-row); }
+  .so-decide-overview { grid-template-columns: minmax(0, 1fr); gap: var(--so-phone-row); }
+  .so-task-page [data-decision-card] .so-risk-chart { min-width: 0; width: 100%; box-sizing: border-box; padding: var(--so-phone-row) var(--so-phone-card); gap: 5px; }
+  .so-risk-row { grid-template-columns: 56px 1fr 50px; }
+  .so-risk-meter { grid-template-columns: repeat(3, minmax(18px, 1fr)); }
+  .so-task-page [data-decision-card] .so-decide-note .k-textarea { min-height: 44px; }
+  .so-decide-acts { flex-direction: column; align-items: stretch; gap: var(--so-phone-row); }
+  .so-decide-act { display: flex; flex-direction: column; align-items: stretch; gap: var(--so-space-xs); }
+  .so-decide-act > .k-btn { width: 100%; }
+  .so-decide-act > .k-chip { align-self: flex-start; }
+  .so-decide-acts > .k-btn { width: 100%; }
+  .so-task-page [data-decision-card] .so-decide-confirm { display: grid; gap: var(--so-phone-row); padding: 10px var(--so-phone-card); }
+  .so-decide-confirm > .k-btn { width: 100%; }
 }

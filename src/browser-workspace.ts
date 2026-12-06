@@ -423,7 +423,6 @@ export type BrowserTaskAgentsCard = {
   view: import('./task-projection.js').RouteView;
   summary: string;
   canEdit: boolean;
-  signIn: { href: string; action: string } | null;
   phases: {
     phase: 'plan' | 'build' | 'repair';
     roleNoun: string;
@@ -827,6 +826,14 @@ export type BrowserTaskView = {
     editor: BrowserPlanEditor | null;
     /** The terms line in words, when the rule isn't one of the kit's (easy-start C5: a laptop's own owner). */
     termsWords?: string } | null;
+  /** The web decision card (`/t/<id>?decide=1`): set only when `?decide` is requested, the viewer is an approver, and a
+   * sheet approval with decision data is waiting. Uses the same approval digest, nonce, cancel pins and plan door. */
+  decide?: {
+    decision: import("./approval-summary.js").ApprovalDecision;
+    approve: NonNullable<BrowserTaskView["approve"]>;
+    cancel: { action: string; fields: Record<string, string> } | null;
+    planAction: string;
+  } | null;
   /** Ship: the pull request's checks, each on one time axis (task ship's twin). Null: no checks read yet. */
   ship?: { pr: number; head: string; state: "running" | "passed" | "failed" | "none"; rows: import("./design/kit.js").TimingRow[]; summary: string; observedAt: string } | null;
   /** "Can I merge?" (merge-checklist.ts; `toolroll task ready` is its twin): each row and its blocker's form. Null: no result yet. */
@@ -837,7 +844,7 @@ export type BrowserTaskView = {
     /** The step it is on now, and where that is in its steps. */
     at?: { step: string; name: string; index: number; of: number } | null } | null;
   /** How the plan was approved: by whom and how, or the rule that approved it automatically. */
-  approved?: { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string } | null;
+  approved?: { by: string; at: string; automatic: boolean; rule: string | null; how: string; version: string; viaLead?: boolean } | null;
   /** ⋯ More actions: the task's secondary acts, the same order on the task and agent pages, destructive last. */
   more?: BrowserTaskMore[];
   /** The task's full audit record (its link in the header); it moved out of More (docs/plans/plain-toolroll.md P1.3). */

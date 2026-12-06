@@ -29,8 +29,21 @@ export type BuildReviewView = {
   /** MEDIUM and LOW findings: suggested follow-ups, never blocking. */
   followUps: BuildFinding[];
   sentBackAs: string | null;
+  /** The one follow-up task filed for the MEDIUM/LOW findings on the revision of the family's automatic send-back. */
+  followUpTask: string | null;
   finishedAt: string | null;
+  /** Display name of the configured reviewer when pending (e.g. "Codex"). */
+  reviewer?: string | null;
 };
+
+/** The ledger action that records a revision review's one follow-up task (outcome: its id). */
+export const REVIEW_FOLLOW_UP_ACTION = "review-follow-up";
+
+/** The follow-up task a review filed for its run, or null. */
+export function reviewFollowUpOf(store: Pick<Store, "handle">, runId: number): string | null {
+  const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id LIMIT 1").get(runId, REVIEW_FOLLOW_UP_ACTION);
+  return row === undefined ? null : String(row["outcome"]);
+}
 
 export function buildReviewOf(store: Pick<Store, "handle">, runId: number): BuildReviewView | null {
   let row: Record<string, unknown> | undefined;
@@ -45,6 +58,10 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
     const saved = row["findings_json"] === null ? null : JSON.parse(String(row["findings_json"])) as { findings?: unknown };
     if (Array.isArray(saved?.findings)) findings = saved.findings as BuildFinding[];
   } catch { /* An unreadable saved row shows no findings; its state stays. */ }
+  // An older store without the ledger reads as no follow-up.
+  let followUpTask: string | null = null;
+  try { followUpTask = reviewFollowUpOf(store, runId); }
+  catch (error) { if (!/no such table: action_ledger/.test(String(error))) throw error; }
   return {
     run: runId,
     state: String(row["state"]) as BuildReviewView["state"],
@@ -53,6 +70,7 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
     high: findings.filter(one => one.severity === "HIGH"),
     followUps: findings.filter(one => one.severity !== "HIGH"),
     sentBackAs: row["sent_back_as"] === null ? null : String(row["sent_back_as"]),
+    followUpTask,
     finishedAt: row["finished_at"] === null ? null : String(row["finished_at"]),
   };
 }
@@ -62,11 +80,14 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 /** The review's standing in one line, or null while nothing was asked. */
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
-  if (view.state === "pending") return "Reviewing — an automatic review is reading this result.";
+  if (view.state === "pending") return `Waiting for review — ${view.reviewer?.trim() || "the automatic review"} reviews it next.`;
   if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
-  if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide.`;
-  return `Reviewed: no high findings${view.followUps.length === 0 ? "." : `; ${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}.`}`;
+  const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
+  const filed = view.followUpTask === null ? "" : `; ${suggested} filed as ${view.followUpTask}`;
+  if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide${filed}.`;
+  if (view.followUps.length === 0) return "Reviewed: no high findings.";
+  return `Reviewed: no high findings${filed === "" ? `; ${suggested}` : filed}.`;
 }
 
 /** Plain lines for `task show` and `assignment show`. */

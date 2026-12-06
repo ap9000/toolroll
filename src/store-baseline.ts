@@ -1,5 +1,6 @@
 import { V197_SKILL_BUNDLE_DDL } from "./plugin-bundles-schema.js";
 import { V198_ACP_CHECK_REQUEST_DDL } from "./acp-check-repo-schema.js";
+import { V200_PROVIDER_LIMIT_SAMPLE_DDL, V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL } from "./limit-sample-schema.js";
 import { V199_OWNER_MODE_DDL, V199_PENDING_LOCAL_LAND_DDL, V199_PROJECT_NETWORK_DDL } from "./fast-owner-schema.js";
 import { createHash } from "node:crypto";
 import { V195_ACP_PROVIDER_CHECK } from "./acp-providers-schema.js";
@@ -7,17 +8,17 @@ import { V196_CHAT_CHECK, V196_CHAT_CONFIG_DDL, V196_DIRECT_CHAT_CHECK, V196_DIR
 import type { Database } from "./store.js";
 
 /**
- * Schema v197: the baseline database shape for a new installation — every live
+ * Schema v203: the baseline database shape for a new installation — every live
  * table, index, and trigger (374 user tables) plus deterministic singleton seed
  * rows. Databases at v190..v196 upgrade in place; older databases (< v190) are
  * refused before any DDL (update through v0.9.131 first). The provider CHECKs
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 200;
+export const BASELINE_SCHEMA_VERSION = 203;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "792ae2e7f9838b94c83e31ae70dac8587ac22da4834d3062e4d6db54a95f176b";
+export const BASELINE_SHAPE_SHA256 = "953ae2b2e3ba201b2cf0aaee7e33c96ca0954ace0163e9a549e1b6269b1bba56";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -1761,6 +1762,8 @@ CREATE TABLE provider_limit (
   observed_at    TEXT NOT NULL,
   PRIMARY KEY (provider, window)
 );
+${V200_PROVIDER_LIMIT_SAMPLE_DDL};
+${V200_PROVIDER_LIMIT_SAMPLE_INDEX_DDL};
 CREATE TABLE side_spend (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
   kind      TEXT NOT NULL CHECK (kind IN ('draft')),

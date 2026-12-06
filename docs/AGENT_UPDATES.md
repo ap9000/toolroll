@@ -54,6 +54,17 @@ Repeating a scan produces no duplicate event. A return to an earlier status is
 a new event. Scans are bounded and their position survives restarts, so the feed
 promises recovery of current state, not every fleeting intermediate phase.
 
+For the built-in lead, automatic crew updates are on by default for new
+conversations and carry forward across new conversations of the same owner
+(an explicit off stays off until the owner turns updates on, including when
+starting a new conversation; the browser start box shows the carried choice, and
+unticking it there is an explicit off). The built-in lead wakes on ready results, decisions,
+completions, cancellations, dispatch stalls or skips (even on work untouched
+since follow began), and recently met commitments, using the same authorized
+conversation and budget. Any failed wake turn, for a crew update or a met
+commitment, is retried once on the next pass; a second failure is acknowledged
+without rerunning crew work.
+
 A consumer must have a supported way to run again. For a Codex desktop
 conversation, a native scheduled follow-up can read this inbox, open actionable
 results and acknowledge the batch. This is scheduled pickup, not instant push;

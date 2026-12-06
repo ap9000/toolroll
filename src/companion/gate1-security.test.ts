@@ -480,6 +480,21 @@ describe("4. loopback isolation and the allowlist", () => {
     }
   });
 
+  test("result evidence answers only where this Mac serves it, and hello says so (work.result.v1)", async () => {
+    const w = world();
+    const s = await connect(w, await pairPhone(w));
+    expect(await s.call("task.result", { task: "t-1" })).toEqual({ ok: false, code: "unsupported" });
+    expect(await s.call("task.result.image", { task: "t-1", run: "1", artifact: 1 })).toEqual({ ok: false, code: "unsupported" });
+    const hello = await s.call("device.hello") as { ok: true; result: { features: string[] } };
+    expect(hello.result.features).not.toContain("work.result.v1");
+
+    const v = world({ taskResult: p => { v.principals.push(p); return { screenshots: [], checks: null }; }, taskResultImage: () => ({ data: "" }) });
+    const t = await connect(v, await pairPhone(v));
+    expect(((await t.call("device.hello")) as { ok: true; result: { features: string[] } }).result.features).toContain("work.result.v1");
+    expect(await t.call("task.result", { task: "t-1" })).toMatchObject({ ok: true, result: { screenshots: [], checks: null } });
+    expect(v.principals.every(p => p.kind === "paired-device" && p.requestFromThisComputer === false)).toBe(true);
+  });
+
   test("before hello only a PING and the hello: anything else drops the session", async () => {
     const w = world();
     const phone = await pairPhone(w);

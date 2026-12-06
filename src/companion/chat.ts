@@ -118,6 +118,8 @@ const WATCH_TOOLS = 12;
 const WATCH_LABEL_CHARS = 120;
 const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
+/** A chat watch re-reads with no wake-up this often: only a missed signal waits for it. */
+const CHAT_WATCH_SAFETY_NET_MS = 15_000;
 
 type ThreadAsked = { kind: "lead" } | { kind: "task"; task: string };
 type ThreadResolved = { scope: LeadThreadScope; key: string; family: TaskFamily | null };
@@ -294,7 +296,8 @@ export function boundedRead(head: Record<string, unknown>, messages: PhoneMessag
   };
 }
 
-export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandlers & { turnStarted: (thread: number) => void; close: () => void } {
+export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandlers & { turnStarted: (thread: number) => void; close: () => void;
+  liveRoomOf: (principal: PairedDevicePrincipal, task: string | null) => { key: string; fingerprint: () => string | null; valid: () => boolean } | null } {
   const { runtime } = deps;
   const store: Store = runtime.store;
   const nowMs = deps.nowMs ?? (() => runtime.clock().getTime());
@@ -618,7 +621,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     watchers.add(onWake);
     demoListeners.add(demoListener);
     const unsubscribeBus = deps.subscribeBus?.(onWake) ?? (() => {});
-    const timer = setInterval(tick, deps.watchPollMs ?? 2_000);
+    // Every write wakes it (the bus), a reply starting wakes it (turnStarted) and a running reply speaks through its own
+    // listener: the timer is only a safety net for a missed signal.
+    const timer = setInterval(tick, deps.watchPollMs ?? CHAT_WATCH_SAFETY_NET_MS);
     timer.unref?.();
     function stop(): void {
       if (closed) return;
@@ -911,6 +916,28 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     chatCardDismiss: (principal, params) => cardDismiss(principal, params),
     chatWatchSubscribe: watch,
     ...(attachmentHandlers === undefined ? {} : { attachments: attachmentHandlers }),
+    /** The phone's chat room on workspace.events (server/live.ts deviceStream): the lead conversation (null) or one task's,
+     * if this approver may watch it now; it changes when the chat watch would say `changed` (threadFingerprint). */
+    liveRoomOf: (principal, task) => {
+      let who: VerifiedApprover, resolved: ThreadResolved;
+      try {
+        admit(principal);
+        who = approverOf(principal);
+        resolved = resolveThread(principal, task === null ? { kind: "lead" } : { kind: "task", task });
+      } catch { return null; }
+      const asked: ThreadAsked = resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id };
+      return {
+        key: resolved.key,
+        fingerprint: () => {
+          if (store.isDemo() && resolved.family === null) return demoFingerprint(resolved.key);
+          const found = store.liveLeadThreadFor(who.name, resolved.scope);
+          return found !== null && found.ceilingDigest === who.ceilingDigest ? threadFingerprint(found.id, who.name) : "none";
+        },
+        valid: () => {
+          try { admit(principal); approverOf(principal); resolveThread(principal, asked); return true; } catch { return false; }
+        },
+      };
+    },
     /** A reply starts in some thread (server/chat.ts beginLiveTurn): every watch looks now. */
     turnStarted: () => { for (const watcher of watchers) watcher(); },
     close: () => { if (sweeper !== null) clearInterval(sweeper); },

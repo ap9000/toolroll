@@ -26,7 +26,7 @@ import { COMPLETION_ACTION, LANDED_ACTOR } from "./result-completion.js";
 import { admitProject } from "./project-admission.js";
 import { ENV_ALLOWLIST, RemoteMains } from "./remote-main.js";
 import { TEARDOWN_FLAGS, WRITE_VIEW_FLAGS } from "./teardown-git.js";
-import { AUTO_ITEMS, LANDED_CLEANED_ACTION, finishLanded as finishWith, gitOf, landedBacklog, landedProof, landedResults as resultsWith, recordBranchIntent, recordLandedIntent, remoteLandedProof, type Git } from "./landed-cleanup.js";
+import { AUTO_ITEMS, LANDED_CLEANED_ACTION, finishLanded as finishWith, gitOf, hasLandedBacklog, landedBacklog, landedProof, landedResults as resultsWith, reconcileLanded, recordBranchIntent, recordLandedIntent, remoteLandedProof, type Git } from "./landed-cleanup.js";
 
 const DAY = 86_400_000;
 const NOW = new Date();
@@ -257,14 +257,19 @@ describe("completion trusts nothing a build can write", () => {
     expect(fetches.length).toBeGreaterThan(0);
     for (const args of fetches) {
       expect(args[0]).toBe("--git-dir");
-      expect(args[1]!.startsWith(join(root, ".remote-main-"))).toBe(true);
+      expect(args[1]!.startsWith(join(root, ".remote-mains") + "/")).toBe(true);
       expect(args).toEqual(expect.arrayContaining(["core.hooksPath=/dev/null", "protocol.ext.allow=never", "credential.helper="]));
       expect([trustedUrl, repo]).toContain(args[args.indexOf("--") + 1]);
       expect(args).toContain(args.includes(trustedUrl) ? "protocol.file.allow=never" : "protocol.file.allow=always");
     }
     expect(fetches.filter(args => args.includes(repo)).map(args => args.at(-1))).toEqual([`+${picked.head}:refs/toolroll/results/${picked.head}`]);
-    // The private directories are gone after the pass.
-    expect(existsSync(root) ? readdirSync(root).filter(name => name.startsWith(".remote-main-")) : []).toEqual([]);
+    // No per-pass folders: the project's one private directory (and its .main sidecar) is kept for the next pass, holding only remote main.
+    expect(readdirSync(root).filter(name => name.startsWith(".remote-main"))).toEqual([".remote-mains"]);
+    const entries = readdirSync(join(root, ".remote-mains"));
+    const kept = entries.filter(name => !name.endsWith(".main")).map(name => join(root, ".remote-mains", name));
+    expect(kept).toHaveLength(1);
+    expect(entries.filter(name => name.endsWith(".main"))).toHaveLength(1);
+    expect(sh(dir, ["--git-dir", kept[0]!, "for-each-ref", "--format=%(refname)"])).toBe("refs/toolroll/remote-main");
   });
 
   test("a failed re-fetch before teardown keeps every item pending", async () => {
@@ -914,5 +919,40 @@ describe("teardown runs no command a build planted in the shared repository", ()
     for (const done of [["worktree", "remove", work.path], ["update-ref", "--no-deref", "-d", "refs/heads/toolroll/routed", work.head]])
       expect(ran).toContainEqual(done);
     expect(ran.some(args => args.includes("status"))).toBe(true);
+  });
+
+  test("c6: a project with no landed backlog runs zero git commands and creates no private Git directory", async () => {
+    expect(hasLandedBacklog(store, repo)).toBe(false);
+    let localCalls = 0;
+    let remoteCalls = 0;
+    const countingGit = gitOf((file, args, options) => { localCalls++; return run(file, args, options); });
+    const countingRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    try {
+      const result = await reconcileLanded(store, pool, countingGit, countingRemotes, repo, root, () => NOW);
+      expect(result).toEqual({ completed: [], steps: [] });
+      expect(localCalls).toBe(0);
+      expect(remoteCalls).toBe(0);
+      expect(existsSync(join(root, ".remote-mains"))).toBe(false);
+    } finally {
+      await countingRemotes.close();
+    }
+
+    // Once a settled result exists, backlog is true; after it lands and cleans up, backlog returns to false and runs zero git.
+    const work = await built("done-once", { "src/once.ts": "once\n" });
+    expect(hasLandedBacklog(store, repo)).toBe(true);
+    merged(work, 44);
+    const cleaned = await reconcile();
+    expect(cleaned.code).toBe(EXIT.ok);
+    expect(hasLandedBacklog(store, repo)).toBe(false);
+    localCalls = 0;
+    remoteCalls = 0;
+    const againRemotes = new RemoteMains(store, (file, args, options) => { remoteCalls++; return remoteRun(file, args, options); }, root);
+    try {
+      expect(await reconcileLanded(store, pool, countingGit, againRemotes, repo, root, () => NOW)).toEqual({ completed: [], steps: [] });
+      expect(localCalls).toBe(0);
+      expect(remoteCalls).toBe(0);
+    } finally {
+      await againRemotes.close();
+    }
   });
 });

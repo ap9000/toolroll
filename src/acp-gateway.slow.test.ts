@@ -5,10 +5,10 @@
  * agent that isn't checked, or whose files changed since, never starts.
  */
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import { launchOf } from "./acp-attest.js";
 import type { AcpControl } from "./exec.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
@@ -36,7 +36,12 @@ function git(cwd: string, ...args: string[]): void {
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], { cwd, stdio: "ignore" });
 }
 
-beforeEach(() => {
+// The plane is set up once (a repository and its task worktree, the agent's copy, a registered runner holding the task's
+// lease, and its started run), then copied aside with its store closed. Each test gets a byte-identical copy restored at
+// the same path, so the absolute paths in the database and the worktree's link still hold, and no test sees another's
+// files or rows.
+let kept: string;
+beforeAll(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-acp-gw-")));
   home = join(dir, "home");
   mkdirSync(home);
@@ -64,8 +69,17 @@ beforeEach(() => {
   if (!took.ok) throw new Error(took.reason);
   store.saveWorktree({ path: worktree, repo, branch: "task", runner: RUNNER, taskRef: ref, createdAt: T0.toISOString(), leasedAt: T0.toISOString(), releasedAt: null, verified: true });
   runId = store.startRun({ taskRef: ref, leaseId: "lease-1", runner: RUNNER, branch: "task", worktree, route: { routeDigest: "legacy", phase: "build", provider: "opencode", model: "fake/model", chosen: "legacy" }, now: T0 });
+  store.close();
+  kept = `${dir}.kept`;
+  cpSync(dir, kept, { recursive: true, verbatimSymlinks: true });
+  rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(() => {
+  cpSync(kept, dir, { recursive: true, verbatimSymlinks: true });
+  store = openStore(join(dir, "state.db"));
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+afterAll(() => { rmSync(kept, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); });
 
 function check(): void {
   const launch = launchOf(realpathSync(agent), process.env["PATH"] ?? "");
@@ -73,11 +87,15 @@ function check(): void {
   store.recordAcpAttestation({ provider: "opencode", runner: RUNNER, launch, agent: { name: "FakeCode", version: "1.0.0" }, cliVersion: "1.0.0", models: ["fake/model"], checks: ["test"], recordedBy: "test" }, T0);
 }
 
+/** The shutdown ladder's steps and the pipes' window after exit, shortened for tests: every step is still taken in turn
+ * (session/close's answer, then EOF, then SIGTERM, then SIGKILL), each in seconds rather than the plane's own. */
+const SHUTDOWN_MS = { close: 1_000, eof: 2_000, term: 1_000 };
+const PIPES_AFTER_EXIT_MS = 1_000;
 function run(mode: string, extra: { idleTimeoutMs?: number; timeoutMs?: number; onControl?: (control: AcpControl) => void; handshakeMs?: number } = {}): Promise<InvokeResult> {
   const env = { FAKE_ACP: mode, FAKE_ACP_LOG: join(worktree, ".agent.log"), FAKE_ACP_RAN: join(worktree, ".ran") };
   return invokeAgent(store, runId, SPEC, ASK, {
     keyHome: home, env, idleTimeoutMs: extra.idleTimeoutMs ?? 20_000, timeoutMs: extra.timeoutMs ?? 60_000,
-    ...(extra.onControl === undefined && extra.handshakeMs === undefined ? {} : { acp: { prompt: "", model: "", expect: null, ...(extra.onControl === undefined ? {} : { onControl: extra.onControl }), ...(extra.handshakeMs === undefined ? {} : { handshakeMs: extra.handshakeMs }) } }),
+    acp: { prompt: "", model: "", expect: null, shutdownMs: SHUTDOWN_MS, pipesAfterExitMs: PIPES_AFTER_EXIT_MS, ...(extra.onControl === undefined ? {} : { onControl: extra.onControl }), ...(extra.handshakeMs === undefined ? {} : { handshakeMs: extra.handshakeMs }) },
   });
 }
 const ran = () => existsSync(join(worktree, ".ran"));
