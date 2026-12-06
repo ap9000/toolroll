@@ -306,15 +306,17 @@ export const storageSizes = new StorageSizes();
 
 /**
  * Freed bytes for the folders a slim is about to remove: uses each folder's cached size when `cache` holds it,
- * otherwise measures just that folder through `measure` (by default the bounded async `diskBytesAsync`/`treeBytesAsync`
- * path). Skipped folders (`node_modules`, `.remote-main-*`, `.remote-mains`) always read 0 and are never measured, and
- * a failed measure reads 0.
+ * otherwise measures just that folder through `measure` (by default `treeBytesAsync` — the bounded async walker:
+ * entry limit, no symlinks, no `du`). Skipped folders (`node_modules`, `.remote-main-*`, `.remote-mains`) always
+ * read 0 and are never measured, and a failed measure reads 0.
  */
 export async function slimBytes(
   paths: readonly string[],
   cache: Pick<StorageSizes, "sizeOf"> = storageSizes,
-  measure: (path: string) => Promise<number> = async path => (await diskBytesAsync([path])).get(path) ?? 0,
+  measure?: (path: string) => Promise<number>,
+  options?: { maxEntries?: number },
 ): Promise<number> {
+  const walk = measure ?? ((path: string) => treeBytesAsync(path, options));
   let total = 0;
   for (const path of paths) {
     if (walkSkips(basename(path))) continue;
@@ -324,7 +326,7 @@ export async function slimBytes(
       continue;
     }
     try {
-      const bytes = await measure(path);
+      const bytes = await walk(path);
       if (Number.isFinite(bytes) && bytes > 0) total += bytes;
     } catch { /* sizes are for display; a failed measure reads 0 */ }
   }

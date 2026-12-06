@@ -1,14 +1,15 @@
 /**
- * Worker event-loop lag monitor: keeps one unref'd interval and logs a single line whenever a tick arrives more
- * than `thresholdMs` (1 s by default) past its scheduled `everyMs` (250 ms) cadence, naming the block's length and
- * the labelled work running when it happened (anything active at the previous tick plus anything entered since).
+ * Worker event-loop lag monitor: keeps one unref'd self-rearming timer (50 ms cadence by default) and logs a single
+ * line whenever a tick arrives more than `thresholdMs` (1 s by default) past its expected fire time, naming the
+ * block's length and the labelled work running when it happened (anything active at the previous tick plus anything
+ * entered since).
  */
 
-export type LoopLagHandle = ReturnType<typeof setInterval> | { unref?: () => void };
+export type LoopLagHandle = ReturnType<typeof setTimeout> | { unref?: () => void };
 
 export type LoopLagTimers = {
-  setInterval: (fn: () => void, ms: number) => LoopLagHandle;
-  clearInterval: (handle: LoopLagHandle) => void;
+  setTimeout: (fn: () => void, ms: number) => LoopLagHandle;
+  clearTimeout: (handle: LoopLagHandle) => void;
 };
 
 export type LoopLagOptions = {
@@ -25,20 +26,21 @@ export type LoopLag = {
 };
 
 const DEFAULT_TIMERS: LoopLagTimers = {
-  setInterval: (fn, ms) => setInterval(fn, ms),
-  clearInterval: handle => clearInterval(handle as ReturnType<typeof setInterval>),
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };
 
 export function startLoopLag(options: LoopLagOptions): LoopLag {
   const thresholdMs = options.thresholdMs ?? 1_000;
-  const everyMs = options.everyMs ?? 250;
+  const everyMs = options.everyMs ?? 50;
   const now = options.now ?? (() => Date.now());
   const timers = options.timers ?? DEFAULT_TIMERS;
 
   const active = new Map<string, number>();
   let activeAtLastTick = new Set<string>();
   const enteredSinceLastTick = new Set<string>();
-  let lastTick = now();
+  let expected = 0;
+  let handle: LoopLagHandle | null = null;
   let stopped = false;
 
   const enter = (label: string): void => {
@@ -51,21 +53,29 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
     else active.set(label, count - 1);
   };
 
-  const handle = timers.setInterval(() => {
+  const onTick = (): void => {
+    handle = null;
     if (stopped) return;
     const current = now();
-    const elapsed = current - lastTick;
-    const lagMs = elapsed - everyMs;
+    const lagMs = current - expected;
     if (lagMs > thresholdMs) {
       const labels = [...new Set([...activeAtLastTick, ...enteredSinceLastTick, ...active.keys()])];
       const during = labels.length === 0 ? "idle" : labels.join(", ");
       options.say(`event loop blocked for ${(lagMs / 1000).toFixed(1)}s (${during})`);
     }
-    lastTick = current;
     activeAtLastTick = new Set(active.keys());
     enteredSinceLastTick.clear();
-  }, everyMs);
-  (handle as { unref?: () => void })?.unref?.();
+    arm(current);
+  };
+
+  const arm = (armedAt: number): void => {
+    if (stopped) return;
+    expected = armedAt + everyMs;
+    handle = timers.setTimeout(onTick, everyMs);
+    (handle as { unref?: () => void })?.unref?.();
+  };
+
+  arm(now());
 
   return {
     during<T>(label: string, fn: () => T): T {
@@ -85,7 +95,10 @@ export function startLoopLag(options: LoopLagOptions): LoopLag {
     stop(): void {
       if (stopped) return;
       stopped = true;
-      timers.clearInterval(handle);
+      if (handle !== null) {
+        timers.clearTimeout(handle);
+        handle = null;
+      }
     },
   };
 }

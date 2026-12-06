@@ -5,12 +5,12 @@
  */
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { run, type RunOptions } from "./exec.js";
-import { REMOTE_MOVED, RemoteMains, parseRemoteUrl, remoteUrlProblem, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { REMOTE_MOVED, RemoteMains, forgetRecordedMains, parseRemoteUrl, remoteUrlProblem, sweepRemoteMainLeftovers } from "./remote-main.js";
 
 let dir: string, store: Store;
 beforeEach(() => {
@@ -108,7 +108,11 @@ test("a fetch runs in a private directory with system, global and replace config
   expect(fetchCall.args.filter(arg => arg.startsWith("credential.helper="))).toEqual(["credential.helper="]);
   await remotes.close();
   expect(readdirSync(scratch)).toEqual([".remote-mains"]);
-  expect(readdirSync(join(scratch, ".remote-mains"))).toHaveLength(1);
+  if (!read.ok) throw new Error(read.why);
+  const name = basename(read.remote.gitDir);
+  expect(readdirSync(join(scratch, ".remote-mains")).sort()).toEqual([name, `${name}.main`]);
+  expect(readFileSync(`${read.remote.gitDir}.main`, "utf8").trim()).toBe(read.remote.main);
+  if (process.platform !== "win32") expect(statSync(`${read.remote.gitDir}.main`).mode & 0o777).toBe(0o600);
 });
 
 const sh = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim();
@@ -255,7 +259,7 @@ test("ls-remote skips fetch when main is unchanged, fetches when it moves, and f
   ]));
   await unchanged.close();
 
-  // Changed remote: one ls-remote followed by one hardened fetch, updating the recorded sha.
+  // Changed remote: one ls-remote followed by one hardened fetch, updating the recorded sha and .main sidecar file.
   writeFileSync(join(repo, "moved"), "moved\n");
   sh(repo, ["add", "."]);
   sh(repo, ["commit", "-qm", "move main"]);
@@ -268,60 +272,90 @@ test("ls-remote skips fetch when main is unchanged, fetches when it moves, and f
   expect(three.remote.main).toBe(nextHead);
   expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
   expect(calls.filter(args => args.includes("fetch"))).toHaveLength(1);
+  expect(readFileSync(`${one.remote.gitDir}.main`, "utf8").trim()).toBe(nextHead);
   await changed.close();
 
-  // Unchanged again after the move: recorded sha updated, so once more only ls-remote runs.
+  // Simulated worker restart (process map cleared): reads <dir>.main and costs exactly one ls-remote, no rev-parse, no fetch.
+  forgetRecordedMains();
   calls.length = 0;
-  const afterMove = remotes();
-  const four = await afterMove.read(repo);
+  const afterRestart = remotes();
+  const four = await afterRestart.read(repo);
   if (!four.ok) throw new Error(four.why);
   expect(four.remote.main).toBe(nextHead);
   expect(calls).toHaveLength(1);
   expect(calls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
   expect(calls.filter(args => args.includes("rev-parse"))).toEqual([]);
   expect(calls.filter(args => args.includes("fetch"))).toEqual([]);
-  await afterMove.close();
+  await afterRestart.close();
 
-  // A kept directory with no recorded sha (as after a worker start) runs rev-parse once without fetching, then caches it.
+  // Corrupt, symlinked, or missing <dir>.main on a cold map falls back to rev-parse once without fetching, and heals the file.
   const coldScratch = join(dir, "evidence-cold");
   cpSync(join(scratch, ".remote-mains"), join(coldScratch, ".remote-mains"), { recursive: true });
+  const coldDir = join(coldScratch, ".remote-mains", basename(one.remote.gitDir));
+  const coldMain = `${coldDir}.main`;
+  const fakeTarget = join(dir, "fake-main");
+  writeFileSync(fakeTarget, `${nextHead}\n`);
   const coldCalls: (readonly string[])[] = [];
   const coldRemotes = () => new RemoteMains(store, (file, args, options) => {
     coldCalls.push(args);
     return run(file, args.includes(TRUSTED) ? args.map(arg => arg === TRUSTED ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg) : args, options);
   }, coldScratch, "");
-  const coldFirst = coldRemotes();
-  const coldOne = await coldFirst.read(repo);
-  if (!coldOne.ok) throw new Error(coldOne.why);
-  expect(coldOne.remote.main).toBe(nextHead);
-  expect(coldCalls.filter(args => args.includes("init"))).toEqual([]);
-  expect(coldCalls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
-  expect(coldCalls.filter(args => args.includes("rev-parse"))).toHaveLength(1);
-  expect(coldCalls.filter(args => args.includes("fetch"))).toEqual([]);
-  await coldFirst.close();
+  for (const [label, corrupt] of [
+    ["corrupt text", () => writeFileSync(coldMain, "not-a-sha\n")],
+    ["oversized", () => writeFileSync(coldMain, `${nextHead}\n${"x".repeat(80)}`)],
+    ["symlink", () => { rmSync(coldMain, { force: true }); symlinkSync(fakeTarget, coldMain); }],
+    ["missing", () => rmSync(coldMain, { force: true })],
+  ] as const) {
+    corrupt();
+    forgetRecordedMains();
+    coldCalls.length = 0;
+    const cold = coldRemotes();
+    const res = await cold.read(repo);
+    if (!res.ok) throw new Error(`${label}: ${res.why}`);
+    expect(res.remote.main, label).toBe(nextHead);
+    expect(coldCalls.filter(args => args.includes("init")), label).toEqual([]);
+    expect(coldCalls.filter(args => args.includes("ls-remote")), label).toHaveLength(1);
+    expect(coldCalls.filter(args => args.includes("rev-parse")), label).toHaveLength(1);
+    expect(coldCalls.filter(args => args.includes("fetch")), label).toEqual([]);
+    expect(readFileSync(coldMain, "utf8").trim(), label).toBe(nextHead);
+    await cold.close();
+  }
+  // After healing, another cold restart costs only one ls-remote.
+  forgetRecordedMains();
   coldCalls.length = 0;
-  const coldSecond = coldRemotes();
-  const coldTwo = await coldSecond.read(repo);
-  if (!coldTwo.ok) throw new Error(coldTwo.why);
-  expect(coldTwo.remote.main).toBe(nextHead);
+  const coldHealed = coldRemotes();
+  const healed = await coldHealed.read(repo);
+  if (!healed.ok) throw new Error(healed.why);
+  expect(healed.remote.main).toBe(nextHead);
   expect(coldCalls).toHaveLength(1);
   expect(coldCalls.filter(args => args.includes("ls-remote"))).toHaveLength(1);
-  await coldSecond.close();
+  await coldHealed.close();
 
-  // A kept directory that is discarded and re-made drops its recorded sha and falls back to rev-parse once before fetching.
+  // A kept directory that is discarded removes its .main file before re-init/fetch; a failed fetch leaves no stale .main file.
+  const mainPath = `${one.remote.gitDir}.main`;
+  expect(existsSync(mainPath)).toBe(true);
   writeFileSync(join(one.remote.gitDir, "shallow"), nextHead);
+  let sawMainDuringInit: boolean | null = null;
+  const failingFetch = new RemoteMains(store, (file, args, options) => {
+    if (args.includes("init")) sawMainDuringInit = existsSync(mainPath);
+    if (args.includes("fetch")) return Promise.resolve({ code: 128, stdout: "", stderr: "fatal: offline", timedOut: false, notFound: false });
+    return run(file, args.includes(TRUSTED) ? args.map(arg => arg === TRUSTED ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg) : args, options);
+  }, scratch, "");
+  expect(await failingFetch.read(repo)).toEqual({ ok: false, why: "Toolroll couldn't read the project's remote main" });
+  expect(sawMainDuringInit).toBe(false);
+  expect(existsSync(mainPath)).toBe(false);
+  await failingFetch.close();
+
+  // Recovery after discard: re-fetches and writes <dir>.main, so a subsequent cold restart costs one ls-remote.
   calls.length = 0;
   const remade = remotes();
   const five = await remade.read(repo);
   if (!five.ok) throw new Error(five.why);
   expect(five.remote.main).toBe(nextHead);
-  const fetchAt = calls.findIndex(args => args.includes("fetch"));
-  expect(fetchAt).toBeGreaterThan(0);
-  const beforeFetch = calls.slice(0, fetchAt);
-  expect(beforeFetch.filter(args => args.includes("init"))).toHaveLength(1);
-  expect(beforeFetch.filter(args => args.includes("ls-remote"))).toHaveLength(1);
-  expect(beforeFetch.filter(args => args.includes("rev-parse"))).toHaveLength(1);
+  expect(existsSync(mainPath)).toBe(true);
+  expect(readFileSync(mainPath, "utf8").trim()).toBe(nextHead);
   await remade.close();
+  forgetRecordedMains();
   calls.length = 0;
   const afterRemade = remotes();
   const six = await afterRemade.read(repo);

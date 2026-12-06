@@ -25,6 +25,12 @@ import { hangingSweep } from "../test/sweep-process.js";
 import { sweepSchedule } from "./storage-sweep-schedule.js";
 import { lastSweep } from "./storage-sweep.js";
 import { saveProjectConcurrency } from "./project-concurrency.js";
+import { INSTALLATION_SCOPE } from "./agentconfig.js";
+import { recordCatalog } from "./model-catalog.js";
+import { saveResultRecord, liveEarnedRules, type RuleDoor } from "./route-store.js";
+import { acceptSuggestion, ruleById, suggestionsFor } from "./route-rules.js";
+import { approve, propose } from "./scope.js";
+import type { RecordValue } from "./route-results.js";
 import { presented, OK, T0, AGENT_SAID, registerRunner, concludeDone, proveChangedPath } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
@@ -347,6 +353,183 @@ describe("watch — the loop, zero tokens idle", () => {
       expect(failures).toBeGreaterThan(0);
       expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true });
     } finally { prune.mockRestore(); }
+  });
+
+  test("startup gate switches off a tripped earned rule and holds its task before worktree adoption and admission, even while the remote ls-remote is pending", async () => {
+    const { runnerToken, approverToken } = await setup();
+    // A finished result whose branch is still there so reconcileAfterPart runs ls-remote against the recorded remote.
+    await approved("t-landed", approverToken);
+    expect(await run(["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"])).toBe(EXIT.ok);
+
+    const project = realpathSync(repo);
+    const now = new Date();
+    const acceptedAt = new Date(now.getTime() - 2 * 86_400_000);
+    const HAIKU = "claude-haiku-5-5";
+    let rule = -1;
+    let ruledRef = -1;
+    const seedStore = openStore(db);
+    try {
+      seedStore.upsertProject(project, "repo", now, { remoteUrl: "https://trusted.example/repo.git" });
+      seedStore.setPhaseTierConfig(INSTALLATION_SCOPE, "build", "light", "claude", "sonnet", "alex", acceptedAt);
+      recordCatalog(seedStore, [
+        { source: "claude", id: HAIKU, name: "Claude Haiku 5.5", inputUsd: 1, outputUsd: 5, context: null, tools: true, releasedAt: null },
+        { source: "claude", id: "sonnet", name: "Claude Sonnet", inputUsd: 3, outputUsd: 15, context: null, tools: true, releasedAt: null },
+      ], acceptedAt);
+      const seedRecord = (id: string, state: RecordValue["state"], when: Date) => {
+        seedStore.createTask({ id, title: id }, acceptedAt);
+        const ref = seedStore.refFor("built-in", id).id;
+        seedStore.placeTask(ref, project);
+        saveResultRecord(seedStore, {
+          taskRef: ref, task: id, repo: project, cohortSize: "small", provider: "claude", model: HAIKU, state,
+          reason: state === "rejected" ? "check-failed" : null, resultRun: null, firstStartedAt: when.toISOString(),
+          acceptedAt: null, decidedAt: null, modelFailures: 0, infraFailures: 0, apiMicrousd: 400_000,
+          subscriptionRuns: 0, subscriptionTokens: 0, unknownRuns: 0, remediationRuns: 0, selections: [],
+          settled: true, personRevisions: 0, firstCheckPassed: null, agentTurns: 0, turnsUnknownRuns: 0,
+          accumulationEnded: false,
+        }, when);
+      };
+      for (let i = 0; i < 10; i++) seedRecord(`rec-m-${i}`, "mature", new Date(acceptedAt.getTime() - (20 - i) * 3_600_000));
+      const [offer] = suggestionsFor(seedStore, project, acceptedAt);
+      expect(offer).toBeDefined();
+      const person: RuleDoor = {
+        kind: "person",
+        person: { actor: "alex", generation: seedStore.accountOf("alex")!.generation, method: "password-now", live: () => true },
+      };
+      const accepted = acceptSuggestion(seedStore, { repo: project, id: offer!.id }, person, acceptedAt);
+      if (!accepted.ok) throw new Error(accepted.problem);
+      rule = accepted.rule;
+      expect(liveEarnedRules(seedStore, project).map(one => one.id)).toContain(rule);
+
+      // Ready small task approved under the earned rule (filed first, so lanes would pick it if unheld).
+      seedStore.createTask({ id: "t-ruled", title: "Small task under earned rule" }, acceptedAt);
+      ruledRef = seedStore.refFor("built-in", "t-ruled").id;
+      seedStore.placeTask(ruledRef, project);
+      seedStore.writeSizing(ruledRef, { size: "small", risky: false, source: "person", reason: "test" });
+      propose(seedStore, { taskId: "t-ruled", goal: "add a small guard", touches: [], now: acceptedAt });
+      const ruledScope = seedStore.getScope("t-ruled")!;
+      expect(approve(seedStore, "t-ruled", "alex", acceptedAt, ruledScope.digest, approverToken).ok).toBe(true);
+      expect(seedStore.getScope("t-ruled")!.approvedRouteJson).toContain(`"rule":${rule}`);
+
+      // Two rejections after acceptance trip the sealed trigger, while the rule stays active until startup reconcile.
+      seedRecord("rec-r-1", "rejected", new Date(acceptedAt.getTime() + 3_600_000));
+      seedRecord("rec-r-2", "rejected", new Date(acceptedAt.getTime() + 7_200_000));
+      expect(ruleById(seedStore, rule)?.state).toBe("active");
+
+      // Ordinary medium task (not under the small rule) proves admission opens and dispatches while ls-remote is held.
+      seedStore.createTask({ id: "t-ordinary", title: "Ordinary medium task" }, now);
+      const ordRef = seedStore.refFor("built-in", "t-ordinary").id;
+      seedStore.placeTask(ordRef, project);
+      seedStore.writeSizing(ordRef, { size: "medium", risky: false, source: "person", reason: "test" });
+      propose(seedStore, { taskId: "t-ordinary", goal: "add an ordinary guard", touches: [], now });
+      expect(approve(seedStore, "t-ordinary", "alex", now, seedStore.getScope("t-ordinary")!.digest, approverToken).ok).toBe(true);
+    } finally { seedStore.close(); }
+
+    let release: () => void = () => {};
+    let remoteStarted: () => void = () => {};
+    const started = new Promise<void>(done => { remoteStarted = done; });
+    let pending = false;
+    let lsRemoteCalls = 0;
+    const heldGit: Runner = (file, args, options) => {
+      if (args.includes("ls-remote") && args.includes("https://trusted.example/repo.git")) {
+        lsRemoteCalls++;
+        pending = true;
+        remoteStarted();
+        return new Promise(done => {
+          release = () => {
+            pending = false;
+            done({ code: 128, stdout: "", stderr: "released by the test", timedOut: false, notFound: false });
+          };
+        });
+      }
+      return exec(file, args, options);
+    };
+
+    let ruleOffBeforeAdopt: boolean | null = null;
+    let heldBeforeAdopt: boolean | null = null;
+    const adopt = WorktreePool.prototype.adopt;
+    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
+      const check = openStore(db);
+      try {
+        ruleOffBeforeAdopt ??= ruleById(check, rule)?.state === "switched-off";
+        heldBeforeAdopt ??= check.activeHolds(ruledRef, new Date()).some(h => h.ownerId === `rule-off:${ruledRef}`);
+      } finally { check.close(); }
+      return adopt.apply(this, args);
+    });
+
+    let dispatchedWhilePending: boolean | null = null;
+    try {
+      const built = untilDone("t-ordinary");
+      const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+        "--for", "60000", "--max", "2", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000", "--json"], async (...args) => {
+        await Promise.race([started, new Promise(done => setTimeout(done, 30_000))]); // guard: bound ceiling for a remote ls-remote that never starts; the ls-remote starting is the fact waited on
+        dispatchedWhilePending ??= pending;
+        return agent(...args);
+      }, () => {
+        const done = built.stop();
+        if (done) release();
+        return done;
+      }, heldGit).finally(built.close);
+      expect(code, lines.join("\n")).toBe(EXIT.ok);
+      expect(lsRemoteCalls).toBeGreaterThan(0);
+      expect(dispatchedWhilePending).toBe(true);
+      expect(ruleOffBeforeAdopt).toBe(true);
+      expect(heldBeforeAdopt).toBe(true);
+    } finally { release(); adoption.mockRestore(); }
+
+    const after = openStore(db);
+    try {
+      expect(ruleById(after, rule)?.state).toBe("switched-off");
+      expect(liveEarnedRules(after, project)).toEqual([]);
+      expect(after.activeHolds(ruledRef, new Date()).map(h => h.ownerId)).toContain(`rule-off:${ruledRef}`);
+      expect(Number(after.handle.prepare("SELECT COUNT(*) AS n FROM claim WHERE task_ref = ?").get(ruledRef)?.["n"])).toBe(0);
+      expect(after.runsFor(ruledRef)).toEqual([]);
+      expect(after.getTask("t-ordinary")?.state).toBe("done");
+    } finally { after.close(); }
+  });
+
+  test.each([true, false])("a throwing earned-rule check fails the startup gate and pauses admission (recover=%s)", async recover => {
+    const { runnerToken, approverToken } = await setup();
+    await approved("t-rule-gate", approverToken);
+    const observer = openStore(db);
+    const dbProto = Object.getPrototypeOf(observer.handle) as { prepare: (sql: string) => unknown };
+    const realPrepare = dbProto.prepare;
+    let ruleChecks = 0;
+    let adoptedDuringFailure = 0;
+    let spawns = 0;
+    const prepareSpy = vi.spyOn(dbProto, "prepare").mockImplementation(function (this: unknown, sql: string) {
+      if (sql.includes("COALESCE(end_reason, '') != 'not-now'")) {
+        ruleChecks++;
+        if (!recover || ruleChecks <= 2) throw new Error("simulated earned-rule check failure");
+      }
+      return realPrepare.call(this, sql);
+    });
+    const realAdopt = WorktreePool.prototype.adopt;
+    const adoption = vi.spyOn(WorktreePool.prototype, "adopt").mockImplementation(async function (this: WorktreePool, ...args) {
+      if (!recover || ruleChecks <= 2) adoptedDuringFailure++;
+      return realAdopt.apply(this, args);
+    });
+    try {
+      const built = untilDone("t-rule-gate");
+      const code = await run(["watch", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool,
+        "--for", "60000", "--max", "1", "--reconcile-every", "25", "--json"], async (...args) => {
+        expect(ruleChecks).toBeGreaterThan(2);
+        spawns++;
+        return agent(...args);
+      }, () => recover ? built.stop() : ruleChecks >= 3).finally(built.close);
+      expect(code, lines.join("\n")).toBe(recover ? EXIT.ok : EXIT.failed);
+      expect(adoptedDuringFailure).toBe(0);
+      expect(spawns).toBe(recover ? 1 : 0);
+      expect(ruleChecks).toBeGreaterThanOrEqual(3);
+      if (!recover) {
+        expect(JSON.parse(lines.join("\n"))).toMatchObject({ reason: "reconciliation-failed", ticks: 0 });
+        const ref = observer.refFor("built-in", "t-rule-gate").id;
+        expect(Number(observer.handle.prepare("SELECT COUNT(*) AS n FROM claim WHERE task_ref = ?").get(ref)?.["n"])).toBe(0);
+      }
+    } finally {
+      prepareSpy.mockRestore();
+      adoption.mockRestore();
+      observer.close();
+    }
   });
 
   test("legacy queued reviews retire without agent calls, verdict changes or retry loops", async () => {

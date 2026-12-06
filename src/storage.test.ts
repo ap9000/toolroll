@@ -1,5 +1,5 @@
 /** Measuring checkouts never holds the console's event loop: `du` is awaited, not run synchronously. */
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -192,4 +192,44 @@ test("slimBytes uses cached child sizes, measures uncached ones once, skips node
   measured.length = 0;
   expect(await slimBytes(["/wt/a/dist", "/wt/a/build", "/wt/a/node_modules", "/wt/a/broken"], cache, measure)).toBe(8192 + 4096);
   expect(measured).toEqual(["/wt/a/build", "/wt/a/broken"]);
+});
+
+test("slimBytes default measure uses the bounded async walker: stops at maxEntries, never follows links, skips node_modules, never spawns du", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "so-slim-default-"));
+  const savedPath = process.env.PATH;
+  try {
+    const dist = join(dir, "dist");
+    const outside = join(dir, "outside");
+    mkdirSync(join(dist, "node_modules"), { recursive: true });
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "huge"), "x".repeat(2_000_000));
+    writeFileSync(join(dist, "node_modules", "dep"), "x".repeat(2_000_000));
+    for (let i = 0; i < 60; i++) writeFileSync(join(dist, `f${i}.js`), "a".repeat(8_192));
+    symlinkSync(outside, join(dist, "linked-outside"));
+
+    // Replace PATH with a trap `du` so spawning `du` would fail/record loudly.
+    const bin = join(dir, "bin");
+    const duRan = join(dir, "du-ran");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "du"), `#!/bin/sh\necho ran > "${duRan}"\nexit 1\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${savedPath ?? ""}`;
+
+    const emptyCache = new StorageSizes();
+    const full = await slimBytes([dist, join(dist, "node_modules")], emptyCache);
+    expect(full).toBe(await treeBytesAsync(dist));
+    expect(full).toBeGreaterThan(0);
+    // Neither the 2 MB symlink target nor the 2 MB node_modules file is counted.
+    expect(full).toBeLessThan(1_500_000);
+
+    // Small injected entry bound stops early, strictly below the full tree size.
+    const bounded = await slimBytes([dist], emptyCache, undefined, { maxEntries: 10 });
+    expect(bounded).toBeGreaterThan(0);
+    expect(bounded).toBeLessThan(full);
+
+    // Verify `du` was never invoked.
+    expect(existsSync(duRan)).toBe(false);
+  } finally {
+    process.env.PATH = savedPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

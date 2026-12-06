@@ -16892,7 +16892,8 @@ const LEFTOVER_SWEEP_LIMIT = 8;
 
 /**
  * The part of a reconcile pass that must finish before any claim: dead-run recovery, run close-out,
- * reaping, the live-log sweep and worktree adoption. A failure here is the pass's failure (new work stays paused).
+ * reaping, the live-log sweep, result-record re-evaluation and earned-rule enforcement, and worktree adoption.
+ * A failure here is the pass's failure (new work stays paused).
  */
 async function reconcileGatePart(
   flags: Map<string, string | true>,
@@ -16967,6 +16968,13 @@ async function reconcileGatePart(
   const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
   // What each agent did last goes by the same rules, from its own row.
   try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
+
+  // Result records and earned rules (results-routing.md): re-evaluate finished families, switch off any rule whose
+  // sealed trigger has fired, and hold tasks approved under it before worktree adoption and before admission opens
+  // so no lane can claim one. Any throw fails the gate and keeps admission paused until a pass succeeds.
+  const project = canonicalProject(repo) ?? resolve(repo);
+  reevaluateResultRecords(store, project, context.evidenceRoot, clock());
+  routeRulesPass(store, project, clock());
 
   const worktrees = new WorktreePool(store, {
     root: pool,

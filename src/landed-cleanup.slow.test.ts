@@ -263,10 +263,12 @@ describe("completion trusts nothing a build can write", () => {
       expect(args).toContain(args.includes(trustedUrl) ? "protocol.file.allow=never" : "protocol.file.allow=always");
     }
     expect(fetches.filter(args => args.includes(repo)).map(args => args.at(-1))).toEqual([`+${picked.head}:refs/toolroll/results/${picked.head}`]);
-    // No per-pass folders: the project's one private directory is kept for the next pass, holding only remote main.
+    // No per-pass folders: the project's one private directory (and its .main sidecar) is kept for the next pass, holding only remote main.
     expect(readdirSync(root).filter(name => name.startsWith(".remote-main"))).toEqual([".remote-mains"]);
-    const kept = readdirSync(join(root, ".remote-mains")).map(name => join(root, ".remote-mains", name));
+    const entries = readdirSync(join(root, ".remote-mains"));
+    const kept = entries.filter(name => !name.endsWith(".main")).map(name => join(root, ".remote-mains", name));
     expect(kept).toHaveLength(1);
+    expect(entries.filter(name => name.endsWith(".main"))).toHaveLength(1);
     expect(sh(dir, ["--git-dir", kept[0]!, "for-each-ref", "--format=%(refname)"])).toBe("refs/toolroll/remote-main");
   });
 

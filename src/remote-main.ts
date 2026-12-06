@@ -13,9 +13,9 @@
  * Every doubt fails closed: no recorded remote, a URL that isn't allowed, a failed fetch or a remote without main all
  * read as "not proven", and the task stays for a person.
  */
-import { createHash } from "node:crypto";
-import { lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
-import { lstat, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { constants, lstatSync, readFileSync, existsSync, realpathSync } from "node:fs";
+import { lstat, mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { REMOTE_MAINS_FOLDER } from "./storage.js";
 import { run, type ExecResult } from "./exec.js";
@@ -132,6 +132,43 @@ const UNREAD = "Toolroll couldn't read the project's remote main";
 const turns = new Map<string, Promise<unknown>>();
 /** Last-checked `refs/toolroll/remote-main` commit per kept private directory, so an unchanged remote costs one `ls-remote`. */
 const recordedMain = new Map<string, string>();
+/** Test-only reset of the process-wide `recordedMain` map (simulates a worker restart with a cold map). */
+export function forgetRecordedMains(): void {
+  recordedMain.clear();
+}
+const MAIN_FILE_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const mainFile = (dir: string): string => `${dir}.main`;
+async function removeMainFile(dir: string): Promise<void> {
+  try { await rm(mainFile(dir), { recursive: true, force: true }); } catch { /* ignore */ }
+}
+async function readMainFile(dir: string): Promise<string | null> {
+  const path = mainFile(dir);
+  try {
+    const held = await lstat(path);
+    if (!held.isFile() || held.isSymbolicLink() || held.size > 64) return null;
+    const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size > 64) return null;
+      const text = (await handle.readFile("utf8")).trim();
+      return MAIN_FILE_SHA.test(text) ? text : null;
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return null;
+  }
+}
+async function writeMainFile(dir: string, sha: string): Promise<void> {
+  const target = mainFile(dir);
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmp, `${sha}\n`, { mode: 0o600, flag: "wx" });
+    await rename(tmp, target);
+  } catch {
+    try { await rm(tmp, { force: true }); } catch { /* ignore */ }
+  }
+}
 function inTurn<T>(dir: string, work: () => Promise<T>): Promise<T> {
   const before = turns.get(dir) ?? Promise.resolve();
   const mine = before.then(work, work);
@@ -228,6 +265,7 @@ export class RemoteMains {
             await rm(folder, { recursive: true, force: true });
           }
         } catch { /* made below */ }
+        await removeMainFile(dir);
         await rm(dir, { recursive: true, force: true });
         await mkdir(folder, { recursive: true });
         const made = await this.runner("git", ["init", "--quiet", "--bare", "--template=", dir],
@@ -246,34 +284,50 @@ export class RemoteMains {
     const dir = await this.dirFor(repo, url);
     if (dir === null) return { ok: false, why: UNREAD };
     const got = await inTurn(dir, async (): Promise<{ kind: "ok"; main: string } | { kind: "moved" } | { kind: "unread" }> => {
-      if (!await this.usable(dir)) return { kind: "unread" };
+      if (!await this.usable(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
       const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"]);
       if (peek.code !== 0 && redirected(peek.stderr)) return { kind: "moved" };
-      if (peek.code !== 0 || !this.clean(dir)) return { kind: "unread" };
+      if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+      if (peek.code !== 0) return { kind: "unread" };
       const line = peek.stdout.split(/\r?\n/).find(one => one.endsWith("\trefs/heads/main"));
       if (line === undefined) return { kind: "unread" };
       const remoteHead = line.slice(0, line.indexOf("\t"));
       if (!SHA.test(remoteHead)) return { kind: "unread" };
-      const known = recordedMain.get(dir);
+      let known = recordedMain.get(dir);
+      if (known === undefined) {
+        const saved = await readMainFile(dir);
+        if (saved !== null) {
+          recordedMain.set(dir, saved);
+          known = saved;
+        }
+      }
       if (known === remoteHead) {
-        return this.clean(dir) ? { kind: "ok", main: remoteHead } : { kind: "unread" };
+        if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
+        return { kind: "ok", main: remoteHead };
       }
       if (known === undefined) {
         const current = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
-        if (!this.clean(dir)) return { kind: "unread" };
+        if (!this.clean(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
         const currentMain = current.code === 0 ? current.stdout.trim() : "";
         if (SHA.test(currentMain)) {
           recordedMain.set(dir, currentMain);
-          if (currentMain === remoteHead) return { kind: "ok", main: remoteHead };
+          if (currentMain === remoteHead) {
+            await removeMainFile(dir);
+            await writeMainFile(dir, currentMain);
+            return { kind: "ok", main: remoteHead };
+          }
         }
       }
+      recordedMain.delete(dir);
+      await removeMainFile(dir);
       const fetched = await this.exec(dir, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--", url, `+refs/heads/main:${REMOTE_MAIN}`]);
       if (fetched.code !== 0 && redirected(fetched.stderr)) return { kind: "moved" };
-      if (fetched.code !== 0 || !this.clean(dir)) { recordedMain.delete(dir); return { kind: "unread" }; }
+      if (fetched.code !== 0 || !this.clean(dir)) { recordedMain.delete(dir); await removeMainFile(dir); return { kind: "unread" }; }
       const resolved = await this.exec(dir, ["rev-parse", "--verify", "--quiet", `${REMOTE_MAIN}^{commit}`]);
       const main = resolved.code === 0 ? resolved.stdout.trim() : "";
-      if (!SHA.test(main) || !this.clean(dir)) { recordedMain.delete(dir); return { kind: "unread" }; }
+      if (!SHA.test(main) || !this.clean(dir)) { recordedMain.delete(dir); await removeMainFile(dir); return { kind: "unread" }; }
       recordedMain.set(dir, main);
+      await writeMainFile(dir, main);
       return { kind: "ok", main };
     });
     if (got.kind === "moved") return { ok: false, why: REMOTE_MOVED, reason: "moved" };
