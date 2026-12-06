@@ -492,7 +492,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(followRows.at(-1)!.assignment.state).toBe("stalled");
     expect(followRows.at(-1)!.assignment.detail).toContain("Builder restarting");
 
-    const inbox = assignmentInbox(store, { kind: "coordinator", id: coord.cid, label: "ext-lead", active: true }, { consumer: "c1" }, at(5));
+    const inbox = assignmentInbox(store, { kind: "coordinator", id: coord.cid, label: "ext-lead" }, { consumer: "c1" }, at(5));
     expect(inbox.ok).toBe(true);
     if (inbox.ok) {
       expect(inbox.batch.events.every(ev => "unavailable" in ev || !(LEAD_STALL_STATES as readonly string[]).includes(ev.assignment.state))).toBe(true);

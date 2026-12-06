@@ -114,10 +114,6 @@ export function getCommitment(store: Store, id: number): Commitment | null {
  * before it failed. A turn still running has shown nothing yet, whatever it has written so far. */
 const SHOWN = (turn: string) => `EXISTS (SELECT 1 FROM mate_turn t WHERE t.id = ${turn} AND (t.state = 'answered'
   OR t.state = 'failed' AND EXISTS (SELECT 1 FROM lead_message m WHERE m.turn = t.id AND m.role = 'assistant')))`;
-/** Whether a turn's reply was shown (answered, or failed after writing assistant text to the conversation). */
-export function leadTurnShown(store: Store, turnId: number): boolean {
-  return store.handle.prepare(`SELECT 1 AS hit WHERE ${SHOWN('?')}`).get(turnId) !== undefined;
-}
 /** A promise only counts once the reply that made it was shown: one from a reply still being written, or one that
  * failed without reaching the owner, was never heard. */
 const HEARD = `(c.turn IS NULL OR ${SHOWN('c.turn')})`;

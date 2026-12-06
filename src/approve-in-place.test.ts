@@ -397,14 +397,14 @@ test("decision card's note that can't be saved refuses the approval in plain wor
 
   // The same refusal on the native (password) post: words on the task page, nothing approved.
   const nativePlan = await filed(alex, "t-unsaved-native");
-  vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "task-finished" });
+  const finished = vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "task-finished" });
   const native = await alex.post("/t/t-unsaved-native/approve", { nonce: nativePlan.nonce, digest: nativePlan.digest, token: password, note: "Keep the old route." });
   expect(native.status).toBe(400);
   expect(await native.text()).toMatch(/Not approved: your note couldn(&#39;|&#x27;|')t be saved/);
   expect(store.getScope("t-unsaved-native")?.approvedBy ?? null).toBeNull();
 
   // Pressed again (the card mints a fresh nonce each press) with the note changed: approved, and the note filed.
-  vi.mocked(store.fileSteerNote).mockRestore();
+  finished.mockRestore();
   const again = await alex.post("/t/t-unsaved/approve", { nonce: nonceOf(await alex.page("t-unsaved")), digest: plan.digest, return: "next", note: "Keep the old route, please." }, IN_PLACE);
   expect(await again.json()).toEqual({ outcome: "approved", words: "Approved." });
   expect(store.getScope("t-unsaved")?.approvedBy).toBe("alex");

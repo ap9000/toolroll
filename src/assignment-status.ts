@@ -17,7 +17,7 @@ export const ASSIGNMENT_STATUS_BASELINE = "assignment status baseline";
 const ASSIGNMENT_STATUS_SOURCE = "work" as const;
 /** Follow-only states fed by dispatch diagnosis (lead-follow.ts): never carried on coordinator or team-lead events. */
 export const LEAD_STALL_STATES = ["stalled", "skipped"] as const;
-export type LeadStallState = typeof LEAD_STALL_STATES[number];
+type LeadStallState = typeof LEAD_STALL_STATES[number];
 export type AssignmentStatusState = AssignmentSnapshot["state"] | LeadStallState;
 export type FollowStatusOverride = { state: LeadStallState; detail: string };
 /** The states that wake a lead: a result to check, a question, completion, cancellation, or a dispatch stall/skip. */

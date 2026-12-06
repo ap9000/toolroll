@@ -638,7 +638,7 @@ export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult
     ...(launch.beforeSpawn === undefined ? {} : { beforeSpawn: launch.beforeSpawn }),
     ...(launch.onSpawn === undefined ? {} : { onSpawn: launch.onSpawn }),
     envAllowlist: launch.envAllowlist ?? setupEnvAllowlistFor(launch.store),
-    env: { ...(launch.env ?? {}), TOOLROLL_TASK_BASE: launch.taskBase },
+    env: { ...launch.env, TOOLROLL_TASK_BASE: launch.taskBase },
     omitEnv: SETUP_ENV_DENYLIST,
     ...(launch.stdin === undefined ? {} : { stdin: launch.stdin }),
     ...(launch.onStdout === undefined ? {} : { onStdout: launch.onStdout }),

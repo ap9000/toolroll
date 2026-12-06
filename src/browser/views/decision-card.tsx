@@ -24,7 +24,7 @@ const RISK_ROWS: readonly { key: keyof ApprovalDecision["risk"]; label: string }
 ];
 
 /** Compact 4-row risk chart (Reach, Undo, Proof, Secrets), neutral ink and grey tokens only. */
-export function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
+function DecisionRiskChart({ risk }: { risk: ApprovalDecision["risk"] }) {
   return (
     <ul className="so-risk-chart" aria-label="Risk summary" data-risk-chart="">
       {RISK_ROWS.map(row => {
@@ -285,7 +285,7 @@ export function DecisionCard({
           label="Plan it differently"
           busy={busyAct === "replan" ? "Sending…" : false}
           disabled={disabled}
-          onClick={doReplan}
+          onClick={() => { void doReplan(); }}
           data-decide-replan=""
         />
         {replanRec && <KChip word="Recommended" dot={false} />}
@@ -298,7 +298,7 @@ export function DecisionCard({
             label="Confirm decline"
             busy={busyAct === "decline" ? "Declining…" : false}
             disabled={disabled}
-            onClick={doDecline}
+            onClick={() => { void doDecline(); }}
             data-decide-confirm-decline=""
           />
           <KButton
