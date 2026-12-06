@@ -1284,7 +1284,9 @@ describe("checkout Git preflight", () => {
     vi.mocked(projectTools.prepareRunTools).mockResolvedValue({ argv: [], env: {}, omitEnv: [], privateDir, cleanup: () => rmSync(privateDir, { recursive: true, force: true }) });
     const siblings = Array.from({ length: 1000 }, (_, n) => join(providerHome, "worktrees", "project", `toolroll-a-fairly-long-branch-name-${n}-0123abcd`));
     fenceOnly(siblings);
+    // No OS wrapper on either platform (Linux CI has bubblewrap).
     vi.mocked(fencing.macosFenceAvailable).mockReturnValue(false);
+    vi.mocked(fencing.linuxFenceAvailable).mockReturnValue(false);
     vi.mocked(command.run).mockResolvedValue(OK);
     try {
       registerBuilder(store);
