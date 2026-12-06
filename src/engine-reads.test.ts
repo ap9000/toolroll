@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { runFacts } from "./engine-reads.js";
 import { providerSpendRows, runSpendWords } from "./server/task-view-data.js";
-import { runCostWords } from "./summary.js";
+import { NO_USAGE_WORDS, runCostWords } from "./summary.js";
 
 let dir: string, store: Store;
 const AT = new Date("2026-12-05T12:00:00.000Z");
@@ -51,14 +51,14 @@ test("a subscription build keeps its API-price equivalent, never its priced row"
   expect(runFacts(runs).costUsd).toBe(0.5);
 });
 
-test("an API-key build with nothing priced still says so, and a build with no spend row reads its reported cost", () => {
+test("an API-key build that reported nothing says the agent reported no usage, and a build with no spend row reads its reported cost", () => {
   const unpriced = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" } }));
-  expect(runSpendWords(unpriced, null)).toBe("not reported");
+  expect(runSpendWords(unpriced, null)).toBe("The agent reported no usage");
   expect(runFacts(unpriced).costUsd).toBeNull();
   const unsettled = store.runsFor(build({ authMode: "api-key", costUsd: 0.25, spend: null }));
   expect(unsettled[0]).toMatchObject({ spendBilling: null, spendMicrousd: null });
   expect(runFacts(unsettled).costUsd).toBe(0.25);
-  expect(providerSpendRows(unpriced)).toEqual([{ provider: "claude", summary: "1 attempt(s) · 0 in / 0 out · dollar cost unmeasured" }]);
+  expect(providerSpendRows(unpriced)).toEqual([{ provider: "claude", summary: "1 attempt(s) · 0 in / 0 out · The agent reported no usage" }]);
 });
 
 const unpricedWithTokens = () => store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" }, tokens: [12_000, 3_000] }));
@@ -74,17 +74,40 @@ test("an API-key build that reported tokens but has no price shows its tokens an
   expect(runSpendWords(unsettled, null)).toBe("price unknown — 1k tokens");
 });
 
+test("note 996: the attempt history and the result page say the same thing for an API-key build without a price", () => {
+  // Nothing reported: no tokens and no dollar figure is "The agent reported no usage" on both surfaces.
+  const silent = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" } }));
+  expect(runCostWords(silent[0]!)).toBe(NO_USAGE_WORDS);
+  expect(runSpendWords(silent, null)).toBe(NO_USAGE_WORDS);
+  expect(providerSpendRows(silent)[0]!.summary).toBe(`1 attempt(s) · 0 in / 0 out · ${NO_USAGE_WORDS}`);
+  // Recorded with no auth mode but api-key billing, it reads the same; still running, it is only "in progress".
+  store.handle.prepare("UPDATE run SET auth_mode = NULL WHERE id = ?").run(silent[0]!.id);
+  const noAuth = store.runsFor(silent[0]!.taskRef);
+  expect(noAuth[0]).toMatchObject({ authMode: null, spendBilling: "api-key" });
+  expect(runCostWords(noAuth[0]!)).toBe(NO_USAGE_WORDS);
+  expect(runCostWords(silent[0]!, true)).toBe("usage in progress");
+  // Tokens but no price: the tokens and "price unknown", never "unmeasured" or "no usage".
+  const tokens = unpricedWithTokens();
+  const words = [runCostWords(tokens[0]!), runSpendWords(tokens, null), providerSpendRows(tokens)[0]!.summary];
+  expect(words).toEqual(["price unknown — this provider reports tokens, not prices", "price unknown — 15k tokens", "1 attempt(s) · 12k in / 3k out · price unknown"]);
+  for (const one of words) { expect(one).not.toContain("unmeasured"); expect(one).not.toContain("no usage"); }
+  // A subscription build with nothing reported keeps its own words.
+  const subscription = store.runsFor(build({ authMode: "subscription", costUsd: null, spend: null }));
+  expect(runCostWords(subscription[0]!)).toBe("subscription · no API-key spend");
+  expect(runSpendWords(subscription, null)).toBe("not reported");
+});
+
 test("priced and unpriced API-key builds together: the dollars that are known, and the rest as 'price unknown'", () => {
   const priced = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: 1_234_567, billing: "api-key" }, tokens: [12_000, 3_000] }));
   const runs = [...priced, ...unpricedWithTokens()];
   expect(runSpendWords(runs, null)).toBe("$1.23 measured across 1/2 attempts — 1 price unknown · 30k tokens");
   expect(providerSpendRows(runs)).toEqual([{ provider: "claude", summary: "2 attempt(s) · 24k in / 6k out · $1.23 across 1/2 measured · 1 price unknown" }]);
-  // One with tokens and one that reported nothing: only the one with nothing is unmeasured.
+  // One with tokens and one that reported nothing: the one with nothing reported no usage.
   const silent = store.runsFor(build({ authMode: "api-key", costUsd: null, spend: { microusd: null, billing: "api-key" } }));
   const both = [...unpricedWithTokens(), ...silent];
-  expect(runSpendWords(both, null)).toBe("price unknown — 15k tokens from 1/2 attempts · 1 attempt(s) unmeasured");
-  expect(providerSpendRows(both)[0]!.summary).toBe("2 attempt(s) · 12k in / 3k out · 1 price unknown · 1 unmeasured");
-  expect(runSpendWords([...priced, ...silent], null)).toBe("$1.23 measured across 1/2 attempts — 1 unmeasured · 15k tokens from 1/2 attempts");
+  expect(runSpendWords(both, null)).toBe("price unknown — 15k tokens from 1/2 attempts · 1 attempt(s) reported no usage");
+  expect(providerSpendRows(both)[0]!.summary).toBe("2 attempt(s) · 12k in / 3k out · 1 price unknown · 1 reported no usage");
+  expect(runSpendWords([...priced, ...silent], null)).toBe("$1.23 measured across 1/2 attempts — 1 reported no usage · 15k tokens from 1/2 attempts");
 });
 
 test("subscription wording is unchanged, and an unpriced API-key build beside it is 'price unknown'", () => {

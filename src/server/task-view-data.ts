@@ -71,7 +71,7 @@ import { acceptanceToLines, approvalOf, freshUntil, type Scope, type UnattendedP
 import { steerDestinationWords, steerStandingParts } from "../steer-status.js";
 import type { CheckProgress, CoordinatorProposal, Decision, ExternalMirror, Hold, Incident, Publication, PublicationGrant, RepairChainRow, ReviewRetryState, Run, SteerNote, Store, Task } from "../store.js";
 import { shownRunCostUsd } from "../reported-usage.js";
-import { runCostWords } from "../summary.js";
+import { NO_USAGE_WORDS, noUsageCountWords, reportedNoUsage, runCostWords } from "../summary.js";
 import { baseStandingWords, type TaskBaseView } from "../task-base.js";
 import type { TaskControlView } from "../task-control.js";
 import { safePrUrl, taskLinkFromLegacy, taskLinkOf } from "../task-link.js";
@@ -715,11 +715,17 @@ const priceUnknown = (run: Run): boolean =>
   shownRunCostUsd(run) === null && (run.tokensIn !== null || run.tokensOut !== null)
   && (run.authMode === "api-key" || ((run.authMode ?? null) === null && run.spendBilling === "api-key"));
 
-/** The attempts without a dollar figure, in words: price unknown (tokens reported) apart from unmeasured. */
+/** The attempts without a dollar figure, in words: price unknown (tokens reported) and API-key attempts that reported
+ * no usage (summary.ts reportedNoUsage), apart from unmeasured. */
 function costGapParts(rows: readonly Run[], noun: string): string[] {
   const missing = rows.filter(one => shownRunCostUsd(one) === null);
-  const unknown = missing.filter(priceUnknown).length, unmeasured = missing.length - unknown;
-  return [...(unknown > 0 ? [`${unknown}${noun} price unknown`] : []), ...(unmeasured > 0 ? [`${unmeasured}${noun} unmeasured`] : [])];
+  const unknown = missing.filter(priceUnknown).length, noUsage = missing.filter(reportedNoUsage).length;
+  const unmeasured = missing.length - unknown - noUsage;
+  return [
+    ...(unknown > 0 ? [`${unknown}${noun} price unknown`] : []),
+    ...(noUsage > 0 ? [noUsageCountWords(noUsage, noun)] : []),
+    ...(unmeasured > 0 ? [`${unmeasured}${noun} unmeasured`] : []),
+  ];
 }
 
 /** What a task's attempts cost, in one line: an API-key run's priced spend (reported-usage.ts shownRunCostUsd), a
@@ -750,11 +756,13 @@ export function runSpendWords(rows: readonly Run[], liveRunId: number | null): s
   if (measured.length === rows.length) return `$${dollars.toFixed(2)} · ${tokenWords} · measured`;
   if (measured.length === 0) {
     if (unknown.length > 0) {
-      const rest = rows.length - unknown.length;
-      return `price unknown — ${tokenWords}${rest > 0 ? ` · ${rest} attempt(s) unmeasured` : ""}`;
+      const rest = costGapParts(rows.filter(one => !priceUnknown(one)), " attempt(s)");
+      return [`price unknown — ${tokenWords}`, ...rest].join(" · ");
     }
     return reported.length > 0 ? `unmeasured — ${tokenWords}, no dollar figure reported`
       : rows.some(one => one.id === liveRunId) ? "unmeasured so far — the figure lands when the attempt finishes"
+      : rows.every(reportedNoUsage) ? NO_USAGE_WORDS
+      : rows.some(reportedNoUsage) ? costGapParts(rows, " attempt(s)").join(" · ")
       : "not reported";
   }
   return `$${dollars.toFixed(2)} measured across ${measured.length}/${rows.length} attempts — ${costGapParts(rows, "").join(", ")} · ${tokenWords}`;
@@ -777,11 +785,12 @@ export function providerSpendRows(runs: readonly Run[]): { provider: string; sum
     const metRuns = providerRuns.filter(run => run.authMode !== "subscription" && shownRunCostUsd(run) !== null);
     const metCost = metRuns.reduce((sum, run) => sum + (shownRunCostUsd(run) ?? 0), 0);
     const unknown = providerRuns.filter(priceUnknown).length;
+    const noUsage = providerRuns.filter(reportedNoUsage).length;
     const dollars = subRuns.length > 0
       ? [...(metRuns.length > 0 ? [`$${metCost.toFixed(2)} API-key usage`] : []), `$${subEq.toFixed(2)} subscription API-price equivalent — not an API charge`, ...costGapParts(providerRuns, "")].join(" · ")
       : spend.measured === spend.runs ? `$${spend.costUsd.toFixed(2)}`
-      : spend.measured === 0 ? (unknown === spend.runs ? "price unknown" : unknown === 0 ? "dollar cost unmeasured" : costGapParts(providerRuns, "").join(" · "))
-      : `$${spend.costUsd.toFixed(2)} across ${spend.measured}/${spend.runs} measured${unknown > 0 ? ` · ${unknown} price unknown` : ""}`;
+      : spend.measured === 0 ? (unknown === spend.runs ? "price unknown" : noUsage === spend.runs ? NO_USAGE_WORDS : unknown === 0 && noUsage === 0 ? "dollar cost unmeasured" : costGapParts(providerRuns, "").join(" · "))
+      : `$${spend.costUsd.toFixed(2)} across ${spend.measured}/${spend.runs} measured${unknown > 0 ? ` · ${unknown} price unknown` : ""}${noUsage > 0 ? ` · ${noUsageCountWords(noUsage, "")}` : ""}`;
     return { provider, summary: `${spend.runs} attempt(s) · ${compactCount(spend.tokensIn)} in / ${compactCount(spend.tokensOut)} out · ${dollars}` };
   });
 }
