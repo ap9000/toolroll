@@ -122,6 +122,9 @@ export type Invocation = {
    * report rides the terminal result event instead of a file plan mode
    * would refuse to write. Ignored by providers without `--json-schema`. */
   jsonSchema?: Readonly<Record<string, unknown>>;
+  /** Claude: the launch-private file holding exactly `claudeSettingsJson` of this invocation (launch-settings.ts),
+   * passed as `--settings <file>` in place of the JSON. Set by the gateway only, for a fence too long for argv. */
+  settingsFile?: string;
   /** Claude tools allowed without asking, for a `dontAsk` launch: the scout's
    * research and screenshot tools, and nothing that edits or runs commands. */
   allowedTools?: readonly string[];
@@ -470,17 +473,27 @@ function modelArgv(flag: string, invocation: Invocation): string[] {
 /** What else a no-model build keeps of the operator's setup. */
 const inheritedFrom = (invocation: Invocation): NonNullable<Invocation["inherited"]> => invocation.model === null && invocation.phase !== "review" ? invocation.inherited ?? {} : {};
 
-/** The build's one --settings: no personal memory, plus the fence and steering doorbell. */
+/** The build's one --settings: its launch file (launch-settings.ts) when the gateway wrote one, else the JSON itself. */
 function claudeSettingsArgv(invocation: Invocation): string[] {
+  return ["--settings", invocation.settingsFile ?? claudeSettingsJson(invocation)];
+}
+
+/** Whether a build's settings carry the fence's deny rules: only those grow with the fence. */
+export function claudeSettingsCarryFence(invocation: Invocation): boolean {
+  return (invocation.fence ?? []).length > 0 || (invocation.fileToolFence ?? []).length > 0 || (invocation.fenceGrants?.readOnly ?? []).length > 0;
+}
+
+/** The build's settings JSON: no personal memory, plus the fence and steering doorbell. */
+export function claudeSettingsJson(invocation: Invocation): string {
   const denied = [...(invocation.fence ?? []), ...(invocation.fileToolFence ?? [])];
   const readOnly = invocation.fenceGrants?.readOnly ?? [];
   const thinking = inheritedFrom(invocation).alwaysThinking;
-  return ["--settings", JSON.stringify({
+  return JSON.stringify({
     autoMemoryEnabled: false,
     ...(thinking === undefined ? {} : { alwaysThinkingEnabled: thinking }),
     ...(denied.length > 0 || readOnly.length > 0 ? JSON.parse(claudeFenceSettings(denied, readOnly, (invocation.fileToolReadFiles ?? []).filter(path => invocation.fenceGrants?.exactFiles?.includes(path) && invocation.fenceGrants.readable.includes(path)))) : {}),
     ...(invocation.steerFolder === undefined ? {} : { hooks: claudeSteerHooks(invocation.steerFolder.dir, invocation.steerFolder.name) }),
-  })];
+  });
 }
 
 /** With no settings sources, only `--add-dir` folders' CLAUDE.md load, and only with this set. */

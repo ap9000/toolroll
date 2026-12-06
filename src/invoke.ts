@@ -19,7 +19,8 @@
 
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
-import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
+import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
+import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
@@ -576,7 +577,24 @@ export async function invokeAgent(
   const inherited = spec.model === null && invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
   const buildInvocation = { ...resolvedInvocation, ...(tools === null ? {} : { toolArgv: tools.argv, fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }), ...(workspace === null ? {} : { workspace }), ...(inherited === undefined ? {} : { inherited }) };
   const fenced = fenceLaunch(spec.provider, fence);
-  const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method });
+  // A Claude fence too long for the command line (spawn E2BIG) rides a launch-private settings file holding the same
+  // JSON, write-denied to the agent (launch-settings.ts). Removed with the launch folder, and by name after the run.
+  let settingsFile: string | null = null;
+  if (tools !== null && spec.provider === "claude" && ownTools !== null && invocation.phase !== "review") {
+    const settingsJson = claudeSettingsJson(buildInvocation);
+    if (settingsNeedFile(settingsJson, claudeSettingsCarryFence(buildInvocation))) {
+      try { settingsFile = writeLaunchSettings(ownTools, settingsJson); }
+      catch (error) {
+        tools.cleanup();
+        codexHome?.cleanup();
+        piHome?.cleanup();
+        removeAgentDatabase(isolatedDb.dir);
+        return { kind: "refused", reason: "containment", providerVersion: attested?.version ?? null,
+          diagnostic: `The build's settings file could not be made, so nothing was started: ${error instanceof Error ? error.message : String(error)}` };
+      }
+    }
+  }
+  const launchArgv = tools === null ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method, ...(settingsFile === null ? {} : { settingsFile }) });
   // An ACP agent, and Pi, run only inside the OS fence: nothing else holds them (they run commands without asking).
   if ((isAcpProvider(spec.provider) || spec.provider === "pi") && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
     tools?.cleanup();
@@ -718,7 +736,7 @@ export async function invokeAgent(
   // The one omit list (childAuthEnv): the live plan proof read with this same list.
   const childOmitEnv = childAuth.omitEnv;
   const launchOptions: RunOptions = {
-    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: grants, confinement: "required" as const }),
+    ...(fenced.wrap.length === 0 ? {} : { fence: fenced.wrap, fenceGrants: settingsFile === null ? grants : launchSettingsGrants(grants, settingsFile), confinement: "required" as const }),
     ...runOptions,
     // A provider that keeps only listed variables of Toolroll's environment (Pi) gets exactly those, whatever a caller passed;
     // in fast mode (owner decision 7), also forward GitHub/git-push credentials while keeping lead tokens stripped.
@@ -919,6 +937,7 @@ export async function invokeAgent(
       : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
   } finally {
     removeAgentDatabase(isolatedDb.dir);
+    removeLaunchSettings(settingsFile);
     tools?.cleanup();
     // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
     // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of

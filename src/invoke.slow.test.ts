@@ -7,7 +7,7 @@
 import { spawnSync } from "node:child_process";
 import ts from "typescript-parser";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync } from "node:fs";
+import { readFileSync, readdirSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, rmSync, existsSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resetAttestationCache } from "./attest.js";
 import { dirname, join } from "node:path";
@@ -1272,6 +1272,41 @@ describe("checkout Git preflight", () => {
       expect(runner).toHaveBeenCalledOnce();
       // The probes ran under the launch's file fence without its network: no relay to set up for a question about files.
       for (const probe of calls.slice(1, 3)) expect(probe.fenceGrants).not.toHaveProperty("network");
+    } finally { store.close(); }
+  });
+
+  test("a Claude fence too long for argv (spawn E2BIG) rides a launch-private settings file: write-denied to the agent, removed after", async () => {
+    const store = openStore(join(providerHome, "orders.db"));
+    const tree = join(providerHome, "checkout");
+    const privateDir = join(providerHome, "so-tools-fixture");
+    for (const path of [tree, privateDir]) mkdirSync(path, { recursive: true });
+    bindCheckout(store, tree);
+    vi.mocked(projectTools.prepareRunTools).mockResolvedValue({ argv: [], env: {}, omitEnv: [], privateDir, cleanup: () => rmSync(privateDir, { recursive: true, force: true }) });
+    const ownDir = realpathSync(privateDir);
+    const siblings = Array.from({ length: 1000 }, (_, n) => join(providerHome, "worktrees", "project", `toolroll-a-fairly-long-branch-name-${n}-0123abcd`));
+    fenceOnly(siblings);
+    vi.mocked(fencing.macosFenceAvailable).mockReturnValue(true);
+    vi.mocked(command.run).mockResolvedValue(OK);
+    try {
+      registerBuilder(store);
+      store.createTask({ id: "big", title: "big" }, T0);
+      const runId = store.startRun({ taskRef: claimTask(store, "big", "big-lease"), leaseId: "big-lease", runner: RUNNER,
+        branch: "big", worktree: tree, ...bareLegacy("build", "claude"), now: T0 });
+      let seen: { args: readonly string[]; file: string; text: string; mode: number; grants: RunOptions["fenceGrants"] } | null = null;
+      const runner = vi.fn(async (_file: string, args: readonly string[], options?: RunOptions) => {
+        const file = args[args.indexOf("--settings") + 1]!;
+        seen = { args, file, text: readFileSync(file, "utf8"), mode: statSync(file).mode & 0o777, grants: options?.fenceGrants };
+        return OK;
+      });
+      expect((await invokeAgent(store, runId, { provider: "claude", model: null }, ASK, { runner: runner as never, cwd: tree })).kind).toBe("ran");
+      const got = seen!;
+      expect(got.args.reduce((sum, one) => sum + one.length + 1, 0)).toBeLessThan(200 * 1024);
+      expect(dirname(got.file)).toBe(ownDir);
+      expect(got.mode).toBe(0o600);
+      const deny = (JSON.parse(got.text) as { permissions: { deny: string[] } }).permissions.deny;
+      for (const path of [siblings[0]!, siblings[999]!]) expect(deny).toEqual(expect.arrayContaining([`Read(/${path})`, `Edit(/${path}/**)`]));
+      expect(got.grants?.writeDenies).toContain(got.file);
+      expect(existsSync(got.file)).toBe(false);
     } finally { store.close(); }
   });
 
