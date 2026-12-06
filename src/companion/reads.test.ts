@@ -6,6 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -199,6 +200,72 @@ describe("the phone's reads, as its account", () => {
     expect(big.lines.length).toBeGreaterThan(0);
     expect(big.lines.length).toBeLessThan(100);
     expect(big.lines.map(one => one.newLine)).toEqual(Array.from({ length: big.lines.length }, (_, index) => index + 1));
+  });
+
+  test("a result's evidence for the phone: both screenshots, the failed check's command, exit and failing line; only that run's screenshots are served", async () => {
+    const png = (fill: number, size: number) => {
+      const head = Buffer.alloc(33);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(head, 0);
+      head.writeUInt32BE(13, 8); head.write("IHDR", 12, "ascii"); head.writeUInt32BE(390, 16); head.writeUInt32BE(844, 20);
+      return Buffer.concat([head, Buffer.alloc(size, fill)]);
+    };
+    const before = png(1, 300_000), after = png(2, 400);
+    const shotOf = (run: number, name: string, bytes: Buffer) => storeEvidence(store, evidenceRoot, run, "screenshot", `${name}.png`, bytes, `agent-claimed screenshot at evidence/${name}.png (validated png)`, T0);
+    const beforeId = shotOf(visibleRun, "before", before), afterId = shotOf(visibleRun, "after", after);
+    const log = ["$ npm test", "--- stdout ---", ...Array.from({ length: 40 }, (_, n) => `ok ${n + 1} totals`), "--- stderr ---",
+      "FAIL src/totals.test.ts > rounds half up", "AssertionError: expected 10.04 to be 10.05", "(exit 1)", ""].join("\n");
+    const logId = storeEvidence(store, evidenceRoot, visibleRun, "check-log", "check.log", Buffer.from(log), "npm test (exit 1)", T0, { captureStatus: "failed" });
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+
+    const result = await reads.taskResult!(principal, { task: "t-mine" }) as {
+      run: number; screenshots: Array<{ artifact: number; caption: string; mime: string; size: number }>;
+      checks: { status: string; exitCode: number; command: string; failingLine: number; lines: Array<{ line: number; text: string }>; cut: boolean };
+    };
+    expect(result.run).toBe(visibleRun);
+    expect(result.screenshots).toEqual([
+      { artifact: beforeId, caption: "evidence/before.png", path: "evidence/before.png", mime: "image/png", size: before.length },
+      { artifact: afterId, caption: "evidence/after.png", path: "evidence/after.png", mime: "image/png", size: after.length },
+    ]);
+    expect(result.checks).toMatchObject({ status: "failed", exitCode: 1, command: "npm test", cut: true });
+    expect(result.checks.lines.at(-1)).toEqual({ line: result.checks.failingLine, text: "AssertionError: expected 10.04 to be 10.05" });
+    expect(result.checks.lines.length).toBeLessThanOrEqual(30);
+    expect(result.checks.lines.map(one => one.text)).toContain("FAIL src/totals.test.ts > rounds half up");
+    // The phone's Swift decoder reads this same answer (CompanionResultEvidenceTests), with its ids fixed.
+    const fixture = join(import.meta.dirname, "../../test/fixtures/companion-work-result.json");
+    const shown = { ...result, task: "t-mine", run: 2, screenshots: result.screenshots.map((one, index) => ({ ...one, artifact: 11 + index })) };
+    if (process.env["TOOLROLL_WRITE_FIXTURES"] === "1") writeFileSync(fixture, `${JSON.stringify(shown, null, 2)}\n`);
+    expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
+
+    // The larger screenshot in pieces joins back to its stored bytes, and every piece fits the unary frame.
+    const pieces: Buffer[] = [];
+    for (let offset = 0; ;) {
+      const piece = await reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: beforeId, offset }) as { data: string; length: number; total: number; digest: string };
+      expect(Buffer.byteLength(JSON.stringify({ ok: true, result: piece }), "utf8")).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+      pieces.push(Buffer.from(piece.data, "base64"));
+      offset += piece.length;
+      if (offset >= piece.total) { expect(piece.digest).toBe(createHash("sha256").update(before).digest("hex")); break; }
+    }
+    expect(pieces.length).toBeGreaterThan(1);
+    expect(Buffer.concat(pieces).equals(before)).toBe(true);
+
+    // Another run's screenshot, a non-screenshot artifact of this run, and an unseen task all read as missing.
+    const otherRun = runOf(place("t-other", repo), "c");
+    const otherShot = shotOf(otherRun, "elsewhere", png(3, 100));
+    const hiddenShot = shotOf(hiddenRun, "hidden", png(4, 100));
+    const missing = { code: "not_found", message: "No such screenshot." };
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: otherShot }))).toEqual(missing);
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: logId }))).toEqual(missing);
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: hiddenShot }))).toEqual(missing);
+    const noTask = { code: "not_found", message: "No such task." };
+    expect(await refusal(() => reads.taskResultImage!(principal, { task: "t-hidden", run: String(hiddenRun), artifact: hiddenShot }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-hidden" }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-nowhere" }))).toEqual(noTask);
+    expect(await refusal(() => reads.taskResult!(principal, { task: "t-mine", run: String(hiddenRun) }))).toMatchObject({ code: "not_found" });
+  });
+
+  test("a result with nothing saved sends no screenshots and no checks", async () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    expect(await reads.taskResult!(principal, { task: "t-mine" })).toMatchObject({ run: visibleRun, screenshots: [], checks: null });
   });
 
   test("bad parameters and cursors are refused with their own codes; hello names exactly its documented fields", async () => {

@@ -19,7 +19,11 @@ import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
-import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf } from "../engine-reads.js";
+import { createHash } from "node:crypto";
+import { assignmentChecksForRun } from "../assignment.js";
+import { readVerifiedArtifact } from "../evidence.js";
+import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
+import { lastErrorLineOf } from "../workspace-projection.js";
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { revisionSourceOf } from "../result-review.js";
@@ -27,7 +31,7 @@ import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { runLiveCommands, type Store, type TaskFamily } from "../store.js";
+import { runLiveCommands, type Artifact, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
@@ -56,6 +60,14 @@ export interface CompanionReadDeps {
 }
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
+/** task.result's check output: at most this many lines, ending at the failing line, and this many bytes in all. */
+export const RESULT_CHECK_LINES = 30;
+export const RESULT_CHECK_BYTES = 16 * 1024;
+const RESULT_CHECK_LINE_CHARS = 400;
+/** task.result.image: the largest piece of one screenshot per read (Canvas's size), base64 well under the frame. */
+export const RESULT_IMAGE_PIECE_BYTES = 256 * 1024;
+/** taskResultOf's link to a screenshot: `/r/<run>/evidence/<artifact>`. */
+const RESULT_SCREENSHOT_URL = /^\/r\/([0-9]+)\/evidence\/([0-9]+)$/;
 /** The phone's view names: the web's own (workspace-ui.ts parseWorkView), and "done" as the web's Finished link says it. */
 const WORK_VIEWS = new Map([["all", "all"], ["needs-you", "needs-you"], ["running", "running"], ["queued", "queued"], ["ready", "ready"], ["completed", "completed"], ["done", "completed"]]);
 const MAX_CURSOR = 4_096;
@@ -146,6 +158,70 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     // Re-proved after the read (a narrowed account or a run gone from view gets nothing it read).
     runInView(runParam);
     return { run, window };
+  }
+
+  /** The result run task.result and task.result.image read: the task in view, the run one of its results in view
+   * (task.diff's own admission). */
+  function resultRunInView(params: Record<string, unknown>): { family: TaskFamily; run: Run | null } {
+    const runParam = stringParam(params, "run");
+    if (runParam !== null && !RUN_ID.test(runParam)) refuse("invalid_params", "run must be a run id");
+    const family = familyInView(params);
+    const { run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
+    return { family, run };
+  }
+
+  /** The screenshots the web's result shows for this run (taskResultOf: verified proof screenshots), with their
+   * artifact rows. Only these artifacts are ever served by task.result.image. */
+  function resultScreenshotsOf(family: TaskFamily, run: Run): Array<{ caption: string; path: string; artifact: Artifact }> {
+    const artifacts = store.artifactsFor(run.id);
+    return taskResultOf(store, runtime.evidenceRoot, family, run).screenshots.flatMap(shot => {
+      const match = RESULT_SCREENSHOT_URL.exec(shot.url);
+      if (match === null || Number(match[1]) !== run.id) return [];
+      const artifact = artifacts.find(one => one.id === Number(match[2]) && one.run === run.id && one.kind === "screenshot");
+      return artifact === undefined ? [] : [{ caption: shot.caption, path: shot.path, artifact }];
+    });
+  }
+
+  /** The run's check as the result's Checks section reads it (status, exit and command from its receipt), with the
+   * saved check log's failing lines: a bounded block ending at the line the check failed on (lastErrorLineOf), the line
+   * the result page's failure links to. Null when the run saved no check at all. */
+  function resultChecksOf(run: Run) {
+    const checks = assignmentChecksForRun(store, runtime.evidenceRoot, run.id, runtime.clock());
+    const artifacts = store.artifactsFor(run.id);
+    const logArtifact = checks.logArtifactId !== null
+      ? artifacts.find(one => one.id === checks.logArtifactId && one.kind === "check-log") ?? null
+      : [...artifacts].reverse().find(one => one.kind === "check-log") ?? null;
+    let text: string | null = null;
+    if (logArtifact !== null) {
+      try {
+        const read = readVerifiedArtifact(runtime.evidenceRoot, logArtifact);
+        text = read.ok ? read.content.toString("utf8") : null;
+      } catch { text = null; }
+    }
+    const exitMatch = text === null ? null : /^\(exit (-?[0-9]+)\)$/m.exec(text);
+    const logExit = exitMatch === null ? null : Number(exitMatch[1]);
+    const recorded = checks.status === "passed" || checks.status === "failed";
+    if (!recorded && text === null && checks.command === null) return null;
+    // As explainAttempt reads a failure: the receipt's, else the saved log's own exit line.
+    const status = recorded ? checks.status : logExit === null ? checks.status : logExit === 0 ? "passed" : "failed";
+    const exitCode = checks.exitCode ?? logExit;
+    const command = checks.command ?? (text === null ? null : /^\$ (.+)$/m.exec(text)?.[1] ?? null);
+    let lines: Array<{ line: number; text: string }> = [];
+    let cut = false;
+    const found = text !== null && status === "failed" ? lastErrorLineOf(text) : null;
+    if (text !== null && found !== null) {
+      const first = Math.max(1, found.line - RESULT_CHECK_LINES + 1);
+      cut = first > 1;
+      lines = text.split("\n").slice(first - 1, found.line).map((one, index) => {
+        if (one.length > RESULT_CHECK_LINE_CHARS) cut = true;
+        return { line: first + index, text: one.length > RESULT_CHECK_LINE_CHARS ? `${one.slice(0, RESULT_CHECK_LINE_CHARS)}…` : one };
+      });
+      // Within the byte bound: the oldest lines go first; the failing line always stays.
+      let bytes = lines.reduce((sum, one) => sum + Buffer.byteLength(one.text, "utf8") + 1, 0);
+      while (bytes > RESULT_CHECK_BYTES && lines.length > 1) { bytes -= Buffer.byteLength(lines.shift()!.text, "utf8") + 1; cut = true; }
+      while (lines.length > 1 && lines[0]!.text.trim() === "") lines.shift();
+    }
+    return { status, exitCode, command, detail: recorded ? checks.detail ?? null : null, failingLine: found?.line ?? null, lines, cut };
   }
 
   return {
@@ -270,6 +346,61 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       // Always within the framing's unary limit: a file is sent in parts the phone asks for one by one; a phone that
       // asks for none (an older app) gets the first part, marked cut, never a response the frame can't carry.
       return phoneDiffPart(checkEngineResponse("resultDiffFile", one), part);
+    }),
+
+    // work.result.v1: the evidence the web's result shows (proof screenshots and the check's output) for one result run.
+    taskResult: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task", "run"]);
+      const { family, run } = resultRunInView(params);
+      const answer = run === null
+        ? { version: ENGINE_API_VERSION, task: family.root.id, run: null, screenshots: [], checks: null }
+        : {
+          version: ENGINE_API_VERSION,
+          task: family.root.id,
+          run: run.id,
+          screenshots: resultScreenshotsOf(family, run).map(one => ({
+            artifact: one.artifact.id,
+            caption: one.caption,
+            path: one.path,
+            mime: /validated jpeg\)/.test(one.artifact.capture) ? "image/jpeg" : "image/png",
+            size: one.artifact.bytesStored,
+          })),
+          checks: resultChecksOf(run),
+        };
+      // Re-proved after the read: a task or run gone from view sends nothing it read.
+      resultRunInView(params);
+      return answer;
+    }),
+
+    taskResultImage: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task", "run", "artifact", "offset", "length"]);
+      const artifactParam = params["artifact"], offset = params["offset"] ?? 0, length = params["length"] ?? RESULT_IMAGE_PIECE_BYTES;
+      if (typeof artifactParam !== "number" || !Number.isSafeInteger(artifactParam) || artifactParam < 1) refuse("invalid_params", "artifact must be a screenshot id");
+      if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) refuse("invalid_params", "offset must be a whole number");
+      if (typeof length !== "number" || !Number.isSafeInteger(length) || length < 1 || length > RESULT_IMAGE_PIECE_BYTES) {
+        refuse("invalid_params", `length must be a whole number from 1 to ${RESULT_IMAGE_PIECE_BYTES}`);
+      }
+      if (stringParam(params, "run") === null) refuse("invalid_params", "run is required");
+      const { family, run } = resultRunInView(params);
+      // Only a screenshot the web's result lists for this same run; anything else reads as missing.
+      const shot = run === null ? undefined : resultScreenshotsOf(family, run).find(one => one.artifact.id === artifactParam);
+      if (shot === undefined) refuse("not_found", "No such screenshot.");
+      let read: ReturnType<typeof readVerifiedArtifact>;
+      try { read = readVerifiedArtifact(runtime.evidenceRoot, shot.artifact); } catch { read = { ok: false, problem: "unreadable" }; }
+      if (!read.ok) refuse("not_found", "No such screenshot.");
+      const total = read.content.length;
+      if (offset > total || (offset === total && total > 0)) refuse("invalid_params", "offset is past the end");
+      const data = read.content.subarray(offset, Math.min(total, offset + length));
+      resultRunInView(params);
+      return {
+        artifact: shot.artifact.id,
+        mime: read.content[0] === 0xff ? "image/jpeg" : "image/png",
+        digest: createHash("sha256").update(read.content).digest("hex"),
+        offset,
+        length: data.length,
+        total,
+        data: data.toString("base64"),
+      };
     }),
 
     // Gate 1: the phone reads approval terms from its step cards (stepCardsOf, the web's own source). This route stays

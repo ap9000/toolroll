@@ -1,0 +1,151 @@
+{
+  "version": 1,
+  "task": "t-mine",
+  "run": 2,
+  "screenshots": [
+    {
+      "artifact": 11,
+      "caption": "evidence/before.png",
+      "path": "evidence/before.png",
+      "mime": "image/png",
+      "size": 300033
+    },
+    {
+      "artifact": 12,
+      "caption": "evidence/after.png",
+      "path": "evidence/after.png",
+      "mime": "image/png",
+      "size": 433
+    }
+  ],
+  "checks": {
+    "status": "failed",
+    "exitCode": 1,
+    "command": "npm test",
+    "detail": null,
+    "failingLine": 45,
+    "lines": [
+      {
+        "line": 16,
+        "text": "ok 14 totals"
+      },
+      {
+        "line": 17,
+        "text": "ok 15 totals"
+      },
+      {
+        "line": 18,
+        "text": "ok 16 totals"
+      },
+      {
+        "line": 19,
+        "text": "ok 17 totals"
+      },
+      {
+        "line": 20,
+        "text": "ok 18 totals"
+      },
+      {
+        "line": 21,
+        "text": "ok 19 totals"
+      },
+      {
+        "line": 22,
+        "text": "ok 20 totals"
+      },
+      {
+        "line": 23,
+        "text": "ok 21 totals"
+      },
+      {
+        "line": 24,
+        "text": "ok 22 totals"
+      },
+      {
+        "line": 25,
+        "text": "ok 23 totals"
+      },
+      {
+        "line": 26,
+        "text": "ok 24 totals"
+      },
+      {
+        "line": 27,
+        "text": "ok 25 totals"
+      },
+      {
+        "line": 28,
+        "text": "ok 26 totals"
+      },
+      {
+        "line": 29,
+        "text": "ok 27 totals"
+      },
+      {
+        "line": 30,
+        "text": "ok 28 totals"
+      },
+      {
+        "line": 31,
+        "text": "ok 29 totals"
+      },
+      {
+        "line": 32,
+        "text": "ok 30 totals"
+      },
+      {
+        "line": 33,
+        "text": "ok 31 totals"
+      },
+      {
+        "line": 34,
+        "text": "ok 32 totals"
+      },
+      {
+        "line": 35,
+        "text": "ok 33 totals"
+      },
+      {
+        "line": 36,
+        "text": "ok 34 totals"
+      },
+      {
+        "line": 37,
+        "text": "ok 35 totals"
+      },
+      {
+        "line": 38,
+        "text": "ok 36 totals"
+      },
+      {
+        "line": 39,
+        "text": "ok 37 totals"
+      },
+      {
+        "line": 40,
+        "text": "ok 38 totals"
+      },
+      {
+        "line": 41,
+        "text": "ok 39 totals"
+      },
+      {
+        "line": 42,
+        "text": "ok 40 totals"
+      },
+      {
+        "line": 43,
+        "text": "--- stderr ---"
+      },
+      {
+        "line": 44,
+        "text": "FAIL src/totals.test.ts > rounds half up"
+      },
+      {
+        "line": 45,
+        "text": "AssertionError: expected 10.04 to be 10.05"
+      }
+    ],
+    "cut": true
+  }
+}

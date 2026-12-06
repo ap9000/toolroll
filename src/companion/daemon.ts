@@ -132,6 +132,8 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "work.rows",
   "task.steps",
   "task.diff",
+  "task.result",
+  "task.result.image",
   "task.approval.read",
   "agents.live",
   "run.diff",
@@ -206,6 +208,8 @@ export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
+/** The phone shows a result's screenshots and check output (task.result, task.result.image). */
+export const RESULT_FEATURE = "work.result.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
 ]);
@@ -248,6 +252,10 @@ export interface CompanionReadHandlers {
   agentsLive?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** Live worktree diff while running, or sealed post-run diff once finished (`run.diff`). */
   runDiff?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  /** The evidence the web result shows (`task.result`: proof screenshots and check output) and one screenshot in pieces
+   * (`task.result.image`); absent: both are refused as unsupported and device.hello leaves out RESULT_FEATURE. */
+  taskResult?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  taskResultImage?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   runWindowRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */
@@ -1452,6 +1460,8 @@ export class CompanionDaemonEngine {
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
             "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
             "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
+            "task.result": () => r.taskResult !== undefined ? r.taskResult(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
+            "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
             "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "task.accept": () => a.taskAccept(p, params),
@@ -1509,6 +1519,7 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
+    if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

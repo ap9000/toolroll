@@ -95,6 +95,12 @@ public protocol CompanionDataSource: Sendable {
     /// Unchanged lines a hunk hides, read at the result's commit.
     func taskDiffContext(task: String, run: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
 
+    // MARK: Result evidence (work.result.v1, CompanionResultEvidence.swift)
+    /// `task.result`: the result run's proof screenshots and check output (`run` nil: the task's current result).
+    func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence
+    /// `task.result.image`: one screenshot of that run, read in pieces and checked against its digest.
+    func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data
+
     // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
     // Requirements, not only extension methods: the app calls them through `any CompanionDataSource`, and an
     // extension-only method would always run the "Update Toolroll on your Mac" default.
@@ -186,6 +192,14 @@ public extension CompanionDataSource {
 
     func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to resume paused tasks.")
+    }
+
+    func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
+    }
+
+    func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
     }
 }
 
@@ -358,6 +372,29 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         try await client.call("task.resume", params: Self.taskIdParams(id: id))
+    }
+
+    private struct ResultParams: Encodable, Sendable {
+        let task: String
+        let run: String?
+    }
+
+    private struct ResultImageParams: Encodable, Sendable {
+        let task: String
+        let run: String
+        let artifact: Int
+        let offset: Int
+        let length: Int
+    }
+
+    public func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        try await client.call("task.result", params: ResultParams(task: task, run: run.map(String.init)))
+    }
+
+    public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        try await ResultImageAssembler.assemble { offset in
+            try await client.call("task.result.image", params: ResultImageParams(task: task, run: String(run), artifact: artifact, offset: offset, length: ResultImageAssembler.pieceBytes), as: ResultImagePiece.self)
+        }
     }
 
     private struct EmptyParams: Encodable, Sendable {}
@@ -1070,5 +1107,15 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func resumeLiveTask(id: String) async throws -> TaskPauseResumeResult {
         try await Task.sleep(for: latency)
         return TaskPauseResumeResult(ok: true, id: id, paused: false, resumed: true)
+    }
+
+    public func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
+        try await Task.sleep(for: latency)
+        return try CompanionDemoResult.evidence(task: task)
+    }
+
+    public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
+        try await Task.sleep(for: latency)
+        return try CompanionDemoResult.image(artifact: artifact)
     }
 }

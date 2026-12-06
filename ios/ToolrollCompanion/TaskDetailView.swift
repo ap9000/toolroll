@@ -98,6 +98,10 @@ struct TaskDetailView: View {
                         subtitleLine
                         nowSection(cards)
                         if case .watchLive = next { stepsCard(cards) }
+                        // A finished result that isn't ready (its check failed) still shows what it saved.
+                        if cards.liveRun == nil, cards.latestRun != nil {
+                            ResultEvidenceSection(appState: appState, task: taskId, run: nil)
+                        }
                         changesSection.id("changes")
                         historySection(cards)
                     }
@@ -997,6 +1001,9 @@ struct TaskDetailView: View {
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+        }
+        if let run = cards.review?.run {
+            ResultEvidenceSection(appState: appState, task: taskId, run: run, passShown: blockers.isEmpty && checksLine(cards) != nil)
         }
     }
 
@@ -2194,5 +2201,294 @@ extension String {
             return String(dropLast())
         }
         return self
+    }
+}
+
+// MARK: - Result evidence (work.result.v1)
+
+/// Screenshots read in this app session, by pairing, result and screenshot (a few at a time; cleared with the Mac).
+@MainActor
+final class ResultImages {
+    static let shared = ResultImages()
+    private var images: [String: UIImage] = [:]
+    private var order: [String] = []
+
+    static func key(scope: String?, task: String, run: Int, artifact: Int) -> String { "\(scope ?? "-")\u{0}\(task)#\(run)#\(artifact)" }
+
+    func image(_ key: String) -> UIImage? { images[key] }
+
+    func keep(_ image: UIImage, for key: String) {
+        if images[key] == nil { order.append(key) }
+        images[key] = image
+        while order.count > 16 { images[order.removeFirst()] = nil }
+    }
+
+    func clear() {
+        images.removeAll()
+        order.removeAll()
+    }
+}
+
+/// What the web's result shows besides the change: its proof screenshots and its check's output. Shown only when the
+/// Mac sends them; nothing at all when it doesn't (an older Mac) or the result saved neither.
+struct ResultEvidenceSection: View {
+    let appState: CompanionAppState
+    let task: String
+    /// The result run under review; nil: the task's current result, as the Mac picks it.
+    let run: Int?
+    /// The review already says the checks passed: a passing check isn't said again.
+    var passShown = false
+
+    @State private var evidence: TaskResultEvidence?
+    @State private var viewing: ResultScreenshot?
+
+    private var scope: String? { appState.chatScope }
+
+    var body: some View {
+        Group {
+            if let evidence, !evidence.screenshots.isEmpty || (evidence.checks != nil && !(passShown && evidence.checks?.status == "passed")) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if !evidence.screenshots.isEmpty {
+                        screenshots(evidence.screenshots)
+                    }
+                    if let checks = evidence.checks, !(passShown && checks.status == "passed") {
+                        ResultCheckDisclosure(checks: checks)
+                    }
+                }
+            }
+        }
+        .task(id: "\(scope ?? "-")#\(task)#\(run ?? 0)#\(appState.supportsResultEvidence)") {
+            evidence = nil
+            guard appState.supportsResultEvidence else { return }
+            // A failed read shows nothing extra: the result's own review stays as it is.
+            evidence = try? await appState.resultEvidence(task: task, run: run, scope: scope)
+        }
+        .fullScreenCover(item: $viewing) { shot in
+            if let shown = evidence?.run {
+                ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: evidence?.screenshots ?? [shot], start: shot)
+            }
+        }
+    }
+
+    private func screenshots(_ shots: [ResultScreenshot]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionLabel("Screenshots")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(shots) { shot in
+                        Button { viewing = shot } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ResultShotImage(appState: appState, task: task, run: evidence?.run ?? run ?? 0, scope: scope, shot: shot, fit: .fill)
+                                    .frame(width: 132, height: 200)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
+                                Text(verbatim: shot.caption)
+                                    .font(.caption)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                    .frame(width: 132, alignment: .leading)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Screenshot: \(shot.caption)")
+                        .accessibilityHint("Opens it full screen")
+                        .accessibilityAddTraits(.isImage)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One screenshot, read once and kept for the session; a spinner while it loads, and a retry when it can't be read.
+struct ResultShotImage: View {
+    let appState: CompanionAppState
+    let task: String
+    let run: Int
+    let scope: String?
+    let shot: ResultScreenshot
+    var fit: ContentMode = .fit
+
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var attempt = 0
+
+    private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
+
+    var body: some View {
+        ZStack {
+            ToolrollTheme.raised
+            if let image = image ?? ResultImages.shared.image(key) {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+            } else if failed {
+                Button { failed = false; attempt += 1 } label: {
+                    Label("Try again", systemImage: "arrow.clockwise").font(.caption)
+                }
+                .foregroundStyle(ToolrollTheme.muted)
+                .accessibilityLabel("Couldn't load this screenshot. Try again")
+            } else {
+                ProgressView()
+            }
+        }
+        .task(id: "\(key)#\(attempt)") {
+            guard image == nil else { return }
+            if let kept = ResultImages.shared.image(key) { image = kept; return }
+            do {
+                let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
+                guard let decoded = UIImage(data: data) else { failed = true; return }
+                ResultImages.shared.keep(decoded, for: key)
+                image = decoded
+            } catch {
+                if !(error is CancellationError) { failed = true }
+            }
+        }
+    }
+}
+
+/// A result's screenshots full screen: swipe between them, pinch or double-tap to zoom.
+struct ResultScreenshotViewer: View {
+    let appState: CompanionAppState
+    let task: String
+    let run: Int
+    let scope: String?
+    let shots: [ResultScreenshot]
+    let start: ResultScreenshot
+
+    @State private var current: Int = 0
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            TabView(selection: $current) {
+                ForEach(shots) { shot in
+                    VStack(spacing: 12) {
+                        ZoomableShot {
+                            ResultShotImage(appState: appState, task: task, run: run, scope: scope, shot: shot)
+                        }
+                        Text(verbatim: shot.caption)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 28)
+                    }
+                    .tag(shot.artifact)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: shots.count > 1 ? .automatic : .never))
+            .background(ToolrollTheme.paper.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .onAppear { current = start.artifact }
+    }
+}
+
+/// Pinch to zoom (1×–4×), drag while zoomed, double-tap to zoom in or back.
+private struct ZoomableShot<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var scale: CGFloat = 1
+    @State private var settled: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var dragged: CGSize = .zero
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content()
+            .scaleEffect(scale)
+            .offset(offset)
+            .gesture(
+                MagnifyGesture()
+                    .onChanged { value in scale = min(4, max(1, settled * value.magnification)) }
+                    .onEnded { _ in
+                        settled = scale
+                        if scale == 1 { offset = .zero; dragged = .zero }
+                    }
+                    .simultaneously(with: DragGesture()
+                        .onChanged { value in
+                            guard scale > 1 else { return }
+                            offset = CGSize(width: dragged.width + value.translation.width, height: dragged.height + value.translation.height)
+                        }
+                        .onEnded { _ in dragged = offset })
+            )
+            .onTapGesture(count: 2) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                    let zoomed = scale > 1
+                    scale = zoomed ? 1 : 2
+                    settled = scale
+                    if zoomed { offset = .zero; dragged = .zero }
+                }
+            }
+            .padding(.horizontal, 12)
+            .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// The check's output, collapsed to one line that says how it went; open, its command and the lines up to the one it
+/// failed on (the whole log is on the Mac).
+struct ResultCheckDisclosure: View {
+    let checks: ResultCheckOutput
+    @State private var open = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $open) {
+            VStack(alignment: .leading, spacing: 10) {
+                if let command = checks.command {
+                    Text(verbatim: "$ \(command)")
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if !checks.lines.isEmpty {
+                    ScrollView(.horizontal) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            if checks.cut {
+                                Text("Earlier lines are on your Mac.")
+                                    .font(.caption)
+                                    .foregroundStyle(ToolrollTheme.subtle)
+                                    .padding(.bottom, 4)
+                            }
+                            ForEach(checks.lines, id: \.line) { line in
+                                let failing = line.line == checks.failingLine
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Text(verbatim: "\(line.line)")
+                                        .foregroundStyle(ToolrollTheme.subtle)
+                                        .frame(minWidth: 30, alignment: .trailing)
+                                        .accessibilityHidden(true)
+                                    Text(verbatim: line.text.isEmpty ? " " : line.text)
+                                        .foregroundStyle(failing ? ToolrollTheme.dangerInk : ToolrollTheme.body)
+                                        .fontWeight(failing ? .semibold : .regular)
+                                        .fixedSize()
+                                }
+                                .font(.caption.monospaced())
+                            }
+                        }
+                        .padding(10)
+                        .textSelection(.enabled)
+                    }
+                    .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(checks.lines.map(\.text).joined(separator: "\n"))
+                }
+            }
+            .padding(.top, 10)
+        } label: {
+            Label(checks.label, systemImage: checks.failed ? "xmark.circle" : checks.status == "passed" ? "checkmark.circle" : "circle.dashed")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
+        }
+        .tint(ToolrollTheme.muted)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+        .accessibilityHint("Shows the check's output")
     }
 }
