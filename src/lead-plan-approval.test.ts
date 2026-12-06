@@ -186,7 +186,7 @@ describe("lead-for-owner plan auto-approval", () => {
     rmSync(evidenceRoot, { recursive: true, force: true });
   });
 
-  test("Fast mode default-on auto-approves verified unchanged plan, records ledger & lead thread note, and builds", () => {
+  test("Fast mode default-on auto-approves verified unchanged plan, records ledger & lead thread note, and builds", async () => {
     const { store } = setupStore("fast");
     try {
       const { thread } = store.openLeadThread("alex", "c".repeat(64), T0);
@@ -256,6 +256,23 @@ describe("lead-for-owner plan auto-approval", () => {
       // The builder's own startup check: the mode belt and the dispatch proof both pass the lead seal.
       expect(store.modeApprovalLive(taskRef, later(3_000))).toBe(true);
       expect(proveApprovedProfile(store.getScope(taskId), builderGiven).ok).toBe(true);
+
+      // The real builder passes every approval gate (approval, mode belt, walk, dispatch proof, settings, policy)
+      // and stops only at the checkout check, which this test leaves unleased on purpose.
+      const built = await build(store, {
+        taskId,
+        taskRef,
+        runner: "runner-a",
+        leaseId: "lease-build-1",
+        worktree: `/pool/${taskId}`,
+        branch: `standing-orders/${taskId}`,
+        now: later(4_000),
+        runId,
+        git: () => {
+          throw new Error("the build must stop at the unleased checkout before touching git");
+        },
+      });
+      expect(built).toMatchObject({ ok: false, reason: "not-leased" });
     } finally {
       store.close();
     }
@@ -666,6 +683,49 @@ describe("lead-for-owner plan auto-approval", () => {
       store.handle.prepare("DELETE FROM lead_message WHERE activity LIKE 'lead-approved:%'").run();
       const stale = store.openLeadThread("alex", "c".repeat(64), new Date(T0.getTime() + 15 * 24 * 60 * 60_000)).thread;
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_message WHERE thread = ?").get(stale.id)).toEqual({ n: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  test("21 plans approved before the first lead thread: the oldest note arrives on the next thread, once", () => {
+    const { store } = setupStore("fast");
+    try {
+      const ids = Array.from({ length: 21 }, (_, i) => `t-many-${String(i).padStart(2, "0")}`);
+      for (const id of ids) expect(finalizePlannedTask(store, evidenceRoot, { taskId: id, title: `Task ${id}` }).result.ok).toBe(true);
+      const notes = () =>
+        (store.handle.prepare("SELECT activity FROM lead_message WHERE activity LIKE 'lead-approved:%' ORDER BY id").all() as Array<{ activity: string }>)
+          .map(row => row.activity.split(":")[1]);
+
+      store.openLeadThread("alex", "c".repeat(64), later(5_000));
+      expect(notes()).toEqual(ids.slice(1));
+
+      // A new ceiling closes that thread (its text kept) and opens another, which catches up on the rest.
+      expect(store.openLeadThread("alex", "d".repeat(64), later(7_000)).ceilingChanged).toBe(true);
+      expect(notes()).toEqual([...ids.slice(1), ids[0]]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("a plan approved before any lead thread existed shows its note once on that task's own lead thread", () => {
+    const { store } = setupStore("fast");
+    try {
+      const { taskId } = finalizePlannedTask(store, evidenceRoot, { taskId: "t-task-late" });
+      const other = finalizePlannedTask(store, evidenceRoot, { taskId: "t-task-other" });
+      const digest = store.getScope(taskId)!.digest;
+      const notes = () => store.handle.prepare("SELECT thread, activity FROM lead_message WHERE activity LIKE 'lead-approved:%' ORDER BY id").all();
+
+      const { thread } = store.openLeadThread("alex", "c".repeat(64), later(5_000), { kind: "task", key: taskId });
+      expect(notes()).toEqual([{ thread: thread.id, activity: `lead-approved:${taskId}:${digest}` }]);
+
+      // Reopening adds none; the general thread later gets only the other task's note.
+      expect(store.openLeadThread("alex", "c".repeat(64), later(6_000), { kind: "task", key: taskId }).thread.id).toBe(thread.id);
+      const general = store.openLeadThread("alex", "c".repeat(64), later(7_000)).thread;
+      expect(notes()).toEqual([
+        { thread: thread.id, activity: `lead-approved:${taskId}:${digest}` },
+        { thread: general.id, activity: `lead-approved:${other.taskId}:${store.getScope(other.taskId)!.digest}` },
+      ]);
     } finally {
       store.close();
     }
