@@ -20,6 +20,7 @@ struct TaskDetailView: View {
     @State private var decisionNote = ""
     @State private var confirmIrreversibleOption: StepQuestion.Option?
     @State private var showRetryNoteSheet = false
+    @State private var showReleaseChanges = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.dismiss) private var dismiss
@@ -59,7 +60,10 @@ struct TaskDetailView: View {
     }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? { FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review) }
-    private var hasDecisionCard: Bool { steps.value?.waitingTerms?.decision != nil }
+    private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
+    /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
+    private var isRelease: Bool { steps.value?.waitingTerms != nil && steps.value?.approveAlwaysAsks == .release }
+    private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -67,7 +71,7 @@ struct TaskDetailView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     if !hasDecisionCard {
                         statusLine
-                        Text(title)
+                        Text(isRelease ? (releaseCard?.title ?? title) : title)
                             .font(.system(size: 26, weight: .semibold))
                             .tracking(-0.5)
                             .foregroundStyle(ToolrollTheme.ink)
@@ -85,7 +89,9 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
-                    if let cards = steps.value, let terms = cards.waitingTerms {
+                    if isRelease {
+                        releaseContent
+                    } else if let cards = steps.value, let terms = cards.waitingTerms {
                         decideContent(terms: terms, cards: cards)
                     } else if let question = activeQuestion, next == .answerQuestion {
                         questionContent(question)
@@ -1296,7 +1302,7 @@ struct TaskDetailView: View {
                 if let notice { NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve) }
                 switch next {
                 case .approvePlan:
-                    approveDock
+                    if isRelease { releaseDock } else { approveDock }
                 case .answerQuestion:
                     if let question = activeQuestion {
                         questionDock(question)
@@ -1539,6 +1545,112 @@ struct TaskDetailView: View {
             caption("Queues another attempt under the same approved plan.")
         } else {
             handoffBar("Unblock on your Mac")
+        }
+    }
+
+    // MARK: Release
+
+    /// The release card as the Mac's sheet shows it: commit, pull request, CI, what approving does (visible before the
+    /// passkey), and the changes on demand. Without `release.v1` the dock says to approve it on the Mac.
+    @ViewBuilder
+    private var releaseContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let card = releaseCard {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: "Commit \(card.shortCommit) · PR #\(card.pr)")
+                        .font(.footnote.monospaced().weight(.medium))
+                        .foregroundStyle(ToolrollTheme.muted)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: card.ci.state == "passed" ? "checkmark.circle" : card.ci.state == "failed" ? "xmark.circle" : "clock")
+                            .font(.footnote)
+                            .foregroundStyle(card.ci.state == "failed" ? ToolrollTheme.dangerInk : ToolrollTheme.muted)
+                            .accessibilityHidden(true)
+                        Text(verbatim: card.ci.words)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(card.ci.state == "failed" ? ToolrollTheme.dangerInk : ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(Array((card.consequence + [card.stopped].compactMap { $0 }).enumerated()), id: \.offset) { _, line in
+                        Text(verbatim: line)
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(ToolrollTheme.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let refusal = card.refusal {
+                        Text(verbatim: refusal)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.dangerInk)
+                            .padding(11)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    } else if let approved = card.approved {
+                        Text(verbatim: "Approved by \(approved.by)")
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                }
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
+
+                DisclosureGroup(isExpanded: $showReleaseChanges) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(verbatim: card.changes.heading)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                        ForEach(card.changes.commits ?? [], id: \.self) { commit in
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(verbatim: String(commit.sha.prefix(7)))
+                                    .font(.footnote.monospaced())
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                Text(verbatim: commit.subject)
+                                    .font(.footnote)
+                                    .foregroundStyle(ToolrollTheme.body)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Text(card.changes.commits.map { "Changes (\($0.count))" } ?? "Changes")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .tint(ToolrollTheme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+                .card()
+            } else if appState.supportsReleaseApproval, !appState.releaseCardsUnavailable.contains(taskId) {
+                HStack { Spacer(); ProgressView(); Spacer() }
+                    .padding(.vertical, 24)
+            }
+        }
+        .task(id: "\(taskId)#\(appState.refreshTick)#release") { await appState.loadReleaseCard(taskId) }
+    }
+
+    @ViewBuilder
+    private var releaseDock: some View {
+        if let card = releaseCard, appState.supportsReleaseApproval, card.canApprove {
+            if appState.isOffline {
+                pausedBar
+            } else if needsPasskeySetup {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                Button {
+                    Task { if await appState.approveRelease(card) { actionSuccessCount += 1 } }
+                } label: {
+                    actionLabel(ReleaseApprovalCopy.action, glyph: true)
+                }
+                .modifier(PrimaryStyle(deliberate: true))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                caption(AlwaysAsksReason.release.caption)
+            }
+        } else if !appState.supportsReleaseApproval || (releaseCard == nil && appState.releaseCardsUnavailable.contains(taskId)) {
+            handoffBar(ReleaseApprovalCopy.onMac)
         }
     }
 

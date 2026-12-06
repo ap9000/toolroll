@@ -1,0 +1,145 @@
+/**
+ * Approving a release from a paired iPhone (Release 0.9.144: every tap said the plan changed): the phone reads the same
+ * card the web sheet shows (`release.card`), asks for a passkey challenge with that card's digest, and `release.approve`
+ * goes through the sheet's one door (release-approval.ts approveReleaseCard) around the unchanged approve(). A stale card
+ * is refused as `changed` with nothing sealed or consumed; the approvals window never stands in for the tap; the plain
+ * approve road says "Approve this release on your Mac." instead of a changed-plan loop.
+ */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { releaseFixture, type ReleaseFixture } from "../../test/release-fixture.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey, type SimulatedPasskey } from "../../test/webauthn-test-support.js";
+import { recordReleaseCi, releaseApprovalCard } from "../release-approval.js";
+import { approvalOf, personApprovalOf } from "../scope.js";
+import type { Store } from "../store.js";
+import { createCompanionActions, RELEASE_ON_MAC, type CompanionActionHandlers } from "./actions.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+import { createCompanionReads, type CompanionReadRuntime } from "./reads.js";
+import { activatePendingDevice, getPasskeyChallenge, savePendingDevice } from "./store.js";
+import { derivePasskeyUserHandle } from "./webauthn.js";
+
+const NOW = new Date("2026-10-25T12:00:00.000Z");
+const DEVICE = "dev_0f1e2d3c4b5a6978";
+
+let f: ReleaseFixture;
+let phone: PairedDevicePrincipal;
+let actions: CompanionActionHandlers;
+let key: SimulatedPasskey;
+let readCard: (params: Record<string, unknown>) => Promise<unknown>;
+
+/** A merged earlier release on the plane's record, so the change list reads Git only (release-approval.test.ts). */
+function recordMergedRelease(store: Store, repo: string, mergeCommit: string): void {
+  const db = store.handle;
+  const id = Number(db.prepare(`INSERT INTO release_authority (repo, generation, version, pr, branch, base, anchor_task, anchor_digest, approved_sha, approved_tree, tip_sha, tip_task,
+    policy_json, policy_digest, verify_command, verify_digest, access_digest, state, expires_at, created_at) VALUES (?,1,'0.9.70',1,'b','main','t','d',?,?,?,'t','{}','p',1,'v','a','merged',?,?)`)
+    .run(repo, mergeCommit, mergeCommit, mergeCommit, NOW.toISOString(), NOW.toISOString()).lastInsertRowid);
+  db.prepare("INSERT INTO release_operation (id, authority, kind, task_id, candidate, epoch, state, external_ref, reserved_at, finished_at) VALUES (?,?, 'merge', 't', ?, 1, 'succeeded', ?, ?, ?)")
+    .run(`op-${id}`, id, mergeCommit, mergeCommit, NOW.toISOString(), NOW.toISOString());
+}
+
+const handle = () => derivePasskeyUserHandle(f.store.workspaceIdentity().id, "alex");
+const fresh = () => crypto.randomUUID();
+async function codeOf(fn: () => unknown): Promise<{ code: string; message: string }> {
+  try { await fn(); return { code: "ok", message: "" }; } catch (err) { return { code: String((err as { code?: unknown }).code), message: (err as Error).message }; }
+}
+const sheetDigest = (): string => { const built = releaseApprovalCard(f.store, f.taskId); if (!built.ok) throw new Error(built.why); return built.card.digest; };
+const challengeFor = async (cardDigest: string) => await actions.approvalChallenge(phone, { verb: "approve", task: f.taskId, cardDigest }) as { challenge: string; wording: string; freshApproved: boolean; binding: unknown };
+
+beforeEach(async () => {
+  f = releaseFixture({ termsless: true, approve: false, candidate: { "src/card.js": "export const c = 1;\n" } });
+  recordMergedRelease(f.store, f.repo, f.base);
+  const store = f.store;
+  const runtime = {
+    store, clock: () => NOW, evidenceRoot: f.dir, visible: (repo: string | null) => repo === f.repo, familyOf: (id: string) => store.taskFamilyOf(id, null, true),
+    runVisible: () => true, taskRepoOf: (ref: number) => store.refById(ref)?.repo ?? null, workAccess: () => ({ ok: true }) as never, options: {} as never,
+    liveCeiling: () => ({ repos: [f.repo], roots: [f.repo] }), managedRepos: () => [f.repo],
+  } as unknown as CompanionReadRuntime;
+  actions = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
+  const reads = createCompanionReads({ runtime, readWorkRows: async () => null, workspaceLabel: () => "Shop", toolrollVersion: "test" });
+  readCard = async params => reads.releaseCard!(phone, params);
+  const identity = store.workspaceIdentity();
+  savePendingDevice(store.handle, { deviceId: DEVICE, accountName: "alex", deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3), recoveryGeneration: identity.recoveryGeneration, accountGeneration: store.accountOf("alex")!.generation, createdAt: NOW.toISOString() });
+  expect(activatePendingDevice(store, DEVICE, NOW)).toBe("activated");
+  phone = { kind: "paired-device", deviceId: DEVICE, accountName: "alex", workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
+  key = simulatedPasskey();
+  await enrollAndUnlock(actions, phone, key, handle(), { unlock: false });
+});
+afterEach(() => f.close());
+
+describe("release.card and release.approve", () => {
+  test("the phone reads the sheet's card, signs for that release, and release.approve seals it", async () => {
+    const { card } = await readCard({ task: f.taskId }) as { card: { digest: string; commit: string; version: string; consequence: string[]; changes: { commits: unknown[] | null }; refusal: string | null } };
+    expect(card.digest).toBe(sheetDigest());
+    expect(card).toMatchObject({ commit: f.approved, refusal: null });
+    expect(card.consequence.length).toBeGreaterThan(0);
+    expect(card.changes.commits).not.toBeNull();
+
+    const asked = await challengeFor(card.digest);
+    expect(asked.freshApproved).toBe(false);
+    expect(asked.wording).toBe(`Approve release ${card.version} (${f.approved.slice(0, 7)})`);
+    // The release-authority boundary's own binding: the scope digest the card snapshot holds.
+    expect(asked.binding).toEqual({ verb: "approve", taskId: f.taskId, sawDigest: f.store.getScope(f.taskId)!.digest });
+
+    const done = await actions.releaseApprove(phone, { task: f.taskId, cardDigest: card.digest, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), idempotencyKey: fresh() });
+    expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
+    expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
+    expect(getPasskeyChallenge(f.store.handle, asked.challenge)?.consumedAt).not.toBeNull();
+  });
+
+  test("a stale card digest is refused as changed: nothing sealed, the passkey not consumed", async () => {
+    const shown = sheetDigest();
+    expect(await codeOf(() => challengeFor("0".repeat(64)))).toEqual({ code: "changed", message: "This release changed while you were reading it. Read it again." });
+
+    const asked = await challengeFor(shown);
+    // CI read after the person looked: the card they signed is no longer the one the Mac would approve.
+    recordReleaseCi(f.store, { taskId: f.taskId, candidate: f.approved, state: "running", failed: [], runs: [{ id: 1, name: "test", status: "in_progress", conclusion: null }], now: NOW });
+    expect(sheetDigest()).not.toBe(shown);
+    const stale = await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: shown, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), idempotencyKey: fresh() }));
+    expect(stale.code).toBe("changed");
+    expect(stale.message).toBe("This release changed while you were reading it. Read it again.");
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+    expect(getPasskeyChallenge(f.store.handle, asked.challenge)?.consumedAt).toBeNull();
+  });
+
+  test("a tap for card A can't approve card B after CI changed it (review finding: the passkey is bound to the card shown)", async () => {
+    const cardA = sheetDigest();
+    const scopeBefore = f.store.getScope(f.taskId)!.digest;
+    const askedA = await challengeFor(cardA);
+    recordReleaseCi(f.store, { taskId: f.taskId, candidate: f.approved, state: "running", failed: [], runs: [{ id: 1, name: "test", status: "in_progress", conclusion: null }], now: NOW });
+    const cardB = sheetDigest();
+    expect(cardB).not.toBe(cardA);
+    expect(f.store.getScope(f.taskId)!.digest).toBe(scopeBefore);
+
+    const swapped = await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: cardB, challenge: askedA.challenge, assertion: assertionPayload(key, askedA.challenge, handle()), idempotencyKey: fresh() }));
+    expect(swapped).toEqual({ code: "changed", message: "This release changed while you were reading it. Read it again." });
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+    expect(getPasskeyChallenge(f.store.handle, askedA.challenge)?.consumedAt).toBeNull();
+
+    const askedB = await challengeFor(cardB);
+    const done = await actions.releaseApprove(phone, { task: f.taskId, cardDigest: cardB, challenge: askedB.challenge, assertion: assertionPayload(key, askedB.challenge, handle()), idempotencyKey: fresh() });
+    expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
+  });
+
+  test("the approvals window never stands in for the release tap", async () => {
+    const unlock = await actions.approvalChallenge(phone, { verb: "unlock" }) as { challenge: string };
+    await actions.passkeyUnlock(phone, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
+    expect((await challengeFor(sheetDigest())).freshApproved).toBe(false);
+    expect((await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: sheetDigest(), useFreshSession: true, idempotencyKey: fresh() }))).code).toBe("passkey_step_up_required");
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+  });
+
+  test("the plain approve road says Approve this release on your Mac, never that the plan changed", async () => {
+    const digest = f.store.getScope(f.taskId)!.digest;
+    expect(await codeOf(() => actions.approvalChallenge(phone, { verb: "approve", task: f.taskId, digest }))).toEqual({ code: "refused", message: RELEASE_ON_MAC });
+    expect(await codeOf(() => actions.taskApprove(phone, { task: f.taskId, digest, challenge: "c", assertion: assertionPayload(key, "c", handle()), idempotencyKey: fresh() })))
+      .toEqual({ code: "refused", message: RELEASE_ON_MAC });
+    expect(RELEASE_ON_MAC).not.toMatch(/changed/i);
+    expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
+  });
+
+  test("release.card answers not_found for a task that isn't a release", async () => {
+    f.store.createTask({ id: "t-plain", title: "Plain" }, NOW);
+    f.store.placeTask(f.store.refFor("built-in", "t-plain").id, f.repo, {}, NOW);
+    expect((await codeOf(() => readCard({ task: "t-plain" }))).code).toBe("not_found");
+  });
+});

@@ -151,6 +151,14 @@ public protocol CompanionDataSource: Sendable {
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
     func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
+
+    // MARK: Releases (release.v1, CompanionRelease.swift)
+    /// `release.card`: the release as the Mac's release sheet shows it, with its card digest.
+    func releaseCard(task: String) async throws -> ReleaseCard
+    /// A live challenge for exactly the card read (never the unlocked window).
+    func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse
+    /// `release.approve`: the card digest and the live passkey bound to that release.
+    func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
 }
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
@@ -379,6 +387,43 @@ public struct LiveCompanionSource: CompanionDataSource {
         let note: String?
         let publish: Bool?
         let forceFresh: Bool?
+    }
+
+    private struct ReleaseCardParams: Encodable, Sendable {
+        let task: String
+    }
+
+    private struct ReleaseChallengeParams: Encodable, Sendable {
+        let verb = "approve"
+        let task: String
+        let cardDigest: String
+        let forceFresh = true
+    }
+
+    private struct ReleaseApproveParams: Encodable, Sendable {
+        let task: String
+        let cardDigest: String
+        let challenge: String
+        let idempotencyKey: String
+        let assertion: WebAuthnAssertion
+    }
+
+    public func releaseCard(task: String) async throws -> ReleaseCard {
+        let response: ReleaseCardResponse = try await client.call("release.card", params: ReleaseCardParams(task: task))
+        return response.card
+    }
+
+    public func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: Self.releaseChallengeParams(task: task, cardDigest: cardDigest))
+    }
+
+    public func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse {
+        try await client.call("release.approve", params: ReleaseApproveParams(task: task, cardDigest: cardDigest, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion))
+    }
+
+    /// The release challenge params exactly as sent.
+    static func releaseChallengeParams(task: String, cardDigest: String) -> some Encodable & Sendable {
+        ReleaseChallengeParams(task: task, cardDigest: cardDigest)
     }
 
     private struct ApproveParams: Encodable, Sendable {

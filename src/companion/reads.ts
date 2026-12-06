@@ -34,6 +34,7 @@ import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
+import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -277,6 +278,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskApprovalRead: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params);
       return { version: ENGINE_API_VERSION, task: family.current.id, key: null, digest: null, nonce: null, terms: [], problem: "Approve on your Mac." };
+    }),
+
+    // A release waiting for its person: the same card the web sheet shows (release-approval.ts releaseApprovalCard), and
+    // the card digest release.approve is checked against. A task that isn't a release waiting for approval: not_found.
+    releaseCard: (principal, params) => asDevice(principal, () => {
+      onlyKeys(params, ["task"]);
+      const family = familyInView(params);
+      if (family.current.repo === null || !store.accountCanAccess(principal.accountName, family.current.repo)) refuse("not_found", "No such task.");
+      const built = releaseApprovalCard(store, family.current.id);
+      if (!built.ok) refuse("not_found", "This isn't a release waiting for approval.");
+      return { version: ENGINE_API_VERSION, card: releaseCardView(built.card) };
     }),
 
     agentsLive: (principal, params) => asDevice(principal, () => {

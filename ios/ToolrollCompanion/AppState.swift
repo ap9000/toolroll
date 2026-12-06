@@ -119,6 +119,10 @@ final class CompanionAppState {
     private(set) var actionInFlight = false
     /// What the last approval on each task said, shown in that task's dock only (one confirmation, or why it failed).
     private(set) var taskNotices: [String: TaskNotice] = [:]
+    /// The release card the Mac showed for a release task (`release.card`), by task.
+    private(set) var releaseCards: [String: ReleaseCard] = [:]
+    /// Release tasks whose card couldn't be read (the dock then says to approve on the Mac).
+    private(set) var releaseCardsUnavailable: Set<String> = []
     /// The one approval failure that interrupts: the outcome isn't known.
     var outcomeUnknownMessage: String?
     /// Passkey setup and lock feedback, shown in Settings only.
@@ -1033,6 +1037,73 @@ final class CompanionAppState {
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
     var supportsChatCards: Bool {
         isDemoMode || isDebugFrozen || macFeatures?.contains(ChatLimits.cardsFeature) == true
+    }
+
+    /// Whether this Mac approves releases from the iPhone (`release.v1`: `release.card` and `release.approve`). The demo
+    /// has none: a release there says to approve it on the Mac.
+    var supportsReleaseApproval: Bool {
+        !isDemoMode && !isDebugFrozen && macFeatures?.contains(ReleaseApprovalCopy.feature) == true
+    }
+
+    /// Reads the release card for a release task (only on a Mac that serves it). A failed read keeps the last card.
+    func loadReleaseCard(_ task: String) async {
+        guard supportsReleaseApproval else { return }
+        let started = epoch
+        do {
+            let card = try await fetch { try await $0.releaseCard(task: task) }
+            guard started == epoch else { return }
+            releaseCards[task] = card
+            releaseCardsUnavailable.remove(task)
+        } catch {
+            guard started == epoch, releaseCards[task] == nil else { return }
+            releaseCardsUnavailable.insert(task)
+        }
+    }
+
+    /// Approves exactly the release card on screen: a challenge for its digest, a live passkey, then `release.approve`.
+    /// A card the Mac refuses as changed is replaced by the one read again, with the notice; nothing was approved.
+    @discardableResult
+    func approveRelease(_ card: ReleaseCard) async -> Bool {
+        guard !actionInFlight else { return false }
+        let task = card.taskId
+        setNotice(nil, for: task)
+        outcomeUnknownMessage = nil
+        guard canRunActions, supportsReleaseApproval else {
+            setNotice(.init(kind: .failed, text: canRunActions ? "\(ReleaseApprovalCopy.onMac)." : "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
+            return false
+        }
+        let ticket = sessions.ticket()
+        guard let session = sessions.current(ticket) else { return false }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let outcome = try await ReleaseApprovalRunner.run(card, source: session.source) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: false)
+            }
+            guard isCurrent(ticket, session) else { return false }
+            switch outcome {
+            case .approved(let response):
+                setNotice(.init(kind: .confirmed, text: ReleaseApprovalCopy.confirmation(response), at: Date()), for: task, clearAfter: .seconds(8))
+                await refreshAfterAction(task)
+                await loadReleaseCard(task)
+                return true
+            case .changed(let fresh):
+                releaseCards[task] = fresh
+                setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
+                return false
+            }
+        } catch {
+            guard isCurrent(ticket, session) else { return false }
+            await refreshAfterAction(task)
+            await loadReleaseCard(task)
+            guard isCurrent(ticket, session), let failure = ApprovalCopy.failure(error, verb: .approve) else { return false }
+            switch failure.kind {
+            case .changed: setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
+            case .outcomeUnknown: outcomeUnknownMessage = failure.message
+            case .failed: setNotice(.init(kind: .failed, text: failure.message), for: task)
+            }
+            return false
+        }
     }
 
     private func noteSuccess() {
@@ -2108,6 +2179,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        releaseCards = [:]
+        releaseCardsUnavailable = []
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
@@ -2182,6 +2255,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        releaseCards = [:]
+        releaseCardsUnavailable = []
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
