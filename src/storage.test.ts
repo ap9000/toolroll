@@ -1,5 +1,5 @@
 /** Measuring checkouts never holds the console's event loop: `du` is awaited, not run synchronously. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -19,4 +19,14 @@ test("pages keep answering while du runs; its sizes are read, and what it missed
     expect(sizes.get("/measured")).toBe(12 * 1024);
     expect(sizes.get(join(dir, "missed"))).toBeGreaterThan(0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the worker's cleanup paths never measure with the synchronous du (it froze the worker past its supervisor's 60 s heartbeat)", () => {
+  // 2026-12-06: cleanCheckouts and slimKeptCheckouts ran a spawnSync du per checkout on the worker's
+  // event loop; with 222 checkouts (40 GB) the worker stopped answering and was SIGKILLed three times in a row.
+  // The storage sweep runs in its own child process (storage-sweep-process), so its du never holds the worker.
+  for (const file of ["src/worktree.ts", "src/checkout-cleanup.ts"]) {
+    const text = readFileSync(file, "utf8");
+    expect(/\bdiskBytes\(/.test(text), `${file} calls the synchronous diskBytes`).toBe(false);
+  }
 });
