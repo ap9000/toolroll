@@ -43,8 +43,8 @@ import type { ProviderId } from "./contracts/provider.js";
 import { isAcpProvider } from "./acp-agents.js";
 import { PI_TOOLS_ENV } from "./pi-tools-extension.js";
 import type { AcpMcpOffer } from "./acp-client.js";
-import { SecretStoreError, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, removeValue, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
-import { ACCESS, GRANTED, REFRESH, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn } from "./oauth-run-token.js";
+import { SecretLockBusy, SecretStoreError, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, removeValue, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
+import { ACCESS, GRANTED, REFRESH, RenewalLate, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn, withinDeadline } from "./oauth-run-token.js";
 import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS, readToolSpec, type ToolSecret, type ToolSpec } from "./contracts/integration-metadata.js";
 import { canonicalJson } from "./canonical-json.js";
 
@@ -376,10 +376,31 @@ export function clearToolSecrets(repo: string, tool: string, state?: string): vo
  * that rotates its refresh token on every use would otherwise see the same one twice, and whichever answer was saved
  * last would be the newest only by luck.
  */
-export function renewingSignIn<T>(repo: string, tool: string, state: string | undefined, work: () => Promise<T>): Promise<T> {
+export function renewingSignIn<T>(repo: string, tool: string, state: string | undefined, work: (turn: RenewalTurn) => Promise<T>, options: { waitMs?: number } = {}): Promise<T> {
   const folder = secretFolder(state);
-  return oneAtATime(`${folder.root}\0${repo}\0${tool}`, () => withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}.renew`, work));
+  const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS, deadlineMs = Math.ceil(waitMs * 1.5);
+  let wanted = true;
+  const turn = oneAtATime(`${folder.root}\0${repo}\0${tool}`, () => {
+    // A caller that stopped waiting gives its place up: nothing is renewed for a run that already started without it.
+    if (!wanted) return Promise.reject(new RenewalLate(`${tool}'s sign-in renewal was no longer wanted`));
+    // Each turn ends by its deadline, answered or not, so one renewal that never settles (a service, the keychain)
+    // cannot hold every later build and the worker's own pass behind it. Past the deadline the lock is released, so
+    // the abandoned work may save nothing (`held`) and a token it still gets is revoked (`wanted`).
+    return withSecretLockAsync(folder, `${repoHash(repo)}.${toolName(tool)}.renew`, () => new Promise<T>((resolve, reject) => {
+      // The caller may have stopped waiting while another process held the lock: the turn ends without renewing.
+      if (!wanted) { reject(new RenewalLate(`${tool}'s sign-in renewal was no longer wanted`)); return; }
+      const late = new AbortController();
+      const timer = setTimeout(() => { late.abort(); reject(new RenewalLate(`${tool}'s sign-in renewal didn't finish within ${Math.round(deadlineMs / 1000)} s`)); }, deadlineMs);
+      work({ signal: late.signal, held: () => !late.signal.aborted, wanted: () => wanted && !late.signal.aborted }).then(resolve, reject).finally(() => clearTimeout(timer));
+    }), { waitMs: deadlineMs });
+  });
+  return withinDeadline(turn, waitMs, `${tool}'s sign-in`).catch((error: unknown) => { wanted = false; throw error; });
 }
+
+/** One turn at renewing: aborted at its deadline; `held` while the lock is still this turn's, `wanted` while its caller still waits. */
+export type RenewalTurn = { signal: AbortSignal; held: () => boolean; wanted: () => boolean };
+/** The longest a run waits for one tool's sign-in before it starts without that tool; a turn's deadline is 1.5 times it. */
+export const RUN_SIGN_IN_WAIT_MS = 20_000;
 
 /** Required secrets with no value yet: the tool is left out of builds until they are set. */
 export function missingSecrets(spec: ToolSpec, values: Record<string, string>): string[] {
@@ -863,7 +884,7 @@ export async function prepareRunTools(
   store: Pick<Store, "projectTools" | "getRun" | "refById" | "getScope" | "toolSealFor" | "recordRunTools" | "orgPolicy">,
   runId: number,
   provider: ProviderId,
-  options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch },
+  options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number },
 ): Promise<ToolLaunchArgs> {
   const launch = limitedTo(toolLaunchFor(store, runId, options.home), options.readOnly, options.withheld);
   return prepareLaunch(launch, provider, options, json => store.recordRunTools(runId, json, options.now));
@@ -874,7 +895,7 @@ export async function prepareRunTools(
  * (prepareChatTools): local servers with secrets only where the agent can't read their environment, the launch's own
  * sign-ins, the provider's delivery, and the record of what it got and what was left out and why.
  */
-async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch }, record: (json: string) => void): Promise<ToolLaunchArgs> {
+async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void): Promise<ToolLaunchArgs> {
   // A local server with secrets starts only where the build can't read its environment; the rest are left out,
   // saying why, before the broker exists. Every harness gets the same tools, each in its own way (deliverTools); one
   // that can't take them now starts none, saying why.
@@ -888,7 +909,7 @@ async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: 
       return false;
     });
   }
-  const revokes = toolless ? [] : await signInRun(launch, { readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
+  const revokes = toolless ? [] : await signInRun(launch, { readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }), ...(options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs }) });
   const revoke = () => Promise.all(revokes.splice(0).map(one => one())).then(() => undefined);
   const offered: ToolLaunchOptions = { ...(options.readOnly === undefined ? {} : { enabledTools: options.readOnly }), ...(options.broker === undefined ? {} : { broker: options.broker }) };
   let launched: ToolLaunchArgs;
@@ -968,7 +989,8 @@ export function recordChatToolsWithheld(store: ChatToolStore, turn: ChatToolTurn
  * sign-in is left as it was, and the run doesn't start (RunSignInError). Only the new access token joins the launch.
  * A tool that can't be signed in is left out, saying why. Returns how to revoke the run's tokens.
  */
-async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch }): Promise<(() => Promise<void>)[]> {
+async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
+  const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS;
   const repo = launch.repo;
   const revokes: (() => Promise<void>)[] = [];
   if (repo === undefined) return revokes;
@@ -976,19 +998,29 @@ async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: 
   try {
     for (const tool of launch.tools) {
       if (!signedIn(tool.spec)) { kept.push(tool); continue; }
-      const minted = await renewingSignIn(repo, tool.spec.name, options.home, async () => {
+      let minted: Awaited<ReturnType<typeof mintRunToken>> | { ok: true; token: null };
+      try {
+      minted = await renewingSignIn(repo, tool.spec.name, options.home, async turn => {
         const values = readToolSecrets(repo, tool.spec.name, options.home);
         // No refresh token: the one access token the sign-in gave stays in the broker, like a key.
         if (!mintsRunTokens(values)) return { ok: true as const, token: null };
         const scope = runScope(scopeList(values[GRANTED]), options.readOnly);
-        const answer = await mintRunToken(values, { scope, now: options.now, ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
-        if (answer.ok && answer.token.revoke !== null) revokes.push(answer.token.revoke);
-        if (answer.ok && answer.token.rotated !== null) {
+        const answer = await mintRunToken(values, { scope, now: options.now, signal: turn.signal, ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }) });
+        // A token for a run that stopped waiting is revoked now, never left to run out.
+        if (answer.ok && answer.token.revoke !== null) { if (turn.wanted()) revokes.push(answer.token.revoke); else void answer.token.revoke(); }
+        // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in.
+        if (answer.ok && answer.token.rotated !== null && turn.held()) {
           try { setToolSecrets(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home); }
           catch { throw new RunSignInError(`${tool.spec.name}'s renewed sign-in couldn't be saved, so this run didn't start. Check that the keychain is unlocked, then try again.`); }
         }
         return answer;
-      });
+      }, { waitMs });
+      } catch (error) {
+        // A sign-in that can't be had in time leaves this run without that tool, never without its agent.
+        if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
+        launch.skipped.push({ name: tool.spec.name, reason: "its sign-in didn't renew in time, so this run started without it" });
+        continue;
+      }
       if (!minted.ok) { launch.skipped.push({ name: tool.spec.name, reason: minted.reason }); continue; }
       if (minted.token === null) { kept.push(tool); continue; }
       kept.push({ ...tool, values: { [ACCESS]: minted.token.access } });

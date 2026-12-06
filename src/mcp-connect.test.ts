@@ -612,3 +612,57 @@ test("a Linux build keeps its web and secret-free tools; only the local one with
     expect(JSON.parse(recorded).tools.map((one: { name: string }) => one.name).sort()).toEqual(["browser", "issues"]);
   } finally { launched.cleanup(); }
 });
+
+/** A sign-in service that takes the request and never answers, ignoring every abort (the hang seen 2026-12-06). */
+const neverAnswers = (() => new Promise<Response>(() => undefined)) as unknown as typeof fetch;
+
+test("a renewal that never settles holds no build: the run starts without that tool, and the next renewal is not stuck behind it", async () => {
+  expect(addToolTo(store, repo, connectedSpec("mobbin")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
+  setToolSecrets(repo, "mobbin", { OAUTH_ACCESS_TOKEN: "access", OAUTH_REFRESH_TOKEN: "refresh", OAUTH_CLIENT_ID: "client", OAUTH_TOKEN_URL: "https://api.mobbin.com/oauth/token" }, dir);
+  let recorded = "";
+  const runs = {
+    projectTools: (one: string) => store.projectTools(one), orgPolicy: () => store.orgPolicy(),
+    getRun: () => ({ taskRef: 1 }), refById: () => ({ repo, externalId: "build" }), getScope: () => null, toolSealFor: () => null,
+    recordRunTools: (_run: number, json: string) => { recorded = json; },
+  } as unknown as Parameters<typeof prepareRunTools>[0];
+  const started = Date.now();
+  // Eight builds at once behind one hung renewal: every one starts, each without the tool, within its wait.
+  const launches = await Promise.all(Array.from({ length: 8 }, (_, run) =>
+    prepareRunTools(runs, run + 1, "claude", { home: dir, now: T0, containment: FENCED, fetcher: neverAnswers, signInWaitMs: 150 })));
+  try {
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(JSON.parse(recorded)).toMatchObject({ skipped: [{ name: "mobbin", reason: "its sign-in didn't renew in time, so this run started without it" }] });
+  } finally { for (const one of launches) one.cleanup(); }
+  // The line moved on: a later renewal with a service that answers is not queued behind the hung one forever.
+  const answers = (async () => new Response(JSON.stringify({ access_token: "access-2", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
+  // Builds that stopped waiting gave their places up, so a healthy renewal is not queued behind seven hung ones.
+  const later = await prepareRunTools(runs, 9, "claude", { home: dir, now: T0, containment: FENCED, fetcher: answers, signInWaitMs: 1_000 });
+  later.cleanup();
+  expect(JSON.parse(recorded).tools).toEqual(expect.arrayContaining([expect.objectContaining({ name: "mobbin" })]));
+}, 60_000);
+
+test("an answer that arrives after its deadline saves nothing over the sign-in, and its token is revoked at once", async () => {
+  expect(addToolTo(store, repo, connectedSpec("mobbin")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
+  setToolSecrets(repo, "mobbin", { OAUTH_ACCESS_TOKEN: "access", OAUTH_REFRESH_TOKEN: "refresh-0", OAUTH_CLIENT_ID: "client", OAUTH_TOKEN_URL: "https://api.mobbin.com/oauth/token", OAUTH_REVOKE_URL: "https://api.mobbin.com/oauth/revoke" }, dir);
+  const revoked: string[] = [];
+  const slow = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith("/revoke")) { revoked.push(new URLSearchParams(String(init?.body ?? "")).get("token") ?? ""); return new Response("{}", { status: 200 }); }
+    // A server that ignores the abort: it answers only once the turn's deadline has aborted the request.
+    const signal = init?.signal;
+    if (signal && !signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+    return new Response(JSON.stringify({ access_token: "late-access", refresh_token: "refresh-late", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
+  }) as unknown as typeof fetch;
+  let recorded = "";
+  const runs = {
+    projectTools: (one: string) => store.projectTools(one), orgPolicy: () => store.orgPolicy(),
+    getRun: () => ({ taskRef: 1 }), refById: () => ({ repo, externalId: "build" }), getScope: () => null, toolSealFor: () => null,
+    recordRunTools: (_run: number, json: string) => { recorded = json; },
+  } as unknown as Parameters<typeof prepareRunTools>[0];
+  const launch = await prepareRunTools(runs, 1, "claude", { home: dir, now: T0, containment: FENCED, fetcher: slow, signInWaitMs: 100 });
+  launch.cleanup();
+  expect(JSON.parse(recorded)).toMatchObject({ skipped: [{ name: "mobbin", reason: "its sign-in didn't renew in time, so this run started without it" }] });
+  await vi.waitFor(() => { if (revoked.length === 0) throw new Error("not revoked yet"); }, { timeout: 3_000, interval: 20 });
+  expect(revoked).toEqual(["late-access"]);
+  // The answer came after the turn's deadline, when the lock was no longer its own: the saved sign-in is untouched.
+  expect(readToolSecrets(repo, "mobbin", dir).OAUTH_REFRESH_TOKEN).toBe("refresh-0");
+});

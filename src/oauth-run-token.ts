@@ -65,6 +65,19 @@ export function oneAtATime<T>(key: string, work: () => Promise<T>): Promise<T> {
   return ran;
 }
 
+/** A sign-in renewal that ran past its deadline. The run goes on without that tool; the renewal never holds the line. */
+export class RenewalLate extends Error {}
+
+/**
+ * `work`, or RenewalLate once `ms` pass: whatever a renewal waits on (a service, the keychain, a lock), the caller
+ * and the one-at-a-time line behind it move on. A late answer is still handled, so it never surfaces unhandled.
+ */
+export function withinDeadline<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new RenewalLate(`${what} didn't finish within ${Math.round(ms / 1000)} s`)), ms); });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
+
 type Fetch = typeof fetch;
 
 /** A run's token: the access token alone, its expiry, a rotated refresh token to keep, and how to revoke it. */
@@ -74,12 +87,13 @@ export type RunToken = { access: string; expires: string | null; rotated: string
  * Trade the saved refresh token for an access token of this run's own. Plain reasons only: a service's answer is
  * never repeated, so no token can ride an error into a log or the run's record.
  */
-export async function mintRunToken(values: Readonly<Record<string, string>>, options: { scope: readonly string[] | null; now: Date; fetcher?: Fetch }): Promise<{ ok: true; token: RunToken } | { ok: false; reason: string }> {
+export async function mintRunToken(values: Readonly<Record<string, string>>, options: { scope: readonly string[] | null; now: Date; fetcher?: Fetch; signal?: AbortSignal }): Promise<{ ok: true; token: RunToken } | { ok: false; reason: string }> {
   const fetcher = options.fetcher ?? fetch;
   const refresh = values[REFRESH], tokenUrl = values[TOKEN_URL], client = values[CLIENT];
   if (!refresh || !client || !signInAddress(tokenUrl)) return { ok: false, reason: "its sign-in can't be renewed for this run; connect it again on the Tools page" };
   const ask = async (scope: readonly string[] | null) => {
-    const answer = await fetcher(tokenUrl, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.timeout(15_000),
+    const signal = options.signal === undefined ? AbortSignal.timeout(15_000) : AbortSignal.any([options.signal, AbortSignal.timeout(15_000)]);
+    const answer = await fetcher(tokenUrl, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal,
       body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: client,
         ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}), ...(values[RESOURCE] ? { resource: values[RESOURCE] } : {}),
         ...(scope === null ? {} : { scope: scope.join(" ") }) }) });
