@@ -19,7 +19,6 @@ Restarts get going in about a minute, the lead approves routine plans for you, a
   the background, and an unchanged remote costs one git command.
 - The iPhone opens straight to your work; Face ID is asked only when you approve something.
 - Subscription chats have no daily turn limit by default; a limit you set is kept. Settings → Chat.
-- Finished checkouts are cleaned up as the rules say (164 done tasks were kept by mistake).
 
 ### Fixed
 - Releases can be approved from the iPhone: **Approve release** takes a passkey tap bound to the exact card shown, not a
