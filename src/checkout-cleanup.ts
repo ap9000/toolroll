@@ -5,8 +5,8 @@
  *  a) it is in use: leased, an open run, or a process working in it ("in use");
  *  b) its task, or a revision of it under way, isn't finished: queued, running, failed, stopped or on hold ("task not
  *     finished");
- *  c) its family's result is Ready and not Complete ("waiting for review"), or Complete with its publication still
- *     pending ("waiting to land"). Completion is recorded once per family, on its root against its current version's
+ *  c) its family's result is Ready and not Complete ("waiting for review"), or Complete with its completed result's
+ *     publication still pending ("waiting to land"; an earlier, superseded result's publication doesn't count). Completion is recorded once per family, on its root against its current version's
  *     latest result (result-completion.ts `familyCompleted`), and every done version of that family reads it;
  *  d) it has uncommitted changes (files Toolroll wrote itself aside) or commits on no branch.
  * Anything else goes: a done task of a Complete family and a cancelled one. Only the clean working copy goes: its
@@ -125,10 +125,12 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
   const refs = db.prepare(`SELECT r.id AS ref, r.external_id AS id, r.revision_of AS revision_of, t.state AS state, t.updated_at AS updated_at, t.created_at AS created_at,
       EXISTS (SELECT 1 FROM hold h WHERE h.task_ref = r.id) AS held,
       EXISTS (SELECT 1 FROM run live WHERE live.task_ref = r.id AND live.finished_at IS NULL) AS live,
-      EXISTS (SELECT 1 FROM publication p WHERE p.task_ref = r.id AND p.state IN ('intended','pushed') AND COALESCE(p.remote_state, '') NOT IN ('MERGED','CLOSED')) AS landing,
       (SELECT MAX(s.candidate) FROM task_scope s WHERE s.task_id = r.external_id) AS candidate, r.repo AS repo
     FROM task_ref r LEFT JOIN task t ON t.id = r.external_id AND r.backend = 'built-in'`).all();
   const runs = db.prepare("SELECT id, task_ref, branch, role, finished_at FROM run").all();
+  // Results whose publication hasn't gone out yet (a run has at most one publication).
+  const pendingPublication = new Set(db.prepare("SELECT run FROM publication WHERE state IN ('intended','pushed') AND COALESCE(remote_state, '') NOT IN ('MERGED','CLOSED')")
+    .all().map(row => Number(row["run"])));
   const refOfRun = new Map(runs.map(row => [Number(row["id"]), Number(row["task_ref"])]));
   // Release candidates: per project and release, the newest gate not cancelled; and the one deployed.
   const gates = refs.filter(row => row["candidate"] !== null);
@@ -183,9 +185,13 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
     const seen = currentOf.get(root);
     if (seen === undefined || newer(row, seen, root)) currentOf.set(root, row);
   }
-  const familyCompletedAt = (root: string): string | undefined => {
+  /** The result a family's completion names: its current version's latest. */
+  const familyResult = (root: string): number | undefined => {
     const current = currentOf.get(root);
-    const result = current === undefined ? undefined : latestResult.get(Number(current["ref"]));
+    return current === undefined ? undefined : latestResult.get(Number(current["ref"]));
+  };
+  const familyCompletedAt = (root: string): string | undefined => {
+    const result = familyResult(root);
     return result === undefined ? undefined : completedRun.get(result);
   };
   const completedAtOf = (row: Record<string, unknown>) => [completed.get(String(row["id"])), completedRef.get(Number(row["ref"]))].filter((one): one is string => one !== undefined).sort().at(-1) ?? null;
@@ -227,8 +233,8 @@ export function taskStatuses(store: Store, now: Date, deployed?: Deployed | null
       } else {
         const doneAt = doneCompletedAt(row);
         status = doneAt === null ? { keep: "waiting for review", taskId: id, finishedAt: null }
-          // Rule (c): a completed result whose publication (its current version's) hasn't gone out yet still waits to land.
-          : Number(currentOf.get(rootOf(id))?.["landing"] ?? 0) === 1 ? { keep: "waiting to land", taskId: id, finishedAt: null }
+          // Rule (c): the completed result's own publication hasn't gone out yet. An earlier result's abandoned one doesn't count.
+          : pendingPublication.has(familyResult(rootOf(id)) ?? -1) ? { keep: "waiting to land", taskId: id, finishedAt: null }
           : { keep: null, taskId: id, finishedAt: doneAt };
       }
     }

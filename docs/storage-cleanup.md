@@ -18,8 +18,8 @@ A task folder stays only while its task can still use it:
 
 1. It's in use: leased, a run open in it, or a process working there.
 2. Its task, or a revision of it that's under way, isn't finished: queued, running, failed, stopped or on hold.
-3. Its result is Ready and not Complete (waiting for review), or Complete but its pull request hasn't gone out yet
-   (waiting to land).
+3. Its result is Ready and not Complete (waiting for review), or Complete but its completed result's publication (its
+   pull request) hasn't gone out yet (waiting to land). A publication an earlier result left behind doesn't count.
 4. It has uncommitted changes or commits on no branch.
 
 Anything else goes: a done task whose result is Complete, and a cancelled one. Only the folder goes; its branch stays.
