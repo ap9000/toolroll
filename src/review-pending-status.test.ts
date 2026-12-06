@@ -353,18 +353,24 @@ describe("pending automatic review stays out of Needs you", () => {
     maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
 
     const token = mintApiToken();
-    store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
+    store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: "2099-01-01T00:00:00.000Z", by: "alex" }, T0);
     const server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO], clock: () => T0 });
     const base = await listenLocal(server);
     cleanup.push(() => { server.close(); });
 
-    const headers = { authorization: `Bearer ${token.token}` };
-    const pendingNeeds = await (await fetch(`${base}/work/rows?view=needs-you`, { headers })).json() as { needsCount: number; rows: unknown[]; needs: unknown[] };
+    // A refused token answers with the sign-in page: fail on that, not on JSON parsing.
+    const rowsOf = async (view: string): Promise<unknown> => {
+      const res = await fetch(`${base}/work/rows?view=${view}`, { headers: { authorization: `Bearer ${token.token}`, accept: "application/json" } });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type") ?? "").toContain("application/json");
+      return res.json();
+    };
+    const pendingNeeds = await rowsOf("needs-you") as { needsCount: number; rows: unknown[]; needs: unknown[] };
     expect(pendingNeeds.needsCount).toBe(0);
     expect(pendingNeeds.rows).toEqual([]);
     expect(pendingNeeds.needs).toEqual([]);
 
-    const pendingAll = await (await fetch(`${base}/work/rows?view=all`, { headers })).json() as { needsCount: number; rows: { id: string; word: { word: string; tone: string }; detail: string; need: unknown }[] };
+    const pendingAll = await rowsOf("all") as { needsCount: number; rows: { id: string; word: { word: string; tone: string }; detail: string; need: unknown }[] };
     expect(pendingAll.needsCount).toBe(0);
     expect(pendingAll.rows).toHaveLength(1);
     expect(pendingAll.rows[0]).toMatchObject({
@@ -379,7 +385,7 @@ describe("pending automatic review stays out of Needs you", () => {
       .run(JSON.stringify({ version: 1, findings: [] }), T0.toISOString(), run);
     store.bumpWake();
 
-    const settledNeeds = await (await fetch(`${base}/work/rows?view=needs-you`, { headers })).json() as { needsCount: number; rows: { id: string; ask: string | null; word: { word: string; tone: string }; detail: string }[] };
+    const settledNeeds = await rowsOf("needs-you") as { needsCount: number; rows: { id: string; ask: string | null; word: { word: string; tone: string }; detail: string }[] };
     expect(settledNeeds.needsCount).toBe(1);
     expect(settledNeeds.rows).toHaveLength(1);
     expect(settledNeeds.rows[0]).toMatchObject({
@@ -613,7 +619,7 @@ describe("pending automatic review stays out of Needs you", () => {
 
     // Task page: the server-rendered status reads the same words.
     const token = mintApiToken();
-    store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
+    store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: "2099-01-01T00:00:00.000Z", by: "alex" }, T0);
     const server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO], clock: () => T0 });
     const base = await listenLocal(server);
     cleanup.push(() => { server.close(); });
