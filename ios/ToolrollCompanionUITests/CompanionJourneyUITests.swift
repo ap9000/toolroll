@@ -377,6 +377,7 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("42-result-evidence")
         check.tap()
         waitFor("$ npm test")
+        waitFor("Exit 1")
         waitFor("AssertionError: expected '$1,204.04' to be '$1,204.05'")
         shot("43-check-output-open")
         first.tap()
@@ -417,6 +418,7 @@ final class CompanionJourneyUITests: JourneyCase {
         passed.scrollIntoViewIfNeeded(in: app)
         passed.tap()
         waitFor("$ npm test")
+        waitFor("Exit 0")
         shot("47-passed-check-open")
     }
 }

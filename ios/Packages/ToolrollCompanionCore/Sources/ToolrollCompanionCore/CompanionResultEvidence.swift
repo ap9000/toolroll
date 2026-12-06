@@ -120,6 +120,9 @@ public struct ResultCheckOutput: Codable, Equatable, Sendable {
         default: return "Check output unavailable"
         }
     }
+
+    /// The opened row's exit line, for every check that has one, a pass included: "Exit 0", "Exit 1".
+    public var exitLine: String? { exitCode.map { "Exit \($0)" } }
 }
 
 /// One piece of a screenshot (`task.result.image`); `digest` is the whole file's SHA-256.

@@ -66,6 +66,17 @@ func checkOutputLabel() {
     #expect(label("unavailable", nil) == "Check output unavailable")
 }
 
+@Test("The opened check row gives the exit for every check, a pass included")
+func checkOutputExitLine() {
+    func exitLine(_ status: String, _ exit: Int?) -> String? {
+        ResultCheckOutput(status: status, exitCode: exit, command: nil, detail: nil, failingLine: nil, lines: [], cut: false).exitLine
+    }
+    #expect(exitLine("passed", 0) == "Exit 0")
+    #expect(exitLine("failed", 1) == "Exit 1")
+    #expect(exitLine("failed", nil) == nil)
+    #expect(exitLine("unavailable", nil) == nil)
+}
+
 @Test("A retry that ends in another result reads its evidence again: the load key follows the task's latest result")
 func resultEvidenceLoadKeyFollowsLatestRun() {
     func key(run: Int?, latest: Int?, supported: Bool = true) -> String {
@@ -86,6 +97,7 @@ func passedCheckStaysExpandable() throws {
     let checks = try #require(passed.checks)
     #expect(checks.status == "passed")
     #expect(checks.command == "npm test")
+    #expect(checks.exitLine == "Exit 0")
     #expect(ResultEvidenceDisplay.showsChecks(passed))
     #expect(ResultEvidenceDisplay.replacesPassedSummary(passed, passedSummary: "All 42 checks passed"))
     #expect(ResultEvidenceDisplay.checksTitle(checks, passedSummary: "All 42 checks passed") == "All 42 checks passed")
@@ -108,6 +120,7 @@ func failedCheckWithScreenshotsShowsBoth() throws {
     #expect(ResultEvidenceDisplay.checksTitle(checks, passedSummary: nil) == "Check failed · exit 1")
     #expect(checks.command == "npm test")
     #expect(checks.exitCode == 1)
+    #expect(checks.exitLine == "Exit 1")
     #expect(checks.lines.contains { $0.line == checks.failingLine })
 }
 

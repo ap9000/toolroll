@@ -2467,6 +2467,11 @@ struct ResultCheckDisclosure: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let exit = checks.exitLine {
+                    Text(verbatim: exit)
+                        .font(.footnote.monospaced())
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
                 if !checks.lines.isEmpty {
                     ScrollView(.horizontal) {
                         VStack(alignment: .leading, spacing: 2) {
