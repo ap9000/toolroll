@@ -211,7 +211,7 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
       <PostForm action="/chat/mate/follow">
         <input type="hidden" name="return" value={controls.returnTo} />
         <input type="hidden" name="enabled" value={controls.follow.enabled ? "no" : "yes"} />
-        {!controls.follow.enabled && <p>The lead responds when results or decisions arrive. Uses this conversation’s {controls.subscription ? "membership usage, with no dollar maximum" : "remaining spend allowance"} and daily turn limit. Existing task approvals still apply.</p>}
+        {!controls.follow.enabled && <p>The lead responds when results or decisions arrive. Uses this conversation’s {controls.subscription ? "membership usage, with no dollar maximum" : "remaining spend allowance"}{controls.dailyTurns > 0 ? " and daily turn limit" : ""}. Existing task approvals still apply.</p>}
         <button type="submit" className="quiet">{controls.follow.enabled ? "Pause updates" : "Enable updates"}</button>
       </PostForm>
     </details>}
@@ -219,7 +219,7 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
       <summary>Conversation details<span className="meta">{controls.subscription ? "membership" : controls.provider}</span></summary>
       <div className="chat-budget">
         <span className="mono">{controls.provider} · {controls.model}</span>
-        <span>{controls.turnsToday} / {controls.dailyTurns} turns today</span>
+        <span>{controls.dailyTurns > 0 ? `${controls.turnsToday} / ${controls.dailyTurns} turns today` : `${controls.turnsToday} turns today · no daily limit`}</span>
         {controls.subscription
           ? <span>membership login · no dollar limit</span>
           : <>

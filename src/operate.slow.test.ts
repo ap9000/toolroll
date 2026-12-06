@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { createCliWorld, cliApprover } from "../test/cli-world.js";
 import { liveBuild } from "../test/live-steer-fixture.js";
-import { openStore } from "./store.js";
+import { liftOldSubscriptionTurnDefault, openStore } from "./store.js";
 import { presetTerms, modeTermsJson, modeDigestOf } from "./modes.js";
 import { DEFAULT_LIVENESS_MS, register } from "./runner.js";
 import { finalize } from "./claim.js";
@@ -2174,5 +2174,85 @@ describe("explainable phase routing from the command line (v47)", () => {
     await run(["task", "route", "payouts", "--json"]);
     expect(payload().route.halted).toBe(true);
     expect(payload().route.legs.find((leg: { phase: string }) => leg.phase === "build")).toMatchObject({ readiness: "unavailable", readinessRunner: "mac-mini" });
+  });
+
+  test("config set chat: subscription providers default to no daily turn limit (0) with matching harness words; API keeps 50 default and --weekly-usd", async () => {
+    // gemini-subscription with no --daily-turns saves 0 and names Gemini (not Claude) with no turns/day cap.
+    expect(await run(["config", "set", "chat", "--provider", "gemini-subscription", "--model", "gemini-4-neon", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("Gemini harness · gemini-4-neon");
+    expect(text()).toContain("no daily turn limit");
+    expect(text()).toContain("`gemini`");
+    expect(text()).not.toContain("Claude");
+    expect(text()).not.toContain("turns/day");
+    {
+      const store = openStore(db);
+      expect(store.getChatConfig()).toMatchObject({ provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 0, weeklyCeilingMicrousd: 0 });
+      store.close();
+    }
+
+    // grok-subscription names Grok Build and its login command.
+    expect(await run(["config", "set", "chat", "--provider", "grok-subscription", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("Grok Build harness");
+    expect(text()).toContain("no daily turn limit");
+    expect(text()).toContain("`grok login`");
+    expect(text()).not.toContain("Claude");
+
+    // Empty/whitespace --daily-turns is treated as unset (0 for subscriptions), and Claude names its CLI login.
+    expect(await run(["config", "set", "chat", "--provider", "claude-subscription", "--daily-turns", "   ", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("Claude harness");
+    expect(text()).toContain("no daily turn limit");
+    expect(text()).toContain("`claude auth login`");
+    {
+      const store = openStore(db);
+      expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 0 });
+      store.close();
+    }
+
+    // codex-subscription accepts --daily-turns off (case-insensitive, trimmed) -> 0, and opt-in cap 20 -> 20; refuses 0.
+    expect(await run(["config", "set", "chat", "--provider", "codex-subscription", "--daily-turns", " OFF ", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("Codex harness");
+    expect(text()).toContain("no daily turn limit");
+    expect(text()).toContain("`codex login`");
+    expect(text()).not.toContain("turns/day");
+    {
+      const store = openStore(db);
+      expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 0 });
+      store.close();
+    }
+    expect(await run(["config", "set", "chat", "--provider", "codex-subscription", "--daily-turns", "20", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("Codex harness");
+    expect(text()).toContain("at most 20 turns/day");
+    {
+      const store = openStore(db);
+      expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 20 });
+      store.close();
+    }
+    expect(await run(["config", "set", "chat", "--provider", "codex-subscription", "--daily-turns", "0", "--as", "alex", "--token", token, "--json"])).toBe(2);
+
+    // Direct API providers still require --weekly-usd, refuse --daily-turns off, and default to 50.
+    expect(await run(["config", "set", "chat", "--provider", "anthropic-api", "--model", "claude-sonnet-5", "--as", "alex", "--token", token, "--json"])).toBe(2);
+    expect(await run(["config", "set", "chat", "--provider", "anthropic-api", "--model", "claude-sonnet-5", "--weekly-usd", "25", "--daily-turns", "off", "--as", "alex", "--token", token, "--json"])).toBe(2);
+    expect(await run(["config", "set", "chat", "--provider", "anthropic-api", "--model", "claude-sonnet-5", "--weekly-usd", "25", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("at most 50 turns/day");
+    expect(text()).toContain("$25.00");
+    {
+      const store = openStore(db);
+      expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", model: "claude-sonnet-5", dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000 });
+      store.close();
+    }
+  });
+
+  test("config set chat --daily-turns 50 on a fresh install survives the first serve startup lift", async () => {
+    expect(await run(["config", "set", "chat", "--provider", "claude-subscription", "--daily-turns", "50", "--as", "alex", "--token", token])).toBe(0);
+    expect(text()).toContain("at most 50 turns/day");
+    const store = openStore(db);
+    try {
+      expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      expect(liftOldSubscriptionTurnDefault(store, T0)).toBe(false);
+      expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+      expect(store.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
+    } finally {
+      store.close();
+    }
   });
 });

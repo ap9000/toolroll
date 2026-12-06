@@ -349,9 +349,8 @@ function snapshotForm(form: HTMLFormElement, skipField: string | null, submitter
 }
 
 function visibleFieldNames(form: HTMLFormElement, skipField: string | null): string[] {
-  const controls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")?.get?.call(form) as HTMLFormControlsCollection | undefined;
   const names: string[] = [];
-  for (const el of Array.from(controls ?? []) as HTMLInputElement[]) {
+  for (const el of formControlsOf(form) as HTMLInputElement[]) {
     if (!el.name || el.type === "hidden" || el.type === "submit" || el.type === "button" || el.name === skipField) continue;
     if (!names.includes(el.name)) names.push(el.name);
   }
@@ -387,6 +386,8 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
 
   const formRef = useRef<HTMLFormElement>(null);
   const initRef = useRef<Map<string, string[]> | null>(null);
+  const typedFieldsRef = useRef<Set<string>>(new Set());
+  const prevControlValuesRef = useRef<Map<string, string>>(new Map());
   const nativeSubmitRef = useRef(false);
   const pendingRef = useRef(false);
   const leavingRef = useRef(false);
@@ -399,6 +400,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
   const save = form.save === undefined ? { label: "Save", variant: "primary" as const } : form.save;
   const formId = form.id;
   const skipField = proofRow?.field ?? null;
+  const clearRules = clearRulesOf(form.fields);
 
   useEffect(() => {
     setRefusal(form.problem ?? null);
@@ -409,6 +411,14 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
     const el = formRef.current;
     if (!el) return;
     initRef.current = groupedEntries(snapshotForm(el, skipField));
+    typedFieldsRef.current.clear();
+    const prev = new Map<string, string>();
+    for (const control of formControlsOf(el)) {
+      if ((control instanceof HTMLSelectElement || control instanceof HTMLInputElement || control instanceof HTMLTextAreaElement) && control.name && !prev.has(control.name)) {
+        prev.set(control.name, control.value);
+      }
+    }
+    prevControlValuesRef.current = prev;
     if (formId && new URLSearchParams(window.location.search).get("unconfirmed") === formId) { setUnconfirmed(true); }
     const onPageShow = () => { leavingRef.current = false; pendingRef.current = false; setBusy(false); };
     window.addEventListener("pageshow", onPageShow);
@@ -627,11 +637,13 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         data-k-download={form.download ? "1" : undefined}
         data-k-proof-when={form.proofWhen ? `${form.proofWhen[0]}=${form.proofWhen[1]}` : undefined}
         data-k-confirm={form.confirm}
-        onInput={() => {
+        onInput={(event) => {
+          recordTypedField(event.target, typedFieldsRef.current);
           setRefusal(null);
           checkChanged();
         }}
-        onChange={() => {
+        onChange={(event) => {
+          applyClearRules(formRef.current, event.target, clearRules, typedFieldsRef.current, prevControlValuesRef.current);
           setRefusal(null);
           checkChanged();
         }}
@@ -891,4 +903,60 @@ export function SettingsSectionBlockView({ section, asked = false }: { section: 
       <SettingsBlockItemsView items={section.items} />
     </KSettingsSection>
   );
+}
+
+type ClearRule = {
+  targetName: string;
+  field: string;
+  from: readonly string[];
+  to: readonly string[];
+};
+
+/** Appended at the end so reviewed function ordinals above (password-freshness.test.ts) stay stable. */
+function formControlsOf(form: HTMLFormElement): Element[] {
+  const controls = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")?.get?.call(form) as HTMLFormControlsCollection | undefined;
+  return Array.from(controls ?? []);
+}
+
+function clearRulesOf(fields: readonly SettingsFieldSpec[]): ClearRule[] {
+  const out: ClearRule[] = [];
+  for (const field of fields) {
+    if (field.kind === "input" && field.clearOn) {
+      out.push({ targetName: field.name, field: field.clearOn.field, from: field.clearOn.from, to: field.clearOn.to });
+    } else if (field.kind === "disclose") {
+      out.push(...clearRulesOf(field.fields));
+    }
+  }
+  return out;
+}
+
+function recordTypedField(target: EventTarget | null, typedFields: Set<string>): void {
+  if ((target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) && target.name) {
+    typedFields.add(target.name);
+  }
+}
+
+function applyClearRules(
+  form: HTMLFormElement | null,
+  target: EventTarget | null,
+  clearRules: readonly ClearRule[],
+  typedFields: Set<string>,
+  prevValues: Map<string, string>,
+): void {
+  if (!(target instanceof HTMLSelectElement || target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) || !target.name) return;
+  recordTypedField(target, typedFields);
+  const prev = prevValues.get(target.name);
+  const next = target.value;
+  prevValues.set(target.name, next);
+  if (!form || prev === undefined || clearRules.length === 0) return;
+  for (const rule of clearRules) {
+    if (rule.field !== target.name) continue;
+    if (!rule.from.includes(prev) || !rule.to.includes(next)) continue;
+    if (typedFields.has(rule.targetName)) continue;
+    for (const control of formControlsOf(form)) {
+      if (control instanceof HTMLInputElement && control.name === rule.targetName) {
+        control.value = "";
+      }
+    }
+  }
 }

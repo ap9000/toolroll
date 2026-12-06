@@ -1347,6 +1347,34 @@ describe("the lead's turn", () => {
     // The day counts lead turns as one turn each, and closes chat and mate alike.
     expect(await turn("hello", scripted([text("hi")]).fetcher, { session: live, config: { ...CONFIG, dailyTurns: 1 } })).toMatchObject({ ok: false, refused: "daily-cap" });
     expect(store.chatTurnsToday("alex", clock())).toBe(1);
+    // A subscription lead with dailyTurns 0 has no daily cap and still admits turns.
+    const subKey = subscriptionCredentialKey("gemini-subscription");
+    const subSession = session(0, "alex", subKey);
+    const subConfig: ChatConfig = { provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
+    const subOk = await runLeadTurn({
+      store, who, session: subSession, thread: thread(), repos: [INSIDE, OTHER], config: subConfig, apiKey: null, message: "hello",
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "ok", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+      clock,
+    });
+    expect(subOk).toMatchObject({ ok: true });
+    // Defense-in-depth: a direct API config passed with dailyTurns 0 resolves to the 50-turn API default (never uncapped).
+    const apiSession = session();
+    for (let i = store.chatTurnsToday("alex", clock()); i < 50; i++) {
+      const opened = store.openChatTurn({ approver: "alex", credentialKey: CREDENTIAL, provider: "anthropic-api", model: CONFIG.model, reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: CONFIG.weeklyCeilingMicrousd, deadlineMs: 60_000 }, clock());
+      if (!opened.ok) throw new Error("unreachable");
+      const started = store.startChatTurn(opened.id, clock());
+      if (!started.ok) throw new Error("unreachable");
+      store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, clock());
+    }
+    expect(store.chatTurnsToday("alex", clock())).toBe(50);
+    expect(await turn("hello", scripted([text("never sent")]).fetcher, { session: apiSession, config: { ...CONFIG, dailyTurns: 0 } })).toMatchObject({ ok: false, refused: "daily-cap" });
+    // Even at 50 turns today, a subscription lead with dailyTurns 0 still admits turns.
+    const subSessionAfter50 = session(0, "alex", subKey);
+    expect(await runLeadTurn({
+      store, who, session: subSessionAfter50, thread: thread(), repos: [INSIDE, OTHER], config: subConfig, apiKey: null, message: "turn 51",
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "ok 51", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+      clock,
+    })).toMatchObject({ ok: true });
   });
 
   test("admission binds the session and the thread to the approver and the credential", async () => {

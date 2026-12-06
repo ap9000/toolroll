@@ -7858,10 +7858,23 @@ export class Store {
     });
   }
 
+  /** Save the lead's chat provider and limits. Every write by this release records
+   * `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (INSERT OR IGNORE) so a cap saved by this release counts as a recorded
+   * choice and settles the one-time upgrade lift. */
   setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
-    this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
-                (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
-                excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+    const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
+    if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
+      throw new Error(`chat_config.daily_turns must be a non-negative integer (got ${config.dailyTurns})`);
+    }
+    if (direct && config.dailyTurns === 0) {
+      throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
+    }
+    this.transact(() => {
+      this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
+                  (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
+                  excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
+      this.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "saved-by-this-release", now);
+    });
   }
 
   getChatConfig(): ChatConfig | null {
@@ -7905,7 +7918,7 @@ export class Store {
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
@@ -12143,7 +12156,7 @@ export class Store {
           if (!own) return { ok: false as const, reason: "backlog" as const };
         }
       }
-      if (this.chatTurnsToday(args.approver, now) >= args.dailyTurns) return { ok: false as const, reason: "daily-cap" as const };
+      if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       if (session.spentMicrousd + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
@@ -17231,4 +17244,68 @@ export function runAcpCapabilities(store: Store, run: number): { loadSession: bo
     const parsed = JSON.parse(String(row["acp"])) as Record<string, unknown>;
     return typeof parsed?.["loadSession"] === "boolean" ? { loadSession: parsed["loadSession"] } : null;
   } catch { return null; }
+}
+
+/** Whether a daily chat turn cap has been reached: 0 means no daily limit. Appended to keep ordinals stable. */
+export function chatDailyCapReached(used: number, cap: number): boolean {
+  return cap > 0 && used >= cap;
+}
+
+/** Resolve the daily turn cap for a chat provider: subscription providers default to 0 (no limit) when unset; direct
+ * API providers never inherit 0 and default to 50. Appended to keep ordinals stable. */
+export function resolveChatDailyTurns(provider: ChatProviderId, current?: number | null): number {
+  if (provider === "anthropic-api" || provider === "openrouter-api") {
+    return typeof current === "number" && Number.isInteger(current) && current > 0 ? current : 50;
+  }
+  return typeof current === "number" && Number.isInteger(current) && current >= 0 ? current : 0;
+}
+
+/** Carry a prior chat daily turn cap across a provider switch without letting a direct API spend guard cap a subscription. Appended to keep ordinals stable. */
+export function carriedChatDailyTurns(target: ChatProviderId, current: { provider: ChatProviderId; dailyTurns: number } | null): number {
+  if (target === "anthropic-api" || target === "openrouter-api") {
+    return resolveChatDailyTurns(target, current?.dailyTurns);
+  }
+  const fromSubscription = current !== null && current.provider !== "anthropic-api" && current.provider !== "openrouter-api";
+  return resolveChatDailyTurns(target, fromSubscription ? current.dailyTurns : undefined);
+}
+
+/** Installation fact recording that the one-time upgrade lift of the old 50-turn subscription default has run. */
+export const LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT = "subscription-turn-default-lifted";
+
+/** One-time upgrade: lift an existing subscription lead chat_config row saved before this release whose daily_turns is
+ * the old automatic default (50) to 0 (no limit), leaving any other subscription value and every direct API row
+ * untouched. Every chat_config write by this release goes through `Store.setChatConfig`, which counts as a recorded
+ * choice and settles the step via `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (so an explicit 50 saved before the first
+ * start is never erased). Appended to keep ordinals stable. */
+export function liftOldSubscriptionTurnDefault(store: Store, now: Date): boolean {
+  return store.transact(() => {
+    if (store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT) !== null) return false;
+    const cur = store.getChatConfig();
+    const isSubscription = cur !== null && (
+      cur.provider === "claude-subscription" ||
+      cur.provider === "codex-subscription" ||
+      cur.provider === "gemini-subscription" ||
+      cur.provider === "grok-subscription"
+    );
+    if (isSubscription && cur.dailyTurns === 50) {
+      const changed = store.handle.prepare("UPDATE chat_config SET daily_turns = 0, updated_at = ?, updated_by = 'system' WHERE id = 1 AND daily_turns = 50").run(now.toISOString());
+      if (Number(changed.changes) === 1) {
+        store.recordAction({
+          at: now.toISOString(),
+          actor: "system",
+          repo: null,
+          taskId: null,
+          runId: null,
+          action: "lead turn limit lifted",
+          outcome: "changed",
+          source: "policy",
+          detail: "subscription, was the old default 50",
+        });
+        store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, cur.provider, now);
+        return true;
+      }
+    }
+    store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "unchanged", now);
+    return false;
+  });
 }
