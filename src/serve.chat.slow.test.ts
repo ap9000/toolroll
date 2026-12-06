@@ -13,7 +13,7 @@ import { saveSlackCredentials } from "./slack-api.js";
 import { mintApiToken } from "./api-tokens.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { leadTimeoutNotice, type Store } from "./store.js";
+import { leadTimeoutNotice, openStore, type Store } from "./store.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { parseWorkspaceText } from "./browser/workspace-client.js";
@@ -1506,6 +1506,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Blank daily-turns on a direct API form save defaults to 50.
     await post(cookie, "/chat/config", { csrf, provider: "anthropic-api", model: "claude-sonnet-5", "weekly-usd": "25", "daily-turns": "", token: approverToken });
     expect(store.getChatConfig()).toMatchObject({ provider: "anthropic-api", dailyTurns: 50 });
+
+    // Saving Settings → Lead after switching from anthropic-api (50) to claude-subscription with blank daily-turns stores no limit (0).
+    const switchedToSub = await post(cookie, "/chat/config", { csrf, provider: "claude-subscription", model: "default", "weekly-usd": "", "daily-turns": "", token: approverToken });
+    expect(switchedToSub.status).toBe(303);
+    expect(store.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 0, weeklyCeilingMicrousd: 0 });
   });
 
   test("switching from direct API (50) to a subscription drops the API cap, while an opted-in subscription cap carries between subscriptions", async () => {
@@ -1559,6 +1564,42 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const subOnSwitch = await post(cookie, "/settings/lead/on", { csrf, agent: "codex-subscription", return: "/chat" });
     expect(subOnSwitch.status).toBe(303);
     expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
+  });
+
+  test("server startup lifts an existing subscription lead at the old default 50 to 0 once (and skips demo stores)", () => {
+    const upgraded = openStore(":memory:");
+    try {
+      upgraded.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      const s = createDecisionServer({
+        store: upgraded,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s.close();
+      expect(upgraded.getChatConfig()).toMatchObject({ provider: "claude-subscription", model: "default", dailyTurns: 0 });
+      const entries = upgraded.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted");
+      expect(entries).toHaveLength(1);
+      expect(entries[0]).toMatchObject({ actor: "system", source: "policy", action: "lead turn limit lifted", detail: "subscription, was the old default 50" });
+    } finally { upgraded.close(); }
+
+    const demo = openStore(":memory:");
+    try {
+      demo.recordInstallationFact("demo", "1", T0);
+      demo.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+      const s = createDecisionServer({
+        store: demo,
+        evidenceRoot,
+        clock: () => clockNow,
+        repo: repoDir,
+        chatEnv: {},
+        chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
+      });
+      s.close();
+      expect(demo.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
+    } finally { demo.close(); }
   });
 
   test("lead chat: a direct confirm POST is refused mid-turn and without chat enabled, with the card's words, then confirms", async () => {

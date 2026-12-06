@@ -41,6 +41,12 @@ export type SettingsFieldSpec =
       max?: number;
       step?: string;
       layout?: "wide" | "inline";
+      /** Clear this input to blank when another field changes from `from` to `to`, unless the person typed in it in this form. */
+      clearOn?: {
+        field: string;
+        from: readonly string[];
+        to: readonly string[];
+      };
     }
   | {
       kind: "textarea";

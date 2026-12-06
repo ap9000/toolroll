@@ -17209,3 +17209,42 @@ export function carriedChatDailyTurns(target: ChatProviderId, current: { provide
   const fromSubscription = current !== null && current.provider !== "anthropic-api" && current.provider !== "openrouter-api";
   return resolveChatDailyTurns(target, fromSubscription ? current.dailyTurns : undefined);
 }
+
+/** Installation fact recording that the one-time upgrade lift of the old 50-turn subscription default has run. */
+export const LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT = "subscription-turn-default-lifted";
+
+/** One-time upgrade: lift an existing subscription lead chat_config row whose daily_turns is the old automatic default
+ * (50) to 0 (no limit), leaving any other subscription value and every direct API row untouched. Appended to keep
+ * ordinals stable. */
+export function liftOldSubscriptionTurnDefault(store: Store, now: Date): boolean {
+  return store.transact(() => {
+    if (store.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT) !== null) return false;
+    const cur = store.getChatConfig();
+    const isSubscription = cur !== null && (
+      cur.provider === "claude-subscription" ||
+      cur.provider === "codex-subscription" ||
+      cur.provider === "gemini-subscription" ||
+      cur.provider === "grok-subscription"
+    );
+    if (isSubscription && cur.dailyTurns === 50) {
+      const changed = store.handle.prepare("UPDATE chat_config SET daily_turns = 0, updated_at = ?, updated_by = 'system' WHERE id = 1 AND daily_turns = 50").run(now.toISOString());
+      if (Number(changed.changes) === 1) {
+        store.recordAction({
+          at: now.toISOString(),
+          actor: "system",
+          repo: null,
+          taskId: null,
+          runId: null,
+          action: "lead turn limit lifted",
+          outcome: "changed",
+          source: "policy",
+          detail: "subscription, was the old default 50",
+        });
+        store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, cur.provider, now);
+        return true;
+      }
+    }
+    store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "unchanged", now);
+    return false;
+  });
+}

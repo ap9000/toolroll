@@ -3227,6 +3227,11 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
                 label: "Daily turns",
                 hint: "Blank means no limit on a membership; 50 on a direct API.",
                 value: cur === null || cur.dailyTurns === 0 ? "" : String(cur.dailyTurns),
+                clearOn: {
+                  field: "provider",
+                  from: ["anthropic-api", "openrouter-api"],
+                  to: ["claude-subscription", "codex-subscription", "gemini-subscription", "grok-subscription"],
+                },
               },
               {
                 kind: "secret",
