@@ -642,4 +642,84 @@ describe("worker restart auto-resume on no-budget tasks", () => {
       doneStore.close();
     }
   }, 20_000);
+
+  test("boot reconcile sweep requeues a pre-upgrade no-budget failed task with zero run_stop rows and the next tick finishes it", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    const ref = await queueNoBudgetApproved("t-legacy", approverToken);
+
+    // Seed the exact state left by a pre-upgrade worker when a no-budget build vanished:
+    // failed task, interrupted run with settled vanished_charge, retry_episode stopped='no-budget', zero run_stop rows.
+    const seedStore = openStore(db);
+    let legacyRun = 0;
+    try {
+      const claim = acquire(seedStore, ref, "builder-1", { token: runnerToken, now: BASE_TIME, newLeaseId: () => "lease-legacy" });
+      expect(claim).toMatchObject({ ok: true });
+      const sealed = seedStore.sealedRouteOf("t-legacy");
+      if (!sealed.ok) throw new Error(sealed.reason);
+      legacyRun = seedStore.startRun({
+        taskRef: ref,
+        leaseId: "lease-legacy",
+        runner: "builder-1",
+        branch: "toolroll/t-legacy",
+        worktree: repo,
+        now: BASE_TIME,
+        model: "sonnet",
+        route: { routeDigest: routeDigestOf(sealed.route), phase: "build", provider: "claude", model: "sonnet", chosen: "recommended" },
+      });
+      const vanishedAt = new Date(BASE_TIME.getTime() + 1_000);
+      const stamp = vanishedAt.toISOString();
+      seedStore.releaseClaimsOf("builder-1", vanishedAt);
+      seedStore.finishRun(legacyRun, { outcome: "failed", reason: "interrupted", now: vanishedAt });
+      seedStore.raw().prepare("UPDATE task_ref SET strikes = 1 WHERE id = ?").run(ref);
+      seedStore.raw().prepare("INSERT INTO vanished_charge (run, task_ref, charged_at, settled_at) VALUES (?, ?, ?, ?)").run(legacyRun, ref, stamp, stamp);
+      seedStore.raw().prepare(
+        "INSERT INTO retry_episode (task_ref, retries, reserved_microusd, stopped, stopped_run, started_at, updated_at) VALUES (?, 0, 0, 'no-budget', ?, ?, ?)",
+      ).run(ref, legacyRun, stamp, stamp);
+      seedStore.setTaskState("t-legacy", "failed", vanishedAt);
+      expect(seedStore.getTask("t-legacy")?.state).toBe("failed");
+      expect(vanishedStopOf(seedStore, ref)).toEqual({ why: "no-budget", run: legacyRun });
+    } finally {
+      seedStore.close();
+    }
+
+    // Worker boot runs reconcile before admitting ticks; it must revive the pre-upgrade stop with zero run_stop rows.
+    const bootSweep = await runCli(
+      ["reconcile", "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 5_000) },
+    );
+    expect(bootSweep, lines.join("\n")).toBe(EXIT.ok);
+
+    const afterBoot = openStore(db);
+    try {
+      expect(afterBoot.getTask("t-legacy")?.state).toBe("queued");
+      expect(vanishedStopOf(afterBoot, ref)).toBeNull();
+      expect(afterBoot.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+      expect(afterBoot.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
+      expect(afterBoot.raw().prepare("SELECT retries, stopped FROM retry_episode WHERE task_ref = ?").get(ref)).toMatchObject({ retries: 1, stopped: null });
+    } finally {
+      afterBoot.close();
+    }
+
+    const finishingBuilder: Runner = async (_file, args, options) => {
+      const cwd = options?.cwd ?? "";
+      writeFileSync(join(cwd, "after-upgrade.ts"), "export const upgraded = true;\n");
+      await concludeDone(cwd, args);
+      return { ...TICK_OK, stdout: AGENT_SAID };
+    };
+    const next = await runCli(
+      ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+      { now: new Date(BASE_TIME.getTime() + 10_000), agentRunner: finishingBuilder },
+    );
+    expect(next, lines.join("\n")).toBe(EXIT.ok);
+    expect(payload().dispatched).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: "t-legacy", outcome: "built" })]),
+    );
+    const doneStore = openStore(db);
+    try {
+      expect(doneStore.getTask("t-legacy")?.state).toBe("done");
+      expect(doneStore.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    } finally {
+      doneStore.close();
+    }
+  }, 20_000);
 });

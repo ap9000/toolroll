@@ -277,3 +277,93 @@ describe("what blocks a retry", () => {
     expect(strikes(ref)).toBe(0);
   });
 });
+
+describe("legacy no-budget stops", () => {
+  function seedLegacyNoBudgetStop(id: string, opts: { strikes?: number; retries?: number } = {}): { ref: number; run: number } {
+    const ref = approved(id, null);
+    const { run } = attempt(ref, at(1));
+    const stamp = at(2).toISOString();
+    store.releaseClaimsOf("worker", at(2));
+    store.finishRun(run, { outcome: "failed", reason: "interrupted", now: at(2) });
+    store.handle.prepare("UPDATE task_ref SET strikes = ? WHERE id = ?").run(opts.strikes ?? 1, ref);
+    store.handle.prepare("INSERT INTO vanished_charge (run, task_ref, charged_at, settled_at) VALUES (?, ?, ?, ?)").run(run, ref, stamp, stamp);
+    store.handle.prepare(
+      "INSERT INTO retry_episode (task_ref, retries, reserved_microusd, stopped, stopped_run, started_at, updated_at) VALUES (?, ?, 0, 'no-budget', ?, ?, ?)",
+    ).run(ref, opts.retries ?? 0, run, stamp, stamp);
+    store.setTaskState(id, "failed", at(2));
+    return { ref, run };
+  }
+
+  test("a pre-upgrade no-budget stop requeues on sweep with zero run_stop rows, and a second sweep changes nothing", () => {
+    const { ref, run } = seedLegacyNoBudgetStop("legacy-revive");
+    expect(store.getTask("legacy-revive")?.state).toBe("failed");
+    expect(vanishedStopOf(store, ref)).toEqual({ why: "no-budget", run });
+
+    expect(retryVanishedWhenStopped(store, at(10))).toBe(1);
+    expect(store.getTask("legacy-revive")?.state).toBe("queued");
+    expect(vanishedStopOf(store, ref)).toBeNull();
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    expect(episode(ref)).toMatchObject({ retries: 1, reserved_microusd: 0, stopped: null });
+    expect(strikes(ref)).toBe(1);
+
+    expect(retryVanishedWhenStopped(store, at(11))).toBe(0);
+    expect(store.getTask("legacy-revive")?.state).toBe("queued");
+    expect(vanishedStopOf(store, ref)).toBeNull();
+    expect(episode(ref)).toMatchObject({ retries: 1, reserved_microusd: 0, stopped: null });
+  });
+
+  test("refuses a legacy no-budget stop when a non-backoff hold exists or the task is archived or unapproved", () => {
+    const held = seedLegacyNoBudgetStop("legacy-held");
+    store.holdOwned({ taskRef: held.ref, ownerKind: "operator", ownerId: "owner", reason: "paused", until: null }, at(3));
+
+    const archived = seedLegacyNoBudgetStop("legacy-archived");
+    store.handle.prepare("INSERT INTO task_archive (task_ref, by, by_kind, reason, at) VALUES (?, 'owner', 'person', 'done', ?)").run(archived.ref, at(3).toISOString());
+
+    const unapproved = seedLegacyNoBudgetStop("legacy-unapproved");
+    store.handle.prepare("UPDATE task_scope SET digest = 'changed' WHERE task_id = 'legacy-unapproved'").run();
+
+    expect(retryVanishedWhenStopped(store, at(10))).toBe(0);
+    for (const [id, seeded] of [["legacy-held", held], ["legacy-archived", archived], ["legacy-unapproved", unapproved]] as const) {
+      expect(store.getTask(id)?.state).toBe("failed");
+      expect(vanishedStopOf(store, seeded.ref)).toEqual({ why: "no-budget", run: seeded.run });
+    }
+  });
+
+  test("refuses a legacy no-budget stop when a newer attempt exists or a person already retried", () => {
+    const newer = seedLegacyNoBudgetStop("legacy-newer");
+    // A newer attempt ran after the stopped_run, so stopped_run is no longer the newest attempt.
+    store.setTaskState("legacy-newer", "queued", at(3));
+    const second = attempt(newer.ref, at(4));
+    store.releaseClaimsOf("worker", at(5));
+    store.finishRun(second.run, { outcome: "failed", reason: "failed", now: at(5) });
+    store.setTaskState("legacy-newer", "failed", at(5));
+
+    const retried = seedLegacyNoBudgetStop("legacy-retried");
+    expect(store.requeueTask("legacy-retried", "owner", at(3)).ok).toBe(true);
+    expect(episode(retried.ref)).toBeUndefined();
+    store.setTaskState("legacy-retried", "failed", at(4));
+
+    expect(retryVanishedWhenStopped(store, at(10))).toBe(0);
+    expect(store.getTask("legacy-newer")?.state).toBe("failed");
+    expect(vanishedStopOf(store, newer.ref)).toEqual({ why: "no-budget", run: newer.run });
+    expect(store.getTask("legacy-retried")?.state).toBe("failed");
+    expect(vanishedStopOf(store, retried.ref)).toBeNull();
+  });
+
+  test("rewrites a legacy no-budget stop to attempts at the strike limit with the keeps-stopping wording", () => {
+    const { ref, run } = seedLegacyNoBudgetStop("legacy-struck", { strikes: VANISHED_MAX_STRIKES });
+
+    expect(retryVanishedWhenStopped(store, at(10))).toBe(0);
+    expect(store.getTask("legacy-struck")?.state).toBe("failed");
+    expect(vanishedStopOf(store, ref)).toEqual({ why: "attempts", run });
+    expect(diagnoseTaskDispatch(store, "legacy-struck", at(11))).toMatchObject({
+      detail: `Build #${run} keeps stopping. Retry, or change the plan.`,
+      action: "retry-task",
+    });
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+
+    // Safe to call again once rewritten.
+    expect(retryVanishedWhenStopped(store, at(12))).toBe(0);
+    expect(vanishedStopOf(store, ref)).toEqual({ why: "attempts", run });
+  });
+});
