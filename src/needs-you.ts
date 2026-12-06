@@ -13,7 +13,7 @@ export type NeedKey =
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
 export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | "other-computer" | "card-reply" | "card-time" | "card-ci"
-  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting" | "release-check";
+  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting" | "release-check" | "review";
 
 /** The action's code: the WorkAction that owns the act, or one of the acts a surface renders itself. */
 /** The reason a storage hold carries before the check's own words (dispose.ts holdForStorage; dispatch.ts and
@@ -36,9 +36,9 @@ export const startBuilderHref = (taskId: string | null): string =>
   taskId === null ? START_BUILDER_HREF : `/settings/computers?task=${encodeURIComponent(taskId)}&section=start`;
 /** What starts a builder: run on the machine where the project lives, in the project's folder. */
 export const START_BUILDER_COMMAND = "toolroll up";
-/** `build`: the run a sentence names; `provider`: the agent that signed out; `task`: another task it names (an
- * earlier version); `retry`: when Toolroll tries again, in words ("in 4 minutes"). */
-export type NeedContext = { build?: number | null; provider?: string | null; task?: string | null; retry?: string | null;
+/** `build`: the run a sentence names; `provider`: the agent that signed out; `reviewer`: the automatic review agent
+ * that runs next; `task`: another task it names (an earlier version); `retry`: when Toolroll tries again, in words ("in 4 minutes"). */
+export type NeedContext = { build?: number | null; provider?: string | null; reviewer?: string | null; task?: string | null; retry?: string | null;
   /** Which attempt on its task that build was (1: the task's first): said with the build, "attempt 2 (build #5)". */
   attempt?: number | null };
 
@@ -131,6 +131,12 @@ export function askChipOf(read: { headline: string; need?: NeedKey | null; misma
   return null;
 }
 
+/** A finished build's open question while its automatic review is still pending: the person still answers it, and the
+ * words say both, never the manual check. The Work list, the task summary and the task page all read this one sentence. */
+export function questionWhileReviewingWords(): string {
+  return "A question waits for you; the automatic review is still running.";
+}
+
 /** Why a saved result can't simply be accepted yet, in its own words (each Review row says its own reason,
  * never a boilerplate line). The facts are the ones the Tasks list and the task page both read. */
 export type ResultHoldUp = { hold: string | null; planChanged: boolean; unapproved: boolean; running: boolean; unfinished: boolean;
@@ -179,6 +185,8 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
   "builder-restarting": () => "Waiting: this project's builder stopped, and Toolroll is restarting it.",
   // Plane-enforced quiet (release-quiet.ts): new builds wait while a release check runs here, then start by themselves.
   "release-check": () => "Waiting: a release check is running on this Mac.",
+  // Automatic review (build-review.ts): the result waits on its configured reviewer, never Needs you.
+  review: context => `Waiting for review — ${context.reviewer?.trim() || "the automatic review"} reviews it next.`,
 };
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
@@ -229,7 +237,7 @@ export type CodeReading = { stage: CodeStage; need?: NeedKey; wait?: WaitKey; ac
 export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   // Plain states: nothing is asked and nothing is waited on by name.
   queued: { stage: "queued" }, ready: { stage: "queued" }, "provider-quota": { stage: "queued" },
-  running: { stage: "building" }, reviewing: { stage: "reviewing" }, "review-pending": { stage: "building" }, "checks-running": { stage: "checking" },
+  running: { stage: "building" }, "checks-running": { stage: "checking" },
   "ready-to-check": { stage: "finished", act: "open-result" }, "ready-to-review": { stage: "finished" }, "report-ready": { stage: "finished" }, "no-change": { stage: "finished" },
   "pr-opened": { stage: "finished" }, "merge-observed": { stage: "finished" }, "pr-closed": { stage: "finished" }, "agent-attested": { stage: "finished" }, "accepted-exception": { stage: "finished" },
   complete: { stage: "complete", act: "open-result" }, cancelled: { stage: "stopped", act: "inspect-task" }, paused: { stage: "stopped" },
@@ -250,6 +258,8 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   updating: { stage: "waiting", wait: "app-update" }, "waiting-dependency": { stage: "waiting", wait: "other-task" },
   "watch-stalled": { stage: "waiting", wait: "builder-restarting" },
   "release-check-quiet": { stage: "waiting", wait: "release-check" },
+  reviewing: { stage: "waiting", wait: "review" },
+  "review-pending": { stage: "waiting", wait: "review" },
   // Needs, each over the act it has always had.
   "history-problem": { stage: "needs-you", need: "history", act: "inspect-task" },
   "earlier-active": { stage: "needs-you", need: "earlier-version", act: "inspect-task" },
