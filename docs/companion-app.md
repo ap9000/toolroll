@@ -90,7 +90,7 @@ your pairing carries over by itself.
 
 These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
 them connects to your Mac on its own: they read a small summary the app keeps on the iPhone, and a tap lands in the
-app behind its unlock.
+app (behind its unlock when *Unlock approvals when I open Toolroll* is on).
 
 - **Widgets.** Home Screen (small, medium, large) and Lock Screen (circle, rectangle, inline): how many things need
   you, what's running, and the last result. Tap a row to open that task.

@@ -44,6 +44,24 @@ final class CompanionJourneyUITests: JourneyCase {
         row.tap()
     }
 
+    /// Unlock on write: with the setting left at its default, opening and reading ask for nothing, and a quick trip to
+    /// the Home Screen and back still reads with no prompt. Approving still asks (test03, test04, test09).
+    func test01bOpenAndReadWithoutAPrompt() throws {
+        // No `-approvals.unlockOnOpen.v1` argument: the default is what's under test. A passkey asked on open would be
+        // declined here and leave the cover up.
+        launch(["--soft-passkey-decline-first"])
+        waitFor("Needs you", timeout: 30)
+        XCTAssertFalse(element(containing: "Unlock to see your work.").exists, "opening asks for nothing")
+        openTask("Choose the webhook retry policy")
+        waitFor("How should webhook retries back off?")
+        shot("04b-read-without-unlock")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        waitFor("How should webhook retries back off?", timeout: 20)
+        XCTAssertFalse(element(containing: "Unlock to see your work.").exists, "coming back asks for nothing")
+        shot("04c-read-after-app-switch")
+    }
+
     func test02ReversibleAnswer() throws {
         launchLocked()
         openTask("Choose the webhook retry policy")

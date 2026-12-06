@@ -556,6 +556,11 @@ public enum AppLockPolicy {
     /// The unlock lengths offered, capped by the Mac's window.
     public static let lengths = [5, 15, 30, 60, 480]
 
+    /// How long the app keeps its connection after leaving, so a quick app switch reads on at once. Mirrors the Mac's
+    /// `LEAVE_LOCK_GRACE_MS` (src/companion/daemon.ts). Only the socket waits: leaving still ends the approvals window
+    /// at once (ADR 0005).
+    public static let backgroundDisconnectGrace: Duration = .seconds(120)
+
     public static func lengths(macWindow: Int?) -> [Int] {
         guard let macWindow, macWindow > 0 else { return [] }
         return lengths.filter { $0 <= macWindow }

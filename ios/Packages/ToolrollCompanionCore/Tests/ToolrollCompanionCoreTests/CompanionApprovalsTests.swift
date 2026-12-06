@@ -407,6 +407,14 @@ func appLockMethod() {
     #expect(method(supports: false) == .deviceOwner(.macCantUnlock))
 }
 
+@Test("unlocking on write: off asks nothing on open, and leaving keeps the socket no longer than the Mac's grace")
+func unlockOnWrite() {
+    #expect(AppLockPolicy.method(enabled: false, paired: true, demo: false, reachable: true, alwaysAsk: false, passkeyRegistered: true,
+                                 macWindow: 15, chosenMinutes: nil, macSupportsUnlock: true) == AppUnlockMethod.none)
+    #expect(AppLockPolicy.backgroundDisconnectGrace > .zero)
+    #expect(AppLockPolicy.backgroundDisconnectGrace <= .seconds(120))
+}
+
 @Test("unlock lengths: only those the Mac allows; the Mac's window by default")
 func unlockLengths() {
     #expect(AppLockPolicy.lengths(macWindow: 15) == [5, 15])
