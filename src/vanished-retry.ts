@@ -6,10 +6,12 @@
  * or a later pass charges nothing, and restarting can no longer evade MAX_STRIKES.
  *
  * Toolroll retries by itself only inside an episode (`retry_episode`: the automatic retries and reserved spend since the
- * last person act), at most RETRY_LIMIT retries and RETRY_SPEND_TIMES the plan's budget, each claim reserving its whole
- * budget against that ceiling. A vanished attempt's spend is unknown, so its reservation is never given back. A plan
- * with no budget bounds nothing and gets no automatic retry. A prepared candidate runs a machine check and no agent, so
- * it spends nothing and needs no budget; it still counts its attempts.
+ * last person act), at most RETRY_LIMIT retries and (when the plan carries a budget) RETRY_SPEND_TIMES the plan's
+ * budget, each claim reserving its whole budget against that ceiling. A vanished attempt's spend is unknown, so its
+ * reservation is never given back. A plan with no budget reserves 0 and skips the spend check, still bounded by
+ * VANISHED_MAX_STRIKES and RETRY_LIMIT so a restart-interrupted task requeues without a run_stop row while a
+ * crash-looping task still stops at `attempts`. A stored `no-budget` stop from before this rule gets the current
+ * decision on the next sweep after boot (`retryLegacyNoBudgetStops`, called from `retryVanishedWhenStopped`).
  *
  * Stop, hold, archive and approval standing are re-read here, and each keeps the retry from dispatching: the task stays
  * in the queue where that gate holds it, as a person's stop always has, reserving nothing, until a person acts. A
@@ -127,10 +129,8 @@ export function settleVanished(store: Store, taskRef: number, now: Date): Vanish
     }
     const scope = store.getScope(taskId);
     const budget = scope?.budgetMicrousd ?? null;
-    const prepared = (scope?.candidate ?? null) !== null;
     const episode = episodeOf(store, taskRef) ?? { retries: 0, reservedMicrousd: budget ?? 0 };
     const stop = (why: RetryStop): "stopped" => { settled(); return stopFor(store, { taskRef, taskId, run: attempt.id, why, now, reservedMicrousd: episode.reservedMicrousd, retries: episode.retries }); };
-    if (budget === null && !prepared) return stop("no-budget");
     if (strikes >= VANISHED_MAX_STRIKES || episode.retries >= RETRY_LIMIT) return stop("attempts");
     const reserved = episode.reservedMicrousd + (budget ?? 0);
     if (budget !== null && reserved > budget * RETRY_SPEND_TIMES) return stop("spend");
@@ -143,7 +143,60 @@ export function settleVanished(store: Store, taskRef: number, now: Date): Vanish
   });
 }
 
-/** Each sweep: a charged run whose old process wasn't yet proven stopped gets its decision now. */
+/**
+ * Pre-upgrade recovery: a no-budget task already marked `failed` with `retry_episode.stopped = 'no-budget'` gets the
+ * current retry decision on the next sweep after boot. Transactional per task and safe to call again: once requeued
+ * (or rewritten to `attempts` / `spend`), the row no longer matches; person-gated rows stay untouched until a person acts.
+ */
+export function retryLegacyNoBudgetStops(store: Store, now: Date): number {
+  const candidates = store.handle.prepare("SELECT task_ref FROM retry_episode WHERE stopped = 'no-budget'").all();
+  let moved = 0;
+  for (const candidate of candidates) {
+    const taskRef = Number(candidate["task_ref"]);
+    const requeued = store.transact(() => {
+      const row = store.handle.prepare("SELECT retries, reserved_microusd, stopped, stopped_run FROM retry_episode WHERE task_ref = ?").get(taskRef);
+      if (row === undefined || row["stopped"] !== "no-budget" || row["stopped_run"] === null) return false;
+      if (store.currentLiveLease(taskRef, now) !== null) return false;
+      const ref = store.refForId(taskRef);
+      if (ref === null || ref.backend !== "built-in") return false;
+      const taskId = ref.externalId;
+      const task = store.getTask(taskId);
+      if (task === null || task.state !== "failed") return false;
+      const attempt = attemptOf(store, taskRef);
+      const stoppedRun = Number(row["stopped_run"]);
+      if (attempt === null || attempt.id !== stoppedRun || attempt.outcome === null || attempt.reason !== "interrupted") return false;
+      if (store.handle.prepare("SELECT 1 AS hit FROM run_stop WHERE run = ?").get(attempt.id) !== undefined) return false;
+      const charge = store.handle.prepare("SELECT settled_at FROM vanished_charge WHERE run = ? AND task_ref = ?").get(attempt.id, taskRef);
+      if (charge === undefined || charge["settled_at"] == null) return false;
+      const stamp = now.toISOString();
+      const held = store.handle.prepare("SELECT 1 AS hit FROM hold WHERE task_ref = ? AND owner_kind <> 'backoff' AND (until IS NULL OR until > ?) LIMIT 1").get(taskRef, stamp);
+      if (held !== undefined || refArchived(store, taskRef) || !approvalStands(store, taskRef, now)) return false;
+      if (processUnsettled(store, taskRef)) return false;
+      const retries = Number(row["retries"]);
+      const reservedMicrousd = Number(row["reserved_microusd"]);
+      if (ref.strikes >= VANISHED_MAX_STRIKES || retries >= RETRY_LIMIT) {
+        store.handle.prepare("UPDATE retry_episode SET stopped = 'attempts', updated_at = ? WHERE task_ref = ?").run(stamp, taskRef);
+        return false;
+      }
+      const scope = store.getScope(taskId);
+      const budget = scope?.budgetMicrousd ?? null;
+      const baseReserved = budget === null ? reservedMicrousd : Math.max(reservedMicrousd, budget);
+      const reserved = baseReserved + (budget ?? 0);
+      if (budget !== null && reserved > budget * RETRY_SPEND_TIMES) {
+        store.handle.prepare("UPDATE retry_episode SET stopped = 'spend', reserved_microusd = ?, updated_at = ? WHERE task_ref = ?").run(baseReserved, stamp, taskRef);
+        return false;
+      }
+      if (!moveTask(store.handle, taskId, "retry", now)) return false;
+      store.handle.prepare("UPDATE retry_episode SET retries = retries + 1, reserved_microusd = ?, stopped = NULL, stopped_run = NULL, updated_at = ? WHERE task_ref = ?")
+        .run(reserved, stamp, taskRef);
+      return true;
+    });
+    if (requeued) moved++;
+  }
+  return moved;
+}
+
+/** Each sweep: a charged run whose old process wasn't yet proven stopped, and any stored `no-budget` stop, gets its decision now. */
 export function retryVanishedWhenStopped(store: Store, now: Date): number {
   const waiting = store.handle.prepare("SELECT DISTINCT task_ref FROM vanished_charge WHERE settled_at IS NULL").all();
   let moved = 0;
@@ -151,6 +204,7 @@ export function retryVanishedWhenStopped(store: Store, now: Date): number {
     const answer = settleVanished(store, Number(row["task_ref"]), now);
     if (answer === "queued" || answer === "stopped") moved++;
   }
+  moved += retryLegacyNoBudgetStops(store, now);
   if (moved > 0) store.bumpWake();
   return moved;
 }

@@ -9,6 +9,7 @@ import { authorizePlanUnderMode } from "./plan-auto.js";
 import { presetTerms, modeDigestOf, modeTermsJson } from "./modes.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
+import { disposeBuildOutcome } from "./dispose.js";
 import {
   acquire,
   acquireIfReady,
@@ -1786,5 +1787,149 @@ describe("provider readiness, at the claim (v47): an unavailable provider never 
     release(store, currentClaim(store, a, later(2_000))!.leaseId, later(3_000));
     store.recordProviderReadiness("runner-a", [{ provider: "claude", state: "unavailable", reason: "`claude` is not installed on this runner's PATH", probe: "path" }], later(4_000));
     expect(acquireIfReady(store, a, "runner-a", { token: tok("runner-a"), now: later(5_000), provider: "claude", model: "opus", authMode: "api-key" })).toMatchObject({ ok: false, reason: "provider-unavailable" });
+  });
+});
+
+describe("service-stop hand-back and person stop fence across builder, planner, and scout", () => {
+  let store: Store;
+
+  beforeEach(() => {
+    store = openStore(":memory:");
+    enrollRunners(store);
+  });
+
+  afterEach(() => store.close());
+
+  test("scout service-stop through disposeBuildOutcome hands back with no strike, no hold, and no run_stop", () => {
+    store.createTask({ id: "t-scout", title: "research", deliverable: "report" }, T0);
+    placeAll(store, "t-scout");
+    const ref = store.refFor("built-in", "t-scout").id;
+    approveScopeFor(store, "t-scout");
+
+    const claimed = acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: T0, dispatchRole: "scout", newLeaseId: ids("lease-scout") });
+    expect(claimed.ok).toBe(true);
+    const runId = store.startRun({
+      taskRef: ref,
+      leaseId: "lease-scout",
+      runner: "runner-a",
+      role: "scout",
+      branch: "toolroll-scout/t-scout/1",
+      worktree: "/pool/t-scout",
+      now: T0,
+      ...presented(store, ref, "scout"),
+    });
+
+    const disposed = disposeBuildOutcome(
+      {
+        store,
+        policy: "tick",
+        leaseId: "lease-scout",
+        runId,
+        taskId: "t-scout",
+        taskRef: ref,
+        runner: "runner-a",
+        repo: "/repo",
+        branch: "toolroll-scout/t-scout/1",
+        origin: "ours",
+        provider: "claude",
+        model: "sonnet",
+        worktreePath: "/pool/t-scout",
+        clock: () => later(1_000),
+      },
+      { ok: false, reason: "stopped", message: "service stopping" },
+    );
+
+    expect(disposed).toEqual({ kind: "handed-back", requeued: false });
+    expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+    expect(store.refForId(ref)?.strikes).toBe(0);
+    expect(store.activeHolds(ref, later(2_000))).toHaveLength(0);
+    expect(store.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    expect(currentClaim(store, ref, later(2_000))).toBeNull();
+    // Immediately claimable again by a scout on the next pass.
+    expect(acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: later(2_000), dispatchRole: "scout" })).toMatchObject({ ok: true });
+  });
+
+  test("planner hand-back releases as interrupted with no plan strike, no hold, no run_stop, and stays dispatchable to the planner", () => {
+    store.createTask({ id: "t-plan", title: "plan this" }, T0);
+    placeAll(store, "t-plan");
+    const ref = store.refFor("built-in", "t-plan").id;
+    expect(store.requestPlan(ref, T0)).toEqual({ ok: true });
+
+    const claimed = acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: T0, dispatchRole: "planner", newLeaseId: ids("lease-plan") });
+    expect(claimed.ok).toBe(true);
+    const runId = store.startRun({
+      taskRef: ref,
+      leaseId: "lease-plan",
+      runner: "runner-a",
+      role: "planner",
+      branch: "toolroll-plan/t-plan",
+      worktree: "/pool/t-plan",
+      now: T0,
+      ...presented(store, ref, "planner"),
+    });
+
+    const handed = finalize(store, "lease-plan", {
+      kind: "hand-back",
+      runId,
+      taskId: "t-plan",
+      message: "worker restarted mid-plan",
+      now: later(1_000),
+    });
+
+    expect(handed).toEqual({ ok: true, requeued: false, fenced: false });
+    expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+    expect(store.refForId(ref)).toMatchObject({ plan: "requested", planStrikes: 0, strikes: 0 });
+    expect(store.getTask("t-plan")?.state).toBe("queued");
+    expect(store.activeHolds(ref, later(2_000))).toHaveLength(0);
+    expect(store.raw().prepare("SELECT COUNT(*) AS n FROM run_stop WHERE task_ref = ?").get(ref)?.["n"]).toBe(0);
+    expect(currentClaim(store, ref, later(2_000))).toBeNull();
+    // Planner can immediately claim it again on the next tick.
+    expect(acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: later(2_000), dispatchRole: "planner" })).toMatchObject({ ok: true });
+  });
+
+  test("a person's stop wins over a service hand-back on builder, planner, and scout alike", () => {
+    for (const role of ["builder", "planner", "scout"] as const) {
+      const id = `t-stop-${role}`;
+      store.createTask({ id, title: id, ...(role === "scout" ? { deliverable: "report" as const } : {}) }, T0);
+      placeAll(store, id);
+      const ref = store.refFor("built-in", id).id;
+      if (role === "planner") {
+        expect(store.requestPlan(ref, T0)).toEqual({ ok: true });
+      } else {
+        approveScopeFor(store, id);
+      }
+      const leaseId = `lease-${role}`;
+      const claimed = acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: T0, dispatchRole: role, newLeaseId: ids(leaseId) });
+      expect(claimed.ok).toBe(true);
+      const runId = store.startRun({
+        taskRef: ref,
+        leaseId,
+        runner: "runner-a",
+        role,
+        branch: `toolroll/${id}`,
+        worktree: `/pool/${id}`,
+        now: T0,
+        ...presented(store, ref, role),
+      });
+
+      const asked = store.requestRunStop({ runId, taskRef: ref, by: "alex", via: "web" }, later(500));
+      expect(asked.ok).toBe(true);
+
+      const handed = finalize(store, leaseId, {
+        kind: "hand-back",
+        runId,
+        taskId: id,
+        message: "service stopping",
+        now: later(1_000),
+      });
+
+      expect(handed).toMatchObject({ ok: false, reason: "stopped", stopRun: runId });
+      expect(store.stopOf(runId)).toMatchObject({ settlement: "interrupted" });
+      expect(store.stopOf(runId)?.settledAt).not.toBeNull();
+      expect(store.activeHolds(ref, later(2_000))).toEqual(
+        expect.arrayContaining([expect.objectContaining({ ownerKind: "stop", ownerId: String(runId) })]),
+      );
+      expect(store.refForId(ref)).toMatchObject({ strikes: 0, planStrikes: 0 });
+    }
   });
 });

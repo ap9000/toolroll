@@ -3291,6 +3291,7 @@ async function tickCommand(
         ...(spec.model === null ? {} : { model: spec.model }),
         ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
         ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
+        ...(context.shouldStop === undefined ? {} : { shouldStop: context.shouldStop }),
       });
       await worktrees.release(planLeased.worktree.path, clock());
 
@@ -3346,6 +3347,24 @@ async function tickCommand(
           dispatched.push({ id, outcome: "failed", reason: "fenced" });
           broke++;
         }
+        continue;
+      }
+      if (outcome.reason === "stopped") {
+        // A service stop hands the planning attempt back with no plan strike
+        // and no hold; a person's stop still wins inside the seal via interruptIfStopped.
+        const handed = finalize(store, lease, {
+          kind: "hand-back",
+          runId: planRunId,
+          taskId: id,
+          message: outcome.message,
+          now: clock(),
+        });
+        dispatched.push({
+          id,
+          outcome: "stopped",
+          reason: handed.ok ? "service-stop" : `stop:${handed.stopRun}`,
+          ...(handed.ok ? { detail: outcome.message.slice(0, 200) } : {}),
+        });
         continue;
       }
       const sealedFailure = finalize(store, lease, {
@@ -3454,6 +3473,7 @@ async function tickCommand(
         timeoutMs: proof.effective.timeoutMs,
         ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
         ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
+        ...(context.shouldStop === undefined ? {} : { shouldStop: context.shouldStop }),
       });
       await worktrees.release(scoutLeased.worktree.path, clock());
       const discarded = await worktrees.discard(scoutLeased.worktree.path, clock());
@@ -3473,6 +3493,8 @@ async function tickCommand(
         if (sealed.ok) {
           dispatched.push({ id, outcome: "parked", reason: `decision:${sealed.decisionId}`, ...leftover });
           parked++;
+        } else if (sealed.reason === "stopped") {
+          dispatched.push({ id, outcome: "stopped", reason: `stop:${scoutRunId}`, ...leftover });
         } else {
           dispatched.push({ id, outcome: "failed", reason: "fenced", ...leftover });
           broke++;
@@ -3497,6 +3519,25 @@ async function tickCommand(
           dispatched.push({ id, outcome: "failed", reason: "fenced", ...leftover });
           broke++;
         }
+        continue;
+      }
+      if (scouted.reason === "stopped") {
+        // A service stop hands the research attempt back with no strike and no
+        // hold; a person's stop still wins inside the seal via interruptIfStopped.
+        const handed = finalize(store, lease, {
+          kind: "hand-back",
+          runId: scoutRunId,
+          taskId: id,
+          message: scouted.message,
+          now: clock(),
+        });
+        dispatched.push({
+          id,
+          outcome: "stopped",
+          reason: handed.ok ? "service-stop" : `stop:${handed.stopRun}`,
+          ...(handed.ok ? { detail: scouted.message.slice(0, 200) } : {}),
+          ...leftover,
+        });
         continue;
       }
       const sealedFailure = finalize(store, lease, {

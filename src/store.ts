@@ -12849,15 +12849,18 @@ export class Store {
   }
 
   /**
-   * THE STOP REQUEST (v52): one exact, still-open attempt, recorded
-   * durably with who asked and when BEFORE any process is signalled. The
-   * transaction proves the run is this task's, is still open, holds the
-   * task's CURRENT live claim (a reviewer's synthetic lease counts through
-   * its open outcome alone), and has admitted no publication — an external request
-   * in flight is never recalled by a stop, and the words say so. The
-   * stop's hold rides the same write, owned by this run, so nothing
-   * automatic retries the task while it is paused; a repeated request
-   * finds its own row and answers the same, never a second stop.
+   * THE STOP REQUEST (v52): records a PERSON'S stop only (never a service
+   * stop or worker restart — those hand back via `sealHandBack` or recover via
+   * `settleVanished`, writing neither `run_stop` nor an `ownerKind: "stop"`
+   * hold, so only a person's stop ever reads as "Paused by a person").
+   * One exact, still-open attempt, recorded durably with who asked and when
+   * BEFORE any process is signalled. The transaction proves the run is this
+   * task's, is still open, holds the task's CURRENT live claim (a reviewer's
+   * synthetic lease counts through its open outcome alone), and has admitted
+   * no publication — an external request in flight is never recalled by a stop,
+   * and the words say so. The stop's hold rides the same write, owned by this
+   * run, so nothing automatic retries the task while it is paused; a repeated
+   * request finds its own row and answers the same, never a second stop.
    */
   requestRunStop(args: { runId: number; taskRef: number; by: string; via: StopVia }, now: Date,): | { ok: true; stop: RunStop; repeated: boolean } | { ok: false; reason: "no-run" | "wrong-task" | "finished" | "not-live" | "publication"; detail: string } {
     return this.transact(() => {
