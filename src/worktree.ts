@@ -26,6 +26,7 @@
 import { INCIDENT_QUIET_MS, recentGitIncident } from "./git-incident.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, writeFileSync, rmSync, realpathSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { run, type ExecResult, type RunOptions } from "./exec.js";
@@ -34,8 +35,7 @@ import { currentMachineId, isThisMachine } from "./machine-identity.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
-import { diskBytesAsync } from "./storage.js";
-import { rm } from "node:fs/promises";
+import { slimBytes, storageSizes } from "./storage.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
@@ -985,6 +985,10 @@ export class WorktreePool {
     const drop = listed.stdout.split("\0").filter(one => one.endsWith("/")).map(one => one.slice(0, -1))
       .filter(one => { const name = one.split("/").at(-1)!; return SLIM_NAMES.includes(name) && (deps || name !== "node_modules"); });
     if (drop.length === 0) return { ok: true, dropped: [], bytes: 0 };
+    const targets = drop.map(one => join(row.path, one));
+    // Measure uncached build-output folders asynchronously before holding the checkout so the hold stays short (node_modules counts 0).
+    const bytes = await slimBytes(targets, storageSizes);
+    if (busy.has(row.path)) return { ok: false, message: `${row.path} is in use` };
     const release = reserveCheckout(this.store, row.path);
     if (release === null) return { ok: false, message: `${row.path} is in use` };
     busy.set(row.path, "removing");
@@ -995,12 +999,10 @@ export class WorktreePool {
       if (!idle(now) || !wanted(now!)) return { ok: false, message: `${row.path} is in use` };
       // Held while it slims: another process's lease sees this process in it.
       try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
-      // Measured and removed without holding the event loop: a kept checkout's node_modules is hundreds of MB, and a
-      // worker frozen past its supervisor's 60 s heartbeat is killed (2026-12-06: three kills in a row, every build lost).
-      const sizes = await diskBytesAsync(drop.map(one => join(row.path, one)));
       this.store.forgetWorktreeSetup(row.path);
-      for (const one of drop) await rm(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
-      return { ok: true, dropped: drop, bytes: [...sizes.values()].reduce((sum, one) => sum + one, 0) };
+      for (const one of targets) await rm(one, { recursive: true, force: true, maxRetries: 3 });
+      storageSizes.forget(targets);
+      return { ok: true, dropped: drop, bytes };
     } finally {
       if (held) rmSync(note, { force: true });
       release();

@@ -24,7 +24,7 @@ import { Buffer } from "node:buffer";
 import { leadToolFailureReason, leadToolLabel, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
-import { leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, setLeadTurnRoute } from "./store.js";
+import { leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail, LeadRoute } from "./lead-latency-schema.js";
 import { quickAdvertises, quickLeadModel, quickRoute, quickStepEscalates, routeWords } from "./lead-route.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "./chat-evidence.js";
@@ -463,7 +463,7 @@ export async function runLeadTurn(input: LeadTurnInput): Promise<LeadTurnOutcome
         thread: thread.id,
         credentialKey,
         reservedMicrousd: reserved,
-        dailyTurns: config.dailyTurns,
+        dailyTurns: resolveChatDailyTurns(config.provider, config.dailyTurns),
         weeklyCeilingMicrousd: config.weeklyCeilingMicrousd,
         deadlineMs: TURN_WALL_CLOCK_MS + 10_000,
         provider: config.provider,

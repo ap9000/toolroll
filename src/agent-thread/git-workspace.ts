@@ -266,7 +266,8 @@ const refused = (check: FlexibleImportCheck, detail?: string): FlexibleImportRef
 const FLEXIBLE_IMPORT_LIMITS = Object.freeze({ commits: 1_000, objects: 50_000, blobBytes: 16 * 1024 * 1024, diskBytes: 256 * 1024 * 1024, patchBytes: 64 * 1024 * 1024, fetchMs: 120_000, objectEntries: 500_000, inflatedBytes: 512 * 1024 * 1024, treeEntries: 200_000, importMs: 300_000 });
 export type FlexibleImportLimits = { readonly [K in keyof typeof FLEXIBLE_IMPORT_LIMITS]: number };
 const limitsOf = (over: Partial<FlexibleImportLimits> | undefined): FlexibleImportLimits => ({ ...FLEXIBLE_IMPORT_LIMITS, ...over });
-export const FLEXIBLE_IMPORTS_DIR = ".imports", FLEXIBLE_CHANGES_LIMITS = Object.freeze({ readMs: 30_000, patchBytes: 4 * 1024 * 1024 });
+export const FLEXIBLE_IMPORTS_DIR = ".imports";
+const FLEXIBLE_CHANGES_LIMITS = Object.freeze({ readMs: 30_000, patchBytes: 4 * 1024 * 1024 });
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const flexibleImportRef = (thread: string, seq: number): string => `refs/toolroll/import/${thread}/${seq}`;
 type ImportGit = (cwd: string, args: readonly string[], options?: { maxBuffer?: number; timeoutMs?: number; stdin?: string }) => Promise<ExecResult>;

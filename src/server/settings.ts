@@ -1,6 +1,7 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
-import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
+import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
+import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
@@ -84,6 +85,7 @@ import {
   telegramTrouble,
   notificationProjects,
   limitsView,
+  OPENROUTER_CREDITS_HINT,
   type LeadFormFacts,
   type LimitEdit,
   type LimitRowView,
@@ -109,6 +111,7 @@ import { buildsOnly } from "../acp-agents.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
 import { releaseApprovalSetting, setReleaseApproval } from "../release-auto.js";
+import { leadPlanApprovalSetting, setLeadPlanApproval } from "../lead-plan-approval.js";
 import { enableFlexible, FLEXIBLE_LAPSE_WORDS, FLEXIBLE_LEVEL_WORDS, FLEXIBLE_UNAVAILABLE, flexibleAvailable, flexibleSetting, flexibleSettingsView, flexibleTermsWords, isFlexibleLevel, lowerFlexible, setFlexibleSetting, turnFlexibleOff } from "../agent-thread/guards.js";
 import { entryMovesOnWords, entryWords } from "../fallback.js";
 import { sandboxRuntimeWords } from "../sandbox-runtime.js";
@@ -199,7 +202,7 @@ import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
 import { bytesWords, CLEANUP_CHOICES, IDLE_CHOICES, idleCleanupWords, parseCleanup,parseIdle } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
 import { localActNow } from "../local-owner.js";
-import { checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
+import { carriedChatDailyTurns,checkoutIdle,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
 import { TEAMS_MESSAGES_PATH } from "../teams.js";
@@ -476,6 +479,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const asked = url.searchParams.get("repo");
     const chosen = asked ?? (project != null && projects.includes(project) ? project : projects[0] ?? "");
     if (chosen && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
+    const leadPlanSetting = chosen === "" ? null : leadPlanApprovalSetting(store, chosen, ctx.now);
     const view = chosen === ""
       ? { repo: "", name: "Projects", holdings: { tasks: 0, runs: 0, chats: 0, artifacts: 0 } as unknown as ProjectSettingsView["holdings"], running: [], canDelete: false }
       : {
@@ -483,6 +487,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           remoteUrl: store.projectRemote(chosen),
           codeMap: codeMapView(chosen),
           flexible: flexibleSettingsView(store, chosen, { name: who.name, canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen) }),
+          leadPlans: {
+            enabled: leadPlanSetting!.enabled,
+            fastMode: ownerMode(store, ctx.now) === "fast",
+            canChange: who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, chosen),
+            changed: leadPlanSetting!.setBy !== null && leadPlanSetting!.at !== null ? { by: leadPlanSetting!.setBy, at: leadPlanSetting!.at } : null,
+          },
         };
     const net = "network" in view ? view.network : undefined;
     const networkRequest = net === undefined
@@ -682,7 +692,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     browserCaller(ctx.who);
     const periods = store.retentionPeriods();
     const chosen = Object.keys(store.retentionChosen()) as RetentionKind[];
-    const plan = retentionPlan(store, evidenceRoot, now);
+    const plan = await retentionPlan(store, evidenceRoot, now);
     const lastSweep = lastSweepAt(store);
     return areaScreen(ctx, "Retention", { group: "system", lead: "How long each kind of data is kept.", sections: buildRetentionSections(periods, chosen, plan.counts, lastSweep) });
   }
@@ -1022,7 +1032,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           // Two different OpenRouter keys saved (openrouter-key.ts): said once here, chosen in Settings → Lead.
           const conflict = provider === "openrouter" && openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
           if (conflict) Object.assign(status, { tone: "warn", words: "Two different keys are saved. This one is used; choose one in Settings → Lead" });
+          // OpenRouter refused /credits with this key and no management key is saved (subscription-usage.ts).
+          const databaseFile = store.databaseFile();
+          const creditsHint = provider === "openrouter" && (key.set || ambient) && databaseFile !== null && openRouterCreditsNeedManagementKey(databaseFile)
+            && readOpenRouterManagementKey({ home: providerHome }) === null;
           return {
+            ...(creditsHint ? { hint: OPENROUTER_CREDITS_HINT } : {}),
             provider, name, tone: status.tone, words: status.words,
             connection: connection === undefined ? null : { words: connectionWords(connection), facts: [connection.email, connection.plan, connection.method].filter(Boolean).join(" · ") },
             usage: `${mode === "subscription" ? "Uses its own sign-in, so no API-key spend" : "Uses the API key"} · ${key.set ? `key stored${key.updatedAt === null ? "" : ` ${key.updatedAt.slice(0, 10)}`}` : ambient ? "key in this server's environment" : "no key stored"}`,
@@ -2732,13 +2747,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = store.getChatConfig();
       if (current?.provider !== provider) {
         if (isSubscriptionChatProvider(provider)) {
-          store.setChatConfig({ provider, model: "default", dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
+          store.setChatConfig({ provider, model: "default", dailyTurns: carriedChatDailyTurns(provider, fromLeadChat ? current : null), weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, who.name, now);
         } else {
           const defaultModel = provider === "openrouter-api" ? "anthropic/claude-sonnet-5" : "claude-sonnet-5";
           const price = priceOf(defaultModel) ?? { inMicrousd: 3, outMicrousd: 15 };
           // A cap already set is kept (switching providers never raises it); a first paid lead starts at $25 a week.
           const ceiling = current !== null && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000;
-          store.setChatConfig({ provider, model: defaultModel, dailyTurns: (fromLeadChat ? current?.dailyTurns : undefined) ?? 50, weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
+          store.setChatConfig({ provider, model: defaultModel, dailyTurns: carriedChatDailyTurns(provider, fromLeadChat ? current : null), weeklyCeilingMicrousd: ceiling, priceInMicrousd: price.inMicrousd, priceOutMicrousd: price.outMicrousd }, who.name, now);
           switched = leadSwitchWords(provider, defaultModel, ceiling, price);
         }
       }
@@ -3075,6 +3090,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.project-writes": projectWrites,
     "settings.project-check-access": projectCheckAccess,
     "settings.project-sandbox": projectSandbox,
+    "settings.project-lead-plans": projectLeadPlans,
     "settings.project-delete": projectDelete,
     "settings.policy-send": policySave,
     "settings.approval-send": approvalSave,
@@ -4151,7 +4167,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         store.setChatConfig({
           provider,
           model,
-          dailyTurns: current?.dailyTurns ?? 50,
+          dailyTurns: carriedChatDailyTurns(provider, current),
           weeklyCeilingMicrousd: current && current.weeklyCeilingMicrousd > 0 ? current.weeklyCeilingMicrousd : 25_000_000,
           priceInMicrousd: price.inMicrousd,
           priceOutMicrousd: price.outMicrousd,
@@ -4163,7 +4179,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         store.setChatConfig({
           provider,
           model,
-          dailyTurns: current?.dailyTurns ?? 50,
+          dailyTurns: carriedChatDailyTurns(provider, current),
           weeklyCeilingMicrousd: 0,
           priceInMicrousd: 0,
           priceOutMicrousd: 0,
@@ -4263,6 +4279,44 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return done("said", wanted === "fast" ? "Fast mode is on." : "Secure mode is on. Setup and approvals ask for your password.");
   }
 
+  // Settings → Project → Build plans (lead-plan-approval.ts): off takes one click and withdraws unstarted
+  // lead-for-owner seals; on takes fastOwnerMay("lead-config") or a typed credential proof. Kept last so existing
+  // handler positions stay pinned.
+  async function projectLeadPlans(ctx: HandlerContext): Promise<void> {
+    const { response, now, posted } = ctx;
+    const who = browserCaller(ctx.who);
+    const body = readForm(posted, CONSOLE_FORMS.projectLeadPlans);
+    const repo = body.get("repo") ?? "";
+    if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
+    const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`, "#lead-plans");
+    if (who.role !== "approver" || store.isDemo() || !store.accountCanAccess(who.name, repo)) {
+      return back("problem", "An approver for this project changes whether the lead approves build plans.");
+    }
+    const action = body.get("action");
+    if (action === "off") {
+      const changed = setLeadPlanApproval(store, repo, false, who.name, now);
+      return back(
+        "said",
+        !changed.changed
+          ? "Saved."
+          : `Build plans wait for your approval.${changed.withdrawn.length === 0 ? "" : ` ${changed.withdrawn.length} unstarted plan approval${changed.withdrawn.length === 1 ? " was" : "s were"} taken back.`}`,
+      );
+    }
+    if (action !== "on") return back("problem", "Choose on or off. Nothing changed.");
+    const fastOk = fastOwnerMay("lead-config", runtime.fastPrincipalOf(who, ctx.request), now);
+    if (!fastOk && !authenticateCredential(who, body.get("password") ?? "", repo).ok) {
+      return back("problem", "Enter your Toolroll password to let the lead approve build plans.");
+    }
+    const changed = setLeadPlanApproval(store, repo, true, who.name, now);
+    if (!changed.changed) return back("said", "Saved.");
+    return back(
+      "said",
+      ownerMode(store, now) === "fast"
+        ? "The lead approves routine build plans in this project."
+        : "Saved. Takes effect in Fast mode.",
+    );
+  }
+
   /** GET /settings/models/menus?scope=…&agents=all|short: Settings → Models' role menus in full, fetched by the page when
    * they are opened (its first paint carries each role's current choice only). Each agent's options once, and per role
    * the agents its menu offers, in order: the same menus ?agents=all (or ?menus=1) draws. */
@@ -4285,6 +4339,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     response.setHeader("cache-control", "no-store");
     return respond(response, 200, "application/json", JSON.stringify({ scope: view.scope.value, agents: view.agents, providers, roles }));
   }
+
   return { registrations, modelsView };
 }
 

@@ -209,8 +209,15 @@ function ProviderRecord({ one }: { one: ProviderFacts }): React.ReactElement {
         </>
       }
       sub={one.connection === null ? one.usage : `${one.connection.words}${one.connection.facts ? ` · ${one.connection.facts}` : ""}`}
+      when={one.hint?.line}
     >
       <KDisclose summary={`Manage ${one.name}`}>
+        {one.hint ? (
+          <>
+            <KNote>{one.hint.fix}</KNote>
+            <KCode>{one.hint.command}</KCode>
+          </>
+        ) : null}
         <SettingsSectionForm
           form={{
             id: `provider-${one.provider}`,

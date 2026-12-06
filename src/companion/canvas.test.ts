@@ -153,14 +153,15 @@ describe("over the daemon's wire", () => {
   test("without the Canvas handlers the routes are refused and hello names no feature", async () => {
     const { canvas: _canvas, ...plain } = reads;
     const { s, hello } = await phoneFor(plain);
-    expect(hello["features"]).toEqual([]);
+    // Only the Canvas features are this test's: other reads (result evidence) advertise their own.
+    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([]);
     for (const method of PAIRED_DEVICE_CANVAS_ROUTES) expect(await s.call(method, {})).toEqual({ ok: false, code: "route_not_allowed" });
   });
 
   test("with them, hello says canvas.v1 and canvas.v2, and a full capture read in pieces over the wire matches its digest", async () => {
     writeFileSync(join(mine.cache, "app", "ios", "s-aaaaaaaaaaaa", "inbox-dark.png"), png(500, 520, [0, 0, 0], true));
     const { s, hello } = await phoneFor(reads);
-    expect(hello["features"]).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE]);
+    expect((hello["features"] as string[]).filter(one => one.startsWith("canvas."))).toEqual([CANVAS_FEATURE, CANVAS_WRITE_FEATURE]);
     const project = idOf(mine.repo);
     const list = await s.call("canvas.list", { project });
     expect(list.ok).toBe(true);

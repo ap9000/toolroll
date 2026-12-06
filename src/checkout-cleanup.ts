@@ -30,7 +30,7 @@ import { basename, dirname, join } from "node:path";
 import { isDeployed } from "./deploy-phase.js";
 import { taskBranches } from "./names.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
-import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
+import { CLEANUP_CHOICES, IDLE_CHOICES, bytesWords, diskBytesAsync, storageSizes, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { checkoutIdle, type Store, type WorktreeRow } from "./store.js";
 import { worktreePath, type WorktreePool } from "./worktree.js";
 
@@ -433,14 +433,12 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   const refresh = () => { statuses = taskStatuses(store, now()); if (days !== null) facts = idleFacts(store); };
   const sizes = new Map<string, number>();
   const wanted = (row: WorktreeRow, fresh: boolean): boolean => {
-    // Right before a checkout goes, where its task stands is read afresh, and its size taken for the ledger.
-    // `spare`: live work uses it (storage-sweep.ts), asked at both looks.
+    // Right before a checkout goes, where its task stands is read afresh, and its cached size taken for the ledger
+    // without awaiting a disk walk. `spare`: live work uses it (storage-sweep.ts), asked at both looks.
     if (fresh) refresh();
     const go = mayGo(row);
     if (go && fresh) {
-      sizes.set(row.path, measured.get(row.path) ?? 0);
-      // du can be slow. The reservation excludes a concurrent checkout lease, and this last read also catches
-      // an open run/claim or task change that arrived while size was measured in the sweep child.
+      sizes.set(row.path, storageSizes.sizeOf(row.path) ?? 0);
       refresh();
       return mayGo(row) && !(idle.has(row.path) && options.idle?.occupied(row.path) === true);
     }
@@ -448,9 +446,6 @@ export async function cleanCheckouts(store: Store, pool: WorktreePool, now: () =
   };
   const proof = async (row: WorktreeRow) => idle.has(row.path) ? pool.proveRecreatable(row, recordedHeads(store, row)) : "clean" as const;
   const max = options.manual ? Infinity : AUTO_MAX;
-  // Sizes for the ledger, taken up front without holding the event loop (wanted() is synchronous, and a du per checkout
-  // there froze the worker past its supervisor's heartbeat). Only checkouts that may go are measured.
-  const measured = await diskBytesAsync(rows.filter(row => existsSync(row.path) && mayGo(row)).map(row => row.path));
   const pruned = await pool.prune(rows, wanted, max, undefined, proof);
   const removed: CheckoutItem[] = [];
   for (const row of pruned.removed) {

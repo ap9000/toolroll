@@ -29,7 +29,7 @@ describe("this tree", () => {
     // The manifest names each of the plan's inputs and consumers, the project deletion's Models writer among them.
     expect(ROUTING_HOOKS.map(hook => `${hook.file}:${hook.inside}→${hook.calls}`)).toEqual(expect.arrayContaining([
       "src/dispose.ts:disposeBuildOutcomeLocked→recordExecClass", "src/result-actions.ts:createResultRevision→recordRevisionOrigin",
-      "src/operate.ts:reconcileCommand→reevaluateResultRecords", "src/project-delete.ts:deleteRows→forgetProjectModels",
+      "src/operate.ts:reconcileGatePart→reevaluateResultRecords", "src/project-delete.ts:deleteRows→forgetProjectModels",
       "src/release-auto.ts:changeProblem→routingHookProblem"]));
     expect(ROUTING_HOOKS.filter(hook => hook.calls === "requestResultChanges" || hook.calls === "createResultRevision" || hook.calls === "applyChatReview").every(hook => hook.args === true)).toBe(true);
     expect(ROUTING_PINNED.map(pin => pin.fn)).toEqual(expect.arrayContaining(["Store#setPhaseConfig", "Store#clearPhaseConfig", "Store#setPhaseTierConfig",

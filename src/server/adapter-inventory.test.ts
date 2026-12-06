@@ -86,6 +86,8 @@ test("every route row is marked for the local owner; an allow names one of its a
     "settings.project-check-access=project-check-access",
     // A project's Flexible terms: turning on takes a password typed into the form; lowering and off only narrow.
     "settings.project-flexible=project-flexible",
+    // A project's "The lead approves build plans": off is one click; on checks fastOwnerMay("lead-config") or password.
+    "settings.project-lead-plans=project-lead-plans",
     "settings.project-live-view=project-live-view",
     "settings.project-network=project-network",
     "settings.project-sandbox=project-sandbox",

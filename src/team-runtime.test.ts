@@ -71,6 +71,30 @@ describe("a shared conversation's turn that never finishes", () => {
       await runtime.close();
     });
 
+  test("team admission treats dailyTurns 0 as no daily limit and still blocks at a positive cap", async () => {
+    const uncapped: ChatConfig = { ...SUB, dailyTurns: 0 };
+    let current = uncapped;
+    const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider: () => ({ config: current, key: null }), clock: () => T0 });
+    const actor: TeamActor = { name: "alex", generation: store.accountOf("alex")!.generation };
+    const leadId = ((await runtime.execute(actor, { operation: "create-lead", args: { name: "Launch lead", projects: [REPO] } })).result as { leadId: string }).leadId;
+    const created = await runtime.execute(actor, { operation: "create-conversation", args: { leadId, title: "Launch", visibility: "team", projects: [REPO] } });
+    const conversationId = (created.result as { conversationId: string }).conversationId;
+    expect(await runtime.execute(actor, { operation: "authorize", args: { conversationId, termsDigest: created.snapshot!.chatAuthorization!.termsDigest } })).toMatchObject({ ok: true });
+    // Record a completed turn today: cap 0 still has no waitingReason.
+    const opened = store.openChatTurn({ approver: "alex", credentialKey: "sub", provider: "claude-subscription", model: "default", reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, T0);
+    if (!opened.ok) throw new Error("unreachable");
+    const started = store.startChatTurn(opened.id, T0);
+    if (!started.ok) throw new Error("unreachable");
+    store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, T0);
+    expect((await runtime.execute(actor, { operation: "show", args: { conversationId } })).snapshot!.chatAuthorization!.waitingReason).toBeUndefined();
+    // Positive cap at limit blocks admission.
+    current = { ...SUB, dailyTurns: 1 };
+    const refreshed = await runtime.execute(actor, { operation: "show", args: { conversationId } });
+    expect(await runtime.execute(actor, { operation: "authorize", args: { conversationId, termsDigest: refreshed.snapshot!.chatAuthorization!.termsDigest } })).toMatchObject({ ok: true });
+    expect((await runtime.execute(actor, { operation: "show", args: { conversationId } })).snapshot!.chatAuthorization!.waitingReason).toContain("daily chat limit");
+    await runtime.close();
+  });
+
   test("ends at its deadline with the notice and its proposal, ends its provider run, and the queued next message is answered", async () => {
     const signals: AbortSignal[] = [];
     let hung!: () => void;

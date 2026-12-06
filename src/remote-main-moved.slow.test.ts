@@ -33,7 +33,7 @@ const remotes = () => new RemoteMains(world.store, (file, args, options) => run(
 test("attack: a trusted read shows the fixed reason, for landed cleanup and the nightly, without the target", async () => {
   const reader = remotes();
   const read = await reader.read(world.repo);
-  reader.close();
+  await reader.close();
   expect(read).toEqual({ ok: false, why: REMOTE_MOVED, reason: "moved" });
   expect(requests).toHaveLength(1);
   const proof = await remoteLandedProof(async () => read, world.repo, "a".repeat(40));

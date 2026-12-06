@@ -33,7 +33,7 @@ export type Runner = (
 ) => Promise<ExecResult>;
 
 /** Probes are cheap questions; one that hangs is already an answer. */
-export const PROBE_TIMEOUT_MS = 10_000;
+const PROBE_TIMEOUT_MS = 10_000;
 
 export type ProbeOutcome = {
   kind: Capability["kind"];

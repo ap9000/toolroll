@@ -19,12 +19,13 @@ import { reclaimDatabase } from "./database-reclaim.js";
  * in it, so its pages say the files were removed by retention rather than
  * damaged. Its database records (hashes, sizes, how each was captured) stay.
  */
-import { existsSync, lstatSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { RETENTION_NOTE } from "./evidence.js";
 import { finishedTask } from "./finished-task-sql.js";
 import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
-import { bytesWords, treeBytes } from "./storage.js";
+import { bytesWords, treeBytesAsync } from "./storage.js";
 import type { Store } from "./store.js";
 import { RETENTION_DAYS, retentionDaysSchema, retentionKindSchema, type RetentionKind, type RetentionPeriods } from "./contracts/retention.js";
 
@@ -109,12 +110,13 @@ function cutoff(now: Date, days: number): string {
 }
 
 /** Whether a folder holds anything but the retention note. */
-function holdsFiles(dir: string): boolean {
-  try { return readdirSync(dir).some(name => name !== RETENTION_NOTE); } catch { return false; }
+async function holdsFiles(dir: string): Promise<boolean> {
+  try { return (await readdir(dir)).some(name => name !== RETENTION_NOTE); } catch { return false; }
 }
 
-/** What a sweep would delete now under `periods`, and how much space it would free. Reads only. */
-export function retentionPlan(store: Store, evidenceRoot: string, now: Date, periods: RetentionPeriods = store.retentionPeriods()): RetentionPlan {
+/** What a sweep would delete now under `periods`, and how much space it would free. Reads only, and never holds the
+ * event loop: folders are listed and measured asynchronously (treeBytesAsync: bounded, links never followed). */
+export async function retentionPlan(store: Store, evidenceRoot: string, now: Date, periods: RetentionPeriods = store.retentionPeriods()): Promise<RetentionPlan> {
   const db = store.handle;
   const items: RetentionItems = { evidence: [], checkouts: [], chat: [], notifications: [] };
   const more: Record<RetentionKind, boolean> = { evidence: false, checkouts: false, chat: false, notifications: false };
@@ -125,9 +127,9 @@ export function retentionPlan(store: Store, evidenceRoot: string, now: Date, per
     for (const row of rows) {
       const run = Number(row["id"]);
       const dir = join(evidenceRoot, String(run));
-      if (!holdsFiles(dir)) continue;
+      if (!await holdsFiles(dir)) continue;
       if (items.evidence.length >= SWEEP_BATCH) { more.evidence = true; break; }
-      items.evidence.push({ run, bytes: folderBytes(dir) });
+      items.evidence.push({ run, bytes: await folderBytes(dir) });
     }
   }
 
@@ -176,9 +178,11 @@ export function retentionPlan(store: Store, evidenceRoot: string, now: Date, per
 }
 
 /** Bytes a folder holds, the retention note aside. */
-function folderBytes(dir: string): number {
+async function folderBytes(dir: string): Promise<number> {
   let total = 0;
-  for (const name of readdirSync(dir)) if (name !== RETENTION_NOTE) total += treeBytes(join(dir, name));
+  let names: string[] = [];
+  try { names = await readdir(dir); } catch { names = []; }
+  for (const name of names) if (name !== RETENTION_NOTE) total += await treeBytesAsync(join(dir, name));
   return total;
 }
 
@@ -186,7 +190,7 @@ function folderBytes(dir: string): number {
 export type RetentionSweep = { at: string; counts: RetentionCount[]; freed: number; ledgerId: number | null; lifecycle?: NotificationLifecycleSweep };
 
 /** Delete what the plan names (checking each again first) and write one ledger entry. Nothing to do when every kind is forever. */
-export function sweepRetention(store: Store, evidenceRoot: string, now: Date, actor = "worker"): RetentionSweep {
+export async function sweepRetention(store: Store, evidenceRoot: string, now: Date, actor = "worker"): Promise<RetentionSweep> {
   const periods = store.retentionPeriods();
   store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);
   // Progress updates and undeliverable legacy receipts go on a fixed rule, whatever the chosen periods.
@@ -194,7 +198,7 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
   // A family held over (too large for one sweep) is reported in the ledger too.
   const lifecycleDid = lifecycle.settled + lifecycle.pings + lifecycle.legacyCleared + lifecycle.deferred.families > 0;
   if (!lifecycleDid && RETENTION_KINDS.every(({ kind }) => periods[kind] === null)) return { at: now.toISOString(), counts: [], freed: 0, ledgerId: null, lifecycle };
-  const plan = retentionPlan(store, evidenceRoot, now, periods);
+  const plan = await retentionPlan(store, evidenceRoot, now, periods);
   const db = store.handle;
   const done: Record<RetentionKind, { count: number; bytes: number }> = { evidence: { count: 0, bytes: 0 }, checkouts: { count: 0, bytes: 0 }, chat: { count: 0, bytes: 0 }, notifications: { count: 0, bytes: 0 } };
 
@@ -205,12 +209,14 @@ export function sweepRetention(store: Store, evidenceRoot: string, now: Date, ac
     for (const one of plan.items.evidence) {
       if (still.get(one.run, before) === undefined) continue;
       const dir = join(evidenceRoot, String(one.run));
-      try { if (!lstatSync(dir).isDirectory()) continue; } catch { continue; }
+      try { if (!(await lstat(dir)).isDirectory()) continue; } catch { continue; }
       let freed = 0;
-      for (const name of readdirSync(dir)) {
+      let names: string[] = [];
+      try { names = await readdir(dir); } catch { continue; }
+      for (const name of names) {
         if (name === RETENTION_NOTE) continue;
-        const bytes = treeBytes(join(dir, name));
-        try { rmSync(join(dir, name), { recursive: true, force: true }); freed += bytes; } catch { /* left for the next sweep */ }
+        const bytes = await treeBytesAsync(join(dir, name));
+        try { await rm(join(dir, name), { recursive: true, force: true }); freed += bytes; } catch { /* left for the next sweep */ }
       }
       try { writeFileSync(join(dir, RETENTION_NOTE), `Removed by the retention setting on ${now.toISOString().slice(0, 10)}.\n`, { mode: 0o600 }); } catch { /* the folder's emptiness says it */ }
       done.evidence.count++;
@@ -273,7 +279,7 @@ function retentionDue(store: Store, now: Date): boolean {
 }
 
 /** The daily sweep, when it's due: one worker takes it (the cursor moves in the same transaction). */
-export function dailyRetention(store: Store, evidenceRoot: string, now: Date): RetentionSweep | null {
+export async function dailyRetention(store: Store, evidenceRoot: string, now: Date): Promise<RetentionSweep | null> {
   const mine = store.transact(() => {
     if (!retentionDue(store, now)) return false;
     store.setServiceCursor(SWEEP_CURSOR, now.getTime(), now);

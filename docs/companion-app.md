@@ -54,6 +54,16 @@ them. A large file arrives in parts as you read.
 
 Notifications aren't built yet. Open the app to check what needs you.
 
+## Approving a release
+
+A release waiting for you shows your Mac's release card: the commit, the pull request, GitHub CI, what approving does,
+and the changes (tap **Changes**). **Approve release** always asks for your passkey for that exact release, never the
+unlocked window. If the release changed while you were reading (CI finished, a new commit), nothing is approved and the
+card shows the new state. Behind it are two calls: `release.card` reads the card and its digest, and `release.approve`
+approves through the same check the release sheet on your Mac uses. Each passkey challenge is tied to the exact card it
+was issued for, so a tap made while one card showed can't approve a card that changed after. A Mac without them (no `release.v1` in
+`device.hello`) says **Approve this release on your Mac**.
+
 ## On iPad
 
 The same app runs on iPad. In a full-screen window, a Stage Manager window or the wider side of Split View, Work and
@@ -90,7 +100,7 @@ your pairing carries over by itself.
 
 These show what the app last saw and open the app. None of them approves, sends or changes anything, and none of
 them connects to your Mac on its own: they read a small summary the app keeps on the iPhone, and a tap lands in the
-app behind its unlock.
+app (behind its unlock when *Unlock approvals when I open Toolroll* is on).
 
 - **Widgets.** Home Screen (small, medium, large) and Lock Screen (circle, rectangle, inline): how many things need
   you, what's running, and the last result. Tap a row to open that task.

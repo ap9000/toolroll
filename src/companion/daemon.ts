@@ -132,7 +132,10 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
   "work.rows",
   "task.steps",
   "task.diff",
+  "task.result",
+  "task.result.image",
   "task.approval.read",
+  "release.card",
   "agents.live",
   "run.diff",
   "run.window.read",
@@ -149,6 +152,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "passkey.register.finish",
   "approval.challenge",
   "task.approve",
+  "release.approve",
   "task.accept",
   "task.land",
   "task.ship",
@@ -181,6 +185,8 @@ const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 const CHAT_FEATURE = "chat.v1";
 const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 const CHAT_CARDS_FEATURE = "chat.cards.v1";
+/** A release card read (`release.card`) and its approval (`release.approve`, a live passkey bound to the release). */
+const RELEASE_FEATURE = "release.v1";
 
 /** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */
@@ -206,6 +212,8 @@ export const WORK_FEATURE = "work.v1";
 const WORK_V2_FEATURE = "work.v2";
 export const BROWSER_FEATURE = "browser.v1";
 export const PUSH_REGISTER_FEATURE = "push.register.v1";
+/** The phone shows a result's screenshots and check output (task.result, task.result.image). */
+const RESULT_FEATURE = "work.result.v1";
 const PAIRED_DEVICE_PUSH_ROUTES = new Set<string>([
   "push.register.v1",
 ]);
@@ -244,10 +252,16 @@ export interface CompanionReadHandlers {
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** A release waiting for its person, as the web sheet shows it (`release.card`); absent: the phone approves releases on the Mac. */
+  releaseCard?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** Running/recent fleet tiles (`agents.live`), with PeekSummary metadata. */
   agentsLive?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** Live worktree diff while running, or sealed post-run diff once finished (`run.diff`). */
   runDiff?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  /** The evidence the web result shows (`task.result`: proof screenshots and check output) and one screenshot in pieces
+   * (`task.result.image`); absent: both are refused as unsupported and device.hello leaves out RESULT_FEATURE. */
+  taskResult?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  taskResultImage?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   runWindowRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */
@@ -1450,11 +1464,14 @@ export class CompanionDaemonEngine {
           const calls: Record<string, () => unknown> = {
             "work.rows": () => r.workRows(p, params), "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
+            "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Approve this release on your Mac."), { code: "unsupported" })),
             "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
             "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
+            "task.result": () => r.taskResult !== undefined ? r.taskResult(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
+            "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
-            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "task.accept": () => a.taskAccept(p, params),
+            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
             "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
             "task.resume": () => {
               const isPauseResume = this.work !== null
@@ -1509,6 +1526,8 @@ export class CompanionDaemonEngine {
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);
     if (this.push !== null && !features.includes(PUSH_REGISTER_FEATURE)) features.push(PUSH_REGISTER_FEATURE);
+    if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);
+    if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
     // Always listed (possibly empty) so a phone can tell a current Mac from an older one that sends none.
     return { features };
   }

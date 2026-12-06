@@ -72,11 +72,9 @@ import {
 import { recordTypedStart, typedStartCard, typedStartOf, typedYes } from "./typed-start.js";
 
 export {
-  channelRepos as telegramConversationRepos, resolveChannelLead as resolveTelegramLead,
-  tooLongText, whichTaskText, replyContextFor, NO_PHONE_LINK, NO_TASK_LINK, proposalLink, confirmedLink,
-  proposalPreview, proposalOutcomeText, handoffCardText, confirmedCardText,
+  replyContextFor, NO_PHONE_LINK, NO_TASK_LINK, confirmedLink,
+  proposalPreview, confirmedCardText,
   CHAT_ACTION_PARITY as TELEGRAM_ACTION_PARITY, parityGaps,
-  type PhoneLink, type ResolvedLead, type ParitySupport,
 } from "./chat-channel.js";
 export { teamCommand, TELEGRAM_PAIR_FIRST as PAIR_FIRST } from "./chat-rooms.js";
 export function teamRequestId(chatId: string, updateId: number): string { return roomRequestId("telegram", chatId, String(updateId)); }
@@ -92,14 +90,6 @@ const PAGE_BUDGET = 10;
 const TELEGRAM_MAX_WAITING = 10;
 const UNREADABLE_REGISTRY = "current project access could not be read";
 const WATCHED_SINCE_CLAIM = "Held: its person is watching this agent now";
-
-export const TELEGRAM_COMMANDS: readonly { command: string; description: string }[] = [
-  { command: "status", description: "Running work and waiting decisions" },
-  { command: "tasks", description: "Pick which task to talk about" },
-  { command: "team", description: "Talk in a shared team conversation" },
-  { command: "lead", description: "Talk to your lead again" },
-  { command: "help", description: "Show what the bot can do" },
-];
 
 export type TelegramReadProjects = () => Promise<readonly string[]>;
 export type TelegramConversationOptions = {

@@ -175,7 +175,7 @@ function TeamConsent({ snapshot, execute, busy }: { snapshot: TeamSnapshot; exec
   if (!snapshot.selected || !auth || !snapshot.canSend) return null;
   if (auth.waitingReason) return <Alert>{auth.waitingReason}</Alert>;
   if (auth.enabled) return null;
-  return <div className="so-team-consent"><p>Enable {auth.provider} · {auth.model} for your messages in this conversation, using the installation’s configured provider account.</p><p>{auth.dailyTurns} turns per day{auth.weeklyCeilingUsd === null ? '. Your provider subscription limits apply.' : `, $${auth.weeklyCeilingUsd} per week and $${auth.conversationCeilingUsd} for this conversation.`} Execution approvals still apply.</p><Button className="h-11 min-h-11" disabled={busy} onClick={() => { void execute('authorize', { conversationId: snapshot.selected!.id, termsDigest: auth.termsDigest, ceilingUsd: auth.conversationCeilingUsd }); }}>Enable chat</Button></div>;
+  return <div className="so-team-consent"><p>Enable {auth.provider} · {auth.model} for your messages in this conversation, using the installation’s configured provider account.</p><p>{auth.dailyTurns > 0 ? `${auth.dailyTurns} turns per day` : 'No daily limit'}{auth.weeklyCeilingUsd === null ? '. Your provider subscription limits apply.' : `, $${auth.weeklyCeilingUsd} per week and $${auth.conversationCeilingUsd} for this conversation.`} Execution approvals still apply.</p><Button className="h-11 min-h-11" disabled={busy} onClick={() => { void execute('authorize', { conversationId: snapshot.selected!.id, termsDigest: auth.termsDigest, ceilingUsd: auth.conversationCeilingUsd }); }}>Enable chat</Button></div>;
 }
 
 /** The draft a server or hydrating render shows (render-env.ts): this tab's saved one is read once the page has hydrated. */

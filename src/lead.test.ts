@@ -731,7 +731,7 @@ describe("the lead's turn", () => {
       expect(historyFor(store, where.id).map(one => one.role === "tool" ? undefined : one.text)).toContain("what changed in the release?");
     });
 
-    test("ending the session ends its waiting messages (Not sent, no words); retention never deletes a message still waiting", () => {
+    test("ending the session ends its waiting messages (Not sent, no words); retention never deletes a message still waiting", async () => {
       const queue = new PersonalQueue(store), live = session(), where = thread();
       busy(live, where);
       const waiting = send(queue, live, where, "keep me", "a".repeat(32));
@@ -739,7 +739,7 @@ describe("the lead's turn", () => {
       // Retention's chat sweep leaves a waiting message alone, however old.
       store.setRetentionPeriod("chat", 30, "alex", clock());
       const later = new Date(clock().getTime() + 40 * 86_400_000);
-      expect(retentionPlan(store, "/nowhere", later).items.chat.map(one => one.id)).not.toContain(waiting.row.message);
+      expect((await retentionPlan(store, "/nowhere", later)).items.chat.map(one => one.id)).not.toContain(waiting.row.message);
       expect(store.endLeadSession(live.id, "alex", clock())).toBe(true);
       expect(queue.get(waiting.row.message)).toMatchObject({ status: "cancelled", error: "Not sent: this conversation ended before it ran.", text: "" });
     });
@@ -798,14 +798,14 @@ describe("the lead's turn", () => {
       expect(queue.remove("alex", dropped.row.message, clock())).toBe("removed");
       expect(store.endLeadSession(live.id, "alex", clock())).toBe(true);
       store.setRetentionPeriod("chat", 30, "alex", clock());
-      sweepRetention(store, "/nowhere", new Date(clock().getTime() + 40 * 86_400_000));
+      (await sweepRetention(store, "/nowhere", new Date(clock().getTime() + 40 * 86_400_000)));
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_message WHERE id = ?").get(claim.message)).toEqual({ n: 0 });
       expect(found("replacementcanary")).toBe(0);
       expect(found("droppedcanary")).toBe(0);
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM memory_search WHERE body LIKE '%canary%'").get()).toEqual({ n: 0 });
     });
 
-    test("a removed message's request stays a tombstone while its conversation is open: retention keeps it, so the same request never sends again", () => {
+    test("a removed message's request stays a tombstone while its conversation is open: retention keeps it, so the same request never sends again", async () => {
       const queue = new PersonalQueue(store), live = session(), where = thread();
       busy(live, where);
       const gone = send(queue, live, where, "remove me", "a".repeat(32));
@@ -813,11 +813,11 @@ describe("the lead's turn", () => {
       expect(queue.remove("alex", gone.row.message, clock())).toBe("removed");
       store.setRetentionPeriod("chat", 30, "alex", clock());
       const later = new Date(clock().getTime() + 40 * 86_400_000);
-      expect(retentionPlan(store, "/nowhere", later).items.chat.map(one => one.id)).not.toContain(gone.row.message);
+      expect((await retentionPlan(store, "/nowhere", later)).items.chat.map(one => one.id)).not.toContain(gone.row.message);
       expect(send(queue, live, where, "remove me", "a".repeat(32))).toMatchObject({ kind: "queued", already: true, row: { status: "cancelled" } });
       // The conversation over, its requests can't be sent under it again: the tombstone may go.
       expect(store.endLeadSession(live.id, "alex", clock())).toBe(true);
-      expect(retentionPlan(store, "/nowhere", later).items.chat.map(one => one.id)).toContain(gone.row.message);
+      expect((await retentionPlan(store, "/nowhere", later)).items.chat.map(one => one.id)).toContain(gone.row.message);
     });
 
     test("a queued turn's history keeps a mirrored channel exchange (an operator message no turn took is history unless still pending)", () => {
@@ -1347,6 +1347,34 @@ describe("the lead's turn", () => {
     // The day counts lead turns as one turn each, and closes chat and mate alike.
     expect(await turn("hello", scripted([text("hi")]).fetcher, { session: live, config: { ...CONFIG, dailyTurns: 1 } })).toMatchObject({ ok: false, refused: "daily-cap" });
     expect(store.chatTurnsToday("alex", clock())).toBe(1);
+    // A subscription lead with dailyTurns 0 has no daily cap and still admits turns.
+    const subKey = subscriptionCredentialKey("gemini-subscription");
+    const subSession = session(0, "alex", subKey);
+    const subConfig: ChatConfig = { provider: "gemini-subscription", model: "gemini-4-neon", dailyTurns: 0, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
+    const subOk = await runLeadTurn({
+      store, who, session: subSession, thread: thread(), config: subConfig, key: null, message: "hello",
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "ok", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+      clock,
+    });
+    expect(subOk).toMatchObject({ ok: true });
+    // Defense-in-depth: a direct API config passed with dailyTurns 0 resolves to the 50-turn API default (never uncapped).
+    const apiSession = session();
+    for (let i = store.chatTurnsToday("alex", clock()); i < 50; i++) {
+      const opened = store.openChatTurn({ approver: "alex", credentialKey: CREDENTIAL, provider: "anthropic-api", model: CONFIG.model, reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: CONFIG.weeklyCeilingMicrousd, deadlineMs: 60_000 }, clock());
+      if (!opened.ok) throw new Error("unreachable");
+      const started = store.startChatTurn(opened.id, clock());
+      if (!started.ok) throw new Error("unreachable");
+      store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, clock());
+    }
+    expect(store.chatTurnsToday("alex", clock())).toBe(50);
+    expect(await turn("hello", scripted([text("never sent")]).fetcher, { session: apiSession, config: { ...CONFIG, dailyTurns: 0 } })).toMatchObject({ ok: false, refused: "daily-cap" });
+    // Even at 50 turns today, a subscription lead with dailyTurns 0 still admits turns.
+    const subSessionAfter50 = session(0, "alex", subKey);
+    expect(await runLeadTurn({
+      store, who, session: subSessionAfter50, thread: thread(), config: subConfig, key: null, message: "turn 51",
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "ok 51", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+      clock,
+    })).toMatchObject({ ok: true });
   });
 
   test("admission binds the session and the thread to the approver and the credential", async () => {

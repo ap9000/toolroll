@@ -4100,7 +4100,7 @@ const LOCAL_ROUTE_REFUSED_FIELDS = ["size", "risky", "clear-phase", "provider", 
  * route takes is refused here in words, never ignored. The form is read strictly; the writer (local-owner-acts.ts
  * localOwnerChangeAgents) proves the person, the task, the plan, the configured choice and the approval in one write.
  */
-export function localOwnerRoute(store: Store, taskId: string, body: { get(name: string): string | null; has(name: string): boolean }, now: Date):
+function localOwnerRoute(store: Store, taskId: string, body: { get(name: string): string | null; has(name: string): boolean }, now: Date):
   { ok: true; words: string } | { ok: false; status: number; message: string } {
   if (LOCAL_ROUTE_REFUSED_FIELDS.some(field => body.has(field))) return { ok: false, status: 400, message: "Only the planner's or the builder's model can be changed here." };
   const phase = body.get("phase");

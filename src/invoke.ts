@@ -738,7 +738,7 @@ export async function invokeAgent(
     ...(stdin === undefined ? {} : { stdin }),
     ...(liveInput === null ? {} : { liveInput }),
     // One ACP conversation: the brief, the sealed model, its auth method (when needed), optional resume session, and who the check says the agent is.
-    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
+    ...(acpLaunch === null || spec.model === null ? {} : { acp: { prompt: buildInvocation.brief, model: spec.model, expect: acpAttestation?.agent ?? null, authMethod: isAcpProvider(spec.provider) ? (ACP_AGENTS[spec.provider].authMethod ?? null) : null, ...(resolvedInvocation.resumeSession === null ? {} : { resumeSession: resolvedInvocation.resumeSession }), ...(runOptions.acp?.onControl === undefined ? {} : { onControl: runOptions.acp.onControl }), ...(runOptions.acp?.handshakeMs === undefined ? {} : { handshakeMs: runOptions.acp.handshakeMs }), ...(runOptions.acp?.shutdownMs === undefined ? {} : { shutdownMs: runOptions.acp.shutdownMs }), ...(runOptions.acp?.pipesAfterExitMs === undefined ? {} : { pipesAfterExitMs: runOptions.acp.pipesAfterExitMs }), ...(tools?.acpMcpOffer === undefined ? {} : { mcpOffer: tools.acpMcpOffer }) } }),
     ...(hardTimeoutMs === undefined ? {} : { timeoutMs: hardTimeoutMs }),
     ...(idleTimeoutMs === undefined ? {} : { idleTimeoutMs }),
     ...(defaultTimeoutMs === undefined ? {} : { timeoutMs: defaultTimeoutMs }),
@@ -1655,7 +1655,7 @@ function stampLaunch(store: Store, runs: readonly number[], stamp: CheckStamp): 
 }
 
 /** The digest of a launch's whole fence (its denied paths and grants, canonical), as stamped on its run (C11). */
-export function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
+function fenceDigest(fence: readonly string[], grants: FenceGrants): string {
   return createHash("sha256").update(`toolroll:fence:${canonicalJson({ fence: [...fence], grants: grants as unknown as Record<string, unknown> })}`).digest("hex").slice(0, 32);
 }
 

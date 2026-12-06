@@ -35,4 +35,4 @@ export * from "./k-settings-shell.js";
 export * from "./k-dock.js";
 export * from "./k-composer.js";
 export * from "./k-work.js";
-export { composerSync, closeAll, installKitBehavior, openMenu, openOverlay } from "./behavior.js";
+export { closeAll, installKitBehavior, openMenu, openOverlay } from "./behavior.js";

@@ -26,7 +26,7 @@ export function validReadDeny(one: string): boolean {
 /** Services no project can add, whatever it asks: the keychain and security services, the pasteboard, Launch Services
  * and Apple Events (what a build would open or script another application with), the privacy database, the window
  * server. Each name or prefix here matches the service and everything beneath it. */
-export const MACH_NEVER: readonly string[] = ["com.apple.security", "com.apple.SecurityServer", "com.apple.securityd", "com.apple.pasteboard",
+const MACH_NEVER: readonly string[] = ["com.apple.security", "com.apple.SecurityServer", "com.apple.securityd", "com.apple.pasteboard",
   "com.apple.coreservices.launchservicesd", "com.apple.lsd", "com.apple.coreservices.appleevents", "com.apple.tccd", "com.apple.windowserver",
   "com.apple.CoreServices.coreservicesd"];
 

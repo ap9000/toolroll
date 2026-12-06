@@ -17,7 +17,7 @@ export type MemoryUse = { lastRun: number; lastAt: string | null; runs: number }
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 /** A run's role as a phase of the work. */
-export const phaseOfRole = (role: string): "plan" | "review" | "build" => role === "planner" ? "plan" : role === "reviewer" ? "review" : "build";
+const phaseOfRole = (role: string): "plan" | "review" | "build" => role === "planner" ? "plan" : role === "reviewer" ? "review" : "build";
 
 function insertUse(store: Store, row: { run: number; repo: string; kind: MemoryKind; item: string; version: number | null; phase: string; at: string | null }): void {
   store.handle.prepare(`INSERT INTO memory_use (run, repo, kind, item, version, phase, included_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (run, kind, item) DO NOTHING`)

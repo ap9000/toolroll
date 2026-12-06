@@ -930,7 +930,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   "mergeAsPerson": {
     "src/companion/actions.ts#<module>": 2,
-    "src/companion/actions.ts#createCompanionActions@5>taskShip@25>perform(principal,params,task.ship,_,_)@1": 1,
+    "src/companion/actions.ts#createCompanionActions@5>taskShip@27>perform(principal,params,task.ship,_,_)@1": 1,
     "src/pull-request-flow.ts#mergeAsPerson@22": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createTasksHandlers@2>taskMerge@31": 1,
@@ -1105,6 +1105,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>projectNetwork@51": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFallback@124": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@127": 1,
+    // Lead plan approval: Settings → Project → Build plans, fastOwnerMay("lead-config") or password (reviewed new site).
+    "src/server/settings.ts#createSettingsHandlers@1>projectLeadPlans@168": 1,
     // Solo or team: "It's just me" is a credential act from a full session, proved inside the declaration's transaction.
     "src/server/settings.ts#createSettingsHandlers@1>justMe@121>said:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectWrites@107": 1,

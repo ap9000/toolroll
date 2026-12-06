@@ -15,6 +15,7 @@ import { INSTALL_MODE_ACTION } from "./install-mode.js";
 import { activeRemote } from "./remote-run.js";
 import { PASSWORDLESS_ACTION } from "./passwordless.js";
 import { currentLocalOwner, localBindingStands, localModeOn, localOwnerInFlight, localOwnerStandsNow, type Authority } from "./local-owner.js";
+import { withdrawLeadPlanApprovals } from "./lead-plan-approval.js";
 import { isTailnetAddress, type FastOwnerTransport } from "./public-access.js";
 import type { Store } from "./store.js";
 import { baseStoreOf, countsWritesOf, dataVersionThisTurn, writesSoFar } from "./sqlite-telemetry.js";
@@ -308,6 +309,14 @@ export function setOwnerMode(
         ? "Fast mode on: single-owner actions run without password prompts; builds get your sign-ins"
         : "Secure mode on: setup, widening and approvals require your password; builds are restricted",
     });
+    if (mode === "secure") {
+      withdrawLeadPlanApprovals(store, {
+        repo: null,
+        reason: "Switched to Secure mode, so this plan waits for your approval before it builds.",
+        by,
+        now,
+      });
+    }
     store.bumpWake();
     return { before: before.mode, after: mode, changed };
   });

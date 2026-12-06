@@ -4,6 +4,29 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.145 — 2026-12-06
+
+Restarts get going in about a minute, the lead approves routine plans for you, and the iPhone catches up with the web.
+
+### New
+- In Fast mode the lead approves routine build plans for you ("Approved by your lead for you"); releases, protected
+  paths and outside text still wait for you. Settings → Project → Build plans.
+- Phone results show their screenshots and check output, and review drafts survive a restart. (docs/companion-app.md)
+- Usage: real API spend, OpenRouter credit and limit forecasts on Settings → Spend.
+
+### Changed
+- A worker restart dispatches its first agent within about a minute; landed-work and checkout cleanup run afterwards in
+  the background, and an unchanged remote costs one git command.
+- The iPhone opens straight to your work; Face ID is asked only when you approve something.
+- Subscription chats have no daily turn limit by default; a limit you set is kept. Settings → Chat.
+
+### Fixed
+- Releases can be approved from the iPhone: **Approve release** takes a passkey tap bound to the exact card shown, not a
+  changed-plan loop. Older iPhone apps say **Approve this release on your Mac**. (docs/companion-app.md)
+- Tool sign-in renewals: reconnecting during a renewal is what's saved, late tokens are revoked, keychain saves no
+  longer block.
+- Settings and Spend load with 6 critical requests again; milestone progress is a section, not a nested card.
+
 ## 0.9.144 — 2026-12-06
 
 ### Fixed

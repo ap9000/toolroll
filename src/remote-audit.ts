@@ -168,14 +168,4 @@ function actionOf(row: Record<string, unknown>, tokens: readonly ApiTokenRow[]):
 }
 
 
-export type PersonAuditView = {
-  name: string;
-  tokens: readonly ApiTokenRow[];
-  actions: readonly AuditAction[];
-  /** The token name the actions are filtered to, if any. */
-  token: string | null;
-  nextCursor: string | null;
-  now: Date;
-};
-
 export const personHref = (name: string, more: Record<string, string> = {}) => `/people?${new URLSearchParams({ person: name, ...more }).toString()}`;

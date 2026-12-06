@@ -92,7 +92,7 @@ describe("slice 2: the precedence order, the hold and the rule pass stay as the 
   });
 
   test("the rule pass dropped from the reconcile pass: a person approves", () => {
-    const pass = (body: string) => `import { routeRulesPass } from "./route-rules.js";\nexport async function reconcileCommand(store, repo, now) {\n${body}\n}\n`;
+    const pass = (body: string) => `import { routeRulesPass } from "./route-rules.js";\nexport async function reconcileGatePart(store, repo, now) {\n${body}\n}\n`;
     needsPerson({ "src/operate.ts": pass("  routeRulesPass(store, repo, now);") }, { "src/operate.ts": pass("  return 0;") }, "no longer calls routeRulesPass");
   });
 

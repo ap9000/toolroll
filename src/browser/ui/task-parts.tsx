@@ -194,11 +194,16 @@ export function CheckProgressLine({ progress, id = "check-progress" }: { progres
   return <p id={id} className="check-progress mono" data-check-progress="" data-final={state} role="status" aria-live="polite">{progress.line}</p>;
 }
 
-export function MilestoneProgressCard({ milestones, planned, className }: { milestones: readonly MilestoneProgressView[] | null | undefined; planned?: boolean; className?: string }) {
+/**
+ * Milestone progress: a section of the focused task (FocusTaskCard already contains it) or of a thread entry, not a
+ * card of its own. A second card box here read as a copy of the task card nested inside it, so it follows the
+ * src/design/SYSTEM.md list rule instead: rows between hairlines under a heading, never cards.
+ */
+export function MilestoneProgress({ milestones, planned, className }: { milestones: readonly MilestoneProgressView[] | null | undefined; planned?: boolean; className?: string }) {
   if (milestones == null || milestones.length === 0) return null;
   const isPlanned = planned === true || milestones.every(one => one.planned === true);
   const completed = isPlanned ? 0 : milestones.filter(one => one.state === "completed").length;
-  return <section className={cn("card milestone-progress", isPlanned && "milestone-plan", className)} data-milestone-plan={isPlanned ? "" : undefined}>
+  return <section className={cn("milestone-progress", isPlanned && "milestone-plan", className)} data-milestone-plan={isPlanned ? "" : undefined}>
     <div className="milestone-progress-head">
       <div>
         {!isPlanned && <span className="eyebrow">live execution</span>}
@@ -630,7 +635,7 @@ export function FocusTaskCard({ focus, className }: { focus: BrowserFocusTask; c
           : <div className="task-chat-agents"><span className="meta">{focus.agentsStrip.summary}</span> <a href={`/t/${encodeURIComponent(focus.agentsStrip.taskId)}#agents`}>Change</a></div>
       )}
     </div>
-    <MilestoneProgressCard milestones={focus.milestoneProgress} />
+    <MilestoneProgress milestones={focus.milestoneProgress} />
     {focus.planRevisions !== null && <PlanRevisionLedgerCard ledger={focus.planRevisions} />}
     {approval !== null && (approval.folded
       ? <details className="task-secondary-approval"><summary>Updated approval terms</summary>{approvalBody}</details>

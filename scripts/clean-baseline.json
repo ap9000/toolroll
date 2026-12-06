@@ -35,8 +35,8 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 245,
-    "types": 56
+    "exports": 163,
+    "types": 41
   },
   "tsc": {
     "type errors in attack tests": 32,

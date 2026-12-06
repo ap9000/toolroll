@@ -26,14 +26,15 @@ import { scanForSecrets } from "./evidence.js";
 import type { Store } from "./store.js";
 
 const DAY_MS = 86_400_000;
-export const UNUSED_DAYS = 60, UNUSED_RUNS = 20, FAILING_NOTE = 3, TIDY_MIN_ENTRIES = 10;
+const UNUSED_DAYS = 60, UNUSED_RUNS = 20, FAILING_NOTE = 3;
+export const TIDY_MIN_ENTRIES = 10;
 const TIDY_EVERY_MS = 7 * DAY_MS, TIDY_QUIET_MS = DAY_MS;
 const MAX_MODEL_PAIRS = 5;
 /** What a stale proposal says. */
 const TIDY_STALE = "Changed since proposed. Run Clean up again.";
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-export type TidyItem =
+type TidyItem =
   | { kind: "decision"; id: number; revision: number; status: string; sha: string }
   | { kind: "reference"; id: string; revision: number; sha: string }
   | { kind: "lesson"; id: number; version: number; sha: string };

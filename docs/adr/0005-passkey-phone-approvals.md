@@ -50,12 +50,12 @@ Prompting for a passkey on every routine approval makes triage tiring, so routin
 
 ### Unlock approvals when the app opens
 
-With the phone setting *Unlock approvals when I open Toolroll* (default on), opening the app performs **one live passkey assertion** for an `unlock` challenge bound to the device, the account and the Mac's current window minutes, worded *"Unlock approvals on <device> for N minutes"*. The Mac verifies and consumes it like any other assertion and starts the same in-memory lease a routine approve or accept would, with the same coverage and the same endings. Specifically:
+With the phone setting *Unlock approvals when I open Toolroll* (default off: the app unlocks on write, so opening and reading ask nothing and the passkey is asked at the first approval), when it is on, opening the app performs **one live passkey assertion** for an `unlock` challenge bound to the device, the account and the Mac's current window minutes, worded *"Unlock approvals on <device> for N minutes"*. The Mac verifies and consumes it like any other assertion and starts the same in-memory lease a routine approve or accept would, with the same coverage and the same endings. Specifically:
 
 - A local-only Face ID check (LocalAuthentication) **never** counts as approval: the Mac cannot verify it. Offline, it unlocks viewing only.
 - With the window set to `Every approval [0]` on the Mac, an unlock is refused (viewing only); every approval asks.
 - The lease never covers `Land`, `Ship`, publishing, protected work, release, exceptions or second-approver votes.
-- Sending the app to the background locks it (`passkey.lock`).
+- Sending the app to the background locks it (`passkey.lock`) at once; the phone keeps its socket open for up to the same 2-minute grace so a quick app switch reads on without reconnecting.
 
 ### Each phone's own setting (v193, owner decisions 2026-11-29)
 

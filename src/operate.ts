@@ -26,6 +26,7 @@ import { UNSENT_REPLY_MS } from "./telegram.js";
 import { checkPublicCommand } from "./public-check.js";
 import { leadNameOf } from "./lead-identity.js";
 import { modelName, quickLeadModel } from "./lead-route.js";
+import { returnLeadPlanToOwner } from "./lead-plan-approval.js";
 import { maybeTriggerRepair } from "./dispose.js";
 import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, projectCheckLevel, quickVerifyKey, setProjectCheckLevel, setTaskCheckLevel, suggestQuickCommand } from "./check-levels.js";
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
@@ -38,7 +39,7 @@ import { utcMinute } from "./when.js";
 import { parseProtectedPaths, rulesSummary } from "./approval-policy.js";
 import { evidencePack, exportDay, ledgerExportChunks, standaloneEvidenceHtml, type LedgerExport } from "./evidence-pack.js";
 import { matchesOutsideCheckpoint } from "./ledger-chain.js";
-import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport } from "./storage.js";
+import { CLEANUP_CHOICES, bytesWords, cleanupWords, diskBytes, idleCleanupWords, idleWords, parseCleanup, parseIdle, storageReport, storageSizes } from "./storage.js";
 import { removeStaleTestTemp, tempRoots, testTempFolders } from "./test-temp.js";
 import { storageSweepSupervisor } from "./storage-sweep-process.js";
 import { idleStorageSweep, sweepSchedule, sweepScheduleWords } from "./storage-sweep-schedule.js";
@@ -47,7 +48,8 @@ import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse }
 import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
-import { RemoteMains } from "./remote-main.js";
+import { RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { startLoopLag, type LoopLag } from "./loop-lag.js";
 import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
 import { proveFinishedRunsStopped, proveRunStopped } from "./stop-proof.js";
@@ -59,7 +61,7 @@ import { buildExport, exportSummary, exportZip, writeExportFolder } from "./expo
 import { startBudgetAlerts } from "./budget-alerts.js";
 import { runTokensCommand } from "./tokens-cli.js";
 import { startTokenNotices } from "./token-notices.js";
-import { liftAuthPause, openAuthPauses, signInGate, signInWords, startSignInProbes, type SignInGate } from "./provider-auth.js";
+import { liftAuthPause, messageCommand, openAuthPauses, providerName, signInGate, signInWords, startSignInProbes, type SignInGate } from "./provider-auth.js";
 import { createConnectionChecker } from "./provider-connection.js";
 import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
@@ -149,7 +151,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -391,7 +393,7 @@ import { attachTmux, elapsedWords, openInTmux, PEEK_TAIL_LINES, runPeek, snapsho
 import { scout as scoutTask } from "./scout.js";
 import { profileDigestOf } from "./scope.js";
 import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthModeStrict, readProviderKey, saveProviderKey, setAuthMode, verifyProviderKey, verdictWords } from "./keys.js";
-import { forgetOpenRouterKey, saveOpenRouterKey } from "./openrouter-key.js";
+import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { run, terminateLiveProviders, liveProviderCount, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL } from "./teardown-git.js";
 import { installedGitFloorProblem } from "./git-floor.js";
@@ -871,10 +873,11 @@ Agents — which provider and model each phase runs on
                                         provider under its runner name
   toolroll providers resume <provider> after signing in again, start its
                                         paused tasks now
-  toolroll config set chat --provider claude-subscription|codex-subscription|anthropic-api|openrouter-api
-      [--model <m>] [--weekly-usd <n>] [--daily-turns <n>] --as <you> --token <t>
+  toolroll config set chat --provider claude-subscription|codex-subscription|gemini-subscription|grok-subscription|anthropic-api|openrouter-api
+      [--model <m>] [--weekly-usd <n>] [--daily-turns <n>|off] --as <you> --token <t>
       membership providers reuse a logged-in local harness with no dollar
-      maximum; direct API providers require a key and weekly dollar ceiling
+      maximum and no daily turn limit by default; direct API providers require
+      a key and weekly dollar ceiling
   toolroll config set|clear|show quick-answers --as <you> --token <t>
       quick answers on (set) or off (clear): plain status questions go to a
       faster model on the Claude membership; changes stay on the main model
@@ -2828,6 +2831,8 @@ async function tickCommand(
     // §10): the same approval, the planner's read-only road, a report back.
     const wantsScout = ref.deliverable === "report" && scopeApproved;
     if (!wantsPlan && !scopeApproved) {
+      // A lead approval the current settings no longer cover (changed around the settings writers) goes back to the owner.
+      try { store.transact(() => returnLeadPlanToOwner(store, ref.id, clock())); } catch { /* the belts still refuse it */ }
       dispatched.push({ id, outcome: "skipped", reason: "unapproved" });
       continue;
     }
@@ -3894,169 +3899,11 @@ async function reconcileCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
-  const { store, write, json, clock } = context;
-  const demoFence = refuseDemo(context, "reconcile");
-  if (demoFence !== null) return demoFence;
-  const repo = repoFrom(flags);
-  const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
-
-  // External trackers sync at reconcile cadence — the daemon inherits it
-  // (watch runs reconcile periodically), and a FAILED pass is reported,
-  // never swallowed: stale mirrors refuse dispatch on their own clock.
-  const syncReports = [];
-  for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
-    syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
-  }
-  for (const report of syncReports) {
-    if (report.outcome === "failed" || report.outcome === "blocked") {
-      // Episodic and stamped (arc 3 findings 14/23): one open episode per
-      // remote nags, a clean pass closes it, a recurrence pages again.
-      store.enqueueEpisode(
-        `sync:${report.remoteRepo}`,
-        {
-          source: { project: repo },
-          kind: "sync-failed",
-          pushClass: "attention",
-          link: "/system",
-          subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
-          body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
-        },
-        clock().toISOString(),
-        clock(),
-      );
-    } else {
-      store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
-    }
-  }
-
-  const recovered = recoverDead(store, clock());
-  // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
-  // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
-  const closedRuns = await closeOutRuns(store, clock, { repo });
-  // A finished run's processes that have since gone get their exits recorded,
-  // so its task stops waiting on a person by itself.
-  store.recordFinishedRunExits(clock());
-  // A witness reserved for a spawn that never made a process (a crash or a
-  // thrown spawn) settles once its run's process groups are proven gone.
-  store.settleUnspawnedWitnesses(clock());
-  // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
-  // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
-  await proveFinishedRunsStopped(store, clock);
-  store.settleQuiescentStops(clock());
-  // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
-  applyPendingAgentChanges(store, clock());
-  // A vanished build whose old process is now proven stopped gets its retry decision (vanished-retry.ts).
-  retryVanishedWhenStopped(store, clock());
-  // A fast start that didn't start in time goes back to the ordinary Approve plan (fast-start.ts).
-  expireFastStarts(store, clock());
-  // A plan from before agent routing gets its route and one Approve (route-change.ts).
-  routeLegacyPlans(store, clock());
-  // An update whose updater ended while letting work finish must not leave new work paused.
-  try { releaseStalledUpdate(dirname(context.databaseFile), clock()); } catch { /* status and the console say it */ }
-  for (const one of recovered) {
-    for (const leaseId of one.claims) {
-      // Lease ids are unique forever, so each recovery is its own episode.
-      store.enqueueNotification(
-        {
-          source: { taskRef: Number(store.handle.prepare("SELECT task_ref FROM claim WHERE lease_id = ?").get(leaseId)?.["task_ref"] ?? -1) },
-          dedupeKey: `recover:${leaseId}`,
-          kind: "runner-recovered",
-          subject: `${one.runner} went dead holding work`,
-          body: `Its claims were requeued and its worktrees handed back unverified. Lease ${leaseId}.`,
-        },
-        clock(),
-      );
-    }
-    for (const runId of one.runs) {
-      // Run ids are unique forever too (P0.1a): an attempt the dead machine
-      // left open — its lease possibly long released — is finished as
-      // interrupted exactly once, and said so exactly once.
-      store.enqueueNotification(
-        {
-          source: { run: runId },
-          dedupeKey: `recover-run:${runId}`,
-          kind: "runner-recovered",
-          subject: `${one.runner} went dead mid-attempt`,
-          body: `Run #${runId} was still open with no live lease; it is now finished as interrupted. Check this task's current state in the console.`,
-          link: `/r/${runId}`,
-        },
-        clock(),
-      );
-    }
-  }
-  const reaped = reap(store, clock());
-
-  // Live-window display files age out here (arc 1): finalized runs after a
-  // day, orphans on mtime, active runs untouchable. Never evidence, never
-  // load-bearing — a sweep that finds nothing is the common case.
-  const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
-  // What each agent did last goes by the same rules, from its own row.
-  try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
-
-  const worktrees = new WorktreePool(store, {
-    root: pool,
-    ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }),
-  });
-  const adoption = await worktrees.adopt(repo, clock());
-  if (adoption.ok) {
-    const now = clock();
-    const notice = worktreeAdoptionNotice(repo, adoption.adopted, now);
-    if (notice !== null) store.enqueueNotification(notice, now);
-  }
-  if (!adoption.ok) {
-    // The claim and lease work above is real and stands; only the worktree
-    // half could not be trusted, and the exit code says the sweep is not done.
-    return fail(write, json, "reconcile", "git", adoption.message, EXIT.failed, {
-      recovered,
-      reaped: reaped.map(claim => claim.leaseId),
-    });
-  }
-
-  // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
-  // ledger entry says why) and remove their clean checkouts and local build and plan branches.
-  let landed: Awaited<ReturnType<typeof reconcileLanded>> = { completed: [], steps: [] };
-  // Completion trusts only the recorded remote's main, fetched by this process into a private folder it removes after.
-  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
-  try { landed = await reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock); } catch { /* the next pass tries again */ } finally { remotes.close(); }
-  const landedGone = landed.steps.filter(one => one.outcome === "removed");
-
-  // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
-  // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
-  let tidied: TidyItem[] = [];
-  try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
-
-  // Result records (results-routing.md, slice 1): each finished family's record is evaluated again from its rows —
-  // a completion, a follow-up check, a revision, a proof, a merge or the task ending each change what it says.
-  try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
-  // Earned rules (results-routing.md, slice 2): each live rule checked against its sealed terms on the records just
-  // evaluated; tasks approved under one that switched itself off are held for a new approval.
-  try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
-
-  // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
-  // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
-  // Completing or cancelling a task stops anything still running from its checkout first.
-  const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
-  const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
-  // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
-  const slimmed = await slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo });
-
-  // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
-  let retention: RetentionSweep | null = null;
-  try { retention = dailyRetention(store, context.evidenceRoot, clock()); } catch { retention = null; /* the next pass tries again */ }
-  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
-
-  // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
-  // checkouts, extra staged runtimes and dependency installs unused for a week; saved for Settings → Storage.
-  // Only the long-lived service (its watch passes `sweepOwner`) starts one, once due and while nothing is running or
-  // waiting (storage-sweep-schedule.ts). A one-shot reconcile would exit and lose the claimed sweep, so it leaves it.
-  // Launch only: report a result here only if it already completed. Later results save independently.
-  let storageSwept: SweepRecord | null = null;
-  if (context.sweepOwner !== undefined) {
-    try {
-      storageSwept = idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner }, clock);
-    } catch { storageSwept = null; /* the next pass tries again */ }
-  }
-  const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
+  const gated = await reconcileGatePart(flags, context);
+  if (!gated.ok) return gated.code;
+  const { write, json } = context;
+  const { recovered, closedRuns, reaped, liveSwept, adoption } = gated.gate;
+  const { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept } = await reconcileAfterPart(gated.gate, context);
 
   const nothing =
     retained.length === 0 &&
@@ -5237,6 +5084,22 @@ async function keysCommand(
 ): Promise<number> {
   const { write, json } = context;
   const [action, provider, ...rest] = positional;
+  // `keys set`'s value, from --key-file or piped stdin — never an argv — or the exit code of a refusal. (A closure, not
+  // a module function: password-freshness.test.ts pins this file's function ordinals.)
+  const readPipedKey = async (): Promise<string | number> => {
+    const file = text(flags, "key-file");
+    if (file !== undefined) {
+      try {
+        return readFileSync(file, "utf8");
+      } catch {
+        return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
+      }
+    }
+    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
+    const chunks: Buffer[] = [];
+    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks).toString("utf8");
+  };
   if (action === undefined || !(KEYS_ACTIONS as readonly string[]).includes(action)) return fail(write, json, "keys", "usage", `unknown \`keys ${action ?? ""}\` — try ${KEYS_ACTIONS.join(", ")}`, EXIT.usage);
   if (action === "status") {
     // ACP agents sign in their own way: Toolroll keeps no key for them, so they aren't listed here.
@@ -5246,24 +5109,40 @@ async function keysCommand(
       ...keyStatus(one),
       ambient: (process.env[PROVIDER_KEY_ENV[one]] ?? "") !== "",
     }));
+    // OpenRouter's optional management key (openrouter-key.ts): read only for the account's prepaid credits.
+    const management = { envName: OPENROUTER_MANAGEMENT_ENV, ...openRouterManagementKeyStatus(), ambient: (process.env[OPENROUTER_MANAGEMENT_ENV] ?? "") !== "" };
     if (json) {
-      write(envelopeJson({ ok: true, command: "keys status", keys: rows }));
+      write(envelopeJson({ ok: true, command: "keys status", keys: rows, openrouterManagement: management }));
       return EXIT.ok;
     }
-    for (const row of rows) {
-      const mode = readAuthMode(row.provider);
-      const state = row.set
-        ? `stored${row.updatedAt === null ? "" : ` (${row.updatedAt.slice(0, 10)})`}`
-        : row.ambient
-          ? "environment only"
-          : "not set";
-      write(`  ${row.provider.padEnd(12)} ${row.envName.padEnd(22)} ${mode.padEnd(13)} ${state}`);
-    }
+    const stateOf = (row: { set: boolean; updatedAt: string | null; ambient: boolean }) => row.set
+      ? `stored${row.updatedAt === null ? "" : ` (${row.updatedAt.slice(0, 10)})`}`
+      : row.ambient
+        ? "environment only"
+        : "not set";
+    for (const row of rows) write(`  ${row.provider.padEnd(12)} ${row.envName.padEnd(22)} ${readAuthMode(row.provider).padEnd(13)} ${stateOf(row)}`);
+    write(`  ${OPENROUTER_MANAGEMENT} ${management.envName}  credits only    ${stateOf(management)}`);
     write("  → subscription-mode providers use their own login; api-key mode hands over the stored (or ambient) key");
     write("  → `keys auth <provider> subscription|api-key` switches; stored keys are kept either way");
     return EXIT.ok;
   }
-  if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${PROVIDER_IDS.filter(isKeyedProvider).join(", ")}`, EXIT.usage);
+  if (provider === OPENROUTER_MANAGEMENT) {
+    // Only for reading the account's prepaid credits (openrouter-key.ts): no run uses it, so it has no mode or check.
+    if (action === "clear") {
+      const cleared = forgetOpenRouterManagementKey();
+      return succeed(write, json, "keys clear", { provider, cleared }, () => [cleared
+        ? "The OpenRouter management key is removed. Prepaid credits are no longer read (an environment variable, if one exists, takes over)."
+        : "No stored key to remove."]);
+    }
+    if (action !== "set") return fail(write, json, `keys ${action}`, "usage", `\`keys ${action}\` doesn't apply to ${OPENROUTER_MANAGEMENT}: only set, clear and status do`, EXIT.usage);
+    const value = await readPipedKey();
+    if (typeof value === "number") return value;
+    if (!saveOpenRouterManagementKey(value).ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
+    return succeed(write, json, "keys set", { provider }, () => [
+      "The OpenRouter management key is stored (a private file). It is sent only to OpenRouter, to read your prepaid credits.",
+    ]);
+  }
+  if (provider === undefined || !isProviderId(provider)) return fail(write, json, `keys ${action}`, "usage", `which provider? ${[...PROVIDER_IDS.filter(isKeyedProvider), OPENROUTER_MANAGEMENT].join(", ")}`, EXIT.usage);
   if (!isKeyedProvider(provider)) return fail(write, json, `keys ${action}`, "refused", `${ownSignInOf(provider).name} signs in its own way (\`${ownSignInOf(provider).signIn}\`) — Toolroll keeps no key for it`, EXIT.refused);
   if (action === "clear") {
     // OpenRouter's key is shared with the lead (openrouter-key.ts): both its copies go, so a restart can't bring one back.
@@ -5295,20 +5174,8 @@ async function keysCommand(
         : `${provider} now uses its API key; switch back with \`keys auth ${provider} subscription\`.`,
     ]);
   }
-  const file = text(flags, "key-file");
-  let value: string;
-  if (file !== undefined) {
-    try {
-      value = readFileSync(file, "utf8");
-    } catch {
-      return fail(write, json, "keys set", "usage", `cannot read \`${file}\``, EXIT.usage);
-    }
-  } else {
-    if (process.stdin.isTTY) return fail(write, json, "keys set", "usage", "pipe the key in (`toolroll keys set gemini < key.txt` or via --key-file) — a key on an argv is visible to every process list", EXIT.usage);
-    const chunks: Buffer[] = [];
-    for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-    value = Buffer.concat(chunks).toString("utf8");
-  }
+  const value = await readPipedKey();
+  if (typeof value === "number") return value;
   const saved = provider === "openrouter" ? saveOpenRouterKey(value, { configDir: dirname(context.databaseFile) }) : saveProviderKey(provider, value);
   if (!saved.ok) return fail(write, json, "keys set", "implausible", "that does not look like an API key — check the paste", EXIT.refused);
   // Save is instant (shape-checked); verification is a live credential
@@ -5680,8 +5547,24 @@ async function configCommand(
     if (isDirectChatProvider(provider) && priced === null) return fail(write, json, "config set", "unpriced-model", `chat reserves worst-case spend up front, so the model needs a price — run "toolroll models check" to load live prices, or pick one priced today: ${PRICED_MODELS.join(", ")}`, EXIT.refused);
     const weekly = Number(weeklyUsd);
     if (isDirectChatProvider(provider) && (weeklyUsd === undefined || !Number.isFinite(weekly) || weekly <= 0)) return fail(write, json, "config set", "usage", "--weekly-usd <dollars> is required — chat without a ceiling is not configured, it is unbounded", EXIT.usage);
-    const daily = dailyGiven === undefined ? 50 : Number(dailyGiven);
-    if (!Number.isInteger(daily) || daily <= 0 || daily > 1_000) return fail(write, json, "config set", "usage", "--daily-turns is a whole number between 1 and 1000", EXIT.usage);
+    const dailyTrimmed = dailyGiven?.trim();
+    let daily: number;
+    if (dailyTrimmed === undefined || dailyTrimmed === "") {
+      daily = resolveChatDailyTurns(provider);
+    } else if (dailyTrimmed.toLowerCase() === "off") {
+      if (isDirectChatProvider(provider)) {
+        return fail(write, json, "config set", "usage", "--daily-turns off is only allowed for membership providers — direct API providers require a whole number between 1 and 1000", EXIT.usage);
+      }
+      daily = 0;
+    } else {
+      const parsed = /^\d+$/.test(dailyTrimmed) ? Number(dailyTrimmed) : NaN;
+      if (!Number.isInteger(parsed) || parsed <= 0 || parsed > 1_000) {
+        return fail(write, json, "config set", "usage", isSubscriptionChatProvider(provider)
+          ? "--daily-turns is a whole number between 1 and 1000, or `off`"
+          : "--daily-turns is a whole number between 1 and 1000", EXIT.usage);
+      }
+      daily = parsed;
+    }
     // The CLI pins from the compiled table (the console additionally offers
     // OpenRouter's live catalog — priced by the party that bills it).
     const pinned = isDirectChatProvider(provider) ? priced : { inMicrousd: 0, outMicrousd: 0 };
@@ -5698,17 +5581,31 @@ async function configCommand(
       acting.name,
       clock(),
     );
-    return succeed(write, json, "config set", { chat: store.getChatConfig() }, () => [
-      isDirectChatProvider(provider)
-        ? `Chat answers with ${provider} · ${model}, at most ${daily} turns/day, at most $${weekly.toFixed(2)} per rolling week.`
-        : `Chat answers through the logged-in ${provider === "codex-subscription" ? "Codex" : "Claude"} harness${model === "default" ? " using its default model" : ` · ${model}`}, at most ${daily} turns/day, with no dollar ceiling.`,
-      isDirectChatProvider(provider)
-        ? `The key rides the serve environment (${provider === "anthropic-api" ? "ANTHROPIC_API_KEY" : "OPENROUTER_API_KEY"}) — never this database.`
-        : `The harness reuses its cached membership login; authenticate first with ${provider === "codex-subscription" ? "`codex login`" : "the `claude` CLI"}.`,
-      ...(isSubscriptionChatProvider(provider) && weeklyUsd !== undefined
-        ? ["The supplied --weekly-usd value was ignored because membership usage has no dollar meter."]
-        : []),
-    ]);
+    const subscriptionAgent: Record<SubscriptionChatProviderId, ProviderId> = {
+      "claude-subscription": "claude",
+      "codex-subscription": "codex",
+      "gemini-subscription": "gemini",
+      "grok-subscription": "grok",
+    };
+    const turnClause = daily === 0 ? "no daily turn limit" : `at most ${daily} turns/day`;
+    return succeed(write, json, "config set", { chat: store.getChatConfig() }, () => {
+      if (isDirectChatProvider(provider)) {
+        return [
+          `Chat answers with ${provider} · ${model}, ${turnClause}, at most $${weekly.toFixed(2)} per rolling week.`,
+          `The key rides the serve environment (${provider === "anthropic-api" ? "ANTHROPIC_API_KEY" : "OPENROUTER_API_KEY"}) — never this database.`,
+        ];
+      }
+      const agent = subscriptionAgent[provider];
+      const harnessName = providerName(agent);
+      const signIn = messageCommand({ provider: agent, authMode: "subscription" });
+      return [
+        `Chat answers through the logged-in ${harnessName} harness${model === "default" ? " using its default model" : ` · ${model}`}, ${turnClause}, with no dollar ceiling.`,
+        `The harness reuses its cached membership login; authenticate first with \`${signIn}\`.`,
+        ...(weeklyUsd !== undefined
+          ? ["The supplied --weekly-usd value was ignored because membership usage has no dollar meter."]
+          : []),
+      ];
+    });
   }
 
   if (phase === undefined || !["plan", "build", "repair", "review"].includes(phase)) return fail(write, json, `config ${action}`, "usage", "which phase? plan, build, repair, review — or chat", EXIT.usage);
@@ -7212,6 +7109,7 @@ async function runWatchLoop(args: {
   let reconciliationReady = false;
   let reconciliationFailure: string | null = null;
   let reconciliationBusy = false;
+  let afterFailure: string | null = null;
   const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
   const admissionStopped = (): boolean => stopping() || paused();
   const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused };
@@ -7223,6 +7121,9 @@ async function runWatchLoop(args: {
   let ticks = 0;
   let built = 0;
   let brokeCount = 0;
+
+  // Event-loop lag monitor: logs any block over 1 s together with the labelled work active at the time.
+  const loopLag = startLoopLag({ say: line => progress(`watch: ${line}`) });
 
   // Reconciliation has its own cadence and sink. Sharing tick's sink would
   // interleave envelopes while a build awaits its provider or project check.
@@ -7244,14 +7145,28 @@ async function runWatchLoop(args: {
       const maintenanceLines: string[] = [];
       const maintenanceContext: Context = { ...quietContext, ...(runFor === null ? { sweepOwner } : {}), write: line => maintenanceLines.push(line) };
       if (runFor !== null) delete maintenanceContext.sweepOwner;
-      const code = await reconcileCommand(passFlags(), maintenanceContext);
-      if (code !== EXIT.ok) throw new Error(maintenanceLines.join(" "));
+      // Recovery, close-out and worktree adoption precede any claim; only they decide whether new work may start.
+      const gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext));
+      if (!gated.ok) throw new Error(maintenanceLines.join(" "));
       if (reconciliationFailure !== null) progress("watch: reconciliation recovered — new work may resume");
       const recovered = !reconciliationReady;
       reconciliationFailure = null;
       reconciliationReady = true;
       // Admission resumes now: a loop dozing while paused looks again at once.
       if (recovered) wakes.poke();
+      // The rest (landed work and its remote fetch, cleanup, retention) runs while the lanes build; it never gates a
+      // claim, so its failure is said and never pauses new work.
+      try {
+        await reconcileAfterPart(gated.gate, maintenanceContext, loopLag.during, stopping);
+        if (afterFailure !== null) progress("watch: reconciliation cleanup recovered");
+        afterFailure = null;
+      } catch (error) {
+        // The watch is letting go: the rest of this pass belongs to whichever watch holds the project next.
+        if (error instanceof AfterPartStopped) return;
+        const detail = describe(error);
+        if (detail !== afterFailure) progress(`watch: reconciliation cleanup failed — ${detail}; new work continues and the next pass tries again`);
+        afterFailure = detail;
+      }
       // Flexible Ships (flexible-ship.ts): settle interrupted imports, then complete each armed result once its check
       // passed on the exact candidate and merge it. An armed merge waits while interactive agent threads are off.
       if (!stopping()) {
@@ -7452,11 +7367,13 @@ async function runWatchLoop(args: {
     },
   });
 
+  // Stopping cancels a model check in flight (its CLI probes and registry fetches) instead of waiting it out.
+  const modelCheckStop = new AbortController();
   const modelWatch = startMaintenance({
     intervalMs: 15 * 60_000,
     shouldStop: stopping,
-    onError: error => progress(`watch: the model check failed — ${describe(error)}; it retries later`),
-    run: async () => { if (await modelWatchPass(store, context.clock())) progress("watch: checked models and CLI versions"); },
+    onError: error => { if (!modelCheckStop.signal.aborted) progress(`watch: the model check failed — ${describe(error)}; it retries later`); },
+    run: async () => { if (await modelWatchPass(store, context.clock(), { signal: modelCheckStop.signal })) progress("watch: checked models and CLI versions"); },
   });
 
   // The process's delivery and fast CI beats (live-wakeups.md): one set however many project loops run.
@@ -7505,7 +7422,7 @@ async function runWatchLoop(args: {
           laneLines.length = 0;
           let code: number = EXIT.failed;
           try {
-            code = await tickCommand(passFlags({ "builds-only": "1" }), laneContext);
+            code = await loopLag.during("launch", () => tickCommand(passFlags({ "builds-only": "1" }), laneContext));
           } catch (error) {
             laneLines.push(JSON.stringify({ dispatched: [{ id: "?", outcome: "failed", reason: "lane", detail: describe(error) }] }));
           }
@@ -7549,8 +7466,9 @@ async function runWatchLoop(args: {
   };
 
   try {
-    // Startup recovery still precedes the first dispatch.
-    await maintenance.runNow();
+    // Startup recovery still precedes the first dispatch: admission stays paused until its gate part succeeds, and the
+    // rest of the pass (a remote fetch, cleanup walks) no longer holds the first dispatch back.
+    void maintenance.runNow();
     while (!stopping() && (deadline === null || Date.now() < deadline)) {
       if (paused()) {
         // Paused: look again when the wake moves (pause and resume bump it), when reconciliation recovers (a poke),
@@ -7571,7 +7489,7 @@ async function runWatchLoop(args: {
       {
         lastTick = now;
         quiet.length = 0;
-        const code = await tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext);
+        const code = await loopLag.during("tick", () => tickCommand(passFlags({ "housekeeping-only": "1" }), quietContext));
         ticks++;
         lastPassAt = new Date().toISOString();
         if (code === EXIT.failed) {
@@ -7669,9 +7587,11 @@ async function runWatchLoop(args: {
     await step("the code map check", () => codeMapChecks.stop());
     await step("flow moves", () => flowMoves.stop());
     await step("flow steps", () => flowSteps.stop());
+    modelCheckStop.abort();
     await step("the model check", () => modelWatch.stop());
     await step("deliveries and fast CI", () => leaveServiceBeats());
     stopHeartbeat();
+    loopLag.stop();
     followController.abort();
     if (follower !== null) await step("the Telegram follower", () => follower);
     await step("the Slack follower", () => slackFollower);
@@ -12591,7 +12511,7 @@ async function retentionCommand(positional: readonly string[], flags: Map<string
     ]);
   }
   if (action === "preview") {
-    const plan = retentionPlan(store, context.evidenceRoot, context.clock());
+    const plan = await retentionPlan(store, context.evidenceRoot, context.clock());
     const kept = plan.counts.filter(one => one.days === null).map(one => one.kind);
     // The fixed rule (notification-retention.ts) runs whatever the periods.
     const fixed = notificationLifecyclePreview(store, context.clock());
@@ -12787,9 +12707,9 @@ async function storageCommand(positional: readonly string[], flags: Map<string, 
  * checkouts and local branches go; so do Toolroll's own branches no task uses whose work landed. A preview changes
  * nothing; --yes takes an instance operator, records every teardown first, then carries it out. */
 async function landedCommand(yes: boolean, operator: () => Promise<string | null>, refused: (what: string) => number, pool: WorktreePool, context: Context): Promise<number> {
-  // Completion trusts only the recorded remote's main, fetched by this process into a private folder it removes after.
+  // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder.
   const remotes = new RemoteMains(context.store, context.gitRunner, context.evidenceRoot);
-  try { return await landedCommandWith(remotes, yes, operator, refused, pool, context); } finally { remotes.close(); }
+  try { return await landedCommandWith(remotes, yes, operator, refused, pool, context); } finally { await remotes.close(); }
 }
 
 async function landedCommandWith(remotes: RemoteMains, yes: boolean, operator: () => Promise<string | null>, refused: (what: string) => number, pool: WorktreePool, context: Context): Promise<number> {
@@ -17026,4 +16946,239 @@ function validatePluginCommand(file: string, folder: string, write: Write, json:
 function shellRunsUnderAgent(options: Pick<OperateOptions, "underAgent">): boolean {
   return (options.underAgent ?? underAgent(process.env)) || envValue(process.env, "LEAD_TOKEN") !== undefined
     || ["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "");
+}
+
+/** What the part of a reconcile pass that precedes any claim found (reconcileGatePart). */
+type ReconcileGate = {
+  repo: string;
+  recovered: ReturnType<typeof recoverDead>;
+  closedRuns: Awaited<ReturnType<typeof closeOutRuns>>;
+  reaped: ReturnType<typeof reap>;
+  liveSwept: ReturnType<typeof sweepLiveLogs>;
+  worktrees: WorktreePool;
+  adoption: Extract<Awaited<ReturnType<WorktreePool["adopt"]>>, { ok: true }>;
+};
+/** This process's start: a leftover private folder older than it was made by an earlier one. */
+const WORKER_STARTED = new Date(Date.now() - Math.round(process.uptime() * 1000));
+/** How many leftover private folders one pass removes. */
+const LEFTOVER_SWEEP_LIMIT = 8;
+
+/**
+ * The part of a reconcile pass that must finish before any claim: dead-run recovery, run close-out,
+ * reaping, the live-log sweep, result-record re-evaluation and earned-rule enforcement, and worktree adoption.
+ * A failure here is the pass's failure (new work stays paused).
+ */
+async function reconcileGatePart(
+  flags: Map<string, string | true>,
+  context: Context,
+): Promise<{ ok: true; gate: ReconcileGate } | { ok: false; code: number }> {
+  const { store, write, json, clock } = context;
+  const demoFence = refuseDemo(context, "reconcile");
+  if (demoFence !== null) return { ok: false, code: demoFence };
+  const repo = repoFrom(flags);
+  const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
+
+  const recovered = recoverDead(store, clock());
+  // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
+  // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
+  const closedRuns = await closeOutRuns(store, clock, { repo });
+  // A finished run's processes that have since gone get their exits recorded,
+  // so its task stops waiting on a person by itself.
+  store.recordFinishedRunExits(clock());
+  // A witness reserved for a spawn that never made a process (a crash or a
+  // thrown spawn) settles once its run's process groups are proven gone.
+  store.settleUnspawnedWitnesses(clock());
+  // What no record proves stopped, Toolroll proves itself from this computer's processes (stop-proof.ts): nobody is
+  // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
+  await proveFinishedRunsStopped(store, clock);
+  store.settleQuiescentStops(clock());
+  // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
+  applyPendingAgentChanges(store, clock());
+  // A vanished build whose old process is now proven stopped gets its retry decision (vanished-retry.ts).
+  retryVanishedWhenStopped(store, clock());
+  // A fast start that didn't start in time goes back to the ordinary Approve plan (fast-start.ts).
+  expireFastStarts(store, clock());
+  // A plan from before agent routing gets its route and one Approve (route-change.ts).
+  routeLegacyPlans(store, clock());
+  // An update whose updater ended while letting work finish must not leave new work paused.
+  try { releaseStalledUpdate(dirname(context.databaseFile), clock()); } catch { /* status and the console say it */ }
+  for (const one of recovered) {
+    for (const leaseId of one.claims) {
+      // Lease ids are unique forever, so each recovery is its own episode.
+      store.enqueueNotification(
+        {
+          source: { taskRef: Number(store.handle.prepare("SELECT task_ref FROM claim WHERE lease_id = ?").get(leaseId)?.["task_ref"] ?? -1) },
+          dedupeKey: `recover:${leaseId}`,
+          kind: "runner-recovered",
+          subject: `${one.runner} went dead holding work`,
+          body: `Its claims were requeued and its worktrees handed back unverified. Lease ${leaseId}.`,
+        },
+        clock(),
+      );
+    }
+    for (const runId of one.runs) {
+      // Run ids are unique forever too (P0.1a): an attempt the dead machine
+      // left open — its lease possibly long released — is finished as
+      // interrupted exactly once, and said so exactly once.
+      store.enqueueNotification(
+        {
+          source: { run: runId },
+          dedupeKey: `recover-run:${runId}`,
+          kind: "runner-recovered",
+          subject: `${one.runner} went dead mid-attempt`,
+          body: `Run #${runId} was still open with no live lease; it is now finished as interrupted. Check this task's current state in the console.`,
+          link: `/r/${runId}`,
+        },
+        clock(),
+      );
+    }
+  }
+  const reaped = reap(store, clock());
+
+  // Live-window display files age out here (arc 1): finalized runs after a
+  // day, orphans on mtime, active runs untouchable. Never evidence, never
+  // load-bearing — a sweep that finds nothing is the common case.
+  const liveSwept = sweepLiveLogs(store, context.evidenceRoot, clock());
+  // What each agent did last goes by the same rules, from its own row.
+  try { store.sweepRunActivity(clock(), LIVE_RETAIN_MS, LIVE_FILE_BOUND); } catch { /* display state: the next pass sweeps */ }
+
+  // Result records and earned rules (results-routing.md): re-evaluate finished families, switch off any rule whose
+  // sealed trigger has fired, and hold tasks approved under it before worktree adoption and before admission opens
+  // so no lane can claim one. Any throw fails the gate and keeps admission paused until a pass succeeds.
+  const project = canonicalProject(repo) ?? resolve(repo);
+  reevaluateResultRecords(store, project, context.evidenceRoot, clock());
+  routeRulesPass(store, project, clock());
+
+  const worktrees = new WorktreePool(store, {
+    root: pool,
+    ...(context.gitRunner === undefined ? {} : { runner: context.gitRunner }),
+  });
+  const adoption = await worktrees.adopt(repo, clock());
+  if (adoption.ok) {
+    const now = clock();
+    const notice = worktreeAdoptionNotice(repo, adoption.adopted, now);
+    if (notice !== null) store.enqueueNotification(notice, now);
+  }
+  if (!adoption.ok) {
+    // The claim and lease work above is real and stands; only the worktree
+    // half could not be trusted, and the exit code says the sweep is not done.
+    return { ok: false, code: fail(write, json, "reconcile", "git", adoption.message, EXIT.failed, {
+      recovered,
+      reaped: reaped.map(claim => claim.leaseId),
+    }) };
+  }
+  return { ok: true, gate: { repo, recovered, closedRuns, reaped, liveSwept, worktrees, adoption } };
+}
+
+/**
+ * The rest of a reconcile pass, which never gates a claim: tracker sync, leftover private folders, landed work, tidy,
+ * result records, earned rules, checkout cleanup and slimming, retention and the storage sweep. The watch runs it while
+ * its build lanes work; nothing here holds the event loop on a disk walk.
+ */
+/** Ends a background cleanup pass at its next step once the watch is stopping (a lost lease, an update, a stop): the
+ * watch never waits out a whole pass to let go of its project. */
+class AfterPartStopped extends Error {}
+
+async function reconcileAfterPart(gate: ReconcileGate, context: Context, during: LoopLag["during"] = (_label, fn) => fn(), stopping: () => boolean = () => false) {
+  // Every step looks first: a stopping watch ends the pass here instead of finishing it (only the watch passes `stopping`).
+  const step: LoopLag["during"] = (label, fn) => {
+    if (stopping()) throw new AfterPartStopped("the watch is stopping");
+    return during(label, fn);
+  };
+  const go = (): void => { if (stopping()) throw new AfterPartStopped("the watch is stopping"); };
+  const { store, clock } = context;
+  const { repo, worktrees } = gate;
+
+  // External trackers sync at reconcile cadence — the daemon inherits it
+  // (watch runs reconcile periodically), and a FAILED pass is reported,
+  // never swallowed: stale mirrors refuse dispatch on their own clock.
+  await step("reconcile:sync", async () => {
+    const syncReports = [];
+    for (const dispatchGrant of store.listGrants().filter(one => one.dispatch === true && one.remoteRepo != null && one.repo === repo)) {
+      syncReports.push(await syncPass(store, dispatchGrant, context.dispatchAdapter ?? ghDispatchAdapter(), clock));
+    }
+    for (const report of syncReports) {
+      if (report.outcome === "failed" || report.outcome === "blocked") {
+        // Episodic and stamped (arc 3 findings 14/23): one open episode per
+        // remote nags, a clean pass closes it, a recurrence pages again.
+        store.enqueueEpisode(
+          `sync:${report.remoteRepo}`,
+          {
+            source: { project: repo },
+            kind: "sync-failed",
+            pushClass: "attention",
+            link: "/system",
+            subject: `syncing ${report.remoteRepo} ${report.outcome === "blocked" ? "is blocked" : "failed"}`,
+            body: `${report.detail ?? "the pass did not finish"} — external work keeps its last verified state and stops dispatching past its freshness window.`,
+          },
+          clock().toISOString(),
+          clock(),
+        );
+      } else {
+        store.resolveEpisodes(`sync:${report.remoteRepo}`, clock());
+      }
+    }
+  });
+
+  // Per-pass private folders from before the kept ones (remote-main.ts): a few go each pass, never one this process made.
+  try { await step("reconcile:leftovers", () => sweepRemoteMainLeftovers(context.evidenceRoot, WORKER_STARTED, LEFTOVER_SWEEP_LIMIT)); } catch { /* the next pass tries again */ }
+
+  // Landed work (landed-cleanup.ts): finish teardowns a crash cut short, then mark newly landed results complete (a
+  // ledger entry says why) and remove their clean checkouts and local build and plan branches.
+  let landed: Awaited<ReturnType<typeof reconcileLanded>> = { completed: [], steps: [] };
+  // Completion trusts only the recorded remote's main, fetched by this process into the project's own private folder
+  // (kept between passes, checked before each use).
+  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
+  try { landed = await step("reconcile:landed work", () => reconcileLanded(store, worktrees, gitOf(context.gitRunner), remotes, repo, context.evidenceRoot, clock)); } catch { /* the next pass tries again */ } finally { await remotes.close(); }
+  const landedGone = landed.steps.filter(one => one.outcome === "removed");
+
+  // Tidy (task-tidy.md): old routine runs a newer run replaces, release tasks already published or replaced, and CI
+  // notices main has fixed are put away, at most a bounded number a pass, each with its reason in the ledger.
+  go();
+  let tidied: TidyItem[] = [];
+  try { tidied = runTidy(store, clock(), releaseFactsFor(context.databaseFile), TIDY_PASS_LIMIT, { principal: "operator", repos: [repo], includeUnplaced: false }); } catch { /* the next pass tries again */ }
+
+  // Result records (results-routing.md, slice 1): each finished family's record is evaluated again from its rows —
+  // a completion, a follow-up check, a revision, a proof, a merge or the task ending each change what it says.
+  try { reevaluateResultRecords(store, canonicalProject(repo) ?? resolve(repo), context.evidenceRoot, clock()); } catch { /* the next pass tries again */ }
+  // Earned rules (results-routing.md, slice 2): each live rule checked against its sealed terms on the records just
+  // evaluated; tasks approved under one that switched itself off are held for a new approval.
+  try { routeRulesPass(store, canonicalProject(repo) ?? resolve(repo), clock()); } catch { /* the next pass tries again */ }
+
+  go();
+  // Refresh checkout sizes in the background (single-flight, at most every 5 min); never awaited here or at launch.
+  storageSizes.want(store.listWorktrees().map(one => one.path));
+  void storageSizes.refresh();
+
+  // Checkout cleanup (Settings → Storage): finished work's clean checkouts go as the setting says (by default when
+  // the task is complete or cancelled); their branches stay. Each removal is in the ledger.
+  // Completing or cancelling a task stops anything still running from its checkout first.
+  const { closedCheckouts, pruned } = await step("reconcile:cleanup", async () => {
+    const closedCheckouts = await closeOutCheckouts(store, clock, finishedCheckouts(store, clock(), repo));
+    const pruned = await cleanCheckouts(store, worktrees, clock, { manual: false, actor: "worker", repo });
+    return { closedCheckouts, pruned };
+  });
+  // What stays for review or for its changes drops its dependencies and build output; the next run's setup restores them.
+  const slimmed = await step("reconcile:slimming", () => slimKeptCheckouts(store, worktrees, clock, { actor: "worker", repo }));
+
+  // Retention (Settings → Retention): once a day, what's older than its setting goes; one ledger entry says what.
+  let retention: RetentionSweep | null = null;
+  try { retention = await step("reconcile:retention", () => dailyRetention(store, context.evidenceRoot, clock())); } catch { retention = null; /* the next pass tries again */ }
+  const retained = retention === null ? [] : retention.counts.filter(one => one.count > 0);
+
+  // The storage sweep (storage-sweep.ts): stale test temp folders, orphans Toolroll left running, finished
+  // checkouts, extra staged runtimes and dependency installs unused for a week; saved for Settings → Storage.
+  // Only the long-lived service (its watch passes `sweepOwner`) starts one, once due and while nothing is running or
+  // waiting (storage-sweep-schedule.ts). A one-shot reconcile would exit and lose the claimed sweep, so it leaves it.
+  // Launch only: report a result here only if it already completed. Later results save independently.
+  let storageSwept: SweepRecord | null = null;
+  if (context.sweepOwner !== undefined) {
+    try {
+      storageSwept = step("reconcile:storage sweep", () => idleStorageSweep(store, { databaseFile: context.databaseFile, pool: worktrees, tempRoots: context.tempRoots ?? tempRoots(), owner: context.sweepOwner! }, clock));
+    } catch { storageSwept = null; /* the next pass tries again */ }
+  }
+  const swept = storageSwept === null ? [] : storageSwept.parts.filter(one => one.count > 0);
+
+
+  return { landed, landedGone, tidied, closedCheckouts, pruned, slimmed, retention, retained, storageSwept, swept };
 }

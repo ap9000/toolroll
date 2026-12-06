@@ -24,7 +24,6 @@ import {
   localSyncStatus,
   syncEnabledLocalTools,
   type DetectedLocalTool,
-  type LocalSkillTool,
   type LocalSyncOutcome,
 } from "./skill-local-sync.js";
 import type { Store } from "./store.js";
@@ -979,7 +978,7 @@ export function setBundleAutoUpdate(store: Store, id: string, enabled: boolean):
   if (Number(res.changes) === 0) throw Error("That skill bundle was not found.");
 }
 
-export { syncEnabledLocalTools, type LocalSkillTool, type LocalSyncOutcome };
+export { syncEnabledLocalTools, type LocalSyncOutcome };
 
 /** Removal is a new selection and an inactive bundle, never a deletion of audit history or packages. */
 export function removeSkillBundle(store: Store, args: { authorize?: () => void; expectedPin?: string; id: string; actor: string; home?: string; env?: Readonly<Record<string, string | undefined>> }, now = new Date()) {

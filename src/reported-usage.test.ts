@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { parseLeadProviderWrapper, parseProviderWrapper } from "./converse.js";
 import { chatTurnAccounting, openStore, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, runAccounting, sealStoreMoneyMethods, Store } from "./store.js";
-import { MODELS_JOIN, chatTurnAmountOf, combineReportedModels, runAmountOf } from "./reported-usage.js";
+import { MODELS_JOIN, chatTurnAmountOf, combineReportedModels, runAmountOf, shownRunCostUsd } from "./reported-usage.js";
 
 const T0 = new Date("2026-10-30T12:00:00.000Z");
 let store: Store;
@@ -143,4 +143,12 @@ test("the direct API answers name their model; only a cost the body reported cou
   const fleet = (usage: Record<string, unknown>) => parseProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({ model: "openai/gpt-5", choices: [{ message: { content: "{}" } }], usage })));
   expect(fleet({ prompt_tokens: 4, completion_tokens: 1, cost: null })).toMatchObject({ ok: true, answer: { modelReported: "openai/gpt-5", reportedCostUsd: null } });
   expect(fleet({ prompt_tokens: 4, completion_tokens: 1, cost: 0.5 })).toMatchObject({ ok: true, answer: { reportedCostUsd: 0.5 } });
+});
+
+test("a result's shown cost: an API-key run's priced spend, else the provider's reported cost; a malformed amount is never shown", () => {
+  expect(shownRunCostUsd({ costUsd: null, spendBilling: "api-key", spendMicrousd: 2_500_000 })).toBe(2.5);
+  expect(shownRunCostUsd({ costUsd: 0.4, spendBilling: "subscription", spendMicrousd: 0 })).toBe(0.4);
+  expect(shownRunCostUsd({ costUsd: 0.1, spendBilling: "api-key", spendMicrousd: null })).toBe(0.1);
+  for (const bad of [-1, 1.5, Number.MAX_SAFE_INTEGER + 2]) expect(shownRunCostUsd({ costUsd: null, spendBilling: "api-key", spendMicrousd: bad })).toBeNull();
+  expect(shownRunCostUsd({ costUsd: 0.2 })).toBe(0.2);
 });
