@@ -239,6 +239,9 @@ final class CompanionAppState {
     /// The next automatic reconnect while the Mac can't be reached (2, 5, 15, then every 30 seconds).
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var retryAttempt = 0
+    /// The socket close after leaving, held for a short grace so a quick app switch reads on at once.
+    @ObservationIgnored private var pendingDisconnect: Task<Void, Never>?
+    @ObservationIgnored private var disconnectBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let localNetwork = LocalNetworkFlag()
 
@@ -277,7 +280,7 @@ final class CompanionAppState {
         deviceName = UserDefaults.standard.string(forKey: Self.deviceNameKey)
             ?? CompanionDeviceName.defaultName(identifier: CompanionDeviceName.currentIdentifier(), fallback: UIDevice.current.model)
         alwaysAsk = UserDefaults.standard.bool(forKey: Self.alwaysAskKey)
-        unlockOnOpen = UserDefaults.standard.object(forKey: Self.unlockOnOpenKey) as? Bool ?? true
+        unlockOnOpen = UserDefaults.standard.object(forKey: Self.unlockOnOpenKey) as? Bool ?? false
         let minutes = UserDefaults.standard.integer(forKey: Self.unlockMinutesKey)
         unlockMinutes = minutes > 0 ? minutes : nil
         needsOrder = UserDefaults.standard.string(forKey: Self.needsOrderKey).flatMap(NeedsOrder.init(rawValue:)) ?? .newest
@@ -877,6 +880,8 @@ final class CompanionAppState {
     func handleForeground() async {
         let wasActive = isActive
         isActive = true
+        // Back within the grace: the socket is still open, so the checks below find it alive.
+        cancelPendingDisconnect()
         if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
@@ -892,7 +897,8 @@ final class CompanionAppState {
         refreshOtherMacs()
     }
 
-    /// Keep everything on screen; just close the socket. The next foreground reconnects quietly.
+    /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next
+    /// foreground finds it open, or reconnects quietly.
     func handleBackground() async {
         isActive = false
         lifecycle += 1
@@ -901,11 +907,51 @@ final class CompanionAppState {
         if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen { writeSnapshot(record: record) }
         guard !isDemoMode, pairing == .idle else { return }
         await lockOnLeave()
-        // Reads in flight fail with `closed` and keep their last good state (see failurePhase). A connect still in
-        // flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of joining it.
+        // A connect still in flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of
+        // joining it. Once the socket closes, reads in flight fail with `closed` and keep their last good state (see
+        // failurePhase).
         connectEpoch += 1
         connectTask = nil
-        await disconnectAllNow()
+        disconnectAfterGrace()
+    }
+
+    /// Leaving: close every Mac's socket after `AppLockPolicy.backgroundDisconnectGrace` (the Mac's LEAVE_LOCK_GRACE_MS),
+    /// so a quick app switch reads on without reconnecting. Only the socket waits; the approvals window already ended
+    /// (lockOnLeave). Foreground cancels it; iOS ending the background time closes it at once.
+    private func disconnectAfterGrace() {
+        cancelPendingDisconnect()
+        guard !isActive else { return }
+        let life = lifecycle
+        disconnectBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Close connection") { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pendingDisconnect?.cancel()
+                self.pendingDisconnect = nil
+                if !self.isActive, life == self.lifecycle { self.disconnectAll() }
+                self.endDisconnectBackgroundTask()
+            }
+        }
+        pendingDisconnect = Task { [weak self] in
+            try? await Task.sleep(for: AppLockPolicy.backgroundDisconnectGrace)
+            guard let self, !Task.isCancelled else { return }
+            if !self.isActive, life == self.lifecycle { await self.disconnectAllNow() }
+            // Came back (or left again) while closing: that newer lifecycle owns the pending close now.
+            guard !Task.isCancelled else { return }
+            self.pendingDisconnect = nil
+            self.endDisconnectBackgroundTask()
+        }
+    }
+
+    private func cancelPendingDisconnect() {
+        pendingDisconnect?.cancel()
+        pendingDisconnect = nil
+        endDisconnectBackgroundTask()
+    }
+
+    private func endDisconnectBackgroundTask() {
+        guard disconnectBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(disconnectBackgroundTask)
+        disconnectBackgroundTask = .invalid
     }
 
     // MARK: Fetching
