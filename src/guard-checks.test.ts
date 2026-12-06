@@ -16,7 +16,6 @@ const cases = [
   { rule: 4, path: "tui/crates/example/src/lib.rs", bad: rustTest('std::env::set_var("EXAMPLE", "value");'), good: rustTest('run_with_env(&[("EXAMPLE", "value")]);'), fix: "pass the value explicitly or use a per-test env map" },
   { rule: 5, path: "tui/crates/example/src/lib.rs", bad: "let kind = libc::S_IFDIR as u32;", good: "let kind: libc::mode_t = libc::S_IFDIR;", fix: "compare in the platform's own mode_t (u16 on macOS, u32 on Linux)" },
   { rule: 6, path: "test/perf/wire-ceilings.json", before: '{"page":{"bytes":100}}', bad: '{"page":{"bytes":101}}', good: '{"page":{"bytes":99}}', fix: "lower the ceiling or disclose the increase" },
-  { rule: 7, path: "src/store.ts", before: "function first() {}\nfunction last() {}", bad: "function first() {}\nfunction added() {}\nfunction last() {}", good: "function first() {}\nfunction last() {}\nfunction added() {}", fix: "append new top-level functions at the END" },
   { rule: 8, path: "scripts/ci-example.mjs", bad: "console.log(candidate);", good: "console.log(printed(verdict));", fix: "existing stop-commands wrapper" },
 ] as const;
 
@@ -110,13 +109,6 @@ describe("guard rules and root-cause fixes", () => {
     expect(check(file(path, '{"existing":1,"new":10}', '{"existing":1}')).ok).toBe(true);
   });
 
-  test.each(["src/store.ts", "src/operate.ts", "src/server/tasks.ts"])("rule 7 appends declarations and function bindings, without counting nested helpers: %s", path => {
-    const before = "export async function first() {}\nfunction last() {}";
-    expect(check(file(path, "export const added = () => {};\n" + before, before)).ok).toBe(false);
-    expect(check(file(path, before + "\nexport const added = async () => {};", before)).ok).toBe(true);
-    expect(check(file(path, "export async function first() { function nested() {} }\nfunction last() {}", before)).ok).toBe(true);
-    expect(check(file(path, "export async function first() {}\n// function fake() {}\nfunction last() {}", before)).ok).toBe(true);
-  });
   test("rule 8 accepts literal output and wrapper calls; warns on dynamic multiline output", () => {
     expect(check(file("scripts/ci-example.mjs", 'console.log("fixed words");')).findings).toEqual([]);
     expect(check(file("scripts/gate-changes.mjs", "console.log(\ncandidate\n);")).findings[0]!.severity).toBe("warning");

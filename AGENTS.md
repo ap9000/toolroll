@@ -39,7 +39,6 @@ No new features on flows, AI teammates (subagents), starter kits, email inboxes 
 - Pass values explicitly or through per-test env maps because parallel Rust tests share the environment; enforced by scripts/guard-checks.mjs rule 4.
 - Compare libc modes in the platform's own mode_t because macOS and Linux use different widths; enforced by scripts/guard-checks.mjs rule 5.
 - Lower budget ceilings or disclose increases with a Gate-change trailer so reviewers see the tradeoff; enforced by scripts/guard-checks.mjs rule 6 (disclosure is not approval).
-- Append top-level functions in src/store.ts, src/operate.ts and src/server/tasks.ts because src/password-freshness.test.ts pins ordinals; enforced by scripts/guard-checks.mjs rule 7.
 - Print CI values through the existing stop-commands wrapper so untrusted text cannot become workflow commands; enforced by scripts/guard-checks.mjs rule 8 (warning only).
 - Files that judge other changes (scripts/gate-files.json: check lists, ceilings, inventories, workflows) change only with a `Gate-change: <file or glob> — <reason>` trailer in the commit's trailer block (its last paragraph). The trailer discloses the change to the reviewer; it approves nothing. The gate-changes check reads its rules from the base branch.
 - Add only the unit tests docs/testing.md keeps: security rules, migrations, data integrity and contracts. No tests for wording, markup or CSS. A review finding adds one case to its rule's table, not a new test; a file over about ten seconds is a `*.slow.test.ts`.
