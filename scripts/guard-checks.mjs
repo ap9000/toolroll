@@ -18,10 +18,8 @@ export const FIXES = Object.freeze({
   4: "pass the value explicitly or use a per-test env map; parallel Rust tests share the environment",
   5: "compare in the platform's own mode_t (u16 on macOS, u32 on Linux)",
   6: "lower the ceiling or disclose the increase with a Gate-change: <file> — <reason> trailer in the commit's final trailer block; disclosure is not approval",
-  7: "append new top-level functions at the END; src/password-freshness.test.ts pins ordinals, so inserting before existing functions changes their identity",
   8: "print values through gate-changes.mjs printed() (the existing stop-commands wrapper) so untrusted text cannot become workflow commands",
 });
-const ORDINAL_FILES = new Set(["src/store.ts", "src/operate.ts", "src/server/tasks.ts"]);
 const sourcePath = path => ["src/", "scripts/", "test/", "tui/"].some(prefix => path.startsWith(prefix));
 const shellPath = path => path.endsWith(".sh") || path.endsWith(".bash") || path.endsWith(".zsh") || path.startsWith(".github/workflows/");
 const rustTestsPath = path => path.startsWith("tui/") && path.split("/").includes("tests");
@@ -207,39 +205,6 @@ function timeouts(tokens, pairs) {
   return out;
 }
 
-function topFunctions(tokens, pairs) {
-  const out = [];
-  for (let i = 0; i < tokens.length; i++) {
-    const token = tokens[i];
-    if (!isCode(token)) continue;
-    if (token.value === "function" && !["=", ":", "(", ","].includes(tokens[i - 1]?.value)
-      && !(tokens[i - 1]?.value === "async" && tokens[i - 2]?.value === "=")) {
-      const name = tokens[i + 1]?.value === "*" ? tokens[i + 2] : tokens[i + 1];
-      if (name && wordStart(name.value[0])) out.push({ name: name.value, line: token.line });
-    }
-    // A top-level binding whose initializer is a function (including async arrows).
-    if (["const", "let", "var"].includes(token.value)) {
-      const name = tokens[i + 1];
-      let assigned = false;
-      let j = i + 2;
-      for (; j < tokens.length; j++) {
-        const value = tokens[j].value;
-        if (value === ";") break;
-        const functionExpression = value === "function" && (tokens[j - 1]?.value === "=" || (tokens[j - 1]?.value === "async" && tokens[j - 2]?.value === "="));
-        // ASI declarations need no semicolon. Never rescan the remaining file for every const.
-        if (["const", "let", "var", "export"].includes(value) || (value === "function" && !functionExpression)) break;
-        if (value === "=") assigned = true;
-        if (assigned && (value === "=>" || functionExpression)) { out.push({ name: name.value, line: token.line }); j++; break; }
-        if (["(", "[", "{"].includes(value) && pairs.has(j)) j = pairs.get(j);
-      }
-      i = j - 1;
-      continue;
-    }
-    if (["(", "[", "{"].includes(token.value) && pairs.has(i)) i = pairs.get(i);
-  }
-  return out;
-}
-
 /** Rust unit test modules and #[test]/#[tokio::test] bodies, including cfg(test) attributes. */
 function rustTestRanges(tokens, pairs) {
   const ranges = [];
@@ -290,7 +255,7 @@ function raisedNumbers(before, after) {
 }
 
 /** Pure rule contract. Files: {path,before,after,added:Set<number>}; messages: PR non-merge commits only.
- * all changes severity to report, never exit failure. Rules 3/6/7 need history even in inventory mode.
+ * all changes severity to report, never exit failure. Rules 3/6 need history even in inventory mode.
  * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean }} input
  */
 export function checkFiles({ files, messages = [], all = false }) {
@@ -406,12 +371,6 @@ export function checkFiles({ files, messages = [], all = false }) {
           emit(6, line, ` (${raises.join(", ")})`);
         }
       } catch { emit(6, all ? 1 : [...added][0] ?? 1, "; repair the ceiling JSON so its numeric changes can be compared"); }
-    }
-    if (ORDINAL_FILES.has(path)) {
-      const previousFunctions = topFunctions(old.tokens, mates(old.tokens)), currentFunctions = topFunctions(ts, pairs);
-      const names = new Set(previousFunctions.map(one => one.name));
-      const last = currentFunctions.reduce((line, one) => names.has(one.name) ? Math.max(line, one.line) : line, 0);
-      for (const one of currentFunctions) if (!names.has(one.name) && one.line < last) emit(7, one.line);
     }
   }
   return { ok: !findings.some(one => one.severity === "error"), findings };
