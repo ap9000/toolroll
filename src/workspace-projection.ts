@@ -24,7 +24,7 @@ import { manualReviewOnly, plainReasonWords, type ProofVerdict } from "./proof.j
 import type { ReviewRetryState, TaskState } from "./store.js";
 import type { TaskControlView } from "./task-control.js";
 import { CHECK_COMMAND_CHANGED, CHECK_UNREADABLE, CHECKS_OUT_OF_DATE, OPEN_RESULT, approvedCheckOf, approvedCheckStateOf, plainReasonOf, stageOfCode, taskStatusOf, workToneOf, type ChecksFact } from "./task-status.js";
-import { NEEDS } from "./needs-you.js";
+import { NEEDS, questionWhileReviewingWords } from "./needs-you.js";
 import { wasInterrupted } from "./run-ending.js";
 
 /** The Work destination's views — shortcuts over the same rows, never a
@@ -712,7 +712,8 @@ function workStatusWordsOf(facts: WorkFacts, resultDisplay?: DisplayStatus): Wor
     // A completed result's later check failure is a separate fact (everyday-9 C1): its question still comes first, with
     // the failure kept beside it; an uncompleted failed result stays primary.
     if (question !== null && (result.tone !== "problem" || facts.completed === true)) {
-      return { token: "waiting-decision", label: "Waiting on your answer", detail: question.question,
+      // While its automatic review is pending, the same words as the Work list (needs-you.ts questionWhileReviewingWords).
+      return { token: "waiting-decision", label: "Waiting on your answer", detail: result.token === "reviewing" ? questionWhileReviewingWords() : question.question,
         tone: "attention", action: { label: "Answer question", kind: "open-task" }, views, rank: 0,
         diagnostics: [{ token: result.token, label: result.label, detail: result.detail, tone: result.tone }] };
     }

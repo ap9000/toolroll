@@ -131,6 +131,12 @@ export function askChipOf(read: { headline: string; need?: NeedKey | null; misma
   return null;
 }
 
+/** A finished build's open question while its automatic review is still pending: the person still answers it, and the
+ * words say both, never the manual check. The Work list, the task summary and the task page all read this one sentence. */
+export function questionWhileReviewingWords(): string {
+  return "A question waits for you; the automatic review is still running.";
+}
+
 /** Why a saved result can't simply be accepted yet, in its own words (each Review row says its own reason,
  * never a boilerplate line). The facts are the ones the Tasks list and the task page both read. */
 export type ResultHoldUp = { hold: string | null; planChanged: boolean; unapproved: boolean; running: boolean; unfinished: boolean;

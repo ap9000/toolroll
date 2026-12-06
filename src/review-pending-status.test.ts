@@ -25,7 +25,7 @@ import { assignmentPresentationOf } from "./assignment-presentation.js";
 import { stageOfDispatch, taskStatusOf } from "./task-status.js";
 import { projectStates } from "./agent-state.js";
 import { workNeeds } from "./server/home.js";
-import { NEEDS, WAITS } from "./needs-you.js";
+import { NEEDS, WAITS, questionWhileReviewingWords } from "./needs-you.js";
 import { sendFinding } from "./findings.js";
 import { withWorkReads } from "./work-reads.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -573,7 +573,8 @@ describe("pending automatic review stays out of Needs you", () => {
     store.bumpWake();
     expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
 
-    const words = "A question waits for you; the automatic review is still running.";
+    const words = questionWhileReviewingWords();
+    expect(words).toBe("A question waits for you; the automatic review is still running.");
     expect(workStateRows(store, T1, access)).toMatchObject([{ rootId: "decision-pending", code: "waiting-decision", needs: true }]);
     const asked = workIndexPage(store, T1, access, { view: "needs-you", root });
     expect(asked.items).toHaveLength(1);
@@ -586,5 +587,42 @@ describe("pending automatic review stays out of Needs you", () => {
     const single = workIndexTask(store, "decision-pending", T1, access, root)!;
     expect(single.status.detail).toBe(words);
     expect(JSON.stringify(single)).not.toContain("Check this requirement yourself");
+  });
+
+  test("the Work list, the task summary and the task page say the same words for an open question while the automatic review is pending", async () => {
+    const { store, root, access, createFinishedBuild } = setupWorld("codex");
+    const run = createFinishedBuild("question-reviewing");
+    maybeRequestAutoReview(store, REPO, run, true, false, T0, root);
+    const decisionId = store.saveDecision({ run, urgency: "blocking", recap: "two ways", question: "Which way?",
+      options: [{ id: "a", label: "way a", consequence: "fine", reversible: true }], recommendation: "a" }, T0);
+    store.bumpWake();
+    expect(buildReviewOf(store, run)).toMatchObject({ state: "pending" });
+    const words = questionWhileReviewingWords();
+
+    // Work list (needs-you view and the single row).
+    const listed = workIndexPage(store, T0, access, { view: "needs-you", root }).items;
+    expect(listed).toHaveLength(1);
+    expect(listed[0]!.status.detail).toBe(words);
+    expect(listed[0]!.primaryAction).toMatchObject({ code: "answer-decision", target: { decisionId } });
+    expect(workIndexTask(store, "question-reviewing", T0, access, root)!.status.detail).toBe(words);
+
+    // Task summary: the same sentence, the answer action kept and the question itself still on the decision.
+    const summary = taskWorkSummaryOf(store, "question-reviewing", T0, access)!;
+    expect(summary.status).toMatchObject({ token: "waiting-decision", detail: words, action: { label: "Answer question" } });
+    expect(summary.status.views).toContain("needs-you");
+
+    // Task page: the server-rendered status reads the same words.
+    const token = mintApiToken();
+    store.createApiToken({ id: token.id, account: "alex", name: "phone", secretHash: token.hash, access: "read", expiresAt: new Date(T0.getTime() + 86_400_000).toISOString(), by: "alex" }, T0);
+    const server = createDecisionServer({ store, evidenceRoot: root, repos: [REPO], clock: () => T0 });
+    const base = await listenLocal(server);
+    cleanup.push(() => { server.close(); });
+    const page = await fetch(`${base}/t/question-reviewing`, { headers: { authorization: `Bearer ${token.token}` } });
+    expect(page.status).toBe(200);
+    const html = await page.text();
+    expect(html).toContain(words.replace(/'/g, "&#39;"));
+    expect(html).toContain("Which way?");
+
+    for (const surface of [JSON.stringify(listed), JSON.stringify(summary), html]) expect(surface).not.toContain("Check this requirement yourself");
   });
 });

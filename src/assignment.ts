@@ -24,7 +24,7 @@ import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
 import { reviewAgentName } from "./agentconfig.js";
-import { NEEDS, WAITS, processNeedOf, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
+import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
@@ -355,7 +355,9 @@ export function assignmentOf(given: Store, taskId: string, now: Date, access: As
     store.activeHolds(current.refId, now).length === 0 && (result === null || store.applicableStopFor(result.id) === null)) {
     const question = questions[0]!;
     state = "needs-decision";
-    detail = question.decision.question;
+    // While its automatic review is pending, the same words as the Work list and the summary (needs-you.ts);
+    // the question itself stays on the decision and in attention below.
+    detail = reviewing ? questionWhileReviewingWords() : question.decision.question;
     primaryAction = workDecisionAction(question.taskId, question.decision, access.principal);
   }
   else if (reviewing && result !== null) {

@@ -22,7 +22,7 @@ import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TA
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { LANDED_ACTOR, landedReasonOf } from './result-completion.js';
-import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
+import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
 import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
@@ -1049,7 +1049,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   let actionLabel = actionCode === null ? '' : STATE_ACT_LABEL[code] ?? (meaning?.need === undefined ? '' : NEEDS[meaning.need].action.label);
   if (code === 'waiting-decision') actionCode = n(row, 'question_id') ? 'answer-decision' : n(row, 'agent_ask') ? 'answer-agent' : 'inspect-decisions';
   // A finished build's open question still needs the person while its automatic review runs: the words say both, never the manual check.
-  if (code === 'waiting-decision' && s(row, 'state') === 'done' && n(row, 'review_pending') === 1) detail = 'A question waits for you; the automatic review is still running.';
+  if (code === 'waiting-decision' && s(row, 'state') === 'done' && n(row, 'review_pending') === 1) detail = questionWhileReviewingWords();
   if (code === 'held') { actionCode = s(row, 'hold_kind') === 'operator' ? 'unhold' : 'inspect-hold'; detail = s(row, 'hold_reason') ?? 'This task is on hold.'; }
   if (code === 'stopping') { actionCode = 'inspect-stop'; actionLabel = 'View stop details'; }
   if (code === 'reviewing') { actionCode = 'open-result'; actionLabel = 'Open result'; }
