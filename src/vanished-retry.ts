@@ -148,7 +148,7 @@ export function settleVanished(store: Store, taskRef: number, now: Date): Vanish
  * current retry decision on the next sweep after boot. Transactional per task and safe to call again: once requeued
  * (or rewritten to `attempts` / `spend`), the row no longer matches; person-gated rows stay untouched until a person acts.
  */
-export function retryLegacyNoBudgetStops(store: Store, now: Date): number {
+function retryLegacyNoBudgetStops(store: Store, now: Date): number {
   const candidates = store.handle.prepare("SELECT task_ref FROM retry_episode WHERE stopped = 'no-budget'").all();
   let moved = 0;
   for (const candidate of candidates) {

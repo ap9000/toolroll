@@ -1946,7 +1946,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     subscriptionAnswers.push({ text: "On it.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
     const fields = { csrf, task: "a", message: "What is left on this task?", request: "f".repeat(32), "request-session": "0" };
     const both = await Promise.all([sendJson(cookie, fields), sendJson(cookie, fields)]);
-    expect(both.map(one => one.status).sort()).toEqual([202, 202]);
+    expect(both.map(one => one.status).sort((a, b) => a - b)).toEqual([202, 202]);
     await settle();
     // And a retry after it settled.
     expect((await sendJson(cookie, fields)).status).toBe(202);

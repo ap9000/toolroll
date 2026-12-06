@@ -190,10 +190,10 @@ const CHAT_CARDS_FEATURE = "chat.cards.v1";
 const RELEASE_FEATURE = "release.v1";
 /** `workspace.events`: the console's room stream (server/live.ts deviceStream) as a watch; the phone re-reads only what
  * an event names, and polls slowly only while it is down. Listed only while the read handlers carry it. */
-export const WORKSPACE_EVENTS_FEATURE = "workspace.events.v1";
+const WORKSPACE_EVENTS_FEATURE = "workspace.events.v1";
 /** Four watches at once (framing.ts), and `run.watch.subscribe` with `file: "all"` (the main log and the helpers' on
  * one watch): a build, the lead conversation and the room stream fit together. An older Mac allows two. */
-export const WATCHES_FEATURE = "watches.v2";
+const WATCHES_FEATURE = "watches.v2";
 
 /** Explicit static Canvas allowlist (companion/canvas.ts): reads (`canvas.v1`) and interactive pin/task writes
  * (`canvas.v2`, approvers only). Answered only while the read handlers carry `canvas`. */

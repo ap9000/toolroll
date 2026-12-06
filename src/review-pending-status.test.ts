@@ -62,6 +62,7 @@ function setupWorld(reviewProvider: "codex" | "claude" = "codex") {
   register(store, { name: "builder-1", host: "test", capacity: 2, repos: [REPO], now: T0, newToken: () => "runner-token" });
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("approver bootstrap refused");
+  const alexToken = alex.token;
   const access: WorkSummaryAccess = { principal: "operator", repos: [REPO], includeUnplaced: true, viewer: "alex" };
 
   /** Create a finished build with a manual-review criterion and checks Off so automatic review queues cleanly. */
@@ -79,7 +80,7 @@ function setupWorld(reviewProvider: "codex" | "claude" = "codex") {
       ],
       now: T0,
     });
-    const signed = approve(store, id, "alex", T0, proposed.digest, alex.token);
+    const signed = approve(store, id, "alex", T0, proposed.digest, alexToken);
     if (!signed.ok) throw new Error(`approve failed: ${signed.reason}`);
     const authority = store.routeAuthorityFor(ref, "builder");
     if (!authority?.ok) throw new Error("route authority failed");
@@ -171,7 +172,7 @@ describe("pending automatic review stays out of Needs you", () => {
     expect(states[0]?.counts["needs-you"]).toBe(0);
     expect(states[0]?.counts.waiting).toBe(1);
 
-    const needs = workNeeds({ store, now: T0, access, evidenceRoot: root, project: REPO, projects: [{ path: REPO, name: "repo" }], chat: false, canAnswer: true, approver: true }, allPage, false);
+    const needs = workNeeds({ store, now: T0, access, evidenceRoot: root, project: REPO, projects: [{ path: REPO, name: "repo" }], chat: false, canAnswer: true, approver: true, closedDoor: () => null }, allPage, false);
     expect(needs.total).toBe(0);
     expect(needs.tasks).toBe(0);
     expect(needs.groups).toEqual([]);
@@ -244,7 +245,7 @@ describe("pending automatic review stays out of Needs you", () => {
     const afterProjectStates = projectStates(store, access, "alex", T1, root);
     expect(afterProjectStates[0]?.counts["needs-you"]).toBe(1);
 
-    const afterWorkNeeds = workNeeds({ store, now: T1, access, evidenceRoot: root, project: REPO, projects: [{ path: REPO, name: "repo" }], chat: false, canAnswer: true, approver: true }, afterNeeds, false);
+    const afterWorkNeeds = workNeeds({ store, now: T1, access, evidenceRoot: root, project: REPO, projects: [{ path: REPO, name: "repo" }], chat: false, canAnswer: true, approver: true, closedDoor: () => null }, afterNeeds, false);
     expect(afterWorkNeeds.total).toBe(1);
     expect(afterWorkNeeds.tasks).toBe(1);
 

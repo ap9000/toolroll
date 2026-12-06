@@ -357,7 +357,7 @@ describe("worker restart auto-resume on no-budget tasks", () => {
       expect(mid.refForId(ref)).toMatchObject({ plan: "requested", planStrikes: 0, strikes: 0 });
       expect(mid.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
       expect(mid.getTask("t-plan")?.state).toBe("queued");
-      expect(diagnoseTaskDispatch(mid, "t-plan", new Date(BASE_TIME.getTime() + 5_000)).code).not.toBe("stopped");
+      expect(diagnoseTaskDispatch(mid, "t-plan", new Date(BASE_TIME.getTime() + 5_000))?.code).not.toBe("stopped");
       const row = workIndexTask(mid, "t-plan", new Date(BASE_TIME.getTime() + 5_000), { principal: "operator", repos: null, includeUnplaced: true });
       expect(row).not.toBeNull();
       expect(row?.status.label).not.toBe("Stopped");
@@ -425,7 +425,7 @@ describe("worker restart auto-resume on no-budget tasks", () => {
       expect(mid.refForId(ref)?.strikes).toBe(0);
       expect(mid.activeHolds(ref, new Date(BASE_TIME.getTime() + 5_000))).toHaveLength(0);
       expect(mid.getTask("t-build")?.state).toBe("queued");
-      expect(diagnoseTaskDispatch(mid, "t-build", new Date(BASE_TIME.getTime() + 5_000)).code).not.toBe("stopped");
+      expect(diagnoseTaskDispatch(mid, "t-build", new Date(BASE_TIME.getTime() + 5_000))?.code).not.toBe("stopped");
       const row = workIndexTask(mid, "t-build", new Date(BASE_TIME.getTime() + 5_000), { principal: "operator", repos: null, includeUnplaced: true });
       expect(row).not.toBeNull();
       expect(row?.status.label).not.toBe("Stopped");
@@ -706,7 +706,7 @@ describe("worker restart auto-resume on no-budget tasks", () => {
       expect(mid.activeHolds(ref, checkAt)).toHaveLength(0);
       expect(mid.getTask("t-scout-shorten")?.state).toBe("queued");
       expect(mid.openIncidents().some(one => one.kind === "malformed-report")).toBe(false);
-      expect(diagnoseTaskDispatch(mid, "t-scout-shorten", checkAt).code).not.toBe("stopped");
+      expect(diagnoseTaskDispatch(mid, "t-scout-shorten", checkAt)?.code).not.toBe("stopped");
       const row = workIndexTask(mid, "t-scout-shorten", checkAt, { principal: "operator", repos: null, includeUnplaced: true });
       expect(row).not.toBeNull();
       expect(row?.status.label).not.toBe("Stopped");
