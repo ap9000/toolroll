@@ -136,7 +136,7 @@ export function withdrawLeadPlanApprovals(
     .prepare(`SELECT task_id FROM task_scope ${demotable}`)
     .all(...args)
     .map(row => String(row["task_id"]))
-    .filter(taskId => options.only === undefined || options.only(taskId));
+    .filter(taskId => { const pick = options.only; return pick === undefined || pick(taskId); });
   if (demoted.length === 0) return [];
   const demote = store.handle.prepare(
     `UPDATE task_scope
