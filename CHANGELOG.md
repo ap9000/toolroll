@@ -4,6 +4,13 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+### Fixed
+- Releases can be approved from the iPhone. The phone shows the Mac's release card and **Approve release** asks for your
+  passkey for that exact release; before, every tap said the plan had changed. An iPhone app without the card now says
+  **Approve this release on your Mac**. (docs/companion-app.md)
+
 ## 0.9.144 — 2026-12-06
 
 ### Fixed

@@ -4,7 +4,8 @@
  * `docs/plans/companion-app/threat-model-and-routes.md` §3).
  *
  * Every high-trust mutation routes directly into Toolroll's real domain gate:
- *   - `task.approve` → `src/scope.ts:approve()`
+ *   - `task.approve` → `src/scope.ts:approve()` (never a release: that says ON_MAC)
+ *   - `release.approve` → `src/release-approval.ts:approveReleaseCard()` around the same `approve()`, a live passkey only
  *   - `task.accept`  → `src/assignment.ts:acceptAndCompleteAsOperator()` (+ `completeAndOpenPullRequest` when `publish`)
  *   - `task.land`    → `src/local-landing.ts:land()`
  *   - `task.ship`    → `src/pull-request-flow.ts:mergeAsPerson()`
@@ -19,6 +20,7 @@ import { land, landingWords, readLanding, type LandingPlan } from "../local-land
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
+import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
 import { requestContext } from "../server/request-context.js";
 import { verifiedAuthor, type Store } from "../store.js";
 import { resumeBindingOf, resumeTaskStop } from "../task-control.js";
@@ -124,6 +126,8 @@ export interface CompanionActionHandlers {
   passkeyRegisterFinish: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   approvalChallenge: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskApprove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  /** `release.approve`: the release card the phone read (its card digest), with a live passkey bound to that release. */
+  releaseApprove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskAccept: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskLand: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskShip: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -161,6 +165,12 @@ export interface CompanionActionDeps {
    * turns it on. Production never sets this. */
   phoneMerge?: boolean;
 }
+
+/** What a phone hears when it approves a release on the plain approve road (an iPhone without the release card). No
+ * "changed" in it: the iPhone reads any refusal with that word as the changed-plan notice and asks again. */
+export const RELEASE_ON_MAC = "Approve this release on your Mac.";
+/** A release card the phone read no longer matches the one the Mac would approve. */
+const RELEASE_CHANGED = "This release changed while you were reading it. Read it again.";
 
 /** What a paired phone hears when it asks to merge: merging stays on the Mac for now. */
 export const PHONE_MERGE_OFF = "Merging from iPhone is off for now. Merge it on your Mac.";
@@ -559,12 +569,29 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const family = familyInView(runtime, accountName, taskId, false);
         const scope = store.getScope(family.current.id);
         if (scope === null) throw new CompanionActionError("refused", "This task has no plan waiting for approval.");
-        const sawDigest = typeof params["digest"] === "string" && params["digest"].length > 0 ? params["digest"] : scope.digest;
-        if (sawDigest !== scope.digest) {
-          throw new CompanionActionError("refused", "This plan changed. Refresh before approving.");
+        if (releaseTaskOf(store, family.current.id) !== null) {
+          // A release: the card the phone read (release.card), rebuilt now. The passkey binds the same
+          // { verb: "approve", taskId, sawDigest } the release-authority boundary checks, with the card's scope digest;
+          // release.approve checks the card digest again. Always a live tap, never the approvals window.
+          const cardDigest = typeof params["cardDigest"] === "string" && params["cardDigest"].length > 0 ? params["cardDigest"] : null;
+          if (cardDigest === null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
+          const built = releaseApprovalCard(store, family.current.id);
+          if (!built.ok) throw new CompanionActionError("refused", built.why);
+          if (built.card.digest !== cardDigest) throw new CompanionActionError("changed", RELEASE_CHANGED);
+          if (built.card.approved !== null) throw new CompanionActionError("refused", `Already approved by ${built.card.approved.by}.`);
+          if (built.card.refusal !== null) throw new CompanionActionError("refused", built.card.refusal);
+          windowCovers = false;
+          binding = { verb: "approve", taskId: family.current.id, sawDigest: built.card.scope.digest };
+          const id = built.card.seal.identity;
+          wording = `Approve release ${id.packageVersion} (${id.approvedSha.slice(0, 7)})`;
+        } else {
+          const sawDigest = typeof params["digest"] === "string" && params["digest"].length > 0 ? params["digest"] : scope.digest;
+          if (sawDigest !== scope.digest) {
+            throw new CompanionActionError("refused", "This plan changed. Refresh before approving.");
+          }
+          windowCovers = approvalWindowCovers(store, family.current.id, accountName);
+          binding = { verb: "approve", taskId: family.current.id, sawDigest };
         }
-        windowCovers = approvalWindowCovers(store, family.current.id, accountName);
-        binding = { verb: "approve", taskId: family.current.id, sawDigest };
       } else if (verb === "accept") {
         const taskId = requireString(params, "task");
         if (!TASK_ID.test(taskId)) throw new CompanionActionError("invalid_params", "Invalid task id.");
@@ -713,6 +740,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const proof = proofOf(principal, params, true);
       return perform(principal, params, "task.approve", { taskId, sawDigest }, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, false);
+        // A release goes through its card (release.approve), never this road: said plainly, before approve() runs.
+        if (releaseTaskOf(store, family.current.id) !== null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
         const res = approve(store, family.current.id, accountName, now(), sawDigest, "", {}, undefined, undefined, proof);
         if (!res.ok) {
           if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this task.");
@@ -723,6 +752,31 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           throw new CompanionActionError("refused", `Couldn't approve this task (${res.reason}).`);
         }
         return { ok: true, approved: true, task: family.current.id, digest: res.scope.digest, freshUntil: windowAfter(principal, proof) };
+      });
+    },
+
+    releaseApprove: async (principal, params) => {
+      const taskId = requireString(params, "task");
+      const cardDigest = requireString(params, "cardDigest");
+      // A release always takes a live passkey tap on this exact release: never the approvals window.
+      if (params["useFreshSession"] === true) throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this release.");
+      const proof = liveProofOf(principal, params);
+      return perform(principal, params, "release.approve", { taskId, cardDigest }, ({ accountName }) => {
+        const family = familyInView(runtime, accountName, taskId, true);
+        const id = family.current.id;
+        // The web sheet's one door: the card rebuilt and compared, the store re-read in one transaction, then the unchanged
+        // approve() with that snapshot's scope digest, which checks and consumes the passkey with the seal.
+        const answer = approveReleaseCard(store, { taskId: id, cardDigest,
+          approveNow: scopeDigest => approve(store, id, accountName, now(), scopeDigest, "", {}, undefined, undefined, proof) });
+        if (answer.ok) return { ok: true, approved: true, task: id, digest: answer.scope.digest, freshUntil: windowUntil(principal) };
+        if (answer.reason === "changed") throw new CompanionActionError("changed", answer.message);
+        if (answer.reason !== "approve") throw new CompanionActionError("refused", answer.message);
+        const res = answer.result;
+        if (res.reason === "second-approver") return { ok: true, approved: false, secondApprover: true, have: res.have, need: res.need };
+        if (res.reason === "password-now") throw new CompanionActionError("passkey_step_up_required", "Confirm with your passkey to approve this release.");
+        if (res.reason === "changed") throw new CompanionActionError("changed", RELEASE_CHANGED);
+        if (res.reason === "policy") throw new CompanionActionError("refused", res.message);
+        throw new CompanionActionError("refused", `Couldn't approve this release (${res.reason}).`);
       });
     },
 
