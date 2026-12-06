@@ -365,7 +365,7 @@ describe("lead-for-owner plan auto-approval", () => {
               : scenario === "scout-author"
                 ? "scout"
                 : null,
-        filedBy: scenario === "requester-rule" ? { name: "alex", kind: "person" } : undefined,
+        ...(scenario === "requester-rule" ? { filedBy: { name: "alex", kind: "person" as const } } : {}),
         amendGoal: scenario === "amended-contract",
         missingPlan: scenario === "missing-plan",
         tamperPlan: scenario === "tampered-plan",

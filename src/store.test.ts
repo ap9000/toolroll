@@ -1863,7 +1863,7 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
         if (!opened.ok) throw new Error("unreachable");
         const started = store.startChatTurn(opened.id, T0);
         if (!started.ok) throw new Error("unreachable");
-        store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, T0);
+        store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, T0);
       }
       expect(store.chatTurnsToday("alex", T0)).toBe(51);
 
@@ -1873,7 +1873,7 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
       if (!chatUncapped.ok) throw new Error("unreachable");
       const startedChat = store.startChatTurn(chatUncapped.id, T0);
       if (!startedChat.ok) throw new Error("unreachable");
-      store.finalizeChatTurn(chatUncapped.id, startedChat.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, T0);
+      store.finalizeChatTurn(chatUncapped.id, startedChat.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, T0);
       expect(store.openChatTurn({ approver: "alex", credentialKey: "sub-key", provider: "gemini-subscription", model: "gemini-4-neon", reservedMicrousd: 0, dailyTurns: 52, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, T0)).toEqual({ ok: false, reason: "daily-cap" });
 
       // openLeadTurn: cap 0 admits past 50; positive cap refuses with daily-cap.

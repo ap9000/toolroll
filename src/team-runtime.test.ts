@@ -85,7 +85,7 @@ describe("a shared conversation's turn that never finishes", () => {
     if (!opened.ok) throw new Error("unreachable");
     const started = store.startChatTurn(opened.id, T0);
     if (!started.ok) throw new Error("unreachable");
-    store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false, failureReason: null }, T0);
+    store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, T0);
     expect((await runtime.execute(actor, { operation: "show", args: { conversationId } })).snapshot!.chatAuthorization!.waitingReason).toBeUndefined();
     // Positive cap at limit blocks admission.
     current = { ...SUB, dailyTurns: 1 };

@@ -385,7 +385,8 @@ function sealRefusalReason(store: Store, taskId: string, owner: string): string 
   return "blocked by project approval or safety rules";
 }
 
-const SEAL_REFUSED = Symbol("lead-plan-seal-refused");
+/** Thrown inside the approval transaction to roll it back when the seal is refused; caught right below. */
+class SealRefused extends Error {}
 
 /**
  * Inside verified planner finalization (`src/claim.ts`), after `sealUnchangedPlanUnderMode` returns false:
@@ -447,12 +448,12 @@ export function approvePlanForOwner(
         .run(now.toISOString(), owner, repo, taskId, runId, LEAD_PLAN_APPROVED_ACTION, "lead-for-owner", "work", detail);
       const rowId = Number(written.lastInsertRowid);
       if (!store.sealScopeApproval(taskId, owner, now, {}, { kind: "lead-for-owner", modeDigest: `lead:${rowId}` })) {
-        throw SEAL_REFUSED;
+        throw new SealRefused("lead plan seal refused");
       }
       return true;
     });
   } catch (error) {
-    if (error !== SEAL_REFUSED) throw error;
+    if (!(error instanceof SealRefused)) throw error;
     sealed = false;
   }
   if (!sealed) {
