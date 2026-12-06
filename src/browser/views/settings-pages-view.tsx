@@ -2662,7 +2662,8 @@ export function UpdatesPageView({
   const [running, setRunning] = useState(view.running);
   const [reconnecting, setReconnecting] = useState(false);
   const [servedVersion, setServedVersion] = useState(view.current);
-  const [drainEstimate, setDrainEstimate] = useState<string | null>(view.journal?.drainEstimate ?? view.drainEstimate ?? null);
+  const [expectedRestartSeconds, setExpectedRestartSeconds] = useState<number>(view.journal?.expectedRestartSeconds ?? view.expectedRestartSeconds ?? 60);
+  const [carryingOver, setCarryingOver] = useState<number>(view.journal?.carryingOver ?? view.carryingOver ?? 0);
 
   const isActive = journal !== null && !TERMINAL_UPDATE_PHASES.has(journal.phase);
   const shouldPoll = view.active || isActive || running || reconnecting;
@@ -2677,14 +2678,15 @@ export function UpdatesPageView({
             if (!cancelled) setReconnecting(true);
             return null;
           }
-          return r.json() as Promise<{ done?: boolean; journal?: UpdateJournalData | null; running?: boolean; version?: string; drainEstimate?: string | null }>;
+          return r.json() as Promise<{ done?: boolean; journal?: UpdateJournalData | null; running?: boolean; version?: string; expectedRestartSeconds?: number; carryingOver?: number }>;
         })
         .then((data) => {
           if (cancelled || !data) return;
           setReconnecting(false);
           if (data.journal !== undefined) setJournal(data.journal);
           if (data.running !== undefined) setRunning(data.running);
-          if (data.drainEstimate !== undefined) setDrainEstimate(data.drainEstimate);
+          if (typeof data.expectedRestartSeconds === "number") setExpectedRestartSeconds(data.expectedRestartSeconds);
+          if (typeof data.carryingOver === "number") setCarryingOver(data.carryingOver);
           if (data.version && data.version !== view.current) {
             setServedVersion(data.version);
             clearInterval(id);
@@ -2703,6 +2705,10 @@ export function UpdatesPageView({
     const id = setInterval(poll, 1500);
     return () => { cancelled = true; clearInterval(id); };
   }, [shouldPoll, view.current]);
+
+  const carrySummary = carryingOver > 0
+    ? `Expected restart: about ${expectedRestartSeconds}s · ${carryingOver} running ${carryingOver === 1 ? "agent" : "agents"} ${journal?.phase === "complete" ? "carried over" : "will carry over"}.`
+    : `Expected restart: about ${expectedRestartSeconds}s.`;
 
   const newerVersion = "version" in view.latest && view.latest.version !== servedVersion ? view.latest.version : null;
   const latestText =
@@ -2752,11 +2758,11 @@ export function UpdatesPageView({
       {journal ? (
         <KSettingsSection id="update-live" title={progressTitle} data-update-phase={journal.phase}>
           {reconnecting ? (
-            <KInfoLine>Console is restarting. This page reconnects automatically once the new version is ready.</KInfoLine>
+            <KInfoLine>Reconnecting automatically once the new version is ready. {carrySummary}</KInfoLine>
           ) : journal.error ? (
             <KNotice>{journal.error}</KNotice>
-          ) : isActive && drainEstimate ? (
-            <KInfoLine>{drainEstimate}</KInfoLine>
+          ) : isActive ? (
+            <KInfoLine>{carrySummary}</KInfoLine>
           ) : null}
           {!isActive && !journal.error && journal.detail ? <KNote>{journal.detail}</KNote> : null}
           <div className="k-srecs">
@@ -2785,7 +2791,7 @@ export function UpdatesPageView({
 
       {newerVersion !== null && !isActive && !reconnecting ? (
         <KSettingsSection id="updates-available" title={`Update to ${newerVersion}`}>
-          {drainEstimate ? <KNote>{drainEstimate}</KNote> : null}
+          <KNote>{carrySummary}</KNote>
           <SettingsSectionForm
             form={{
               id: "updates-install-form",
@@ -2796,12 +2802,12 @@ export function UpdatesPageView({
                 {
                   kind: "radios",
                   name: "when",
-                  legend: "How to update",
-                  current: "quick",
+                  legend: "When to update",
+                  current: "now",
                   items: [
-                    { value: "quick", label: "Quick", text: "Pause running agents with their work kept, restart, and resume them on the new version." },
-                    { value: "when-idle", label: "When idle", text: "Pause new work and wait for running work to finish." },
-                    { value: "tonight", label: "Tonight (03:00)", text: "Wait until 03:00, then update when idle." },
+                    { value: "now", label: "Now", text: "Start immediately. Running agents keep running and carry over." },
+                    { value: "when-idle", label: "When idle", text: "Wait until running work finishes without pausing new work." },
+                    { value: "tonight", label: "Tonight (03:00)", text: "Wait until 03:00, then update." },
                   ],
                 },
               ],

@@ -1,8 +1,9 @@
 /**
  * `toolroll update`: preview first, `--yes` to act (toolroll-update.ts does
- * the work). `--now` refuses while work runs; `--when-idle` (the default)
- * pauses new work and waits for running work; `--at HH:MM` waits for that
- * time first. `--rollback` returns to the previous runtime and its backup.
+ * the work). `--now` (the default) starts immediately and carries running
+ * agents over; `--when-idle` waits until no run is live without pausing
+ * admission; `--at HH:MM` waits for that time first. `--rollback` returns to
+ * the previous runtime and its backup.
  */
 import { homedir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,11 +26,10 @@ function sqlite(): typeof import("node:sqlite") {
 
 
 export const UPDATE_HELP = `toolroll update                 preview updating to the latest release
-toolroll update --yes           update: verify, let running work finish, back up, rehearse, switch, restart, check
+toolroll update --yes           update: verify, snapshot, switch, restart, adopt running work, health check
   --version X                   a specific release instead of the latest
-  --quick                       pause new work, stop running agents safely with work kept, and resume them after
-  --when-idle                   pause new work and wait for running work (the default)
-  --now                         refuse if any work is running
+  --now                         start immediately and carry running agents over (the default)
+  --when-idle                   wait until no run is live (without pausing admission), then update
   --at HH:MM                    wait until then (e.g. --at 03:00)
   --allow-downgrade             with --version, go back to an older release
 toolroll update --rollback [--yes]   return to the previous version and its database backup
@@ -59,15 +59,15 @@ export type UpdateCliDeps = {
 export async function runUpdateCommand(args: readonly string[], write: (line: string) => void, deps: UpdateCliDeps = {}): Promise<number> {
   const has = (name: string) => args.includes(`--${name}`);
   const value = (name: string) => { const at = args.indexOf(`--${name}`); return at >= 0 ? args[at + 1] : undefined; };
-  const known = new Set(["--yes", "--quick", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--by", "--db", "--id", "--allow-downgrade", "--help"]);
+  const known = new Set(["--yes", "--now", "--when-idle", "--at", "--version", "--rollback", "--resume", "--cancel", "--status", "--by", "--db", "--id", "--allow-downgrade", "--help"]);
   const unknown = args.filter((arg, i) => arg.startsWith("--") && !known.has(arg) && !["--at", "--version", "--by", "--db", "--id"].includes(args[i - 1] ?? ""));
   if (has("help")) { write(UPDATE_HELP); return 0; }
   if (unknown.length > 0) { write(`Unknown option ${unknown[0]}.\n${UPDATE_HELP}`); return 2; }
-  const modes = ["quick", "now", "when-idle", "at"].filter(has);
-  if (modes.length > 1) { write("Choose one of --quick, --now, --when-idle or --at."); return 2; }
+  const modes = ["now", "when-idle", "at"].filter(has);
+  if (modes.length > 1) { write("Choose one of --now, --when-idle or --at."); return 2; }
   const at = value("at");
   if (has("at") && !/^([01]\d|2[0-3]):[0-5]\d$/.test(at ?? "")) { write("--at takes a time like 03:00."); return 2; }
-  const when: When = has("quick") ? "quick" : has("now") ? "now" : has("at") ? "at" : "when-idle";
+  const when: When = has("when-idle") ? "when-idle" : has("at") ? "at" : "now";
   const databaseFile = deps.databaseFile ?? value("db") ?? databasePath(process.env, homedir());
   const stateDir = dirname(databaseFile);
   const actor = value("by") ?? userInfo().username;
@@ -78,8 +78,11 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
     const status = runtimeUpdateStatus(stateDir, system().now());
     const j = status.journal;
     if (!j) { write("No update has run here."); return 0; }
-    const estimate = status.drainEstimate ? ` ${status.drainEstimate.words}.` : "";
-    write(`${j.kind === "update" ? "Update" : "Rollback"} ${j.from.version} → ${j.to.version}: ${j.phase}. ${j.detail}${estimate}`);
+    const restartPart = ` Expected restart: about ${status.expectedRestartSeconds}s.`;
+    const carriedPart = status.carryingOver > 0
+      ? ` ${status.carryingOver} running ${status.carryingOver === 1 ? "agent" : "agents"} ${j.phase === "complete" ? "carried over" : "will carry over"}.`
+      : "";
+    write(`${j.kind === "update" ? "Update" : "Rollback"} ${j.from.version} → ${j.to.version}: ${j.phase}. ${j.detail}${restartPart}${carriedPart}`);
     return 0;
   }
   if (has("cancel")) { write(requestRuntimeUpdateCancel(stateDir)); return 0; }
@@ -107,7 +110,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
       write(`Roll back ${last.to.version} → ${last.from.version}, with the database as it was before the update (${last.finishedAt?.slice(0, 16).replace("T", " ") ?? "unknown"} UTC).`);
       const since = recordsSince(databaseFile, last.finishedAt ?? last.updatedAt);
       if (since > 0) write(`${since} ledger ${since === 1 ? "entry was" : "entries were"} recorded since then. They are set aside in a backup of the current database, not merged back.`);
-      write("New work pauses and running work finishes first. Add --yes to roll back.");
+      write("Running agents carry over when supported, or stop safely with their work kept. Add --yes to roll back.");
       return 0;
     }
     const outcome = await startRuntimeRollback({ stateDir, databaseFile, current, actor, when }, system());
@@ -130,7 +133,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   if (version === current.version) {
     if (!has("yes")) {
       write(driftLine!);
-      write(`Add --yes to bring them together: Toolroll ${version} is downloaded again and verified as an update is, ${when === "now" ? "refusing if any work is running" : when === "quick" ? "stopping running agents with their work kept and resuming them after" : "running work finishes first"}, the database is backed up and rehearsed, and the service and the toolroll command are pointed at it.`);
+      write(`Add --yes to bring them together: Toolroll ${version} is downloaded again and verified as an update is, ${when === "when-idle" ? "waiting until no run is live without pausing admission" : when === "at" ? `waiting until ${at}` : "carrying running agents over without pausing work"}, the database is backed up and rehearsed, and the service and the toolroll command are pointed at it.`);
       return 0;
     }
     if (when === "at") write(`Waiting until ${at}. Keep this running.`);
@@ -145,7 +148,7 @@ export async function runUpdateCommand(args: readonly string[], write: (line: st
   if (!has("yes")) {
     write(`Update Toolroll ${current.version} → ${version}.`);
     if (driftLine !== null) write(`${driftLine} This update moves both to ${version}.`);
-    write(`${when === "now" ? "Refuses if any work is running" : when === "quick" ? "Pauses new work, stops running agents at a safe point with their work kept, and resumes them after the update" : when === "at" ? `Waits until ${at}, then pauses new work and lets running work finish` : "Pauses new work and lets running work finish"}; verifies the package came from ap9000/toolroll's publish workflow; backs up and rehearses the database; keeps ${current.version} for toolroll update --rollback.`);
+    write(`${when === "when-idle" ? "Waits until no run is live (without pausing admission)" : when === "at" ? `Waits until ${at}, then carries running agents over` : "Starts immediately and carries running agents over without pausing work"}; verifies the package came from ap9000/toolroll's publish workflow; backs up and rehearses the database; keeps ${current.version} for toolroll update --rollback.`);
     write("Add --yes to update.");
     return 0;
   }

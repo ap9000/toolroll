@@ -25,6 +25,8 @@ describe("the update journal contracts", () => {
         { name: "step phase must still be text", input: { ...runtimeLegacy, steps: [{ phase: null, at: runtimeLegacy.startedAt }] }, paths: ["steps[0].phase"] },
         { name: "step time must still be text", input: { ...runtimeLegacy, steps: [{ phase: "future-step", at: null }] }, paths: ["steps[0].at"] },
         { name: "missing source runtime", input: { ...runtimeLegacy, from: null }, paths: ["from"] },
+        { name: "removed quick mode is refused", input: { ...runtimeLegacy, when: "quick" }, paths: ["when"] },
+        { name: "unknown when mode is refused", input: { ...runtimeLegacy, when: "future-schedule" }, paths: ["when"] },
       ],
     });
     expect(Object.keys(runtimeUpdateJournalSchema.shape)).toContain("waiting");
@@ -34,7 +36,7 @@ describe("the update journal contracts", () => {
     // Synthetic saved journals: undefined becomes a missing key, as it does on disk.
     for (const info of [undefined, null, 7, false, "legacy value", ["legacy", null], { laterField: true }]) {
       const bytes = JSON.stringify({
-        ...runtimeCurrent, kind: "future-kind", when: "future-schedule", phase: "future-phase",
+        ...runtimeCurrent, kind: "future-kind", when: "now", phase: "future-phase",
         steps: [{ phase: "future-step", at: runtimeLegacy.startedAt, laterField: true }],
         actor: info, detail: info, error: info, finishedAt: info, notes: info, seen: info, laterField: true,
       }, null, 2);

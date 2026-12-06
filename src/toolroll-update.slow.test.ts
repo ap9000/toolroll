@@ -7,9 +7,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { bindHandBackResume, handBackResumeCandidate, handBackServiceStoppedReview, openStore, settleProcesslessClaims } from "./store.js";
-import { UPDATE_PAUSED } from "./update-gate.js";
-import { abandonRuntimeUpdate, checkProvenance, estimateUpdateDrain, handedBackTasksOf, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
+import { MAX_CRASH_RECOVERIES, openStore, rebindAdoptedRunClaim, retireCrashedRunHost, settleProcesslessClaims, taskCrashRecoveryCount } from "./store.js";
+import { readRuntimeUpdateJournal } from "./contracts/update-journal.js";
+import { createRunHostDir, inspectRunHost, liveRunHostRuntimes, readRunHostRecord, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, tailRunHost, writeRunHostRecord } from "./run-host.js";
+import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import { abandonRuntimeUpdate, checkProvenance, countOpenAgents, estimateRestartSeconds, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
@@ -50,7 +52,10 @@ test("saved unknown phases and unchecked information keep status and recovery ac
     if ("refused" in prepared) throw Error(prepared.refused);
     const info = { actor: null, detail: null, error: null, finishedAt: null, notes: { legacy: true }, seen: null };
     const step = { phase: "future-step", at: prepared.startedAt, laterField: true };
-    const saved = { ...prepared, ...info, kind: "future-kind", when: "future-schedule", phase: "future-phase", steps: [step] };
+    const saved = { ...prepared, ...info, kind: "future-kind", when: "now" as const, phase: "future-phase", steps: [step] };
+    // c8-no-drain (Finding #68): journal `when` strictly accepts only now | when-idle | at (never "quick").
+    expect(readRuntimeUpdateJournal({ ...prepared, when: "quick" }).ok).toBe(false);
+    expect(readRuntimeUpdateJournal({ ...prepared, when: "future-schedule" }).ok).toBe(false);
     const bytes = JSON.stringify(saved, null, 2);
     const file = join(f.stateDir, "toolroll-update.json");
     writeFileSync(file, bytes);
@@ -100,7 +105,7 @@ test("c1: a failed health check restores the previous runtime and database on it
 });
 
 test("c1: an updater that dies at any step resumes from its journal and finishes", async () => {
-  for (const crashAt of ["draining", "backing-up", "switching", "restarting", "health"] as const) {
+  for (const crashAt of ["verifying", "backing-up", "switching", "restarting", "health"] as const) {
     const f = fixture();
     try {
       await expect(f.start({ checkpoint: phase => { if (phase === crashAt) throw Object.assign(Error("crash"), { simulatedCrash: true }); } })).rejects.toThrow("crash");
@@ -171,32 +176,35 @@ test("a rehearsal that would lose saved rows is refused and new work resumes", a
   } finally { f.close(); }
 });
 
-test("c3: --now refuses while work runs and names it; a ledger entry records the refusal", async () => {
+test("c8-no-drain: --now starts immediately while work runs without pausing admission", async () => {
   const f = fixture();
   try {
     f.startRun();
     const outcome = await f.start({}, "now");
-    expect(outcome.phase).toBe("refused");
-    expect(outcome.message).toMatch(/Work is running: running T-1 \(Keep my work\)/);
-    expect(f.calls).toEqual(["install"]);
+    expect(outcome.phase).toBe("complete");
+    expect(f.calls).toEqual(["install", "stop", "rehearse", "restart", "health"]);
     expect(f.paused()).toBe(false);
-    expect(f.ledger().map(e => [e.action, e.outcome])).toEqual([["toolroll update refused", "refused"]]);
+    expect(f.ledger().map(e => [e.action, e.outcome])).toEqual([["toolroll updated", "complete"]]);
   } finally { f.close(); }
 });
 
-test("c3: --when-idle pauses new work, waits for running work, then updates", async () => {
+test("c8-no-drain: --when-idle waits read-only for running work without pausing new work, then updates", async () => {
   const f = fixture();
   try {
     const run = f.startRun();
     const waits: string[] = [];
     const outcome = await f.start({ sleep: async () => {
       waits.push(readRuntimeUpdate(f.stateDir)!.detail);
-      expect(f.paused()).toBe(true);
-      const d = f.db(); try { expect(() => d.exec("INSERT INTO claim(task_ref, lease_id) VALUES (1, 'x')")).toThrow(UPDATE_PAUSED); } finally { d.close(); }
+      expect(f.paused()).toBe(false);
+      // Admission stays completely open while waiting for idle.
+      const d = f.db(); try {
+        d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,1,1,'r','x','2999-01-01T00:00:00Z','x')").run(`open-${waits.length}`);
+        d.prepare("DELETE FROM claim WHERE lease_id=?").run(`open-${waits.length}`);
+      } finally { d.close(); }
       if (waits.length === 2) f.finishRun(run);
     } }, "when-idle");
     expect(waits).toHaveLength(2);
-    expect(waits[0]).toMatch(/New work is paused\. Waiting for running T-1/);
+    expect(waits[0]).toMatch(/Waiting for 1 running agent to finish.*new work stays open/);
     expect(outcome.phase).toBe("complete");
     expect(f.ledger().map(e => e.action)).toEqual(["toolroll updated"]);
   } finally { f.close(); }
@@ -248,14 +256,15 @@ test("toolroll update: npx is current, previews change nothing, --now and --when
     expect(lines.join("\n")).toMatch(/Update Toolroll 0\.6\.0 → 0\.7\.0[\s\S]*Add --yes to update/);
     expect(f.calls).toEqual([]);
     expect(await runUpdateCommand(["--now", "--at", "03:00"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(2);
-    f.startRun();
-    expect(await runUpdateCommand(["--yes", "--now"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(1);
-    expect(lines.pop()).toMatch(/Work is running: running T-1/);
+    expect(await runUpdateCommand(["--quick"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(2);
     expect(await runUpdateCommand(["--yes", "--version", "0.6.0"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(0);
     expect(lines.pop()).toBe("Toolroll 0.6.0 is current.");
     expect(await runUpdateCommand(["--yes", "--version", "0.5.0"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(1);
     expect(lines.pop()).toBe("Toolroll 0.5.0 is older than 0.6.0. Add --allow-downgrade to go back to it.");
     expect(await runUpdateCommand(["--rollback"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(1);
+    // --yes --now updates immediately even while work is running.
+    f.startRun();
+    expect(await runUpdateCommand(["--yes", "--now"], write, { ...deps, method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" } })).toBe(0);
   } finally { f.close(); }
 });
 
@@ -288,12 +297,10 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec(page)![1]!;
     const post = async (fields: Record<string, string>, path = "/settings/updates") => decodeURIComponent((await fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, version: "0.7.0", ...fields }), redirect: "manual" })).headers.get("location") ?? "");
     expect(await post({ when: "now", password: "wrong" })).toContain("problem=Enter your Toolroll password");
-    const run = f.startRun();
-    expect(await post({ when: "now", password: alex.token })).toMatch(/problem=Work is running: running T-1 \(Keep my work\)/);
-    expect(launched).toEqual([]);
-    f.finishRun(run);
     expect(await post({ when: "now", password: alex.token, version: "0.5.0" })).toContain("problem=Toolroll 0.5.0 is not newer than 0.6.0");
     expect(launched).toEqual([]);
+    // Updating while a run is active succeeds immediately (running agents carry over).
+    f.startRun();
     expect(await post({ when: "now", password: alex.token })).toContain("said=Updating to 0.7.0.");
     expect(launched[0]).toMatchObject({ databaseFile: f.databaseFile, id: readRuntimeUpdate(f.stateDir)!.id });
     expect(readRuntimeUpdate(f.stateDir)).toMatchObject({ when: "now", actor: "alex", to: { version: "0.7.0" } });
@@ -727,48 +734,60 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
 
 // ---- 0.8.0 re-review follow-ups: provenance identity and the recovery paths ----
 
-// ---- quick update: hold at request, processless claims, quick hand-back/resume, drain estimate ----
+// ---- adopt-on-restart, no-drain updates: no admission pause, processless claims, live host adoption, status ----
 
-test("c2-pause-at-request: no claim, run or lead turn is admitted while a download blocks; hold lifts on refusal, verify failure, cancel, abandon and dead updater", async () => {
-  // 1. Hold is installed before download starts and blocks new claim, run, mate_turn and chat_turn.
-  for (const mode of ["when-idle", "quick", "now"] as const) {
+function sandboxAwareProbe(): ProcessProbe {
+  const realWorks = realProcessProbe.start(process.pid) !== null;
+  if (realWorks) return realProcessProbe;
+  const starts = new Map<number, string>();
+  return {
+    exists: realProcessProbe.exists,
+    start: (pid: number) => {
+      if (realProcessProbe.exists(pid) === "absent") return null;
+      let s = starts.get(pid);
+      if (s === undefined) { s = "2026-09-29T20:00:00.000Z"; starts.set(pid, s); }
+      return s;
+    },
+  };
+}
+
+test("c2-no-pause: work stays open during download, verify, backup and rehearsal; dead updater in any pre-switch phase cleans up", async () => {
+  // 1. No admission triggers are ever installed; new claim, run, mate_turn and chat_turn all succeed during download.
+  for (const mode of ["now", "when-idle"] as const) {
     const f = fixture();
     try {
-      let sawHoldDuringDownload = false;
+      let checkedDuringDownload = false;
       const outcome = await f.start({
         download: async () => {
-          expect(f.paused()).toBe(true);
+          expect(f.paused()).toBe(false);
           const d = f.db();
           try {
-            expect(() => d.exec("INSERT INTO claim(lease_id) VALUES('during-download')")).toThrow(UPDATE_PAUSED);
-            expect(() => d.exec("INSERT INTO run(task_ref,lease_id,runner,role,started_at) VALUES(1,'new-lease','r','builder','x')")).toThrow(UPDATE_PAUSED);
-            expect(() => d.exec("INSERT INTO mate_turn(id) VALUES(1)")).toThrow(UPDATE_PAUSED);
-            expect(() => d.exec("INSERT INTO chat_turn(id) VALUES(1)")).toThrow(UPDATE_PAUSED);
+            const triggers = d.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").all();
+            expect(triggers).toEqual([]);
+            const at = "2026-09-29T20:00:00.000Z";
+            d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
+            const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+            d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('during-download',?,1,'r',?,?,?)").run(ref1, at, "2026-09-29T21:00:00.000Z", at);
+            const runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at) VALUES(?,'during-download','r','builder','toolroll/T-1','/tmp/wt-dl',?)").run(ref1, at).lastInsertRowid);
+            // Finish the test run so --when-idle doesn't spin waiting on it.
+            d.prepare("UPDATE run SET outcome='built', finished_at=? WHERE id=?").run(at, runId);
+            d.prepare("UPDATE claim SET released_at=?, released_by='released' WHERE lease_id='during-download'").run(at);
           } finally { d.close(); }
-          sawHoldDuringDownload = true;
+          checkedDuringDownload = true;
           return TARBALL;
         },
       }, mode);
-      expect(sawHoldDuringDownload).toBe(true);
+      expect(checkedDuringDownload, outcome.message).toBe(true);
       expect(outcome.phase).toBe("complete");
       expect(f.paused()).toBe(false);
     } finally { f.close(); }
   }
 
-  // 2. Hold lifts on: (a) --now refusal, (b) verify failure, (c) cancel during download, (d) abandonRuntimeUpdate, (e) dead updater in scheduled/verifying.
+  // 2. Verify failure, cancel during download, abandonRuntimeUpdate, and dead updater in scheduled/verifying/backing-up/rehearsing (Finding #70).
   {
     const f = fixture();
     try {
-      f.startRun();
-      const refused = await f.start({}, "now");
-      expect(refused.phase).toBe("refused");
-      expect(f.paused()).toBe(false);
-    } finally { f.close(); }
-  }
-  {
-    const f = fixture();
-    try {
-      const bad = await f.start({ download: async () => new TextEncoder().encode("tampered") }, "quick");
+      const bad = await f.start({ download: async () => new TextEncoder().encode("tampered") }, "now");
       expect(bad.phase).toBe("refused");
       expect(f.paused()).toBe(false);
     } finally { f.close(); }
@@ -778,11 +797,11 @@ test("c2-pause-at-request: no claim, run or lead turn is admitted while a downlo
     try {
       const cancelled = await f.start({
         download: async () => {
-          expect(f.paused()).toBe(true);
+          expect(f.paused()).toBe(false);
           expect(requestRuntimeUpdateCancel(f.stateDir)).toMatch(/Cancelling/);
           return TARBALL;
         },
-      }, "quick");
+      }, "now");
       expect(cancelled.phase).toBe("cancelled");
       expect(f.paused()).toBe(false);
     } finally { f.close(); }
@@ -790,24 +809,24 @@ test("c2-pause-at-request: no claim, run or lead turn is admitted while a downlo
   {
     const f = fixture();
     try {
-      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "quick" }, f.system.now());
+      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "now" }, f.system.now());
       if ("refused" in prep) throw Error(prep.refused);
-      expect(f.paused()).toBe(true);
+      expect(f.paused()).toBe(false);
       abandonRuntimeUpdate(f.stateDir, prep.id, "launch failed", f.system.now());
       expect(f.paused()).toBe(false);
       expect(readRuntimeUpdate(f.stateDir)?.phase).toBe("refused");
     } finally { f.close(); }
   }
-  for (const crashPhase of ["scheduled", "verifying"] as const) {
+  for (const crashPhase of ["scheduled", "verifying", "backing-up", "rehearsing"] as const) {
     const f = fixture();
     try {
-      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "quick" }, f.system.now());
+      const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "now" }, f.system.now());
       if ("refused" in prep) throw Error(prep.refused);
-      if (crashPhase === "verifying") {
-        await expect(resumeRuntimeUpdate(f.stateDir, { ...f.system, checkpoint: phase => { if (phase === "verifying") throw Object.assign(Error("crash"), { simulatedCrash: true }); } }, prep.id)).rejects.toThrow("crash");
+      if (crashPhase !== "scheduled") {
+        await expect(resumeRuntimeUpdate(f.stateDir, { ...f.system, checkpoint: phase => { if (phase === crashPhase) throw Object.assign(Error("crash"), { simulatedCrash: true }); } }, prep.id)).rejects.toThrow("crash");
       }
       expect(readRuntimeUpdate(f.stateDir)?.phase).toBe(crashPhase);
-      expect(f.paused()).toBe(true);
+      expect(f.paused()).toBe(false);
       const released = releaseStalledUpdate(f.stateDir, f.system.now());
       expect(released).not.toBeNull();
       expect(f.paused()).toBe(false);
@@ -816,27 +835,27 @@ test("c2-pause-at-request: no claim, run or lead turn is admitted while a downlo
   }
 });
 
-test("c3-never-stuck: processless claims made before the pause drain and requeue with no strike, and a stop on a processless run settles on tick", async () => {
+test("c3-never-stuck: processless claims made before an update requeue with no strike, and a stop on a processless run settles on tick", async () => {
   const f = fixture();
   try {
     const past = "2026-09-29T19:55:00.000Z";
     const d = f.db();
     try {
-      // Task 1: claimed before pause with an open run that never started a provider process (0 run_process, no provider_started_at).
+      // Task 1: claimed with an open run that never started a provider process (0 run_process, no provider_started_at).
       d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
       d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
       const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
       d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-1',?,1,'worker',?,?,?)").run(ref1, past, "2026-09-29T21:00:00.000Z", past);
       d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,branch,worktree,started_at) VALUES(?,'lease-1','worker','builder','toolroll/T-1',?,?)").run(ref1, join(f.root, "wt-t1"), past);
 
-      // Task 2: claimed before pause with NO run row at all.
+      // Task 2: claimed with NO run row at all.
       d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-2','Claimed only','running',?,?)").run(past, past);
       d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-2')");
       const ref2 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
       d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-2',?,1,'worker',?,?,?)").run(ref2, past, "2026-09-29T21:00:00.000Z", past);
     } finally { d.close(); }
 
-    const outcome = await f.start({}, "when-idle");
+    const outcome = await f.start({}, "now");
     expect(outcome.phase).toBe("complete");
     expect(f.paused()).toBe(false);
     const after = f.db();
@@ -867,139 +886,176 @@ test("c3-never-stuck: processless claims made before the pause drain and requeue
   } finally { f.close(); }
 });
 
-test("c4-quick-resume: quick update hands running builds back with no strike, records session, resumes Claude/Codex warm and ACP/Pi cold, reruns reviewers, and rollback restores cleanly", async () => {
+test("c4-adopt: detached run host survives update, is adopted by pid/identity/digest/v1 with full output, and crashed hosts cap at 2 recoveries", async () => {
   const f = fixture();
+  const probe = sandboxAwareProbe();
+  let hostPid = 0;
   try {
-    const startedAt = "2026-09-29T19:59:50.000Z";
-    const worktree = join(f.root, "wt-1");
+    const worktree = join(f.root, "wt-adopt");
     mkdirSync(worktree, { recursive: true });
-    let runClaude = 0, runAcp = 0;
+    const startedAt = "2026-09-29T19:59:50.000Z";
     const d = f.db();
+    let runId = 0, ref1 = 0;
     try {
       d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
       d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
-      const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
-      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-c',?,1,'worker',?,?,?)").run(ref1, startedAt, "2026-09-29T21:00:00.000Z", startedAt);
-      runClaude = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,base_revision,session_id,scope_digest,profile_digest,started_at,provider_started_at) VALUES(?,'lease-c','worker','builder','claude','toolroll/T-1',?,'base-sha','sess-claude-1','scope-d','prof-d',?,?)").run(ref1, worktree, startedAt, startedAt).lastInsertRowid);
-
-      d.prepare("INSERT INTO task(id,title,state,created_at,updated_at) VALUES('T-2','ACP build','running',?,?)").run(startedAt, startedAt);
-      d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-2')");
-      const ref2 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
-      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-a',?,1,'worker',?,?,?)").run(ref2, startedAt, "2026-09-29T21:00:00.000Z", startedAt);
-      runAcp = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,base_revision,session_id,scope_digest,profile_digest,started_at,provider_started_at) VALUES(?,'lease-a','worker','builder','opencode','toolroll/T-2',?,'base-sha','sess-acp-1','scope-d','prof-d',?,?)").run(ref2, worktree, startedAt, startedAt).lastInsertRowid);
+      ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
+      d.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES('lease-adopt',?,1,'old-worker',?,?,?)").run(ref1, startedAt, "2026-09-29T21:00:00.000Z", startedAt);
+      runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-adopt','old-worker','builder','claude','toolroll/T-1',?,?,?)").run(ref1, worktree, startedAt, startedAt).lastInsertRowid);
     } finally { d.close(); }
 
-    const outcome = await f.start({
-      quickWaitMs: 5_000,
-      stopService: async unit => {
-        // Simulate the worker's safe shutdown hand-back when launchd stops it: claim released as 'interrupted',
-        // run finished as failed/interrupted, task requeued with zero strikes.
-        const db = f.db();
-        try {
-          const at = "2026-09-29T20:00:06.000Z";
-          db.prepare("UPDATE claim SET released_at=?, released_by='interrupted' WHERE released_at IS NULL").run(at);
-          db.prepare("UPDATE run SET outcome='failed', reason='interrupted', finished_at=? WHERE outcome IS NULL").run(at);
-          db.prepare("UPDATE task SET state='queued', updated_at=? WHERE state='running'").run(at);
-        } finally { db.close(); }
-        await f.system.stopService(unit);
-      },
-    }, "quick");
+    // Spawn a REAL detached run host that waits for a release sentinel file, prints output, and exits 0.
+    const sentinel = join(f.root, "release-agent.flag");
+    const agentCode = `const fs = require("fs");
+process.stdout.write("before-restart\\n");
+const wait = setInterval(() => {
+  if (fs.existsSync(${JSON.stringify(sentinel)})) {
+    clearInterval(wait);
+    process.stdout.write("after-restart\\n");
+    process.exit(0);
+  }
+}, 25);`;
+    const cliDist = join(dirname(new URL(import.meta.url).pathname), "..", "dist");
+    const hostDir = createRunHostDir(f.stateDir, runId);
+    const launched = spawnRunHost({
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      runtimeDist: f.oldDist,
+      hostDir,
+      transport: "plain",
+      file: process.execPath,
+      args: ["-e", agentCode],
+      cwd: worktree,
+      env: { PATH: process.env["PATH"] ?? "" },
+      secretEnv: [],
+      owner: "builder",
+      timeoutMs: 30_000,
+    }, {
+      command: (specPath, gated) => ({ file: process.execPath, args: [join(cliDist, "cli.js"), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])] }),
+      probe,
+    });
+    writeRunHostRecord(f.stateDir, {
+      v: RUN_HOST_PROTOCOL_VERSION,
+      runId,
+      hostDir,
+      specPath: launched.specPath,
+      specDigest: launched.specDigest,
+      runtimeDist: f.oldDist,
+      pid: launched.pid,
+      started: launched.started,
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: ref1,
+      taskId: "T-1",
+      leaseId: "lease-adopt",
+      branch: "toolroll/T-1",
+      worktree,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: startedAt,
+    });
+    launched.releaseGate();
+    hostPid = launched.pid;
+    expect(launched.pid).toBeGreaterThan(0);
 
-    expect(outcome.ok).toBe(true);
+    // Run an update while the detached run host is live: update completes and leaves the host untouched.
+    const outcome = await f.start({ hostProbe: probe }, "now");
     expect(outcome.phase).toBe("complete");
-    expect(outcome.journal!.quick?.handedBack).toHaveLength(2);
-    expect(handedBackTasksOf(f.stateDir).map(h => h.taskId)).toEqual(["T-1", "T-2"]);
+    // Host is STILL alive with the exact same pid & passes identity/specDigest/v1 inspection.
+    const inspected = inspectRunHost(f.stateDir, runId, probe);
+    expect(inspected.status).toBe("alive");
+    if (inspected.status !== "alive") throw new Error("expected alive");
+    expect(inspected.record.pid).toBe(launched.pid);
+    // Prune keeps the old runtime dist because a live host references it.
+    expect(liveRunHostRuntimes(f.stateDir, probe)).toContain(f.oldDist);
 
-    // Verify resume semantics on the new version: Claude binds its saved session once; ACP goes cold; 0 strikes.
+    // Rebind claim to the new worker and release the agent to finish after the restart.
     const store = openStore(f.databaseFile);
     try {
-      const ref1 = Number(store.raw().prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
-      const ref2 = Number(store.raw().prepare("SELECT id FROM task_ref WHERE external_id='T-2'").get()!["id"]);
+      rebindAdoptedRunClaim(store, runId, "new-worker", "inc-2", new Date("2026-09-29T20:01:00.000Z"));
+      expect(store.raw().prepare("SELECT runner FROM claim WHERE lease_id='lease-adopt'").get()!["runner"]).toBe("new-worker");
+      writeFileSync(sentinel, "go");
+      const tailed = await tailRunHost(inspected.record, { probe });
+      expect(tailed.kind).toBe("exited");
+      if (tailed.kind !== "exited") throw new Error("expected exited");
+      expect(tailed.exit.code).toBe(0);
+      expect(tailed.exit.stdout).toContain("before-restart");
+      expect(tailed.exit.stdout).toContain("after-restart");
+      removeRunHostRecord(f.stateDir, runId);
+      expect(readRunHostRecord(f.stateDir, runId)).toBeNull();
       expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref1)!["strikes"]).toBe(0);
-      expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref2)!["strikes"]).toBe(0);
 
-      // ACP (opencode) does NOT resume session across restart (goes cold from kept worktree & progress notes).
-      expect(handBackResumeCandidate(store, ref2, "opencode", "toolroll/T-2")).toBeNull();
-
-      // Claude binds the saved session once, and a second attempt goes cold.
-      const nextRun1 = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,parent_run,started_at) VALUES(?,'lease-c2','worker','builder','claude','toolroll/T-1',?,?,?)").run(ref1, worktree, runClaude, "2026-09-29T20:01:00.000Z").lastInsertRowid);
-      const cand1 = handBackResumeCandidate(store, ref1, "claude", "toolroll/T-1", nextRun1);
-      expect(cand1).not.toBeNull();
-      expect(cand1!.tried).toBe(false);
-      expect(cand1!.run.id).toBe(runClaude);
-      expect(bindHandBackResume(store, nextRun1, runClaude, "sess-claude-1")).toEqual({ ok: true });
-      expect(store.getRun(nextRun1)?.sessionId).toBe("sess-claude-1");
-
-      // A second retry sees tried === true and refuses to re-bind the session.
-      const nextRun2 = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'lease-c3','worker','builder','claude','toolroll/T-1',?,?)").run(ref1, worktree, "2026-09-29T20:02:00.000Z").lastInsertRowid);
-      expect(handBackResumeCandidate(store, ref1, "claude", "toolroll/T-1", nextRun2)?.tried).toBe(true);
-      expect(bindHandBackResume(store, nextRun2, runClaude, "sess-claude-1").ok).toBe(false);
-
-      // Service-stopped reviewer re-opens its review_request so it reruns automatically.
-      const builtRun = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,outcome,finished_at,started_at) VALUES(?,'lease-done','worker','builder','claude','toolroll/T-1',?,'built',?,?)").run(ref1, worktree, "2026-09-29T20:03:00.000Z", "2026-09-29T20:02:30.000Z").lastInsertRowid);
-      const revReq = Number(store.raw().prepare("INSERT INTO review_request(run,requested_by,basis,origin,requested_at,consumed_at,consumed_reason) VALUES(?,'automatic review','human','automatic',?,?,?)").run(builtRun, "2026-09-29T20:03:00.000Z", "2026-09-29T20:03:01.000Z", "admitted").lastInsertRowid);
-      const revRun = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,parent_run,review_attempt,provider,started_at) VALUES(?,'review:1','worker','reviewer',?,1,'claude',?)").run(ref1, builtRun, "2026-09-29T20:03:01.000Z").lastInsertRowid);
-      store.raw().prepare("UPDATE review_request SET reviewer_run=? WHERE id=?").run(revRun, revReq);
-      store.raw().prepare("INSERT INTO build_review(run,task_id,repo,state,request,reviewer_run,queued_at) VALUES(?,'T-1','/repo','pending',?,?,?)").run(builtRun, revReq, revRun, "2026-09-29T20:03:00.000Z");
-      expect(handBackServiceStoppedReview(store, revRun, revReq, builtRun, new Date("2026-09-29T20:03:05.000Z"))).toBe(true);
-      expect(store.getRun(revRun)).toMatchObject({ outcome: "failed", reason: "service-stop" });
-      expect(store.openReviewRequests().map(r => r.id)).toContain(revReq);
-      expect(store.raw().prepare("SELECT state, reviewer_run FROM build_review WHERE run=?").get(builtRun)).toEqual({ state: "pending", reviewer_run: null });
-
-      // Close test-only open runs so rollback below can drain cleanly.
-      store.raw().prepare("UPDATE run SET outcome='interrupted', finished_at=? WHERE outcome IS NULL").run("2026-09-29T20:04:00.000Z");
+      // Crash recovery cap: 2 crashes requeue with worktree kept & 0 strikes; 3rd crash fails with plain reason.
+      expect(MAX_CRASH_RECOVERIES).toBe(2);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const at = `2026-09-29T20:0${attempt + 1}:00.000Z`;
+        store.raw().prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
+        store.raw().prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,expires_at,heartbeat_at) VALUES(?,?,?, 'new-worker',?,?,?)").run(`lease-crash-${attempt}`, ref1, attempt + 10, at, "2026-09-29T21:00:00.000Z", at);
+        const crashRun = Number(store.raw().prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,?,'new-worker','builder','claude','toolroll/T-1',?,?,?)").run(ref1, `lease-crash-${attempt}`, worktree, at, at).lastInsertRowid);
+        const retired = retireCrashedRunHost(store, crashRun, "Run host exited unexpectedly without an exit record.", new Date(at));
+        if (attempt <= MAX_CRASH_RECOVERIES) {
+          expect(retired.action).toBe("requeued");
+          expect(store.getTask("T-1")?.state).toBe("queued");
+          expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref1)!["strikes"]).toBe(0);
+          expect(taskCrashRecoveryCount(store, ref1)).toBe(attempt);
+        } else {
+          expect(retired.action).toBe("failed");
+          expect(retired.message).toMatch(/after 2 crash recoveries/);
+          expect(store.getTask("T-1")?.state).toBe("failed");
+          expect(store.getRun(crashRun)?.reason).toBe("crash-recovery-limit");
+        }
+      }
     } finally { store.close(); }
+  } finally {
+    if (hostPid > 1) { try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ } }
+    f.close();
+  }
+}, 30_000);
 
-    // Rollback after a quick update restores the handed-back queued state cleanly.
-    const back = await startRuntimeRollback({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: outcome.journal!.to, actor: "ada", when: "when-idle" }, f.system);
-    expect(back.ok).toBe(true);
-    expect(back.phase).toBe("complete");
-    const restoredDb = f.db();
-    try {
-      expect(restoredDb.prepare("SELECT id, state FROM task WHERE id IN ('T-1','T-2') ORDER BY id").all()).toEqual([{ id: "T-1", state: "queued" }, { id: "T-2", state: "queued" }]);
-    } finally { restoredDb.close(); }
-    expect(runAcp).toBeGreaterThan(0);
-  } finally { f.close(); }
-});
-
-test("c5-status: drain estimate reports median remaining time for when-idle, ~1 min for quick, and CLI --status / --quick preview print it", async () => {
+test("c5-status & c8-no-drain: status shows expected restart time (60s default & recent median) and carrying-over count; --quick is refused", async () => {
   const f = fixture();
   try {
     const now = new Date("2026-09-29T20:15:00.000Z");
+    // Default expected restart time before any completed updates is 60 seconds.
+    expect(estimateRestartSeconds(f.stateDir)).toBe(60);
+
+    // Seed 3 open runs -> carryingOver = 3.
     const d = f.db();
     try {
       d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
       const ref1 = Number(d.prepare("SELECT id FROM task_ref WHERE external_id='T-1'").get()!["id"]);
-      // Seed 3 finished claude builds taking 14, 15, 16 minutes (median = 15 minutes).
-      for (const mins of [14, 15, 16]) {
-        const s = new Date(now.getTime() - (mins + 30) * 60_000).toISOString();
-        const e = new Date(now.getTime() - 30 * 60_000).toISOString();
-        d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,outcome,started_at,finished_at) VALUES(?,'done','w','builder','claude','toolroll/T-1','/tmp/wt','built',?,?)").run(ref1, s, e);
-      }
-      // Three builds started 3 minutes ago -> ~12 minutes left.
-      const started = new Date(now.getTime() - 3 * 60_000).toISOString();
       for (let i = 0; i < 3; i++) {
-        d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'live','w','builder','claude','toolroll/T-1','/tmp/wt',?)").run(ref1, started);
+        d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at) VALUES(?,'live','w','builder','claude','toolroll/T-1','/tmp/wt',?)").run(ref1, "2026-09-29T20:12:00.000Z");
       }
     } finally { d.close(); }
+    expect(countOpenAgents(f.databaseFile)).toBe(3);
 
-    const idleEst = estimateUpdateDrain(f.databaseFile, "when-idle", now);
-    expect(idleEst).toMatchObject({ running: 3, words: "About 12 minutes left for 3 running builds" });
+    // Seed 3 historical completed updates with restartMs 12s, 18s, 30s -> median = 18s.
+    const staged = join(f.stateDir, "staged-upgrades");
+    for (const [id, ms] of [["release-0.6.7-aaaaaaaa", 12_000], ["release-0.6.8-bbbbbbbb", 30_000], ["release-0.6.9-cccccccc", 18_000]] as const) {
+      mkdirSync(join(staged, id), { recursive: true });
+      writeFileSync(join(staged, id, "update.json"), JSON.stringify({
+        version: 1, id: randomUUID(), kind: "update", stateDir: f.stateDir, databaseFile: f.databaseFile, stageDir: join(staged, id),
+        from: f.current, to: { version: "0.6.9", dist: join(staged, id, "runtime", "dist") }, when: "now", at: null, actor: "ada",
+        phase: "complete", detail: "done", steps: [], startedAt: "2026-09-29T19:00:00.000Z", updatedAt: "2026-09-29T19:01:00.000Z",
+        timing: { stopStartedAt: "2026-09-29T19:00:00.000Z", healthyAt: "2026-09-29T19:00:18.000Z", restartMs: ms },
+      }));
+    }
+    expect(estimateRestartSeconds(f.stateDir)).toBe(18);
 
-    const quickEst = estimateUpdateDrain(f.databaseFile, "quick", now);
-    expect(quickEst).toMatchObject({ running: 3, words: "About 1 minute: running agents pause and resume after the update" });
-
-    // CLI --quick preview and --status output include the mode words and drain estimate.
+    // CLI --quick is refused (exit 2); --status prints expected restart time and carrying-over count.
     const lines: string[] = [];
     const deps = { system: { ...f.system, now: () => now }, current: f.current, databaseFile: f.databaseFile, latest: async () => ({ version: "0.7.0" }), method: { kind: "npm" as const, updateCommand: "npm install -g toolroll@latest" } };
-    expect(await runUpdateCommand(["--quick"], line => lines.push(line), deps)).toBe(0);
-    expect(lines.join("\n")).toMatch(/stops running agents at a safe point with their work kept/);
+    expect(await runUpdateCommand(["--quick"], line => lines.push(line), deps)).toBe(2);
 
-    const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "when-idle" }, now);
+    const prep = prepareRuntimeUpdate({ stateDir: f.stateDir, databaseFile: f.databaseFile, current: f.current, actor: "ada", version: "0.7.0", when: "now" }, now);
     if ("refused" in prep) throw Error(prep.refused);
     lines.length = 0;
     expect(await runUpdateCommand(["--status"], line => lines.push(line), deps)).toBe(0);
-    expect(lines.join("\n")).toContain("About 12 minutes left for 3 running builds");
+    const statusText = lines.join("\n");
+    expect(statusText).toContain("Expected restart: about 18s.");
+    expect(statusText).toContain("3 running agents will carry over.");
     abandonRuntimeUpdate(f.stateDir, prep.id, "done", now);
   } finally { f.close(); }
 });

@@ -70,7 +70,7 @@ export function provenance(options: { version?: string; bytes?: Uint8Array; cert
     } },
   ] };
 }
-export function fixture(options: { coding?: boolean } = {}) {
+export function fixture(options: { coding?: boolean; oldAdopt?: boolean; newAdopt?: boolean } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-update-"))), stateDir = join(root, "state");
   mkdirSync(stateDir);
   const databaseFile = join(stateDir, "orders.db");
@@ -94,6 +94,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   }
   const oldDist = join(root, "global", "lib", "node_modules", "toolroll", "dist");
   mkdirSync(oldDist, { recursive: true }); writeFileSync(join(oldDist, "bin.js"), "// 0.6.0");
+  if (options.oldAdopt !== false) writeFileSync(join(oldDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
   const bin = join(root, "bin"); mkdirSync(bin);
   const links = ["toolroll", "standing-orders"].map(name => { const path = join(bin, name); symlinkSync(join(oldDist, "bin.js"), path); return path; });
   const unit = join(root, "com.toolroll.browser.plist");
@@ -112,6 +113,7 @@ export function fixture(options: { coding?: boolean } = {}) {
     install: async (runtime: string) => {
       const dist = join(runtime, "node_modules", "toolroll", "dist");
       mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
+      if (options.newAdopt !== false) writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
       writeFileSync(join(runtime, "node_modules", "toolroll", "CHANGELOG.md"), "# Changelog\n\n## 0.7.0 — 2026-10-01\n\n- **Updates from the console.** Details.\n\n- **Faster chat.** More.\n\n## 0.6.0\n\n- **Old.**\n");
       calls.push("install"); return dist;
     },
@@ -136,7 +138,7 @@ export function fixture(options: { coding?: boolean } = {}) {
   const gates = () => [...coding("SELECT name FROM sqlite_master WHERE type='trigger'"), ...(() => { const d = db(); try { return d.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").all().map(r => String(r["name"])); } finally { d.close(); } })()];
   const paused = () => { const d = db(); try { return updateAdmissionPaused(d as never); } finally { d.close(); } };
   const current = { version: "0.6.0", dist: oldDist };
-  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" | "quick" = "when-idle", at: string | null = null, actor = "ada") =>
+  const start = (overrides: Partial<UpdateSystem> = {}, when: "now" | "when-idle" | "at" = "now", at: string | null = null, actor = "ada") =>
     startRuntimeUpdate({ stateDir, databaseFile, current, actor, version: "0.7.0", when, at }, { ...system, ...overrides });
   const startRun = () => {
     const d = db();
@@ -178,6 +180,7 @@ export function scriptedNpm(options: { integrity?: string; audit?: { status: num
     calls.push({ args, spec: (JSON.parse(readFileSync(join(cwd, "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies });
     if (args[0] === "install") {
       const dist = join(cwd, "node_modules", "toolroll", "dist"); mkdirSync(dist, { recursive: true }); writeFileSync(join(dist, "bin.js"), "// 0.7.0");
+      writeFileSync(join(dist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }));
       writeFileSync(join(cwd, "package-lock.json"), JSON.stringify({ packages: { "node_modules/toolroll": { version: "0.7.0", resolved: `${REGISTRY}/toolroll/-/toolroll-0.7.0.tgz`, integrity: options.integrity ?? `sha512-${sha512(TARBALL).toString("base64")}` } } }));
       return { status: 0, stdout: "", stderr: "" };
     }

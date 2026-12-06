@@ -30,12 +30,20 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { run as runCommand, runOwnerTag, streamsInput } from "./exec.js";
+import { run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
 import { recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
 import type { RunOptions } from "./exec.js";
-import { witnessedRunner } from "./process-custody.js";
+import { launchWitnessedRunHost, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
+import { runPiStreamJsonl } from "./pi-build.js";
+import {
+  createRunHostDir, hostExitToExecResult, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION,
+  spawnRunHost, tailRunHost, writeRunAdoptionContext, writeRunHostRecord,
+  type RunAdoptionContext, type RunHostNetworkSpec, type RunHostRecord, type RunHostSpec, type RunHostTransport,
+} from "./run-host.js";
+import { processStart, type ProcessProbe } from "./runner-process.js";
 import { underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
@@ -58,7 +66,7 @@ import { deliveredFile } from "./code-map-admission.js";
 import { skillsGrant, type LaunchSkills } from "./skills-manifest.js";
 import { buildCacheEnv, buildCacheFolder, codexSessionsFolder, codexSessionsName, piSessionsFolder, piSessionsName, grantFolder, writeAllowlist, type WorktreeBinding, WRITES_DEFAULT, type WritesMode, CheckoutBindingError, ExactFileChanged, trustedWorktreeBinding, checkoutGitEnv, HARDENED_GIT_ARGS, codexFenceArgv, fenceFor, fencedGitEnv, LEGACY_SANDBOX, launchSandboxOf, type LaunchSandbox, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn, serverGrantsOf, runFolders, taskBoundary, type FenceGrants, type FenceMethod } from "./agent-fence.js";
 import type { BrokerOptions } from "./tool-broker.js";
-import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type NetworkProfile } from "./egress.js";
+import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
@@ -180,6 +188,32 @@ export type InvokeResult =
  */
 export type LaunchNetwork = { policy: NetworkProfile } | { via: number[] };
 
+/** Thrown by `invokeAgent` ONLY when the worker stops to hand off live run hosts during an update. Callers exit
+ * cleanly without finishing the run, releasing the claim, or removing the worktree. */
+export class RunHostHandedOff extends Error {
+  readonly runId: number;
+  readonly hostDir: string;
+  constructor(runId: number, hostDir: string) {
+    super(`run #${runId} handed off to its detached host for worker restart`);
+    this.name = "RunHostHandedOff";
+    this.runId = runId;
+    this.hostDir = hostDir;
+  }
+}
+
+function runHostTransportFor(defaultRunner: ProviderRunner): RunHostTransport {
+  if (defaultRunner === runClaudeStreamJsonl) return "claude-stream-jsonl";
+  if (defaultRunner === runStreamJsonl) return "stream-jsonl";
+  if (defaultRunner === runGeminiStreamJsonl) return "gemini-stream-jsonl";
+  if (defaultRunner === runPiStreamJsonl) return "pi-stream-jsonl";
+  if (defaultRunner === runAcpSession) return "acp";
+  return "plain";
+}
+
+function currentRuntimeDist(): string {
+  return dirname(fileURLToPath(import.meta.url));
+}
+
 export async function invokeAgent(
   store: Store,
   runId: number,
@@ -193,7 +227,17 @@ export async function invokeAgent(
     evidenceRoot?: string | null;
     /** Read again after every await, right before the spawn: why the network this launch was prepared with no longer
      * holds (the project narrowed it during setup), or null. A non-null answer starts nothing. */
-    networkStillHolds?: () => string | null },
+    networkStillHolds?: () => string | null;
+    /** When true, stop tailing the detached run host without killing it so the restarted worker adopts it. */
+    shouldHandoff?: () => boolean;
+    /** Optional process probe seam for detached run-host identity (tests). */
+    hostProbe?: ProcessProbe;
+    /** Optional caller metadata persisted beside the host so a restarted worker can complete settlement. */
+    adoptionContext?: Omit<RunAdoptionContext, "v" | "invoke">;
+    /** When set, adopt and tail an already-running (or exited) detached run host instead of spawning anew. */
+    adoptHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
+    /** Set false in tests that specifically exercise in-process exec. */
+    useRunHost?: boolean },
 ): Promise<InvokeResult> {
   const clock = options.clock ?? (() => new Date());
   if (options.accumulateUsage && (invocation.phase !== "review" || invocation.resumeSession === null)) {
@@ -255,6 +299,174 @@ export async function invokeAgent(
 
   const adapter = adapterFor(spec.provider);
   const { startSessionId: _untrustedStartSessionId, streamInput: _untrustedStreamInput, ...invocationWithoutStart } = invocation;
+
+  // Adopted live/exited host fast-path: skip pre-spawn setup (it already ran when the host launched),
+  // tail the detached host idempotently from its saved seq, then fall directly into the shared billing,
+  // parsing, session-proof and terminal-contract settlement below.
+  if (options.adoptHost !== undefined) {
+    const adoptRecord = options.adoptHost.record;
+    const adoptInv = options.adoptHost.context?.invoke ?? null;
+    const adoptAuthMode: AuthMode = adoptInv?.authMode === "api-key" ? "api-key" : "subscription";
+    const adoptManagedKeyPresent = adoptInv?.managedKeyPresent === true;
+    const adoptCodexLogin = adoptInv?.codexLogin === "subscription" || adoptInv?.codexLogin === "api-key" ? adoptInv.codexLogin : null;
+    const adoptPiBilling = adoptInv?.piBilling === "subscription" || adoptInv?.piBilling === "api-key" ? adoptInv.piBilling : null;
+    const adoptBillingSeen: ClaudeBillingSeen = { keySource: null, model: null, planWindows: false, answered: false };
+    let adoptTransportSessionId: string | null = null;
+    let adoptTransportConflict = false;
+    const stateDir = store.databaseFile() !== null ? dirname(store.databaseFile()!) : dirname(dirname(adoptRecord.hostDir));
+    const tailed = await tailRunHost(adoptRecord, {
+      ...runHostCustodyCallbacks(store, runId, clock),
+      ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
+      ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+      shouldStopRun: () => {
+        const stop = store.applicableStopFor(runId);
+        return stop === null ? null : `stopped by ${stop.requestedBy}`;
+      },
+      onSessionId: id => {
+        const normalized = transportSessionId(id);
+        if (normalized === null) return;
+        if (adoptTransportSessionId === null) adoptTransportSessionId = normalized;
+        else if (adoptTransportSessionId !== normalized) adoptTransportConflict = true;
+        store.stampRun(runId, { sessionId: normalized });
+      },
+      onStreamEvent: event => {
+        observeClaudeBilling(adoptBillingSeen, event);
+        options.onStreamEvent?.(event);
+      },
+      onSeq: seq => {
+        try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: seq }); } catch { /* best effort */ }
+      },
+    }, adoptRecord.lastSeq);
+    if (tailed.kind === "handed-off") {
+      try { writeRunHostRecord(stateDir, { ...adoptRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
+      throw new RunHostHandedOff(runId, adoptRecord.hostDir);
+    }
+    store.recordRunProcessExits(runId, clock());
+    removeRunHostRecord(stateDir, runId);
+    if (tailed.kind === "crashed") {
+      return {
+        kind: "ran",
+        outcome: {
+          code: 1,
+          stderr: tailed.reason,
+          timedOut: false,
+          notFound: false,
+          sessionId: store.getRun(runId)?.sessionId ?? null,
+          finalMessage: null,
+          structuredOutput: null,
+          ending: null,
+          usage: { tokensIn: null, tokensOut: null, costUsd: null },
+          initFailed: false,
+        },
+      };
+    }
+    const adoptExit = tailed.exit;
+    if (invocation.phase !== "review" && adoptInv?.networkMode !== null && adoptInv?.networkMode !== undefined) {
+      store.recordRunNetwork(runId, {
+        mode: adoptInv.networkMode === "open" ? "open" : "allowlist",
+        phase: "agent",
+        ...(adoptInv.networkVia ? { via: true } : {
+          ...(adoptInv.networkHostsCount === null ? {} : { hosts: adoptInv.networkHostsCount }),
+          ...(adoptInv.networkLoopback === null ? {} : { loopback: adoptInv.networkLoopback as LoopbackMode }),
+        }),
+        ...(adoptExit.egressCounts === null ? {} : { counts: adoptExit.egressCounts }),
+      }, clock());
+    }
+    const adoptResult = hostExitToExecResult(adoptExit);
+    const adoptEvidence = spec.provider === "claude" ? claudeBillingFrom(adoptBillingSeen)
+      : adoptCodexLogin === "subscription" ? seenBilling(store.handle, "codex") ?? "subscription" : adoptCodexLogin;
+    if (spec.provider === "claude" && !adoptManagedKeyPresent && adoptAuthMode === "subscription" && adoptBillingSeen.answered && adoptEvidence !== null) {
+      store.recordProviderBilling("claude", adoptEvidence, new Date());
+    }
+    const adoptAcpBilling = isAcpProvider(spec.provider)
+      ? (store.acpBillingOfRun(runId)?.kind === "plan" ? "subscription" as const : "api-key" as const)
+      : adoptPiBilling;
+    store.fixRunBilling(runId, adoptAcpBilling ?? (adoptAuthMode === "api-key" ? "api-key" : adoptEvidence ?? billingOf(spec.provider, store.handle)), new Date());
+    recordRunBillingBasis(store, runId, adoptAcpBilling !== null || adoptAuthMode === "api-key" || adoptEvidence !== null ? "evidence" : "default");
+    const adoptEnvelope = adapter.parse(adoptResult.stdout);
+    if (adoptEnvelope.acp?.loadSession != null) {
+      try { recordRunAcpCapabilities(store, runId, { loadSession: adoptEnvelope.acp.loadSession }, clock()); } catch { /* observational */ }
+    }
+    store.stampAgentReportedUsage(runId, adoptEnvelope.agentReportedUsage ?? null);
+    if (adoptEnvelope.sessionId !== null) store.stampRun(runId, { sessionId: adoptEnvelope.sessionId });
+    const adoptDurableSession = store.getRun(runId)?.sessionId ?? null;
+    const adoptResumeId = adoptInv?.resumeSessionId ?? requestedResumeSessionId;
+    const adoptStartId = adoptInv?.startSessionId ?? startSessionId;
+    const adoptSessionProblem = adoptTransportConflict
+      ? "the provider transport announced conflicting session ids"
+      : adoptTransportSessionId !== null && adoptTransportSessionId !== adoptEnvelope.sessionId
+        ? "the retained provider envelope did not match the session identity announced through the transport callback"
+        : adoptDurableSession !== adoptEnvelope.sessionId
+          ? adoptEnvelope.sessionId === null
+            ? "the retained provider envelope did not confirm the durably recorded session id"
+            : adoptResumeId !== null
+              ? "the provider returned a session id different from the exact identity recorded for resume"
+              : "the provider session id was different from the identity durably recorded when the stream initialized"
+          : null;
+    const adoptUnknownCost = adoptEnvelope.costUnknown === true;
+    const adoptCap = typeof invocation.maxBudgetUsd === "number" && Number.isFinite(invocation.maxBudgetUsd) && invocation.maxBudgetUsd > 0 ? invocation.maxBudgetUsd : null;
+    const adoptCostUsd = adoptUnknownCost ? adoptCap : adoptEnvelope.costUsd;
+    const adoptUsageJson = adoptUnknownCost
+      ? JSON.stringify({ cost_note: adoptCap === null ? "cost unknown, no dollar cap applied: unmeasured" : "cost unknown, charged at the cap", ...usageOf(adoptEnvelope.usageRaw) })
+      : adoptEnvelope.usageRaw;
+    store.recordUsage(runId, {
+      ...(adoptEnvelope.tokensIn === null ? {} : { tokensIn: adoptEnvelope.tokensIn + (options.accumulateUsage ? run.tokensIn ?? 0 : 0) }),
+      ...(adoptEnvelope.tokensOut === null ? {} : { tokensOut: adoptEnvelope.tokensOut + (options.accumulateUsage ? run.tokensOut ?? 0 : 0) }),
+      ...(adoptCostUsd === null ? {} : { costUsd: adoptCostUsd + (options.accumulateUsage ? run.costUsd ?? 0 : 0) }),
+      ...(adoptUsageJson === null ? {} : { usageJson: adoptUsageJson }),
+      ...(adoptEnvelope.ending?.turns == null ? {} : { agentTurns: adoptEnvelope.ending.turns + (options.accumulateUsage ? run.agentTurns ?? 0 : 0) }),
+    });
+    recordRunCostUnknown(store, runId, adoptEnvelope.costUnknown === true);
+    recordRunModelReported(store, runId, adoptEnvelope.modelReported ?? null, options.accumulateUsage === true);
+    const adoptSpawnedAt = adoptInv?.spawnedAt ?? Date.now();
+    const adoptQuietEarly = adoptResult.code !== 0 && !adoptResult.timedOut && !adoptResult.notFound
+      && Date.now() - adoptSpawnedAt <= AUTH_EARLY_EXIT_MS && adoptEnvelope.promptConsumed !== true && (adoptEnvelope.tokensOut ?? 0) === 0;
+    const adoptLimitVersion = !terminalMatchesLimit(spec.provider, adoptAuthMode, adoptEnvelope.structuralTerminal) ? null
+      : adoptInv?.providerVersion ?? await reportedVersion(adapter.binary, options.versionProbe);
+    const adoptTerminalClass = classifyTerminal({
+      terminal: adoptEnvelope.structuralTerminal,
+      run: { provider: spec.provider, authMode: adoptAuthMode, version: adoptLimitVersion },
+      earlyExit: adoptQuietEarly ? `${adoptResult.stderr.slice(-4096)}\n${plainLines(adoptResult.stdout).slice(-4096)}` : null,
+    });
+    const adoptProtocolClean = adoptEnvelope.protocolError === null
+      && !(adoptStartId != null && adoptEnvelope.initObserved === true && adoptEnvelope.sessionId !== adoptStartId)
+      && adoptSessionProblem === null
+      && !(adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true);
+    store.stampTerminalClass(runId, adoptAuthMode, adoptTerminalClass === "usage-exhausted" && !adoptProtocolClean ? "not-exhausted" : adoptTerminalClass);
+    if (adoptEnvelope.protocolError !== null) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptEnvelope.protocolError, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (adoptStartId != null && adoptEnvelope.initObserved === true && adoptEnvelope.sessionId !== adoptStartId) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptEnvelope.sessionId === null ? "the harness initialized without announcing its session id" : "the harness announced a session id different from the one it was started under", finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (adoptSessionProblem !== null) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptSessionProblem, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (auditOf(spec.provider).terminalContract === "required" && adoptResult.code === 0 && !(adoptEnvelope.initObserved === true && adoptEnvelope.promptConsumed === true)) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptEnvelope.diagnostic ?? (adoptEnvelope.initObserved === true ? "the harness exited 0 without its success terminal — the stream ended mid-protocol" : "the harness exited 0 without ever initializing"), finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal === null && adoptEnvelope.promptConsumed !== false) {
+      try { liftAuthPause(store, spec.provider, "run", `run #${runId}`, clock(), new Date(adoptSpawnedAt)); } catch { /* ignore */ }
+    }
+    return {
+      kind: "ran",
+      outcome: {
+        code: adoptResult.code,
+        stderr: adoptResult.stderr,
+        timedOut: adoptResult.timedOut,
+        notFound: adoptResult.notFound,
+        sessionId: adoptEnvelope.sessionId,
+        finalMessage: adoptEnvelope.finalMessage,
+        structuredOutput: adoptEnvelope.structuredOutput ?? null,
+        ending: adoptEnvelope.ending ?? null,
+        usage: { tokensIn: adoptEnvelope.tokensIn, tokensOut: adoptEnvelope.tokensOut, costUsd: adoptCostUsd },
+        initFailed: adoptEnvelope.initObserved === false && (adoptEnvelope.promptConsumed === null ? adoptEnvelope.finalMessage === null : adoptEnvelope.promptConsumed === false) && !adoptResult.timedOut && !adoptResult.notFound,
+      },
+    };
+  }
   // Live input (live-input.ts): only Claude's builds, only through a transport that keeps stdin open. The brief is
   // the session's first stdin message and never rides the argv; every other road keeps its prompt where it was.
   const liveInput = spec.provider === "claude" && invocation.phase === "build" && options.liveInput !== undefined && streamsInput(options.runner ?? adapter.defaultRunner)
@@ -377,6 +589,11 @@ export async function invokeAgent(
     network: launchNetwork,
     writes: launchWrites,
     sandbox: launchSandbox,
+    shouldHandoff: launchShouldHandoff,
+    hostProbe: launchHostProbe,
+    adoptionContext: launchAdoptionContext,
+    adoptHost: _adoptHost,
+    useRunHost: launchUseRunHost,
     ...runOptions
   } = options;
   // The live setting is read STRICTLY (atomic authority closure): a
@@ -621,8 +838,16 @@ export async function invokeAgent(
       diagnostic: noConfinementWords("an agent", "nothing was started") };
   }
   let egress: EgressProxy | null = null;
+  let hostNetworkSpec: RunHostNetworkSpec | null = null;
   let runTemp: string | null = null;
   const confinedOs = fenced.method === "macos-sandbox" || fenced.method === "linux-bubblewrap";
+  const databaseFileForHost = store.databaseFile();
+  const useRunHost = runner === undefined
+    && databaseFileForHost !== null
+    && acpCheckAsk === null
+    && launchUseRunHost !== false
+    && tools?.brokerPort === undefined
+    && (launchHostProbe !== undefined || processStart(process.pid) !== null);
   if (fence.length > 0 && !codexProfile && confinedOs) {
     const brokerPorts = tools?.brokerPort === undefined ? [] : [tools.brokerPort];
     // Unix sockets only under this run's own folders: its checkout, and a temp folder of its own inside its private
@@ -644,6 +869,10 @@ export async function invokeAgent(
         grants.network = { mode: "allowlist", proxyPort: proxyPort ?? 0, brokerPorts: [...more, ...brokerPorts], loopback: "proxy-only", socketRoots };
       } else if (network.policy.mode === "open") {
         grants.network = { mode: "open" };
+      } else if (useRunHost) {
+        // The detached run host owns the egress proxy so it survives worker restarts.
+        hostNetworkSpec = { mode: "allowlist", hosts: [...network.policy.hosts], loopback: network.policy.loopback, socketRoots, brokerPorts };
+        grants.network = { mode: "allowlist", proxyPort: 0, brokerPorts, loopback: network.policy.loopback, socketRoots };
       } else {
         egress = await startEgressProxy({ hosts: network.policy.hosts });
         grants.network = { mode: "allowlist", proxyPort: egress.port, brokerPorts, loopback: network.policy.loopback, socketRoots, token: egress.secret };
@@ -759,8 +988,10 @@ export async function invokeAgent(
       store.stampRun(runId, { sessionId: normalized });
     },
   };
-  let result: Awaited<ReturnType<typeof spawn>>;
+  let result: ExecResult;
   let spawnedAt: number;
+  let handedOff = false;
+  let hostEgressCounts: NonNullable<import("./egress.js").RunNetworkRecord["counts"]> | null = null;
   try {
     if (fence.length > 0 && workspace !== null && (codexProfile || launchOptions.fence !== undefined)) {
       const inheritedEnv = launchOptions.envAllowlist === undefined ? process.env
@@ -904,38 +1135,193 @@ export async function invokeAgent(
     if (chainRefusal !== null) {
       return { kind: "refused", reason: "route-authority", providerVersion: attested === null ? null : attested.version, diagnostic: `the fallback chain's authority lapsed before spawn — ${chainRefusal}` };
     }
-    // The brief is queued only once the checkout has passed the fence check.
-    liveInput?.begin(invocation.brief);
     spawnedAt = Date.now();
-    // Under the stop watch (v52): the run's stop row is re-read while the
-    // provider runs, and a stop kills THIS run's process group through the
-    // handle registered under its owner tag — the exact-attempt road,
-    // never the global sweep. Settlement then reads the same row.
-    // An ACP agent starts through its attested launch (the pinned interpreter for a script), never a PATH lookup.
-    result = await underStopWatch(store, runId, () => acpLaunch !== null
-      ? spawn(acpLaunch.file, [...acpLaunch.prefix, ...launchArgv], launchOptions)
-      : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
-  } finally {
-    removeAgentDatabase(isolatedDb.dir);
-    tools?.cleanup();
-    // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
-    // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
-    // it can then rewrite the home while Toolroll copies its sessions out.
-    if (codexHome !== null) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
-    codexHome?.cleanup();
-    // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
-    if (piHome !== null) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
-    piHome?.cleanup();
-    // What the run's proxy saw (shown on its result): connections it made and refused. A connection the OS refused
-    // outright never reached it, and isn't counted.
-    if (invocation.phase !== "review" && grants.network !== undefined) {
-      store.recordRunNetwork(runId, {
-        mode: grants.network.mode, phase: "agent",
-        ...("via" in network ? { via: true } : { hosts: network.policy.hosts.length, loopback: network.policy.loopback }),
-        ...(egress === null ? {} : { counts: egress.counts() }),
-      }, clock());
+    if (useRunHost && databaseFileForHost !== null) {
+      const stateDir = dirname(databaseFileForHost);
+      const hostDir = createRunHostDir(stateDir, runId);
+      // Separate secret env vars from the sealed spec on disk: secrets ride only the host's process environment.
+      const secretNames = new Set<string>([...(keyEnvName !== null && managedKey !== null ? [keyEnvName] : []), "GH_TOKEN", "GITHUB_TOKEN"]);
+      const specEnv: Record<string, string> = {};
+      const hostSecrets: Record<string, string> = {};
+      const secretEnvList: string[] = [];
+      for (const [k, v] of Object.entries(childEnv)) {
+        if (v === undefined) continue;
+        if (secretNames.has(k)) {
+          hostSecrets[k] = v;
+          secretEnvList.push(k);
+        } else {
+          specEnv[k] = v;
+        }
+      }
+      const targetFile = acpLaunch !== null ? acpLaunch.file : (attested !== null ? attested.executable : adapter.binary);
+      const targetArgs = acpLaunch !== null ? [...acpLaunch.prefix, ...launchArgv] : launchArgv;
+      const ownedPaths = [isolatedDb.dir, ...(tools?.privateDir !== undefined ? [tools.privateDir] : [])];
+      const hostSpec: RunHostSpec = {
+        v: RUN_HOST_PROTOCOL_VERSION,
+        runId,
+        runtimeDist: currentRuntimeDist(),
+        hostDir,
+        transport: runHostTransportFor(adapter.defaultRunner),
+        file: targetFile,
+        args: targetArgs,
+        ...(workspace === null ? {} : { cwd: workspace }),
+        env: specEnv,
+        secretEnv: secretEnvList,
+        omitEnv: childOmitEnv,
+        ...(launchOptions.envAllowlist === undefined ? {} : { envAllowlist: [...launchOptions.envAllowlist] }),
+        ...(stdin === undefined ? {} : { stdin }),
+        ...(liveInput === null ? {} : { liveBrief: invocation.brief }),
+        ...(launchOptions.timeoutMs === undefined ? {} : { timeoutMs: launchOptions.timeoutMs }),
+        ...(launchOptions.idleTimeoutMs === undefined ? {} : { idleTimeoutMs: launchOptions.idleTimeoutMs }),
+        processGroup: true,
+        owner: runOwnerTag(store, runId),
+        ...(fenced.wrap.length === 0 ? {} : { fence: [...fenced.wrap], fenceGrants: grants, confinement: "required" as const }),
+        ...(runTemp === null ? {} : { temp: runTemp }),
+        ...(hostNetworkSpec === null ? {} : { network: hostNetworkSpec }),
+        ...(launchOptions.acp === undefined ? {} : {
+          acp: {
+            prompt: launchOptions.acp.prompt,
+            model: launchOptions.acp.model,
+            expect: launchOptions.acp.expect,
+            authMethod: launchOptions.acp.authMethod ?? null,
+            ...(launchOptions.acp.resumeSession == null ? {} : { resumeSession: launchOptions.acp.resumeSession }),
+            ...(launchOptions.acp.handshakeMs === undefined ? {} : { handshakeMs: launchOptions.acp.handshakeMs }),
+            ...(launchOptions.acp.mcpOffer === undefined ? {} : { mcpOffer: launchOptions.acp.mcpOffer }),
+          },
+        }),
+        ownedPaths,
+      };
+      const ref = store.refById(run.taskRef);
+      if (launchAdoptionContext !== undefined) {
+        writeRunAdoptionContext(hostDir, {
+          v: RUN_HOST_PROTOCOL_VERSION,
+          ...launchAdoptionContext,
+          invoke: {
+            phase: invocation.phase,
+            authMode,
+            managedKeyPresent: managedKey !== null,
+            codexLogin,
+            piBilling,
+            providerVersion: attested?.version ?? acpAttestation?.agent.version ?? null,
+            spawnedAt,
+            startSessionId: startSessionId ?? null,
+            resumeSessionId: requestedResumeSessionId,
+            networkMode: grants.network?.mode ?? null,
+            networkHostsCount: "via" in network ? null : network.policy.hosts.length,
+            networkLoopback: "via" in network ? null : network.policy.loopback,
+            networkVia: "via" in network,
+            accumulateUsage: options.accumulateUsage === true,
+          },
+        });
+      }
+      let hostRecord!: RunHostRecord;
+      launchWitnessedRunHost(
+        store,
+        runId,
+        clock,
+        () => spawnRunHost(hostSpec, {
+          secrets: hostSecrets,
+          inheritFullEnv: true,
+          ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
+        }),
+        spawned => {
+          hostRecord = {
+            v: RUN_HOST_PROTOCOL_VERSION,
+            runId,
+            hostDir,
+            specPath: spawned.specPath,
+            specDigest: spawned.specDigest,
+            runtimeDist: hostSpec.runtimeDist,
+            pid: spawned.pid,
+            started: spawned.started,
+            role: run.role,
+            provider: spec.provider,
+            model: spec.model,
+            taskRef: run.taskRef,
+            taskId: ref?.externalId ?? String(run.taskRef),
+            leaseId: run.leaseId,
+            branch: run.branch,
+            worktree: run.worktree,
+            phase: invocation.phase,
+            lastSeq: 0,
+            createdAt: clock().toISOString(),
+          };
+          writeRunHostRecord(stateDir, hostRecord);
+          runOptions.onSpawn?.(spawned.pid);
+        },
+      );
+      const tailed = await tailRunHost(hostRecord, {
+        ...runHostCustodyCallbacks(store, runId, clock),
+        ...(launchHostProbe === undefined ? {} : { probe: launchHostProbe }),
+        ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
+        shouldStopRun: () => {
+          const stop = store.applicableStopFor(runId);
+          return stop === null ? null : `stopped by ${stop.requestedBy}`;
+        },
+        onSessionId: id => {
+          const normalized = transportSessionId(id);
+          if (normalized === null) return;
+          if (transportAnnouncedSessionId === null) transportAnnouncedSessionId = normalized;
+          else if (transportAnnouncedSessionId !== normalized) transportSessionConflict = true;
+          store.stampRun(runId, { sessionId: normalized });
+        },
+        onStreamEvent: event => {
+          observeClaudeBilling(billingSeen, event);
+          runOptions.onStreamEvent?.(event);
+        },
+        onSeq: seq => {
+          try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: seq }); } catch { /* best effort */ }
+        },
+      });
+      if (tailed.kind === "handed-off") {
+        handedOff = true;
+        try { writeRunHostRecord(stateDir, { ...hostRecord, lastSeq: tailed.lastSeq }); } catch { /* best effort */ }
+        throw new RunHostHandedOff(runId, hostDir);
+      }
+      store.recordRunProcessExits(runId, clock());
+      removeRunHostRecord(stateDir, runId);
+      if (tailed.kind === "crashed") {
+        result = { code: 1, stdout: "", stderr: tailed.reason, timedOut: false, notFound: false };
+      } else {
+        hostEgressCounts = tailed.exit.egressCounts;
+        result = hostExitToExecResult(tailed.exit);
+      }
+    } else {
+      // The brief is queued only once the checkout has passed the fence check.
+      liveInput?.begin(invocation.brief);
+      // Under the stop watch (v52): the run's stop row is re-read while the
+      // provider runs, and a stop kills THIS run's process group through the
+      // handle registered under its owner tag — the exact-attempt road,
+      // never the global sweep. Settlement then reads the same row.
+      // An ACP agent starts through its attested launch (the pinned interpreter for a script), never a PATH lookup.
+      result = await underStopWatch(store, runId, () => acpLaunch !== null
+        ? spawn(acpLaunch.file, [...acpLaunch.prefix, ...launchArgv], launchOptions)
+        : spawn(attested !== null ? attested.executable : adapter.binary, launchArgv, launchOptions));
     }
-    await egress?.close();
+  } finally {
+    if (!handedOff) {
+      removeAgentDatabase(isolatedDb.dir);
+      tools?.cleanup();
+      // The task keeps this launch's sessions (a repair resumes them), copied out by Toolroll before the home goes.
+      // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
+      // it can then rewrite the home while Toolroll copies its sessions out.
+      if (codexHome !== null) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+      codexHome?.cleanup();
+      // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
+      if (piHome !== null) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+      piHome?.cleanup();
+      // What the run's proxy saw (shown on its result): connections it made and refused. A connection the OS refused
+      // outright never reached it, and isn't counted.
+      if (invocation.phase !== "review" && grants.network !== undefined) {
+        const counts = hostEgressCounts ?? (egress === null ? undefined : egress.counts());
+        store.recordRunNetwork(runId, {
+          mode: grants.network.mode, phase: "agent",
+          ...("via" in network ? { via: true } : { hosts: network.policy.hosts.length, loopback: network.policy.loopback }),
+          ...(counts === undefined ? {} : { counts }),
+        }, clock());
+      }
+      await egress?.close();
+    }
   }
 
   // v105: the run's billing, fixed from evidence before its usage is priced: a key it was given is a key; otherwise

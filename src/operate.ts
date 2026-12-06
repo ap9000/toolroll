@@ -31,7 +31,7 @@ import { CHECK_LEVEL_HINTS, CHECK_LEVEL_WORDS, isCheckLevel, liveQuickCommand, p
 import { fileAddTestsTask, requestFollowUpChecks, runFollowUpCheck, runWaitingChecks } from "./result-follow-ups.js";
 import { runBatchChecks } from "./batch-checks.js";
 import { BATCH_HINT, BATCH_WINDOW_MS, projectBatchChecks, setProjectBatchChecks } from "./batch-policy.js";
-import { buildReviewPass, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
+import { buildReviewPass, adoptReviewHost, REVIEW_BEAT_MS, REVIEW_SLOTS, startReviewSlots } from "./build-review.js";
 import { buildReviewLines, buildReviewOf } from "./review-switch.js";
 import { steerDestinationWords, steerStandingOf, steerStandingWords } from "./steer-status.js";
 import { utcMinute } from "./when.js";
@@ -146,10 +146,14 @@ import { taskReviewBrief, renderReviewBrief } from "./task-review-brief.js";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
-import { currentRuntime, driftWords, handedBackTasksOf, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
+import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
+import { recordWorkerAdoptionDone, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
+import { RunHostHandedOff } from "./invoke.js";
+import { inspectRunHost, readRunAdoptionContext, removeRunHostRecord, writeRunHostStop } from "./run-host.js";
+import type { ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  requeueEligibility, type ClosedState, checkoutIdle, setCheckoutIdle, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, isDatabaseBusy, briefly, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, rebindAdoptedRunClaim, retireCrashedRunHost, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { claimInstance, clearInstance, instanceRunDir, openInstanceSocket, prepareRunDir, proveLiveConsole } from "./console-instance.js";
@@ -1550,6 +1554,10 @@ type Context = Pick<OperateOptions, Seam> & {
   telegramTokenFile: string;
   /** A failed recovery pass pauses new admissions without stopping an owned build. */
   shouldPauseAdmission?: () => boolean;
+  /** When true, hand off live detached run hosts without stopping them so a restarted worker adopts them. */
+  shouldHandoff?: () => boolean;
+  /** Optional process probe seam for detached run-host identity (tests). */
+  hostProbe?: ProcessProbe;
   /** In-memory seams a child process can't receive: `up` runs its console and worker in this one process. */
   upOneProcess?: boolean;
   /** Test seam: this computer's tailnet names (production reads them in tailnet.ts). */
@@ -2617,7 +2625,7 @@ async function tickCommand(
   // half an hour should also be on record as alive.
   const auth = heartbeatRunner(store, runner, token, clock());
   if (!auth.ok) return fail(write, json, "tick", auth.reason, describeAuth(auth.reason, runner), EXIT.refused);
-  if (updateAdmissionPaused(store.raw())) return fail(write, json, "tick", "updating", UPDATE_PAUSED, EXIT.refused);
+  if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile))) return fail(write, json, "tick", "updating", UPDATE_PAUSED, EXIT.refused);
 
   const maxGiven = text(flags, "max");
   const maxAsked = maxGiven === undefined ? 1 : Number(maxGiven);
@@ -2755,26 +2763,7 @@ async function tickCommand(
   // The DISPATCH view of the queue (queue columns, v19): this runner's own
   // reserved work first, then the shared queue; work reserved for other
   // workers is absent. The claim primitive re-proves the reservation.
-  // Tasks handed back by a quick update run first on the new version (only while
-  // no newer run has started for them since the hand-back).
-  const rawReady = store.listReady(clock(), runner);
-  const handedBack = handedBackTasksOf(dirname(context.databaseFile));
-  const pendingResumeOrder = new Map<string, number>();
-  for (const [idx, one] of handedBack.entries()) {
-    if (pendingResumeOrder.has(one.taskId)) continue;
-    const ref = rawReady.find(r => r.externalId === one.taskId);
-    if (ref === undefined) continue;
-    const newer = store.handle.prepare("SELECT 1 FROM run WHERE task_ref = ? AND id > ? LIMIT 1").get(ref.id, one.runId);
-    if (newer === undefined) pendingResumeOrder.set(one.taskId, idx);
-  }
-  const ready = pendingResumeOrder.size === 0 ? rawReady : [...rawReady].sort((a, b) => {
-    const ai = pendingResumeOrder.get(a.externalId);
-    const bi = pendingResumeOrder.get(b.externalId);
-    if (ai !== undefined && bi !== undefined) return ai - bi;
-    if (ai !== undefined) return -1;
-    if (bi !== undefined) return 1;
-    return 0;
-  });
+  const ready = store.listReady(clock(), runner);
   const considered = ready.length;
   const dispatched: TickOutcome[] = [];
   // Every walk settled before anything dispatches: a crash anywhere leaves a state this pass closes the same way.
@@ -3275,28 +3264,36 @@ async function tickCommand(
       }
       store.stampRun(planRunId, { scopeDigest: sourced.source.contract.scope?.digest ?? "" });
       budgetGate = null; // this planner's spend counts toward the next check
-      const outcome = await planTask(store, {
-        ...(budgeted.remainingMicrousd === null ? {} : { maxBudgetUsd: Math.max(1, budgeted.remainingMicrousd) / 1_000_000 }),
-        taskId: id,
-        taskTitle: store.getTask(id)?.title ?? id,
-        taskRef: ref.id,
-        runner,
-        leaseId: lease,
-        runnerToken: token,
-        runId: planRunId,
-        worktree: planLeased.worktree.path,
-        branch: planBranch,
-        now: clock(),
-        clock,
-        onProviderSpawn: pid => { worktrees.recordProviderOccupancy(planLeased.worktree.path, runner, pid, planLeased.worktree.leaseEpoch); },
-        evidenceRoot: context.evidenceRoot,
-        answers,
-        source: sourced.source,
-        provider: spec.provider,
-        ...(spec.model === null ? {} : { model: spec.model }),
-        ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
-        ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
-      });
+      let outcome: Awaited<ReturnType<typeof planTask>>;
+      try {
+        outcome = await planTask(store, {
+          ...(budgeted.remainingMicrousd === null ? {} : { maxBudgetUsd: Math.max(1, budgeted.remainingMicrousd) / 1_000_000 }),
+          taskId: id,
+          taskTitle: store.getTask(id)?.title ?? id,
+          taskRef: ref.id,
+          runner,
+          leaseId: lease,
+          runnerToken: token,
+          runId: planRunId,
+          worktree: planLeased.worktree.path,
+          branch: planBranch,
+          now: clock(),
+          clock,
+          onProviderSpawn: pid => { worktrees.recordProviderOccupancy(planLeased.worktree.path, runner, pid, planLeased.worktree.leaseEpoch); },
+          evidenceRoot: context.evidenceRoot,
+          answers,
+          source: sourced.source,
+          provider: spec.provider,
+          ...(spec.model === null ? {} : { model: spec.model }),
+          ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
+          ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
+          ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),
+          ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
+        });
+      } catch (error) {
+        if (error instanceof RunHostHandedOff) break;
+        throw error;
+      }
       await worktrees.release(planLeased.worktree.path, clock());
 
       if (outcome.ok && "parked" in outcome) {
@@ -3697,39 +3694,47 @@ async function tickCommand(
       continue;
     }
     budgetGate = null; // this build's spend counts toward the next check
-    const result = await build(store, {
-      taskId: id,
-      taskRef: ref.id,
-      runner,
-      leaseId: lease,
-      runnerToken: token,
-      runId,
-      evidenceRoot: context.evidenceRoot,
-      worktree: leased.worktree.path,
-      branch,
-      now: clock(),
-      clock,
-      // No timeoutMs here, deliberately (Phase 3): the tick asks for
-      // nothing, so the SEALED profile's clock governs. Passing the old
-      // 30-minute constant read as an operator's ask and stale-approved
-      // every profile whose honest clock is shorter (codex-shaped, gemini).
-      ...(capMicrousd === null ? {} : { maxBudgetUsd: capMicrousd / 1_000_000 }),
-      onProviderSpawn: pid => {
-        worktrees.recordProviderOccupancy(leased.worktree.path, runner, pid, leased.worktree.leaseEpoch);
-      },
-      provider: spec.provider,
-      ...(spec.model === null ? {} : { model: spec.model }),
-      ...(repairModel === undefined ? {} : { repairModel }),
-      ...(turns === undefined ? {} : { maxTurns: Number(turns) }),
-      ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
-      ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
-      // The stop fence rides into the builder (audit IV-1): re-proved at
-      // the last gate before the commit, so an operator's stop beats an
-      // agent's finish even mid-build.
-      ...(context.shouldStop === undefined ? {} : { shouldStop: context.shouldStop }),
-      ...(leased.resumedFromRun === undefined ? {} : { recoveredDraftRun: leased.resumedFromRun }),
-      ...(leased.recoveryKind === undefined ? {} : { recoveredDraftKind: leased.recoveryKind }),
-    });
+    let result: Awaited<ReturnType<typeof build>>;
+    try {
+      result = await build(store, {
+        taskId: id,
+        taskRef: ref.id,
+        runner,
+        leaseId: lease,
+        runnerToken: token,
+        runId,
+        evidenceRoot: context.evidenceRoot,
+        worktree: leased.worktree.path,
+        branch,
+        now: clock(),
+        clock,
+        // No timeoutMs here, deliberately (Phase 3): the tick asks for
+        // nothing, so the SEALED profile's clock governs. Passing the old
+        // 30-minute constant read as an operator's ask and stale-approved
+        // every profile whose honest clock is shorter (codex-shaped, gemini).
+        ...(capMicrousd === null ? {} : { maxBudgetUsd: capMicrousd / 1_000_000 }),
+        onProviderSpawn: pid => {
+          worktrees.recordProviderOccupancy(leased.worktree.path, runner, pid, leased.worktree.leaseEpoch);
+        },
+        provider: spec.provider,
+        ...(spec.model === null ? {} : { model: spec.model }),
+        ...(repairModel === undefined ? {} : { repairModel }),
+        ...(turns === undefined ? {} : { maxTurns: Number(turns) }),
+        ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
+        ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
+        // The stop fence rides into the builder (audit IV-1): re-proved at
+        // the last gate before the commit, so an operator's stop beats an
+        // agent's finish even mid-build.
+        ...(context.shouldStop === undefined ? {} : { shouldStop: context.shouldStop }),
+        ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),
+        ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
+        ...(leased.resumedFromRun === undefined ? {} : { recoveredDraftRun: leased.resumedFromRun }),
+        ...(leased.recoveryKind === undefined ? {} : { recoveredDraftKind: leased.recoveryKind }),
+      });
+    } catch (error) {
+      if (error instanceof RunHostHandedOff) break;
+      throw error;
+    }
 
     // Handed back either way; a tree with somebody's work in it comes back
     // unverified rather than cleaned, same as `build`.
@@ -3839,6 +3844,8 @@ async function tickCommand(
       ...(text(flags, "incarnation") === undefined ? {} : { watchIncarnation: text(flags, "incarnation") as string }),
       ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
       shouldStop: () => context.shouldStop?.() === true || context.shouldPauseAdmission?.() === true,
+      ...(context.shouldHandoff === undefined ? {} : { shouldHandoff: context.shouldHandoff }),
+      ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
     });
     for (const one of reviewed) dispatched.push({ id: `review of run ${one.run}`, outcome: one.outcome === "not-reviewed" ? "not-reviewed" : "reviewed", reason: one.detail });
   }
@@ -7232,9 +7239,37 @@ async function runWatchLoop(args: {
   let reconciliationReady = false;
   let reconciliationFailure: string | null = null;
   let reconciliationBusy = false;
-  const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || context.shouldPauseAdmission?.() === true;
+  const stateDir = dirname(context.databaseFile);
+  const handoff = (): boolean => context.shouldHandoff?.() === true || (stopping() && updateHostHandoffActive(stateDir));
+  const paused = (): boolean => custodyUnknown || !reconciliationReady || updateAdmissionPaused(store.raw()) || updateActivationGated(stateDir) || context.shouldPauseAdmission?.() === true;
   const admissionStopped = (): boolean => stopping() || paused();
-  const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused };
+  const quietContext: Context = { ...context, write: sink, json: true, shouldStop: stopping, shouldPauseAdmission: paused, shouldHandoff: handoff };
+
+  // Milestone 4 & 5: Adopt live detached run hosts (and retire crashed/processless runs) BEFORE slow startup
+  // scans (worktrees.adopt, reconcileLanded, storageSweep), then immediately write the worker heartbeat and
+  // adoption-complete marker so update health checks pass in seconds regardless of slow background scans.
+  const adoptedTasks: Promise<void>[] = [];
+  if (context.databaseFile !== ":memory:") {
+    const adoption = await adoptStartupRunsForRepo(store, {
+      stateDir,
+      repo,
+      runner,
+      token,
+      incarnation,
+      pool: text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees"),
+      evidenceRoot: context.evidenceRoot,
+      clock: context.clock,
+      shouldStop: stopping,
+      shouldHandoff: handoff,
+      ...(context.gitRunner === undefined ? {} : { gitRunner: context.gitRunner }),
+      ...(context.agentRunner === undefined ? {} : { agentRunner: context.agentRunner }),
+      ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
+      progress,
+    });
+    adoptedTasks.push(...adoption.tasks);
+    try { heartbeatRunner(store, runner, token, context.clock()); } catch { /* next beat retries */ }
+    recordWorkerAdoptionDone(stateDir, { version: PACKAGE_VERSION, runner, carried: adoption.carried }, context.clock());
+  }
 
   const startedAt = Date.now();
   const deadline = runFor === null ? null : startedAt + runFor;
@@ -7382,6 +7417,8 @@ async function runWatchLoop(args: {
           watchIncarnation: incarnation,
           ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
           shouldStop: admissionStopped,
+          shouldHandoff: handoff,
+          ...(context.hostProbe === undefined ? {} : { hostProbe: context.hostProbe }),
         });
         syncAssignmentHandoffs(store, context.clock(), auth.runner.repos, context.evidenceRoot);
       }
@@ -7670,9 +7707,9 @@ async function runWatchLoop(args: {
       slow.unref?.();
       try { await work(); } finally { clearTimeout(slow); }
     };
-    // Every build lane finishes or hands its attempt back before the
+    // Every build lane and adopted run-host finishes or hands its attempt back before the
     // loop's lease and episode end.
-    await step("its builds", () => Promise.all(lanes));
+    await step("its builds", () => Promise.all([...lanes, ...adoptedTasks]));
     await step("its reviews", async () => {
       await reviewBeat.stop();
       await reviewSlots.drain();
@@ -8498,7 +8535,7 @@ async function upCommand(
         graceMs: stopGraceMs, say: line => roleLine("worker")(line),
         ...(context.upSeams?.watchdogSilenceMs === undefined ? {} : { silenceMs: context.upSeams.watchdogSilenceMs }),
         paused: () => briefly(store, () => {
-          if (updateAdmissionPaused(store.raw())) return true;
+          if (updateAdmissionPaused(store.raw()) || updateActivationGated(dirname(context.databaseFile)) || updateHostHandoffActive(dirname(context.databaseFile))) return true;
           const own = store.getRunner(runnerName)?.runner;
           return own !== undefined && drainOf(store, own, clock()) !== null;
         }),
@@ -13683,8 +13720,9 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     deadlineTimer.unref?.();
   };
   const stop = (): void => {
+    const handingOff = updateHostHandoffActive(dirname(context.databaseFile));
     if (stopping) {
-      hardStop();
+      if (!handingOff) hardStop();
       return;
     }
     stopping = true;
@@ -13693,6 +13731,10 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
     for (const controller of followControllers) controller.abort();
     // Every project loop's doze ends now (wake-hub.ts), not at its next beat.
     wakeHubFor(store, read => briefly(store, read)).poke();
+    if (handingOff) {
+      progress("Stopping worker for update handoff; running agent hosts stay alive for the new worker to adopt.");
+      return;
+    }
     const building = store.liveClaimCount(runnerName, clock());
     if (building > 0) {
       progress(`Stopping: ${building} build(s) running. Waiting up to ${Math.round(config.stopGraceMs / 1000)}s for them to finish; any still running then is saved and resumes when the builder starts again.`);
@@ -17046,4 +17088,219 @@ function validatePluginCommand(file: string, folder: string, write: Write, json:
 function shellRunsUnderAgent(options: Pick<OperateOptions, "underAgent">): boolean {
   return (options.underAgent ?? underAgent(process.env)) || envValue(process.env, "LEAD_TOKEN") !== undefined
     || ["TOOLROLL_SKILLS_DIR", "TOOLROLL_REMOTE_TOKEN", "TOOLROLL_SESSION_SECRET"].some(name => (process.env[name] ?? "") !== "");
+}
+
+/**
+ * Startup run-host adoption (Milestones 4 & 5): runs BEFORE slow scans (worktrees.adopt, reconcileLanded, storageSweep).
+ * 1. Settles claimed-but-unwitnessed processless runs back to queue with no strike (c3).
+ * 2. Inspects every open run for `repo` against `<stateDir>/run-hosts/`:
+ *    - `alive` or `exited`: rebinds claim/worktree to this worker and launches an async settlement task that tails
+ *      the detached host through `build()`, `planTask()`, or `adoptReviewHost()` to full completion.
+ *    - `crashed`: retires via `retireCrashedRunHost` (keeps worktree, requeues with no strike up to 2 crash recoveries,
+ *      then fails with a plain reason).
+ *    - `unsupported-version`: writes stop file for safe-point stop and hands back with worktree kept and no strike.
+ * Appended at the end of src/operate.ts to preserve password-freshness.test.ts function ordinals.
+ */
+async function adoptStartupRunsForRepo(
+  store: Store,
+  args: {
+    stateDir: string;
+    repo: string;
+    runner: string;
+    token: string;
+    incarnation: string;
+    pool: string;
+    evidenceRoot: string;
+    clock: () => Date;
+    shouldStop: () => boolean;
+    shouldHandoff: () => boolean;
+    gitRunner?: CommandRunner;
+    agentRunner?: CommandRunner;
+    hostProbe?: ProcessProbe;
+    progress: (line: string) => void;
+  },
+): Promise<{ carried: { adopted: number; closedOut: number; retired: number }; tasks: Promise<void>[] }> {
+  const carried = { adopted: 0, closedOut: 0, retired: 0 };
+  const tasks: Promise<void>[] = [];
+  const canonicalRepo = canonicalProject(args.repo) ?? resolve(args.repo);
+
+  // c3-never-stuck: claimed runs that never started a process go back to the queue with no strike.
+  try {
+    settleProcesslessClaims(store, args.clock(), { underHold: true, graceMs: 0 });
+  } catch { /* best effort on startup */ }
+
+  const openRows = store.handle.prepare(
+    `SELECT r.id, r.task_ref, r.role, r.lease_id, r.provider, r.model, r.branch, r.worktree, tr.external_id AS task_id, tr.repo
+     FROM run r
+     JOIN task_ref tr ON tr.id = r.task_ref
+     WHERE r.outcome IS NULL
+     ORDER BY r.id`,
+  ).all() as {
+    id: number; task_ref: number; role: string; lease_id: string; provider: string; model: string | null;
+    branch: string | null; worktree: string | null; task_id: string; repo: string | null;
+  }[];
+
+  const worktrees = new WorktreePool(store, {
+    root: args.pool,
+    ...(args.gitRunner === undefined ? {} : { runner: args.gitRunner }),
+  });
+
+  for (const row of openRows) {
+    const rowRepo = row.repo === null ? null : (canonicalProject(row.repo) ?? resolve(row.repo));
+    if (rowRepo !== null && rowRepo !== canonicalRepo) continue;
+    const runId = Number(row.id);
+    const inspected = inspectRunHost(args.stateDir, runId, args.hostProbe);
+    if (inspected.status === "no-host") continue;
+
+    if (inspected.status === "unsupported-version") {
+      try { writeRunHostStop(inspected.record.hostDir, inspected.message, "safe-point"); } catch { /* ignore */ }
+      handBackRunForSwitch(store, runId, inspected.message, args.clock());
+      removeRunHostRecord(args.stateDir, runId);
+      carried.retired += 1;
+      args.progress(`watch: handed back run #${runId} (unsupported host protocol: ${inspected.message})`);
+      continue;
+    }
+
+    if (inspected.status === "crashed") {
+      const retired = retireCrashedRunHost(store, runId, inspected.reason, args.clock());
+      removeRunHostRecord(args.stateDir, runId);
+      if (retired.action !== "noop") {
+        carried.retired += 1;
+        args.progress(`watch: retired crashed run #${runId} (${retired.action}: ${retired.message})`);
+      }
+      continue;
+    }
+
+    // status === "alive" || status === "exited"
+    const adoptCtx = readRunAdoptionContext(inspected.record.hostDir);
+    rebindAdoptedRunClaim(store, runId, args.runner, args.incarnation, args.clock());
+    if (inspected.status === "alive") carried.adopted += 1;
+    else carried.closedOut += 1;
+    args.progress(`watch: ${inspected.status === "alive" ? "adopted live" : "closing out exited"} ${row.role} run #${runId} (host pid ${inspected.record.pid})`);
+
+    const adopt = { record: inspected.record, context: adoptCtx };
+    const settleTask = (async () => {
+      try {
+        if (row.role === "builder" && row.worktree !== null && row.branch !== null) {
+          const ref = store.lookupRef(row.task_id);
+          const result = await build(store, {
+            taskId: row.task_id,
+            taskRef: Number(row.task_ref),
+            runner: args.runner,
+            leaseId: row.lease_id,
+            runnerToken: args.token,
+            runId,
+            evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
+            worktree: row.worktree,
+            branch: row.branch,
+            now: args.clock(),
+            clock: args.clock,
+            provider: row.provider as ProviderId,
+            ...(row.model === null ? {} : { model: row.model }),
+            ...(adoptCtx?.builder?.permissionMode === undefined ? {} : { permissionMode: adoptCtx.builder.permissionMode }),
+            ...(adoptCtx?.builder?.skipPermissions === undefined ? {} : { skipPermissions: adoptCtx.builder.skipPermissions }),
+            ...(adoptCtx?.builder?.repairModel === undefined ? {} : { repairModel: adoptCtx.builder.repairModel }),
+            ...(adoptCtx?.builder?.maxTurns === undefined ? {} : { maxTurns: adoptCtx.builder.maxTurns }),
+            ...(adoptCtx?.builder?.timeoutMs === undefined ? {} : { timeoutMs: adoptCtx.builder.timeoutMs }),
+            ...(adoptCtx?.builder?.recoveredDraftRun === undefined ? {} : { recoveredDraftRun: adoptCtx.builder.recoveredDraftRun }),
+            ...(adoptCtx?.builder?.recoveredDraftKind === undefined ? {} : { recoveredDraftKind: adoptCtx.builder.recoveredDraftKind }),
+            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+            ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
+            shouldStop: args.shouldStop,
+            shouldHandoff: args.shouldHandoff,
+            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+            adoptRunHost: adopt,
+          });
+          await worktrees.release(row.worktree, args.clock());
+          disposeBuildOutcome({
+            store,
+            policy: "tick",
+            leaseId: row.lease_id,
+            runId,
+            taskId: row.task_id,
+            taskRef: Number(row.task_ref),
+            runner: args.runner,
+            repo: row.repo ?? args.repo,
+            branch: row.branch,
+            origin: ref?.origin ?? "direct",
+            provider: row.provider as ProviderId,
+            model: row.model,
+            worktreePath: row.worktree,
+            evidenceRoot: adoptCtx?.builder?.evidenceRoot ?? args.evidenceRoot,
+            clock: args.clock,
+          }, result);
+        } else if (row.role === "planner" && row.worktree !== null && row.branch !== null) {
+          const answers = store
+            .answeredDecisionsFor(row.task_id)
+            .map(one => ({ question: one.question, choice: one.choice ?? "", note: one.note }));
+          const sourced = plannerSourceOf(store, args.evidenceRoot, row.task_id, answers);
+          if (!sourced.ok) {
+            handBackRunForSwitch(store, runId, sourced.message, args.clock());
+            await worktrees.release(row.worktree, args.clock());
+            return;
+          }
+          const outcome = await planTask(store, {
+            taskId: row.task_id,
+            taskTitle: store.getTask(row.task_id)?.title ?? row.task_id,
+            taskRef: Number(row.task_ref),
+            runner: args.runner,
+            leaseId: row.lease_id,
+            runnerToken: args.token,
+            runId,
+            worktree: row.worktree,
+            branch: row.branch,
+            now: args.clock(),
+            clock: args.clock,
+            evidenceRoot: adoptCtx?.planner?.evidenceRoot ?? args.evidenceRoot,
+            answers,
+            source: sourced.source,
+            provider: row.provider as ProviderId,
+            ...(row.model === null ? {} : { model: row.model }),
+            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+            ...(args.gitRunner === undefined ? {} : { git: args.gitRunner }),
+            shouldHandoff: args.shouldHandoff,
+            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+            adoptRunHost: adopt,
+          });
+          await worktrees.release(row.worktree, args.clock());
+          if (outcome.ok && "parked" in outcome) {
+            finalize(store, row.lease_id, {
+              kind: "park", runId, taskId: row.task_id, decision: outcome.parked.decision,
+              artifactIds: outcome.parked.artifactIds, repairRunId: outcome.parked.repairRunId, now: args.clock(),
+            });
+          } else if (outcome.ok) {
+            const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
+            finalize(store, row.lease_id, {
+              kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
+              repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
+              ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
+            });
+          } else {
+            finalize(store, row.lease_id, {
+              kind: "plan-failure", runId, taskId: row.task_id,
+              failure: outcome.kind === "malformed" ? "malformed" : "failure",
+              message: outcome.message, now: args.clock(),
+            });
+          }
+        } else if (row.role === "reviewer") {
+          await adoptReviewHost(store, adopt, {
+            runner: args.runner,
+            token: args.token,
+            root: adoptCtx?.reviewer?.evidenceRoot ?? args.evidenceRoot,
+            clock: args.clock,
+            watchIncarnation: args.incarnation,
+            ...(args.agentRunner === undefined ? {} : { agent: args.agentRunner }),
+            shouldStop: args.shouldStop,
+            shouldHandoff: args.shouldHandoff,
+            ...(args.hostProbe === undefined ? {} : { hostProbe: args.hostProbe }),
+          });
+        }
+      } catch (error) {
+        if (error instanceof RunHostHandedOff) return;
+        args.progress(`watch: adopted run #${runId} ended with error — ${describe(error)}`);
+      }
+    })();
+    tasks.push(settleTask);
+  }
+  return { carried, tasks };
 }

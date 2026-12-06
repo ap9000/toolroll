@@ -165,6 +165,10 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
     try { ensureRunnerProcessFolder(runnerFolder); } catch { /* both the name and its target stay denied */ }
     fence.add(runnerFolder);
     fence.add(real(runnerFolder));
+    const runHostsFolder = join(state, "run-hosts");
+    try { mkdirSync(runHostsFolder, { mode: 0o700 }); } catch { /* name and target remain denied */ }
+    fence.add(runHostsFolder);
+    fence.add(real(runHostsFolder));
     // A copy may first appear after launch. Fence its permanent namespace even when empty.
     const backups = join(state, "backups");
     try { mkdirSync(backups, { mode: 0o700 }); } catch { /* name and target remain denied */ }
@@ -289,7 +293,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   }
   // Secret, state, database, explicit-extra and home-config denies are never exemptible.
   for (const path of options.boundary?.protectedShell ?? []) fence.add(real(path));
-  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]));
+  const protectedPaths = new Set([...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "run-hosts", "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]));
   // Protected storage (chat apps, browser profiles, password managers): every launch, every policy, never exemptible,
   // kept by the name it was resolved under as well as where it leads.
   const storage = options.protectedStorage ?? protectedStorageDenies(home);
@@ -297,7 +301,7 @@ export function agentFence(options: { databaseFile: string | null; worktree: str
   for (const path of options.boundary?.shell ?? []) fence.add(path);
   const binding = options.binding;
   const needed = binding === undefined || binding === null ? [] : [binding.gitdir, real(join(binding.main, ".git"))];
-  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
+  return [...new Set([...[...fence].flatMap(path => literal.has(path) ? [path] : path === runFolder || [RUNNER_PROCESS_DIR, "run-hosts", "backups", SECRETS_DIR].includes(basename(path)) ? [path, real(path)] : [real(path)]), ...storage.flatMap(path => [path, real(path)])])].filter(path => {
     if (protectedPaths.has(path) || !needed.some(target => target === path || inside(target, path))) return true;
     console.warn(`Dropped build fence entry covering this checkout's own Git data: ${path}`);
     return false;

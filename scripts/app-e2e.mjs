@@ -3966,14 +3966,15 @@ async function pickerShots(on, name, { at = on.locator("[data-direct-chat-harnes
   await on.setViewportSize({ width: 1440, height: 900 });
 }
 
-// ------------------------------------------------------------------ quick update (c6-update-journey)
+// ------------------------------------------------------------------ live-adoption update (c6-update-journey)
 
-await journey("update", SCRIPTED, "Quick update: updates a scratch install while two builds run, resumes both with their work, and reconnects the console", [], async () => {
+await journey("update", SCRIPTED, "Update with live run adoption: updates a scratch install while two builds run, keeps the same agent PIDs running across the restart, and reconnects the console", [], async () => {
   const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite");
   const distDir = dirname(w.bin);
   const { openStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
   const { createDecisionServer } = await import(pathToFileURL(join(distDir, "serve.js")).href);
   const { resumeRuntimeUpdate, readRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
+  const { readRunHostRecord } = await import(pathToFileURL(join(distDir, "run-host.js")).href);
   const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
   const { REGISTRY } = await import(pathToFileURL(join(distDir, "releases.js")).href);
   const { saveProjectConcurrency } = await import(pathToFileURL(join(distDir, "project-concurrency.js")).href);
@@ -4000,9 +4001,10 @@ await journey("update", SCRIPTED, "Quick update: updates a scratch install while
       if (!existsSync(dest)) symlinkSync(join(repoRoot, "node_modules", entry), dest);
     }
     writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name: "toolroll", version: ver, type: "module", bin: { toolroll: "./dist/bin.js" } }, null, 2));
-    writeFileSync(join(pkgDir, "CHANGELOG.md"), `# Changelog\n\n## ${ver} — 2026-12-05\n\n${notes.map(n => `- **${n}.** Details.`).join("\n\n")}\n`);
+    writeFileSync(join(pkgDir, "CHANGELOG.md"), `# Changelog\n\n## ${ver} — 2026-12-06\n\n${notes.map(n => `- **${n}.** Details.`).join("\n\n")}\n`);
     cpSync(distDir, targetDist, { recursive: true });
     writeFileSync(join(targetDist, "version.js"), `export const PACKAGE_VERSION = ${JSON.stringify(ver)};\n`);
+    writeFileSync(join(targetDist, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, runHostProtocol: [1] }, null, 2) + "\n");
     chmodSync(join(targetDist, "bin.js"), 0o755);
     return targetDist;
   };
@@ -4019,19 +4021,20 @@ await journey("update", SCRIPTED, "Quick update: updates a scratch install while
   const env = { ...computer.env, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", TOOLROLL_NO_UPDATE_CHECK: "1", NODE_OPTIONS: "" };
 
   // Scripted Claude CLI stand-in:
-  // - Attempt 1 (no --resume): emits stream-json init with session_id, writes partial work file into the worktree, then waits for SIGTERM.
-  // - Attempt 2 (--resume <id>): verifies the kept file from Attempt 1 still exists in the worktree AND --resume matches, writes test + valid handoff, exits 0.
+  // Emits stream-json init, writes partial work file src/<name>.js, records its OS PID, and waits in the SAME
+  // process for releaseFlag (created after the update completes and the new worker adopts the run host).
+  // Then writes test/<name>.test.js + valid handoff and exits 0 — proving the exact same build process survived.
   const claudeLog = join(root, "claude-calls.jsonl");
+  const releaseFlag = join(root, "release-builds.flag");
   writeFileSync(join(bin, "claude"), `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const readline = require("node:readline");
 const args = process.argv.slice(2);
 if (args.includes("--version")) { process.stdout.write("2.1.290 (Claude Code)\\n"); process.exit(0); }
-const resumeIdx = args.indexOf("--resume");
-const resumeId = resumeIdx >= 0 ? args[resumeIdx + 1] : null;
 const inputStream = args.includes("--input-format");
 const logFile = ${JSON.stringify(claudeLog)};
+const releaseFlag = ${JSON.stringify(releaseFlag)};
 const record = (entry) => { try { fs.appendFileSync(logFile, JSON.stringify(entry) + "\\n"); } catch {} };
 
 async function readBrief() {
@@ -4059,39 +4062,32 @@ async function readBrief() {
   const isAlpha = /build-alpha|src\\/alpha\\.js/i.test(brief);
   const name = isAlpha ? "alpha" : "beta";
   const taskId = isAlpha ? "build-alpha" : "build-beta";
-  const expectedSession = "sess-" + taskId;
+  const sessionId = "sess-" + taskId;
   const doneMatch = brief.match(/STANDING-ORDERS-DONE-[a-f0-9]+\\.json/);
   const doneFile = doneMatch ? doneMatch[0] : null;
   const srcFile = path.join(process.cwd(), "src", name + ".js");
   const testFile = path.join(process.cwd(), "test", name + ".test.js");
-  record({ at: new Date().toISOString(), taskId, resumeId, cwd: process.cwd(), hadFile: fs.existsSync(srcFile), doneFile });
+  record({ at: new Date().toISOString(), phase: "start", taskId, pid: process.pid, cwd: process.cwd() });
 
-  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: resumeId || expectedSession, model: "claude-sonnet-4-6" }) + "\\n");
-  if (!resumeId) {
-    fs.mkdirSync(path.dirname(srcFile), { recursive: true });
-    fs.writeFileSync(srcFile, "export const " + name + " = () => " + (isAlpha ? 1 : 2) + ";\\n");
-    // Stay running mid-edit until Toolroll's quick update stops the worker.
-    process.on("SIGTERM", () => process.exit(143));
-    setInterval(() => {}, 60_000);
-    return;
-  }
-  if (!fs.existsSync(srcFile)) {
-    process.stderr.write("Kept work file missing on resume: " + srcFile + "\\n");
-    process.exit(1);
-  }
-  if (resumeId !== expectedSession) {
-    process.stderr.write("Wrong resumed session: " + resumeId + " !== " + expectedSession + "\\n");
-    process.exit(1);
-  }
-  fs.mkdirSync(path.dirname(testFile), { recursive: true });
-  fs.writeFileSync(testFile, "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport { " + name + " } from '../src/" + name + ".js';\\ntest('" + name + "', () => assert.equal(" + name + "(), " + (isAlpha ? 1 : 2) + "));\\n");
-  if (doneFile) {
-    const tmp = doneFile + ".tmp";
-    fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " from kept worktree and resumed session " + resumeId }));
-    fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
-  }
-  process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: resumeId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
-  process.exit(0);
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: sessionId, model: "claude-sonnet-4-6" }) + "\\n");
+  fs.mkdirSync(path.dirname(srcFile), { recursive: true });
+  fs.writeFileSync(srcFile, "export const " + name + " = () => " + (isAlpha ? 1 : 2) + ";\\n");
+
+  // Stay alive in the detached run host across the worker restart until releaseFlag appears.
+  const poll = setInterval(() => {
+    if (!fs.existsSync(releaseFlag)) return;
+    clearInterval(poll);
+    fs.mkdirSync(path.dirname(testFile), { recursive: true });
+    fs.writeFileSync(testFile, "import test from 'node:test';\\nimport assert from 'node:assert/strict';\\nimport { " + name + " } from '../src/" + name + ".js';\\ntest('" + name + "', () => assert.equal(" + name + "(), " + (isAlpha ? 1 : 2) + "));\\n");
+    if (doneFile) {
+      const tmp = doneFile + ".tmp";
+      fs.writeFileSync(path.join(process.cwd(), tmp), JSON.stringify({ version: 2, status: "completed", conclusion: "Finished " + name + " in adopted process pid " + process.pid }));
+      fs.renameSync(path.join(process.cwd(), tmp), path.join(process.cwd(), doneFile));
+    }
+    record({ at: new Date().toISOString(), phase: "finish", taskId, pid: process.pid });
+    process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_error: false, session_id: sessionId, result: "Done", total_cost_usd: 0.01 }) + "\\n");
+    process.exit(0);
+  }, 50);
 })();
 `, { mode: 0o755 });
 
@@ -4141,8 +4137,8 @@ async function readBrief() {
   const port = await freePort();
   const scratchBase = `http://127.0.0.1:${port}`;
   let activeStore = null, activeServer = null, activeWorker = null, activeDist = distA, activeVersion = VERSION_A;
-  let updatePromise = null, pausedDuringDownload = false;
-  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, healthyAt: 0, resumedReadyAt: 0 };
+  let updatePromise = null, pausedDuringDownload = true, triggersDuringDownload = -1;
+  const timings = { requestedAt: 0, downloadDoneAt: 0, stopStartAt: 0, healthyAt: 0, adoptedReadyAt: 0 };
 
   const startWorker = (dist) => {
     const child = spawnOwned(`scratch-worker-${activeVersion}`, process.execPath, [
@@ -4182,25 +4178,26 @@ async function readBrief() {
   let scratchSystem;
   const launchScratchUpdate = async ({ id }) => {
     timings.requestedAt = Date.now();
-    // Run asynchronously (just like launchd starts the updater job) so the POST /settings/updates redirects immediately.
     updatePromise = resumeRuntimeUpdate(stateDir, scratchSystem, id);
   };
   scratchSystem = {
     now: () => new Date(),
     sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
-    quickWaitMs: 1500,
     release: async version => ({ version, tarball: `${REGISTRY}/toolroll/-/toolroll-${version}.tgz`, integrity: `sha512-${sha512(TARBALL).toString("base64")}`, attestations: `${REGISTRY}/-/npm/v1/attestations/toolroll@${version}` }),
     download: async () => {
-      // Prove admission pause is already active BEFORE download completes (c2-pause-at-request).
+      // Prove work is NEVER paused and zero admission triggers exist during download (c2-no-pause).
       const checkDb = new DatabaseSync(dbFile, { readOnly: true });
-      try { pausedDuringDownload = updateAdmissionPaused(checkDb); } finally { checkDb.close(); }
+      try {
+        pausedDuringDownload = updateAdmissionPaused(checkDb);
+        triggersDuringDownload = Number(checkDb.prepare("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name GLOB 'so_*update_*'").get()?.n ?? 0);
+      } finally { checkDb.close(); }
       await new Promise(resolve => setTimeout(resolve, 400));
       timings.downloadDoneAt = Date.now();
       return TARBALL;
     },
     attestations: async () => makeProvenance(),
     sigstore: async () => {},
-    install: async (runtimeDir, release) => stageRuntime(runtimeDir, release.version, ["Quick updates pause and resume running builds", "Console reconnects automatically"]),
+    install: async (runtimeDir, release) => stageRuntime(runtimeDir, release.version, ["Updates carry running builds over without stopping them", "Console reconnects automatically"]),
     rehearse: async (dist, copy) => {
       const mod = await import(pathToFileURL(join(dist, "store.js")).href);
       mod.openStore(copy).close();
@@ -4240,6 +4237,10 @@ async function readBrief() {
     const db = new DatabaseSync(dbFile, { readOnly: true });
     try { return db.prepare(sqlText).all(); } finally { db.close(); }
   };
+  const readClaudeEvents = () => {
+    if (!existsSync(claudeLog)) return [];
+    return readFileSync(claudeLog, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  };
 
   const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const on = await context.newPage();
@@ -4250,7 +4251,7 @@ async function readBrief() {
     await startConsole(VERSION_A, distA, launchScratchUpdate);
     activeWorker = startWorker(distA);
 
-    // File and approve two concurrent tasks that will both be mid-edit when Quick update starts.
+    // File and approve two concurrent tasks that will both be mid-edit in detached run hosts when the update starts.
     for (const [id, name] of [["build-alpha", "alpha"], ["build-beta", "beta"]]) {
       runCli(["task", "add", `Add ${name} helper`, "--id", id, "--repo", shop, ...authArgs]);
       runCli(["task", "scope", id, "--goal", `Add src/${name}.js and test/${name}.test.js for ${id}.`, "--acceptance", `${name} passes tests|check`, ...authArgs]);
@@ -4260,11 +4261,23 @@ async function readBrief() {
 
     // Wait until BOTH builds are actively running AND have written their partial work files to their worktrees.
     const runningBefore = await until("both fake builds running with partial files on disk", async () => {
-      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at, r.session_id FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL ORDER BY tr.external_id");
+      const runs = queryScratch("SELECT r.id, tr.external_id AS task_id, r.worktree, r.provider_started_at FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome IS NULL ORDER BY tr.external_id");
       if (runs.length < 2) return null;
       const ready = runs.every(r => r.provider_started_at && r.worktree && existsSync(join(String(r.worktree), "src", `${String(r.task_id).replace("build-", "")}.js`)));
       return ready ? runs : null;
     }, { timeoutMs: 90_000, everyMs: 300 });
+
+    const beforeHostPids = new Map();
+    for (const r of runningBefore) {
+      const rec = readRunHostRecord(stateDir, Number(r.id));
+      if (!rec) throw new Error(`Expected detached run host record for run #${r.id} (${r.task_id})`);
+      beforeHostPids.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid });
+    }
+    const beforeAgentPids = new Map();
+    for (const ev of readClaudeEvents()) {
+      if (ev.phase === "start") beforeAgentPids.set(ev.taskId, ev.pid);
+    }
+    if (beforeAgentPids.size !== 2) throw new Error(`Expected 2 started agent PIDs before update, got ${JSON.stringify([...beforeAgentPids])}`);
 
     // Open Settings -> Updates in the real browser, sign in, check for updates, and click Update ONCE.
     await on.goto(`${scratchBase}/login`);
@@ -4273,9 +4286,9 @@ async function readBrief() {
     await Promise.all([on.waitForNavigation(), on.locator('button[type="submit"]').first().click()]);
     await on.goto(`${scratchBase}/settings/updates`);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/settings/updates/check"] button[type="submit"]').click()]);
-    await waitFor(on.locator("#updates-install-form"), "Update form with Quick selected", { timeoutMs: 15_000 });
+    await waitFor(on.locator("#updates-install-form"), "Update form with Update now selected", { timeoutMs: 15_000 });
     const checkedWhen = await on.locator('#updates-install-form input[name="when"]:checked').getAttribute("value");
-    if (checkedWhen !== "quick") throw new Error(`Expected Quick selected by default, got ${checkedWhen}`);
+    if (checkedWhen !== "now") throw new Error(`Expected Update now selected by default, got ${checkedWhen}`);
 
     // Click the primary Update button ONCE (no manual clicks or reloads after this!).
     await on.fill('#updates-install-form input[name="password"]', PASSWORD);
@@ -4284,8 +4297,8 @@ async function readBrief() {
     // Wait for the updater to finish.
     await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
     const outcome = await updatePromise;
-    if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Quick update failed: ${outcome.phase} — ${outcome.message}`);
-    if (!pausedDuringDownload) throw new Error("Admission pause was NOT active during download");
+    if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Update failed: ${outcome.phase} — ${outcome.message}`);
+    if (pausedDuringDownload || triggersDuringDownload !== 0) throw new Error(`Work was paused during download (paused=${pausedDuringDownload}, triggers=${triggersDuringDownload})`);
     if (readlinkSync(toolrollLink) !== join(outcome.journal.to.dist, "bin.js")) throw new Error("toolroll symlink did not switch to new version");
 
     const stopToHealthyMs = timings.healthyAt - timings.stopStartAt;
@@ -4297,32 +4310,46 @@ async function readBrief() {
       return text.includes(VERSION_B) && text.includes(`What’s new in ${VERSION_B}`);
     }, { timeoutMs: 30_000, everyMs: 300 });
 
-    // Assert BOTH stopped builds resumed with their work, session, and zero strikes, and reached done.
-    await until("both resumed builds to finish as done", async () => {
+    // Assert BOTH detached run hosts and their agent PIDs are STILL ALIVE after the switch to VERSION_B.
+    for (const [taskId, info] of beforeHostPids.entries()) {
+      try { process.kill(info.hostPid, 0); } catch { throw new Error(`Detached run host pid ${info.hostPid} for ${taskId} did not survive restart`); }
+      const agentPid = beforeAgentPids.get(taskId);
+      try { process.kill(agentPid, 0); } catch { throw new Error(`Agent pid ${agentPid} for ${taskId} did not survive restart`); }
+    }
+
+    // Release both adopted builds so they finish on VERSION_B in their exact same OS processes!
+    writeFileSync(releaseFlag, "go\n");
+
+    await until("both adopted builds to finish as done", async () => {
       const tasks = queryScratch("SELECT id, state FROM task WHERE id IN ('build-alpha','build-beta') ORDER BY id");
       return tasks.length === 2 && tasks.every(t => t.state === "done");
     }, { timeoutMs: 120_000, everyMs: 400 });
-    timings.resumedReadyAt = Date.now();
+    timings.adoptedReadyAt = Date.now();
 
     const strikes = queryScratch("SELECT external_id, strikes FROM task_ref WHERE external_id IN ('build-alpha','build-beta') ORDER BY external_id");
     for (const s of strikes) if (Number(s.strikes) !== 0) throw new Error(`${s.external_id} took ${s.strikes} strike(s)`);
-    const builtRuns = queryScratch("SELECT tr.external_id AS task_id, r.id, r.session_id, r.outcome, r.committed FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' ORDER BY tr.external_id");
-    if (builtRuns.length !== 2) throw new Error(`Expected 2 built resumed runs, got ${JSON.stringify(builtRuns)}`);
+    const builtRuns = queryScratch("SELECT tr.external_id AS task_id, r.id, r.outcome, r.committed FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.role = 'builder' AND r.outcome = 'built' ORDER BY tr.external_id");
+    if (builtRuns.length !== 2) throw new Error(`Expected 2 built adopted runs, got ${JSON.stringify(builtRuns)}`);
+    const finishEvents = readClaudeEvents().filter(ev => ev.phase === "finish");
     for (const r of builtRuns) {
-      if (r.session_id !== `sess-${r.task_id}`) throw new Error(`${r.task_id} resumed with session ${r.session_id}, expected sess-${r.task_id}`);
+      const before = beforeHostPids.get(String(r.task_id));
+      if (Number(r.id) !== before.runId) throw new Error(`${r.task_id} finished as run #${r.id}, expected adopted run #${before.runId}`);
+      const fin = finishEvents.find(ev => ev.taskId === r.task_id);
+      if (!fin || fin.pid !== beforeAgentPids.get(String(r.task_id))) {
+        throw new Error(`${r.task_id} finished in pid ${fin?.pid}, expected surviving pid ${beforeAgentPids.get(String(r.task_id))}`);
+      }
     }
 
     const report = {
       from: VERSION_A,
       to: VERSION_B,
-      stoppedBuilds: runningBefore.map(r => r.task_id),
-      resumedSessions: builtRuns.map(r => r.session_id),
+      adoptedBuilds: runningBefore.map(r => ({ taskId: r.task_id, runId: Number(r.id), hostPid: beforeHostPids.get(String(r.task_id)).hostPid, agentPid: beforeAgentPids.get(String(r.task_id)) })),
       downloadVerifyMs: timings.downloadDoneAt - timings.requestedAt,
       stopToHealthyMs,
-      resumeToReadyMs: timings.resumedReadyAt - timings.healthyAt,
-      totalMs: timings.resumedReadyAt - timings.requestedAt,
+      adoptToReadyMs: timings.adoptedReadyAt - timings.healthyAt,
+      totalMs: timings.adoptedReadyAt - timings.requestedAt,
     };
-    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->resumed-ready=${report.resumeToReadyMs}ms total=${report.totalMs}ms`);
+    console.log(`[update-journey timings] download/verify=${report.downloadVerifyMs}ms stop->healthy=${report.stopToHealthyMs}ms healthy->adopted-ready=${report.adoptToReadyMs}ms total=${report.totalMs}ms`);
     return report;
   } finally {
     await stopWorker();

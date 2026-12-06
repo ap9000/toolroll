@@ -122,7 +122,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   },
   operator("link", "put toolroll on PATH"),
   operator("unlink", "take it off PATH"),
-  operator("update", "update to the latest release: verified provenance, drained work, backup, rehearsal, health check, automatic restore; --rollback undoes it"),
+  operator("update", "update to the latest release: verified provenance, live run adoption, backup, rehearsal, health check, automatic restore; --rollback undoes it"),
   { invocation: "release", synopsis: "release Toolroll itself from a branch: gate the exact commit, wait for the owner's approval, check, complete, deploy, merge, tag, publish, Homebrew; rerun to resume",
     audience: "operator", agentMayInvoke: false, mutation: "unkeyed",
     positionals: [{ name: "branch", required: true, meaning: "the pushed branch with an open pull request" }],

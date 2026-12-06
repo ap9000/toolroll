@@ -95,3 +95,60 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
     return result;
   };
 }
+
+export type HostWitnessLaunch<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }> = {
+  witness: number;
+  spawned: T;
+};
+
+/**
+ * Reserve a run_process witness, launch a detached run-host behind its start gate, record the host's pid and
+ * run-host metadata durably, and ONLY THEN open the gate so the host starts the agent. Mirrors runner-process.ts:
+ * identity is recorded before any token or work starts, and any failure before release aborts the gate and settles
+ * the unspawned witness.
+ */
+export function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void }>(
+  store: Store,
+  runId: number,
+  clock: () => Date,
+  spawnHost: () => T,
+  beforeRelease: (spawned: T) => void,
+): HostWitnessLaunch<T> {
+  const witness = store.reserveRunProcess(runId, clock(), true);
+  let spawned: T | null = null;
+  try {
+    spawned = spawnHost();
+    store.recordRunProcess(runId, spawned.pid, clock(), true, witness);
+    beforeRelease(spawned);
+    spawned.releaseGate();
+    return { witness, spawned };
+  } catch (error) {
+    if (spawned !== null) {
+      try { spawned.abortGate(); } catch { /* ignore */ }
+    }
+    try { store.finishUnspawnedProcess(witness, clock()); } catch { /* ignore */ }
+    throw error;
+  }
+}
+
+/** Wire run-host events into the store's process-custody ledger (`run_process`). */
+export function runHostCustodyCallbacks(store: Store, runId: number, clock: () => Date) {
+  return {
+    onAgentSpawn: (pid: number, group: boolean) => {
+      store.recordRunProcess(runId, pid, clock(), group);
+    },
+    onDescendant: (pid: number, group: boolean) => {
+      store.recordRunProcess(runId, pid, clock(), group);
+    },
+    onDescendantExit: (pid: number, group: boolean) => {
+      store.recordRunProcessExits(runId, clock(), { pid, group });
+    },
+    onContainer: (info: { backend: string; id: string; identity: string | null }) => {
+      const witness = store.reserveRunProcess(runId, clock(), true);
+      store.recordRunContainer(witness, info.backend as Parameters<Store["recordRunContainer"]>[1], info.id, info.identity ?? undefined);
+    },
+    onUnknown: () => {
+      store.reserveRunProcess(runId, clock(), true);
+    },
+  };
+}

@@ -36,6 +36,8 @@ import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { invokeAgent } from "./invoke.js";
+import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
+import type { ProcessProbe } from "./runner-process.js";
 import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
 import { LEAD_TOKEN_ENVS } from "./names.js";
 import {
@@ -103,6 +105,9 @@ export type PlanRequest = {
   permissionMode?: string;
   evidenceRoot?: string;
   agent?: Runner;
+  shouldHandoff?: () => boolean;
+  hostProbe?: ProcessProbe;
+  adoptRunHost?: { record: RunHostRecord; context: RunAdoptionContext | null };
   git?: Runner;
   /** Answered questions from earlier planning rounds, for the brief. */
   answers?: readonly { question: string; choice: string; note: string | null }[];
@@ -741,10 +746,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
   const baseRevision = revision.stdout.trim();
   store.stampRun(request.runId, { baseRevision });
 
+  const adopting = request.adoptRunHost !== undefined;
+  const adoptPlanner = request.adoptRunHost?.context?.planner;
   const root = request.evidenceRoot ?? evidenceRoot(homedir());
-  const mailbox = mailboxName();
-  const planFile = planFileName();
-  quarantineMailboxes(worktree, root, request.runId);
+  const mailbox = adoptPlanner?.mailbox ?? mailboxName();
+  const planFile = adoptPlanner?.planFile ?? planFileName();
+  if (!adopting) quarantineMailboxes(worktree, root, request.runId);
   // The "before" of the clean-tree proof (v4 review, finding 4 — shared
   // with the scout): ignored paths the checkout already carried.
   const ignoredBefore = await snapshotIgnored(git, worktree);
@@ -965,6 +972,28 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         evidenceRoot: root,
         ...(agent === undefined ? {} : { runner: agent }),
         ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.hostProbe === undefined ? {} : { hostProbe: request.hostProbe }),
+        ...(request.adoptRunHost === undefined ? {} : { adoptHost: request.adoptRunHost }),
+        adoptionContext: {
+          runId: request.runId,
+          role: "planner",
+          taskId: request.taskId,
+          taskRef,
+          leaseId: request.leaseId,
+          runner,
+          provider,
+          model,
+          branch,
+          worktree,
+          baseRevision,
+          planner: {
+            ...(request.evidenceRoot === undefined ? {} : { evidenceRoot: request.evidenceRoot }),
+            repo: store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? "",
+            mailbox,
+            planFile,
+          },
+        },
         clock,
         onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
       },

@@ -29,21 +29,23 @@ const releasedCodingOwnerSchema = z.object({ pid: z.number(), nativePid: z.numbe
 
 // ---- toolroll update ---------------------------------------------------------------------------------------------
 
-export const RUNTIME_UPDATE_STEPS = ["verifying", "draining", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
+export const RUNTIME_UPDATE_STEPS = ["verifying", "backing-up", "rehearsing", "switching", "restarting", "health"] as const;
 export const RUNTIME_PHASES = ["scheduled", ...RUNTIME_UPDATE_STEPS, "complete", "rolling-back", "restored", "refused", "cancelled", "needs-attention"] as const;
+export const RUNTIME_WHEN_MODES = ["now", "when-idle", "at"] as const;
 
 const runtimeRefSchema = z.object({ version: z.string(), dist: z.string() });
 const unitSchema = z.object({ unit: z.string(), pids: z.array(z.number()) });
 const savedFileSchema = z.object({ path: z.string(), saved: z.string() });
-const handedBackRunSchema = z.object({
-  runId: z.number(),
-  taskId: z.string(),
-  role: z.string(),
-  provider: z.string(),
-  sessionId: z.string().nullable(),
-  branch: z.string().nullable(),
-  worktree: z.string().nullable(),
-  loadSession: z.boolean().nullable().optional().catch(undefined),
+const carriedRunsSchema = z.object({
+  adopted: z.number(),
+  closedOut: z.number(),
+  retired: z.number(),
+  adoptionDoneAt: z.string().nullable().optional().catch(undefined),
+});
+const updateTimingSchema = z.object({
+  stopStartedAt: z.string().nullable().optional().catch(undefined),
+  healthyAt: z.string().nullable().optional().catch(undefined),
+  restartMs: z.number().nullable().optional().catch(undefined),
 });
 
 export const runtimeUpdateJournalSchema = z.object({
@@ -52,7 +54,7 @@ export const runtimeUpdateJournalSchema = z.object({
   kind: z.string(),
   databaseFile: z.string(),
   from: runtimeRefSchema, to: runtimeRefSchema,
-  when: z.string(), at: z.string().nullable(), actor: z.string().catch(""),
+  when: z.enum(RUNTIME_WHEN_MODES), at: z.string().nullable(), actor: z.string().catch(""),
   phase: z.string(), detail: z.string().catch(""), error: z.string().optional().catch(undefined),
   steps: z.array(z.object({ phase: z.string(), at: z.string() })),
   startedAt: z.string(), updatedAt: z.string(), finishedAt: z.string().optional().catch(undefined),
@@ -91,11 +93,14 @@ export const runtimeUpdateJournalSchema = z.object({
   /** The finished run the update is waiting on (or stopped waiting on): what is in the way and the command that
    * clears it. Absent while it waits on ordinary running work. */
   waiting: waitingSchema.exactOptional(),
-  /** Quick-update hand-back record: when the short wait window ends and every run stopped to resume on the new version. */
-  quick: z.object({
-    stopAt: z.string().nullable().optional().catch(undefined),
-    handedBack: z.array(handedBackRunSchema),
-  }).exactOptional(),
+  /** Activation gate (feedback 191): while true, the new worker adopts live runs and heartbeats but claims nothing new. Cleared on commit. */
+  activation: z.boolean().optional().catch(undefined),
+  /** While true, stopping the old worker leaves detached run hosts alive for adoption instead of terminating them. */
+  handoff: z.boolean().optional().catch(undefined),
+  /** Live runs carried over across the restart (adopted, closed out from exit.json, and retired). */
+  carried: carriedRunsSchema.exactOptional(),
+  /** Stop-to-healthy timing recorded for expected restart time estimates. */
+  timing: updateTimingSchema.exactOptional(),
 });
 
 export type RuntimeUpdateJournalRecord = z.infer<typeof runtimeUpdateJournalSchema>;

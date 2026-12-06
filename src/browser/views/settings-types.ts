@@ -331,7 +331,8 @@ export type UpdateJournalData = {
   detail?: string | null;
   when?: string;
   cancellable?: boolean;
-  drainEstimate?: string | null;
+  expectedRestartSeconds?: number;
+  carryingOver?: number;
 };
 
 export type KnowledgeViewData = {
@@ -836,7 +837,8 @@ export type SettingsBrowserView =
         drift: { installed: string; running: string; message?: string } | null;
         active: boolean;
         waiting?: { words: string; short: string } | null;
-        drainEstimate?: string | null;
+        expectedRestartSeconds?: number;
+        carryingOver?: number;
       };
       said: string | null;
       problem: string | null;

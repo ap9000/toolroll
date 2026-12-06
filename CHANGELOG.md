@@ -6,19 +6,14 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
-Updates take minutes instead of an hour on a busy install, and running builds resume with their work after the restart.
+Updates take minutes instead of an hour on a busy install, and running agents stay alive across the restart.
 
 **New**
-- Quick updates (`toolroll update --quick` and the default choice in Settings → Updates): pauses new work right away,
-  stops running agents at a safe point with their work kept, restarts, and resumes builds first on the new version.
-- Expected drain time in `toolroll update --status` and Settings → Updates, plus automatic console reconnect without
-  a manual page reload once the new version is live.
+- No-drain updates (`toolroll update` and Settings → Updates): running builds, planners and reviewers run in detached per-run host processes, stay alive while Toolroll switches versions, and are adopted by the new worker on startup without pausing new work.
+- Expected restart time and carrying-over agent count in `toolroll update --status` and Settings → Updates, plus automatic console reconnect without a manual reload once the new version is live.
 
 **Fixed**
-- New work is now held the moment an update is requested (before download) and lifted on refusal, verification failure,
-  cancel, or a dead updater.
-- Claimed-but-unstarted runs (no live process) no longer hold up updates or pending stops, transient SQLite busy
-  writes retry with backoff, and updates record every descendant process under the service before checking ownership.
+- Claimed-but-unstarted runs (no live process) no longer hold up updates or pending stops, transient SQLite busy writes retry with backoff, crashed run hosts cap automatic recovery at 2 retries, and updates record every descendant process under the service before checking ownership.
 
 ## 0.9.140 — 2026-12-06
 
