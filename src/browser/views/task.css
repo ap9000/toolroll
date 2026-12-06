@@ -282,11 +282,12 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
 .execution-proof li::marker { content: "✓  "; color: var(--so-info); }
 .execution-plan-compact { gap: .55rem; margin-top: .4rem; }
 .execution-plan-compact .execution-support { grid-template-columns: 1fr; }
+.milestone-progress { margin: var(--so-space-md) 0; }
 .milestone-progress-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 1rem; }
 .milestone-progress-head h2 { margin: .15rem 0 0; }
 .milestone-progress-count { flex: none; padding: .28rem .58rem; border: 1px solid var(--so-line); border-radius: 999px; color: var(--so-muted); background: color-mix(in srgb, var(--so-raised) 45%, transparent); font-size: .7rem; font-weight: 600; }
-.milestone-list { list-style: none; margin: .75rem 0 0; padding: 0; display: grid; gap: .4rem; }
-.milestone { display: flex; align-items: baseline; gap: .5rem; padding: .5rem .65rem; border: 1px solid var(--so-line); border-radius: calc(0.625rem - 3px); background: color-mix(in srgb, var(--so-paper) 74%, transparent); overflow-wrap: anywhere; }
+.milestone-list { list-style: none; margin: var(--so-space-md) 0 0; padding: 0; border-bottom: 1px solid var(--so-line); }
+.milestone { display: flex; align-items: baseline; gap: var(--so-space-sm); padding: var(--so-space-sm) 0; border-top: 1px solid var(--so-line); overflow-wrap: anywhere; }
 .milestone-badge { display: inline-flex; align-items: center; gap: .35rem; flex: none; padding: .08rem .45rem; border: 1px solid var(--so-line); border-radius: 999px; color: var(--so-muted); background: color-mix(in srgb, var(--so-raised) 36%, transparent); font-size: .67rem; font-weight: 600; letter-spacing: .01em; }
 .milestone-badge::before { content: ""; width: .38rem; height: .38rem; border-radius: 999px; background: color-mix(in srgb, var(--so-muted) 55%, transparent); }
 .milestone-current .milestone-badge { color: var(--so-ink); }
@@ -321,7 +322,7 @@ details.plan-sheet-full[open] { display: grid; gap: var(--so-space-xl); }
   .execution-support { grid-template-columns: 1fr; }
   .milestone-progress-head { align-items: center; }
   .milestone-progress-count { padding-inline: .48rem; }
-  .milestone { align-items: flex-start; padding: .55rem; }
+  .milestone { align-items: flex-start; }
   .plan-revision-pending form { display: flex; width: 100%; }
   .plan-revision-pending form + form { margin-left: 0; margin-top: .4rem; }
   .plan-revision-pending button { width: 100%; }
