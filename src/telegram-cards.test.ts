@@ -613,7 +613,7 @@ describe("approving anywhere the owner has authority", () => {
     plan("plan-32", { posture: "escalated" });
     await pass();
     const pushed = [...script.inChat(BOB)].reverse().find(call => call.method === "sendMessage" && String(call.params["text"]).includes("plan ready"))!;
-    expect(script.buttons(pushed).map(one => [one.text, one.url])).toEqual([["Review & start", `${ORIGIN}/chat?task=plan-32#task-chat-action`]]);
+    expect(script.buttons(pushed).map(one => [one.text, one.url])).toEqual([["Review & start", `${ORIGIN}/t/plan-32?decide=1`]]);
 
     now = new Date(now.getTime() + 3 * 60_000);
     plan("plan-33");

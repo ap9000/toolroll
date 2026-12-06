@@ -20,6 +20,7 @@ import { parseWorkspaceText } from "./browser/workspace-client.js";
 import { PersistentSessions } from "./server/session.js";
 import { TURN_WALL_CLOCK_MS, type LeadProviderAnswer } from "./converse.js";
 import { leadFailureText } from "./lead.js";
+import { leadFollowStatus } from "./lead-follow.js";
 import { presented, T0, workspaceOf, sealScopeFixture } from "../test/serve-kit.js";
 import { TeamLeads } from './team-leads.js';
 import { installFilingSizer } from "./task-sizing.js";
@@ -370,7 +371,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     if (match === null) throw new Error("no csrf on /chat");
     return match[1] as string;
   };
-  const post = (cookie: string, path: string, fields: Record<string, string>) =>
+  const post = (cookie: string, path: string, fields: Record<string, string> | [string, string][]) =>
     w.post(path, cookie, fields);
   const settle = async (): Promise<void> => {
     for (let i = 0; i < 200; i++) {
@@ -1154,6 +1155,34 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(thread).not.toContain('name="token"');
     expect(workspace.controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$5.00" });
     expect(workspace.controls?.startedAt).toBeDefined();
+  });
+
+  test("the start form's follow field: no field keeps the default, follow=no turns it off, a later follow=yes turns it on", async () => {
+    const cookie = await login();
+    const before = await page(cookie);
+    const csrf = csrfFrom(before);
+    // The form always sends follow=no and, ticked, also follow=yes; a first-time owner sees the box ticked.
+    expect(before).toContain('<input type="hidden" name="follow" value="no"/>');
+    expect(before).toContain('<input type="checkbox" name="follow" checked="" value="yes"/>');
+    const start = async (follow: [string, string][]) => {
+      expect((await post(cookie, "/chat/mate/mint", [["csrf", csrf], ["ceiling-usd", "5"], ["token", approverToken], ...follow])).status).toBe(303);
+      expect(store.activeLeadSession("alex")).not.toBeNull();
+      return leadFollowStatus(store, "alex").enabled;
+    };
+    // A first-time owner who sends no follow field gets an enabled grant.
+    expect(await start([])).toBe(true);
+    // Only an explicit follow=no turns it off on the new conversation.
+    expect(await start([["follow", "no"]])).toBe(false);
+    // No field after that keeps the carried off, and the form now shows the box unticked.
+    expect(await start([])).toBe(false);
+    await post(cookie, "/chat/mate/end", { csrf });
+    expect(await page(cookie)).toContain('<input type="checkbox" name="follow" value="yes"/>');
+    // An explicit on wins over the earlier off, whichever order the fields arrive in.
+    expect(await start([["follow", "no"], ["follow", "yes"]])).toBe(true);
+    expect(await start([["follow", "no"]])).toBe(false);
+    expect(await start([["follow", "yes"]])).toBe(true);
+    expect(await start([["follow", "yes"], ["follow", "no"]])).toBe(true);
+    expect(await start([])).toBe(true);
   });
 
   test("a Start card on web chat: Review and start opens the whole terms; I confirm this exact action files, approves and marks one small task and wakes the builder", async () => {

@@ -297,7 +297,9 @@ export function taskChatFocusData(
       summary: agentsSummaryWords(focus.route),
       taskId: focus.executionId,
     },
-    milestoneProgress: focus.milestoneProgress,
+    milestoneProgress: focus.milestoneProgress === null ? null : focus.scope !== "approved"
+      ? focus.milestoneProgress.map(one => ({ ...one, planned: true as const }))
+      : focus.milestoneProgress,
     planRevisions: planRevisionLedgerData(focus.planRevisions, focus.executionId, csrf),
     approval: approvalData,
     history: focus.historyData ?? null,
@@ -835,7 +837,7 @@ export function leadChatVersion(rows: LeadThreadRows): string {
           focus.decisions.map(one => [one.id, one.state]),
           focus.result === null ? null : [focus.result.runId, focus.result.outcome, focus.result.verdict],
           focus.publication === null ? null : [focus.publication.id, focus.publication.state, focus.publication.lastCheckState],
-          focus.milestoneProgress === null ? null : focus.milestoneProgress.map(one => [one.id, one.state, one.note]),
+          focus.milestoneProgress === null ? null : focus.milestoneProgress.map(one => [one.id, one.state, one.note, one.planned ?? false]),
           focus.planRevisions === null ? null : [focus.planRevisions.current?.sha256 ?? null, focus.planRevisions.current?.status ?? null, focus.planRevisions.pending?.sha256 ?? null, focus.planRevisions.pending?.status ?? null, focus.planRevisions.history.length],
           focus.route === null ? null : [focus.route.kind, focus.route.digest, focus.route.editable, focus.route.problem],
         ],

@@ -124,6 +124,14 @@ export function openCommitments(store: Store, owner: string, limit = 20): Commit
     .map(readCommitment).filter((one): one is Commitment => one !== null);
 }
 
+/** Recently met commitments on one thread, closed at or after `since` (oldest first). */
+export function metCommitmentsOnThread(store: Store, owner: string, thread: number, since: string, limit = 50): Commitment[] {
+  return store.handle.prepare(`SELECT * FROM lead_commitment
+    WHERE owner = ? AND thread = ? AND state = 'done' AND closed_at IS NOT NULL AND closed_at >= ?
+    ORDER BY closed_at, id LIMIT ?`).all(owner, thread, since, limit)
+    .map(readCommitment).filter((one): one is Commitment => one !== null);
+}
+
 /** The phone or team chat a lead message is for, when it is a met promise (`lead-promise:<channel>:<id>`); null for
  * every other notification, which goes wherever it always went. */
 export function promiseChannelOf(row: Pick<Notification, 'dedupeKey'>): string | null {
@@ -176,6 +184,11 @@ function promised(what: string): string {
   return /^[A-Z][a-z]/.test(bare) ? bare.charAt(0).toLowerCase() + bare.slice(1) : bare;
 }
 
+/** The one-line summary written when a promise is met. */
+export function commitmentMetLine(one: Pick<Commitment, 'what' | 'outcome'>): string {
+  return `${one.outcome ?? 'Condition met.'} (I said I would ${promised(one.what)}.)`;
+}
+
 /** One deterministic pass over due promises (no model): expire, drop what can no longer be delivered or seen,
  * and report a met condition once — the state change and the message share one transaction. Returns how many reported. */
 export function checkLeadCommitments(store: Store, now: Date, root?: string): number {
@@ -208,7 +221,7 @@ export function checkLeadCommitments(store: Store, now: Date, root?: string): nu
       store.handle.prepare("UPDATE lead_commitment SET checked_at = ?, check_at = ? WHERE id = ? AND state = 'open'").run(at, new Date(now.getTime() + RECHECK_MS).toISOString(), id);
       continue;
     }
-    const line = `${seen} (I said I would ${promised(one.what)}.)`;
+    const line = commitmentMetLine({ what: one.what, outcome: seen });
     store.transact(() => {
       if (!close('done', seen!)) return;
       // The shared conversation always keeps the line; a promise made on a phone or team chat is also said there, as

@@ -337,6 +337,16 @@ test("postInPlace reads only the route's exact answer", async () => {
   expect(await send(new Response("{", { status: 200, headers: { "content-type": "application/json" } }))).toEqual({ kind: "lost" });
 });
 
+test("postInPlace carries the decision card's note only when one was typed, trimmed, in the same approve post", async () => {
+  const bodies: string[][][] = [];
+  const fetcher = (async (_url: string, init: RequestInit) => { bodies.push([...new URLSearchParams(String(init.body))]); return json({ outcome: "approved", words: "Approved." }); }) as unknown as typeof fetch;
+  for (const note of [undefined, "", "   ", "  Keep the old route.  "]) {
+    await postInPlace({ action: "/t/a/approve", digest: DIGEST(1), rebuild: null, ...(note === undefined ? {} : { note }) }, "c", NONCE, fetcher);
+  }
+  const plain = [["csrf", "c"], ["nonce", NONCE], ["digest", DIGEST(1)], ["return", "next"]];
+  expect(bodies).toEqual([plain, plain, plain, [["csrf", "c"], ["nonce", NONCE], ["digest", DIGEST(1)], ["note", "Keep the old route."], ["return", "next"]]]);
+});
+
 test("a click a script made approves nothing: no read is minted and nothing is posted; a press the browser raised approves", async () => {
   await mount(homeOf(["a", "b"]));
   await settle();

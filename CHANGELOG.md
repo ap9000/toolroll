@@ -4,6 +4,25 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.143 — 2026-12-06
+
+The worker stops being killed mid-build, routing picks a runnable agent every time, and plan-ready notifications open a decision card.
+
+**Fixed**
+- The worker no longer freezes while measuring and slimming kept checkouts, so its supervisor stops killing it (and every
+  running build with it).
+- Routing never discards a valid alternate agent; a phase borrows another's candidates only when it has none of its own.
+- Fenced checks pass inside a build's own quick check (the nested sandbox no longer blocks the tools it needs), and a
+  file created later in an allowed folder stays unreadable to the agent.
+
+**New**
+- Tapping a "plan ready" notification opens a decision card: approve, or plan it differently, right there; approving is
+  off while the plan has unsaved edits.
+- The lead notices stalls by itself: crew updates are on by default for a first-time owner and carried across chats.
+
+**Changed**
+- Faster builder, storage-sweep and telegram-lead slow tests.
+
 ## 0.9.142 — 2026-12-06
 
 Updates finish on their own, finished builds are never thrown away, and Work and Settings load lighter.

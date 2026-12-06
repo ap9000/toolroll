@@ -34,7 +34,8 @@ import { currentMachineId, isThisMachine } from "./machine-identity.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
-import { diskBytes } from "./storage.js";
+import { diskBytesAsync } from "./storage.js";
+import { rm } from "node:fs/promises";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
 import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
@@ -994,9 +995,11 @@ export class WorktreePool {
       if (!idle(now) || !wanted(now!)) return { ok: false, message: `${row.path} is in use` };
       // Held while it slims: another process's lease sees this process in it.
       try { writeFileSync(note, `${process.pid} storage-retention slimming ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); held = true; } catch { return { ok: false, message: `${row.path} couldn't be held` }; }
-      const sizes = diskBytes(drop.map(one => join(row.path, one)));
+      // Measured and removed without holding the event loop: a kept checkout's node_modules is hundreds of MB, and a
+      // worker frozen past its supervisor's 60 s heartbeat is killed (2026-12-06: three kills in a row, every build lost).
+      const sizes = await diskBytesAsync(drop.map(one => join(row.path, one)));
       this.store.forgetWorktreeSetup(row.path);
-      for (const one of drop) rmSync(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
+      for (const one of drop) await rm(join(row.path, one), { recursive: true, force: true, maxRetries: 3 });
       return { ok: true, dropped: drop, bytes: [...sizes.values()].reduce((sum, one) => sum + one, 0) };
     } finally {
       if (held) rmSync(note, { force: true });

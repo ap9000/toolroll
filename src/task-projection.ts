@@ -375,7 +375,7 @@ export type RevisionDocView = {
 
 export type PlanRevisionLedgerView = { current: RevisionDocView | null; pending: RevisionDocView | null; history: RevisionDocView[] };
 
-export type MilestoneProgressView = { id: string; description: string; state: MilestoneState; note: string | null };
+export type MilestoneProgressView = { id: string; description: string; state: MilestoneState; note: string | null; planned?: true };
 
 /** The revision batch a task's approval screen restates, or the named reason it cannot. */
 export type RevisionView =

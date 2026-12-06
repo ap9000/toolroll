@@ -26,6 +26,8 @@ export function sweepObservations(root: string) {
           return row.pid+' '+row.ppid+' '+row.pgid+' '+Math.floor(age/60)+':'+String(age%60).padStart(2,'0')+' '+(row.terminal?'ttys000':'??')+' '+row.name;
         }).join('\\n');
       }
+      // foreground (see foregroundSweeps below): the background policy is left out for tests that don't assert it.
+      if (file === '/usr/sbin/taskpolicy' && data().foreground) return '';
       if (file === 'lsof') return selected(args).map(row => 'p'+row.pid+'\\n'+(row.cwd?'fcwd\\nn'+row.cwd+'\\n':'')+(row.exe?'ftxt\\nn'+row.exe+'\\n':'')).join('');
       return exec(file, args, options);
     };
@@ -57,8 +59,30 @@ export function sweepObservations(root: string) {
     if (data().home) os.homedir = () => data().home;
     syncBuiltinESMExports();
   `);
-  const write = (rows: SweepObservation[], more: { home?: string; duGate?: { entered: string; release: string; result: string } } = {}) => writeFileSync(file, JSON.stringify({ rows, ...more }));
+  const write = (rows: SweepObservation[], more: { home?: string; duGate?: { entered: string; release: string; result: string }; foreground?: true } = {}) => writeFileSync(file, JSON.stringify({ rows, ...more }));
   write([]);
   process.env.NODE_OPTIONS = `${before ?? ""} --import=${JSON.stringify(pathToFileURL(preload).href)}`.trim();
   return { write, restore: () => { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; } };
+}
+
+/**
+ * For real sweep children in tests that assert nothing about macOS's background policy: the child's own
+ * `taskpolicy -b` (enterSweepBackground) becomes a no-op, so a busy machine doesn't hold the sweep's work behind
+ * everything else for as long as anything wants the CPU or disk. The policy itself is proven by
+ * src/storage-sweep-process.slow.test.ts (its duGate reads the child's priority at du). ps, lsof and every other
+ * command stay real; the request, database, filesystem work and signals are unchanged. sweepObservations takes
+ * `foreground: true` for the same.
+ */
+export function foregroundSweeps(root: string) {
+  const preload = join(root, "foreground-sweeps.mjs");
+  const before = process.env.NODE_OPTIONS;
+  writeFileSync(preload, `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const exec = cp.execFileSync;
+    cp.execFileSync = (file, args, options) => file === '/usr/sbin/taskpolicy' ? '' : exec(file, args, options);
+    syncBuiltinESMExports();
+  `);
+  process.env.NODE_OPTIONS = `${before ?? ""} --import=${JSON.stringify(pathToFileURL(preload).href)}`.trim();
+  return { restore: () => { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; } };
 }

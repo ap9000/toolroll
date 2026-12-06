@@ -161,6 +161,8 @@ export async function followBridge(
     push?: { url: string; secret: string } | null;
     pushCheckMs?: number;
     deliveryCheckMs?: number;
+    /** Tests: the pause after a poll cycle that sent and answered nothing (default FOLLOW_IDLE_FLOOR_MS, 1 s). */
+    idleFloorMs?: number;
   },
 ): Promise<FollowReport> {
   const clock = options.clock ?? (() => new Date());
@@ -336,7 +338,7 @@ export async function followBridge(
       failures = 0;
 
       const took = Date.now() - startedAt;
-      const floor = pushing() ? PUSH_IDLE_MS : FOLLOW_IDLE_FLOOR_MS;
+      const floor = pushing() ? PUSH_IDLE_MS : options.idleFloorMs ?? FOLLOW_IDLE_FLOOR_MS;
       if (!signal.aborted && report.deliveryWake !== true && report.sent === 0 && report.answered === 0 && (report.chatAnswered ?? 0) === 0 && took < floor) {
         await (pushing() ? idle(floor - took) : wait(floor - took));
       }

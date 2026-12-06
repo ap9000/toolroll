@@ -16,6 +16,8 @@ describe("taskLinkOf", () => {
 
   test("a task, a place on it, its record", () => {
     expect(taskLinkOf({ task: "a/b c" })).toBe("/t/a%2Fb%20c");
+    expect(taskLinkOf({ task: "t-1", decide: true })).toBe("/t/t-1?decide=1");
+    expect(taskLinkOf({ task: "t-1", run: 6, decide: true })).toBe("/t/t-1?tab=result&run=6");
     expect(taskLinkOf({ task: "t-1", anchor: "findings" })).toBe("/t/t-1#findings");
     expect(taskLinkOf({ task: "t-1", record: true })).toBe("/t/t-1?tab=record#record");
     expect(taskLinkOf({ task: "t-1", run: 6, record: true })).toBe("/r/6?record=1");

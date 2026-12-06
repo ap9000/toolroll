@@ -1152,7 +1152,11 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const hasPlanCard = data.planDocument !== null || (data.plan === "requested" && !(data.dispatch?.code === "planner-source" || data.dispatch?.code === "signed-out"));
   if (hasPlanCard) thread.push({ key: "plan", at: familyRuns.filter(run => run.role === "planner").map(run => run.finishedAt ?? run.startedAt).sort().at(-1) ?? task.updatedAt,
     kind: "plan", who: "agent", author: "", title: data.planDocument !== null ? "Plan written" : data.revision != null && !("problem" in data.revision) ? "Updating the plan" : "Planning", text: null, link: null, more: null });
-  if ((data.milestoneProgress?.length ?? 0) > 0) thread.push({ key: "progress", at: liveAt, kind: "progress", who: "agent", author: "", title: "Progress", text: null, link: null, progress: data.milestoneProgress ?? null, more: null });
+  if ((data.milestoneProgress?.length ?? 0) > 0) {
+    const planned = !approval.approved || data.milestoneProgress!.every(one => one.planned === true);
+    const items = planned ? data.milestoneProgress!.map(one => ({ ...one, planned: true as const })) : data.milestoneProgress!;
+    thread.push({ key: "progress", at: liveAt, kind: planned ? "plan" : "progress", who: "agent", author: "", title: planned ? "Plan" : "Progress", text: null, link: null, progress: items, more: null });
+  }
   if (data.planRevisions != null && data.planRevisions.current != null && (data.planRevisions.pending != null || data.planRevisions.history.length > 0)) {
     const waiting = data.planRevisions.pending ?? null;
     thread.push({ key: "plan-revisions", at: liveAt, kind: "progress", who: "agent", author: "", title: waiting === null ? "Plan changes" : "Recommends a plan change",

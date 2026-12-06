@@ -68,9 +68,9 @@ describe("subscription-usage headroom attribution", () => {
       expect(store.providerLimits().filter(one => one.provider === "antigravity").length).toBe(3);
       expect(store.providerLimits().filter(one => one.provider === "gemini")).toEqual([]);
 
-      // headroomFrom sees antigravity's 5h/weekly windows (and ignores partner bucket).
+      // headroomFrom sees antigravity's 5h/weekly windows, and its partner bucket apart (only non-Gemini models count it).
       const rooms = headroomFrom(store.providerLimits(), now);
-      expect(rooms).toEqual([{ provider: "antigravity", fiveHour: 90, weekly: 25 }]);
+      expect(rooms).toEqual([{ provider: "antigravity", fiveHour: 90, weekly: 25, partner: { fiveHour: 100, weekly: null } }]);
 
       // withHeadroom (via recommendRoute) sees antigravity is past 80% 5h and moves to an alternate with room.
       const route = recommendRoute({
@@ -98,7 +98,7 @@ describe("subscription-usage headroom attribution", () => {
       expect(headroomFrom(store.providerLimits(), now)).toEqual(
         expect.arrayContaining([
           { provider: "gemini", fiveHour: 20, weekly: null },
-          { provider: "antigravity", fiveHour: 90, weekly: 25 },
+          { provider: "antigravity", fiveHour: 90, weekly: 25, partner: { fiveHour: 100, weekly: null } },
         ]),
       );
 

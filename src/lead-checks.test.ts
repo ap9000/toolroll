@@ -164,6 +164,9 @@ describe("the lead checks before it speaks", () => {
     if (!opened.ok) throw new Error(opened.reason);
     store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: LEAD_FOLLOW_MESSAGE }, at);
     expect(store.leadAskState(asked, at).state).toBe("open");
+    // Older saved automatic crew-update rows (previous prompt wording) stay excluded too.
+    store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: "Automatic crew update: inspect the saved results or decisions and tell me what needs attention. Do not rerun work." }, at);
+    expect(store.leadAskState(asked, at).state).toBe("open");
     const answer = store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "Signup" }, at);
     expect(store.leadAskState(asked, at).state).toBe("answered");
     // Once retention removed the reply that asked and the answer, the question reads expired, never open again.

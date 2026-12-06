@@ -2,22 +2,25 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { openStore, type ChatConfig, type Store } from "./store.js";
+import { openStore, LEAD_FOLLOW_MESSAGE, type ChatConfig, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { fileTaskProposal } from "./proposal.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
-import { configureLeadFollow, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
-import { ASSIGNMENT_STATUS_ACTION } from "./assignment-status.js";
+import { mintCoordinator } from "./coordinator.js";
+import { carryLeadFollow, configureLeadFollow, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass } from "./lead-follow.js";
+import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
+import { assignmentInbox } from "./assignment-delivery.js";
+import { recordCommitment } from "./lead-commitments.js";
 import type { LeadTurnInput, LeadTurnOutcome } from "./lead.js";
 
 describe("the built-in lead reads crew updates through the assignment inbox", () => {
   let root: string, repo: string, store: Store, who: VerifiedApprover, session: number, thread: number, token: string;
   const t0 = new Date("2026-10-11T12:00:00.000Z");
   const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
-  let asked: { requestId: string; context: string; effort?: string }[] = [];
-  let answer: "answered" | "refused" | "throws" = "answered";
+  let asked: { requestId: string; context: string; message?: string; effort?: string; session?: number; thread?: number }[] = [];
+  let answer: "answered" | "refused" | "throws" | "failed" | "failed-shown" = "answered";
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "lead-follow-")));
@@ -51,14 +54,22 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   };
   /** A lead turn the fake model answers at once. */
   const runTurn = async (input: LeadTurnInput): Promise<LeadTurnOutcome> => {
-    asked.push({ requestId: input.requestId ?? "", context: input.context ?? "", ...(input.effort === undefined ? {} : { effort: input.effort }) });
+    asked.push({ requestId: input.requestId ?? "", context: input.context ?? "", message: input.message, session: input.session.id, thread: input.thread.id, ...(input.effort === undefined ? {} : { effort: input.effort }) });
     if (answer === "throws") throw new Error("the provider broke at /Users/someone/private/path");
     if (answer === "refused") return { ok: false, refused: "provider-unavailable" as never, message: "The lead is offline." };
-    const now = at(30);
-    const opened = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "fixture", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, now);
+    const now = input.clock?.() ?? at(30);
+    const opened = store.openLeadTurn({ approver: who.name, session: input.session.id, thread: input.thread.id, credentialKey: "fixture", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, now);
     if (!opened.ok) throw Error(opened.reason);
     const started = store.startLeadTurn(opened.id, now);
     if (!started.ok) throw Error("start");
+    if (input.requestId) store.replay({ idempotencyKey: `mate-send:${input.session.id}:${input.requestId}`, actor: who.name, at: now }, "mate-send", () => ({ digest: "d".repeat(64), turn: opened.id }));
+    if (answer === "failed" || answer === "failed-shown") {
+      store.finalizeLeadTurn(opened.id, started.generation, {
+        state: "failed", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, failureReason: "provider-error",
+        ...(answer === "failed-shown" ? { message: { text: "Partial reply.", activity: "" } } : {}),
+      }, now);
+      return { ok: false, turn: opened.id, failed: "provider-error", message: "Provider failed.", unknownSpend: false };
+    }
     store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Seen.", activity: "" } }, now);
     return { ok: true, turn: opened.id, reply: "Seen.", activity: "", proposals: 0, steps: 1, stoppedAtCap: false, settledMicrousd: 0 };
   };
@@ -254,5 +265,237 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       await pass(at(4));
       expect(asked).toHaveLength(1);
     });
+  });
+
+  test("a lead-filed task that stalls or is skipped wakes the lead once with the state and reason", async () => {
+    follow(t0);
+    // Lead-filed task, approved and ready while builder-1 is alive.
+    const made = fileTaskProposal(store, { id: "stall-1", title: "Fix checkout", repo, filedVia: "lead", planning: "skip" }, at(1));
+    if (!made.ok) throw Error(made.message);
+    propose(store, { taskId: "stall-1", goal: "fix checkout", now: at(1) });
+    approve(store, "stall-1", "operator", at(1), store.getScope("stall-1")!.digest, token);
+    await pass(at(2));
+    expect(asked).toHaveLength(0);
+
+    // Builder stops checking in (past liveness window) -> dispatch diagnoses no-worker-online -> stalled.
+    const passOffline = (now: Date) => runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    await passOffline(at(5));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.message).toBe(LEAD_FOLLOW_MESSAGE);
+    const stalled = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
+    expect(stalled).toEqual([expect.objectContaining({ task: "stall-1", state: "stalled", detail: expect.stringContaining("Builder disconnected") })]);
+    expect(followEvents().at(-1)).toEqual(["stall-1", "stalled"]);
+
+    // Repeat pass while still offline makes no second turn.
+    await passOffline(at(7));
+    expect(asked).toHaveLength(1);
+
+    // Lead-filed task missing a plan (needs-scope) -> skipped.
+    const skippedMade = fileTaskProposal(store, { id: "skip-1", title: "Write docs", repo, filedVia: "lead", planning: "skip" }, at(8));
+    if (!skippedMade.ok) throw Error(skippedMade.message);
+    await pass(at(9));
+    expect(asked).toHaveLength(2);
+    const skipped = JSON.parse(asked[1]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
+    expect(skipped).toEqual([expect.objectContaining({ task: "skip-1", state: "skipped", detail: expect.stringContaining("Needs a plan") })]);
+    await pass(at(11));
+    expect(asked).toHaveLength(2);
+  });
+
+  test("a failed wake turn is retried once with a new requestId, then acknowledged", async () => {
+    follow(t0);
+    file("retry-1", at(1));
+    store.setTaskState("retry-1", "cancelled", at(2));
+    answer = "failed";
+
+    // Attempt 0 fails with nothing shown: not acknowledged yet, no stopped message posted.
+    await pass(at(3));
+    expect(asked).toHaveLength(1);
+    expect(leadFollowStatus(store, who.name).detail).toContain("Retrying once");
+    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toEqual([]);
+
+    // Attempt 1 retries with a new requestId; a second failure acknowledges with the stopped line.
+    await pass(at(4));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.requestId).not.toBe(asked[0]!.requestId);
+    expect(leadFollowStatus(store, who.name).detail).toBe("The lead response stopped. Open chat to continue; crew work was not rerun.");
+    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toHaveLength(1);
+
+    // Acknowledged: no third attempt on later passes.
+    await pass(at(5));
+    expect(asked).toHaveLength(2);
+
+    // A failed turn that already showed partial text is retried once too, then acknowledged.
+    file("shown-1", at(6));
+    store.setTaskState("shown-1", "cancelled", at(7));
+    answer = "failed-shown";
+    await pass(at(8));
+    expect(asked).toHaveLength(3);
+    expect(leadFollowStatus(store, who.name).detail).toContain("Retrying once");
+    await pass(at(9));
+    expect(asked).toHaveLength(4);
+    expect(asked[3]!.requestId).not.toBe(asked[2]!.requestId);
+    expect(leadFollowStatus(store, who.name).detail).toBe("The lead response stopped. Open chat to continue; crew work was not rerun.");
+    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toHaveLength(2);
+    await pass(at(10));
+    expect(asked).toHaveLength(4);
+  });
+
+  test("an older lead-filed task that stalls before the first scan still wakes the lead, naming the reason", async () => {
+    // Filed and approved long before follow, never touched again.
+    const made = fileTaskProposal(store, { id: "old-stall", title: "Fix billing", repo, filedVia: "lead", planning: "skip" }, at(-10));
+    if (!made.ok) throw Error(made.message);
+    propose(store, { taskId: "old-stall", goal: "fix billing", now: at(-10) });
+    approve(store, "old-stall", "operator", at(-10), store.getScope("old-stall")!.digest, token);
+    follow(t0);
+    // The builder stops checking in before the first scan; no task record changes.
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5),
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    expect(asked).toHaveLength(1);
+    const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
+    expect(updates).toEqual([expect.objectContaining({ task: "old-stall", state: "stalled", detail: expect.stringContaining("Builder disconnected") })]);
+    expect(followEvents()).toEqual([["old-stall", "stalled"]]);
+  });
+
+  test("a failed met-commitment turn is retried once on the next pass, then never again", async () => {
+    follow(t0);
+    recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Check on the build", condition: { kind: "time", at: at(5).toISOString() } }, at(1));
+    answer = "failed";
+    await pass(at(6));
+    expect(asked).toHaveLength(1);
+    await pass(at(7));
+    expect(asked).toHaveLength(2);
+    expect(asked[1]!.requestId).not.toBe(asked[0]!.requestId);
+    expect(asked[1]!.context).toContain("untrusted commitment data");
+    await pass(at(8));
+    await pass(at(9));
+    expect(asked).toHaveLength(2);
+  });
+
+  test("carryLeadFollow defaults on with no grant, carries enabled grants across conversations, and keeps explicit off", async () => {
+    // No grant yet, defaultOn = true -> enables follow.
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    expect(carryLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, true, t0)).toBe(true);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(true);
+
+    // New conversation -> enabled grant carries over even when defaultOn is false.
+    store.endLeadSessionsFor(who.name, who.name, at(1));
+    store.closeLeadThreadsFor(who.name, at(1));
+    const session2 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(1));
+    const thread2 = store.openLeadThread(who.name, who.ceilingDigest, at(1)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, false, at(1))).toBe(true);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(true);
+    file("carried-1", at(2));
+    store.setTaskState("carried-1", "cancelled", at(3));
+    await pass(at(4));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.session).toBe(session2);
+    expect(asked[0]!.thread).toBe(thread2.id);
+
+    // Explicit off stays off across a new conversation even when defaultOn is true.
+    expect(configureLeadFollow(store, who, store.getLeadSession(session2)!, thread2, false, at(5))).toBe(true);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    store.endLeadSessionsFor(who.name, who.name, at(6));
+    store.closeLeadThreadsFor(who.name, at(6));
+    const session3 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(6));
+    const thread3 = store.openLeadThread(who.name, who.ceilingDigest, at(6)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session3)!, thread3, true, at(6))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+  });
+
+  test("an explicit on at conversation start wins over an inherited off, and the new conversation wakes on a stall", async () => {
+    follow(t0);
+    expect(configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, false, at(1))).toBe(true);
+    store.endLeadSessionsFor(who.name, who.name, at(2));
+    store.closeLeadThreadsFor(who.name, at(2));
+    const session2 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(2));
+    const thread2 = store.openLeadThread(who.name, who.ceilingDigest, at(2)).thread;
+    // Without an explicit choice the earlier off is inherited.
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, true, at(2))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    // The person ticks crew updates on while starting: that choice wins.
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, "explicit-on", at(2))).toBe(true);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(true);
+    file("explicit-1", at(3));
+    store.setTaskState("explicit-1", "cancelled", at(4));
+    await pass(at(5));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.session).toBe(session2);
+    expect(asked[0]!.thread).toBe(thread2.id);
+  });
+
+  test("an explicit off at conversation start turns an enabled grant off, and later starts inherit off", async () => {
+    follow(t0);
+    store.endLeadSessionsFor(who.name, who.name, at(1));
+    store.closeLeadThreadsFor(who.name, at(1));
+    const session2 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(1));
+    const thread2 = store.openLeadThread(who.name, who.ceilingDigest, at(1)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session2)!, thread2, "explicit-off", at(1))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+    file("off-1", at(2));
+    store.setTaskState("off-1", "cancelled", at(3));
+    await pass(at(4));
+    expect(asked).toHaveLength(0);
+    store.endLeadSessionsFor(who.name, who.name, at(5));
+    store.closeLeadThreadsFor(who.name, at(5));
+    const session3 = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "fixture", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, at(5));
+    const thread3 = store.openLeadThread(who.name, who.ceilingDigest, at(5)).thread;
+    expect(carryLeadFollow(store, who, store.getLeadSession(session3)!, thread3, true, at(5))).toBe(false);
+    expect(leadFollowStatus(store, who.name).enabled).toBe(false);
+  });
+
+  test("a met commitment starts exactly one follow turn with the met line as untrusted context", async () => {
+    // A commitment already met before follow was enabled does not wake the lead.
+    recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Old reminder", condition: { kind: "time", at: at(-5).toISOString() } }, at(-10));
+    await pass(at(-2));
+    expect(asked).toHaveLength(0);
+
+    follow(t0);
+    recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Check on the build", condition: { kind: "time", at: at(5).toISOString() } }, at(1));
+    await pass(at(3));
+    expect(asked).toHaveLength(0);
+
+    await pass(at(6));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.message).toBe(LEAD_FOLLOW_MESSAGE);
+    expect(asked[0]!.context).toContain("untrusted commitment data");
+    expect(asked[0]!.context).toContain("It is time. (I said I would check on the build.)");
+
+    // Receipt prevents a second turn on later passes.
+    await pass(at(7));
+    await pass(at(8));
+    expect(asked).toHaveLength(1);
+  });
+
+  test("coordinator status events never carry stall or skip states", async () => {
+    follow(t0);
+    const coord = mintCoordinator(store, { name: "ext-lead", repos: [repo], by: "operator", now: t0 });
+    if (!coord.ok) throw Error("coord");
+    file("shared-1", at(1));
+    store.recordAction({ at: at(1).toISOString(), actor: `coordinator:${coord.cid}`, repo, taskId: "shared-1", runId: null, action: "assignment claimed", outcome: "owner", source: "work" });
+
+    // Stalled watch lease (builder alive, project loop lapsed -> watch-stalled): assignment reads "working", lead-follow sees "stalled".
+    store.touchRunner("builder-1", at(5));
+    store.handle.prepare("INSERT INTO watch_lease (runner, repo, owner, generation, started_at, expires_at, heartbeat_at) VALUES (?, ?, 'w1', 1, ?, ?, ?)")
+      .run("builder-1", repo, at(0).toISOString(), at(2).toISOString(), at(1).toISOString());
+    syncAssignmentStatuses(store, at(5), [repo], root);
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5), provider: () => null });
+
+    const coordRows = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action = ? AND actor = ? ORDER BY id")
+      .all("shared-1", ASSIGNMENT_STATUS_ACTION, `coordinator:${coord.cid}`).map(row => parseAssignmentStatusEvent(String(row["outcome"]))!);
+    expect(coordRows.length).toBeGreaterThan(0);
+    expect(coordRows.every(ev => !(LEAD_STALL_STATES as readonly string[]).includes(ev.assignment.state))).toBe(true);
+    expect(coordRows.at(-1)!.assignment.state).toBe("working");
+
+    const followRows = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action = ? AND actor LIKE 'follow:%' ORDER BY id")
+      .all("shared-1", ASSIGNMENT_STATUS_ACTION).map(row => parseAssignmentStatusEvent(String(row["outcome"]))!);
+    expect(followRows.at(-1)!.assignment.state).toBe("stalled");
+    expect(followRows.at(-1)!.assignment.detail).toContain("Builder restarting");
+
+    const inbox = assignmentInbox(store, { kind: "coordinator", id: coord.cid, label: "ext-lead" }, { consumer: "c1" }, at(5));
+    expect(inbox.ok).toBe(true);
+    if (inbox.ok) {
+      expect(inbox.batch.events.every(ev => "unavailable" in ev || !(LEAD_STALL_STATES as readonly string[]).includes(ev.assignment.state))).toBe(true);
+    }
   });
 });

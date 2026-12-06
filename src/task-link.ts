@@ -31,6 +31,8 @@ export type TaskLink = {
   record?: boolean;
   /** Open the Result section even without naming a run (the version's own result). */
   result?: boolean;
+  /** Open the task's decision card when an unapproved plan waits on the viewer (`/t/<id>?decide=1`). */
+  decide?: boolean;
 };
 
 const SECTIONS: readonly TaskLinkSection[] = ["summary", "changes", "checks"];
@@ -61,6 +63,8 @@ export function taskLinkOf(link: TaskLink): string {
     query.push("tab=result");
     if (validRun(link.run)) query.push(`run=${link.run}`);
     if (section !== null && section !== "summary") query.push(`section=${section}`);
+  } else if (link.decide === true) {
+    query.push("decide=1");
   }
   if (link.feedback?.noted === true) query.push("noted=1");
   if (link.feedback?.refused != null && REFUSAL.test(link.feedback.refused)) query.push(`refused=${link.feedback.refused}`);
