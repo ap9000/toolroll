@@ -8,7 +8,7 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraft } from "./steer-composer.js";
 import { HEADLINE_TONE, HEADLINES, type Headline } from "../../task-status.js";
 import { PlanEditor, PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
-import { CheckProgressLine, CompletionReceiptCard, MilestoneProgressCard, TaskStatusFallbackCard } from "../ui/task-parts.js";
+import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { termsOf, type StepItem } from "../../design/kit.js";
@@ -535,7 +535,7 @@ function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {
     {/* An entry with no words shows none: never an empty bubble. */}
     {item.text !== null && item.text.trim() !== "" && <p className={item.who === "person" ? "so-thread-text so-thread-quote" : "so-thread-text"}>{item.text}</p>}
     {item.link !== null && <p className="so-thread-text"><a className="k-link" href={item.link.href}>{item.link.label}</a></p>}
-    {item.progress != null && item.progress.length > 0 && <div className="so-thread-text"><MilestoneProgressCard milestones={item.progress} className="so-thread-card" /></div>}
+    {item.progress != null && item.progress.length > 0 && <div className="so-thread-text"><MilestoneProgress milestones={item.progress} className="so-thread-card" /></div>}
     {item.more !== null && <div className="so-thread-text"><Fold summary={item.more.summary} flatten><CompletionReceiptCard receipt={item.more.receipt} className="so-thread-card" /></Fold></div>}
   </li>;
 }
