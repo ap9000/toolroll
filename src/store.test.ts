@@ -1885,6 +1885,25 @@ describe("restarting planning when a scope is rewritten (v119)", () => {
     } finally { store.close(); }
   });
 
+  test("openChatTurn holds a direct API provider to its 50-turn default when a caller passes dailyTurns 0 (follow-up finding src/store.ts:7876)", () => {
+    const store = openStore(":memory:");
+    try {
+      store.saveApprover("alex", "h".repeat(64), T0);
+      for (const provider of ["anthropic-api", "openrouter-api"] as const) {
+        const key = `${provider}-key`;
+        const open = () => store.openChatTurn({ approver: "alex", credentialKey: key, provider, model: "m", reservedMicrousd: 0, dailyTurns: 0, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, T0);
+        while (store.chatTurnsToday("alex", T0) < 50) {
+          const opened = open();
+          if (!opened.ok) throw new Error(`refused before 50: ${opened.reason}`);
+          const started = store.startChatTurn(opened.id, T0);
+          if (!started.ok) throw new Error("unreachable");
+          store.finalizeChatTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1, settledMicrousd: 0, unknownSpend: false }, T0);
+        }
+        expect(open(), provider).toEqual({ ok: false, reason: "daily-cap" });
+      }
+    } finally { store.close(); }
+  });
+
   test("liftOldSubscriptionTurnDefault lifts a pre-release subscription row at 50 once with one ledger entry and never erases a cap saved by this release", () => {
     const seedOldChatConfig = (
       store: Store,

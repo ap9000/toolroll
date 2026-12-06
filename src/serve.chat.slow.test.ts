@@ -13,7 +13,7 @@ import { saveSlackCredentials } from "./slack-api.js";
 import { mintApiToken } from "./api-tokens.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { leadTimeoutNotice, openStore, type Store } from "./store.js";
+import { LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, leadTimeoutNotice, openStore, type Store } from "./store.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { parseWorkspaceText } from "./browser/workspace-client.js";
@@ -1595,7 +1595,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.getChatConfig()).toMatchObject({ provider: "codex-subscription", dailyTurns: 25 });
   });
 
-  test("server startup lifts a pre-release subscription lead at the old default 50 to 0 once, skips demo stores, and preserves a typed Settings 50 across restarts", async () => {
+  test("server startup lifts a pre-release subscription lead at the old default 50 to 0 once, demo stores included, and preserves a typed Settings 50 across restarts", async () => {
     const seedOldSubscription50 = (target: Store) => {
       target.handle
         .prepare("INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, 'claude-subscription', 'default', 50, 0, 0, 0, ?, 'alex')")
@@ -1633,8 +1633,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
         chatFetcher: (async () => { throw new Error("no provider call expected"); }) as typeof fetch,
       });
       s.close();
-      expect(demo.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 50 });
-      expect(demo.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(0);
+      // Follow-up finding (src/serve.ts:1480): an upgraded demo store is lifted too, with its one ledger entry.
+      expect(demo.getChatConfig()).toMatchObject({ provider: "claude-subscription", dailyTurns: 0 });
+      expect(demo.actionLedger({ repos: null, instance: true, source: "policy" }).filter((e) => e.action === "lead turn limit lifted")).toHaveLength(1);
+      expect(demo.installationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT)).toBe("claude-subscription");
     } finally { demo.close(); }
 
     const fresh = openStore(":memory:");

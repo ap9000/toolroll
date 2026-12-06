@@ -1476,8 +1476,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       if (agent !== null && localModeOn(store)) fillDefaultRouting(store, agent, "toolroll", { kind: "first-start" }, now);
     });
   }
-  // One-time upgrade: lift the old 50-turn automatic default on a subscription lead to no limit (0).
-  if (!store.isDemo()) liftOldSubscriptionTurnDefault(store, clock());
+  // One-time upgrade: lift the old 50-turn automatic default on a subscription lead to no limit (0). A kept demo
+  // database upgrades too, so its lead row and action ledger match a real installation.
+  liftOldSubscriptionTurnDefault(store, clock());
   // Look once at start, so the lead is on by the time the browser opens.
   if (options.leadByDefault === true && !store.isDemo() && store.getChatConfig() === null) void checkLocalAgents();
   /** What the lead runs on, in words for one line ("your Claude Code sign-in"); null for a direct API or no lead. */
