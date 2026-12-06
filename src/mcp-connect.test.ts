@@ -647,7 +647,9 @@ test("an answer that arrives after its deadline saves nothing over the sign-in, 
   const revoked: string[] = [];
   const slow = (async (input: string | URL | Request, init?: RequestInit) => {
     if (String(input).endsWith("/revoke")) { revoked.push(new URLSearchParams(String(init?.body ?? "")).get("token") ?? ""); return new Response("{}", { status: 200 }); }
-    await new Promise(resolve => setTimeout(resolve, 400));
+    // A server that ignores the abort: it answers only once the turn's deadline has aborted the request.
+    const signal = init?.signal;
+    if (signal && !signal.aborted) await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
     return new Response(JSON.stringify({ access_token: "late-access", refresh_token: "refresh-late", expires_in: 3600 }), { status: 200, headers: { "content-type": "application/json" } });
   }) as unknown as typeof fetch;
   let recorded = "";
