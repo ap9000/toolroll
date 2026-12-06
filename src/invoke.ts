@@ -582,7 +582,9 @@ export async function invokeAgent(
   let settingsFile: string | null = null;
   if (tools !== null && spec.provider === "claude" && ownTools !== null && invocation.phase !== "review") {
     const settingsJson = claudeSettingsJson(buildInvocation);
-    if (settingsNeedFile(settingsJson, claudeSettingsCarryFence(buildInvocation))) {
+    // Only inside the OS fence: its write deny is what keeps the agent from rewriting the file (FenceGrants.writeDenies).
+    // A launch without the OS wrapper keeps the JSON inline; it has no second `sh -c` copy, so it fits the command line.
+    if (fenced.wrap.length > 0 && settingsNeedFile(settingsJson, claudeSettingsCarryFence(buildInvocation))) {
       try { settingsFile = writeLaunchSettings(ownTools, settingsJson); }
       catch (error) {
         tools.cleanup();

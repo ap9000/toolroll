@@ -1275,6 +1275,35 @@ describe("checkout Git preflight", () => {
     } finally { store.close(); }
   });
 
+  test("without the OS wrapper a large Claude fence stays inline: no settings file whose write deny nothing would enforce", async () => {
+    const store = openStore(join(providerHome, "orders.db"));
+    const tree = join(providerHome, "checkout-bare");
+    const privateDir = join(providerHome, "so-tools-bare");
+    for (const path of [tree, privateDir]) mkdirSync(path, { recursive: true });
+    bindCheckout(store, tree);
+    vi.mocked(projectTools.prepareRunTools).mockResolvedValue({ argv: [], env: {}, omitEnv: [], privateDir, cleanup: () => rmSync(privateDir, { recursive: true, force: true }) });
+    const siblings = Array.from({ length: 1000 }, (_, n) => join(providerHome, "worktrees", "project", `toolroll-a-fairly-long-branch-name-${n}-0123abcd`));
+    fenceOnly(siblings);
+    vi.mocked(fencing.macosFenceAvailable).mockReturnValue(false);
+    vi.mocked(command.run).mockResolvedValue(OK);
+    try {
+      registerBuilder(store);
+      store.createTask({ id: "bare", title: "bare" }, T0);
+      const runId = store.startRun({ taskRef: claimTask(store, "bare", "bare-lease"), leaseId: "bare-lease", runner: RUNNER,
+        branch: "bare", worktree: tree, ...bareLegacy("build", "claude"), now: T0 });
+      let settingsArg: string | null = null;
+      let filesAtSpawn: string[] = [];
+      const runner = vi.fn(async (_file: string, args: readonly string[]) => {
+        settingsArg = args[args.indexOf("--settings") + 1] ?? null;
+        filesAtSpawn = readdirSync(privateDir).filter(name => name.startsWith("settings-"));
+        return OK;
+      });
+      await invokeAgent(store, runId, { provider: "claude", model: null }, ASK, { runner: runner as never, cwd: tree });
+      if (settingsArg !== null) expect(String(settingsArg).trimStart().startsWith("{")).toBe(true);
+      expect(filesAtSpawn).toEqual([]);
+    } finally { store.close(); }
+  });
+
   test("a Claude fence too long for argv (spawn E2BIG) rides a launch-private settings file: write-denied to the agent, removed after", async () => {
     const store = openStore(join(providerHome, "orders.db"));
     const tree = join(providerHome, "checkout");
