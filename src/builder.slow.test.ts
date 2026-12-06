@@ -10,7 +10,7 @@ import { isVerificationReceipt, verificationEvidence } from "./verification-evid
 import { quickVerifyKey, runCheckLevel, setProjectCheckLevel } from "./check-levels.js";
 import { setProjectBatchChecks } from "./batch-policy.js";
 import { followUpChecksOf, fullCheckGate } from "./result-follow-ups.js";
-import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, test, expect, beforeEach, afterAll, afterEach, vi } from "vitest";
 import { agentExitWords, BRANCH_REREAD_DELAYS_MS, build, NO_HANDOFF_WORDS, PROTECTED, WIP_COMMIT_WORDS, proveApprovedProfile, verificationExecutableMissing, approvedProgramMissing, launchFailedBeforeCheck, type Runner } from "./builder.js";
 import { routeDigestOf } from "./phase-routing.js";
 import { openStore, verifiedAuthor, type Store } from "./store.js";
@@ -61,7 +61,7 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdtempSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
@@ -100,6 +100,29 @@ beforeEach(() => {
 const runId = 0;
 
 const freshWorktree = (): string => mkdtempSync(join2(tmpdir2(), "no-wt-"));
+
+/** Real git in a directory, as the tests' own fixture commands (not the builder's) run it. */
+const gitIn = (dir: string) => (...args: string[]): string => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", env: {
+  ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@x", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@x",
+} }).trim();
+/** Base repositories several tests start from. Each is made with real git once, on first use, and copied into the
+ * current test's own worktree, so every test still gets a fresh repository of its own; `make` returns facts
+ * (commit ids) the tests read back. */
+const templates = new Map<string, { path: string; facts: Record<string, string> }>();
+function fromTemplate(name: string, make: (git: (...args: string[]) => string, dir: string) => Record<string, string> | void): Record<string, string> {
+  let made = templates.get(name);
+  if (made === undefined) {
+    const path = mkdtempSync(join2(tmpdir2(), `so-builder-template-${name}-`));
+    made = { path, facts: make(gitIn(path), path) ?? {} };
+    templates.set(name, made);
+  }
+  cpSync(made.path, wt, { recursive: true });
+  return made.facts;
+}
+afterAll(() => {
+  for (const one of templates.values()) rmSync(one.path, { recursive: true, force: true });
+  templates.clear();
+});
 
 /** The agent's side of the terminal handoff: read the DONE name from the brief, write the file. */
 const conclude = (
@@ -242,16 +265,19 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, '.gitignore'), '.evidence/\nnode_modules/\n');
-    writeSync2(join2(wt, 'package.json'), '{"dependencies":{"base":"1"}}\n');
-    writeSync2(join2(wt, 'package-lock.json'), 'base lock\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base'); const base = sh('rev-parse', 'HEAD');
-    sh('checkout', '-q', '-b', 'prepared');
     const manifest = '{"dependencies":{"candidate-only":"2"}}\n';
-    writeSync2(join2(wt, 'package.json'), manifest); writeSync2(join2(wt, 'package-lock.json'), 'candidate lock\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'candidate'); const candidate = sh('rev-parse', 'HEAD');
-    sh('checkout', '-q', '-b', 'feat/a', base);
+    const { base, candidate } = fromTemplate('prepared', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, '.gitignore'), '.evidence/\nnode_modules/\n');
+      writeSync2(join2(dir, 'package.json'), '{"dependencies":{"base":"1"}}\n');
+      writeSync2(join2(dir, 'package-lock.json'), 'base lock\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base'); const base = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'prepared');
+      writeSync2(join2(dir, 'package.json'), manifest); writeSync2(join2(dir, 'package-lock.json'), 'candidate lock\n');
+      git('add', '.'); git('commit', '-q', '-m', 'candidate'); const candidate = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'feat/a', base);
+      return { base, candidate };
+    }) as { base: string; candidate: string };
     propose(store, { taskId: 't-1', goal: 'Check the exact prepared commit', candidate, now: T0 });
     approve(store, 't-1', 'alex', T0, store.getScope('t-1')!.digest, approverToken); claimIt();
     const setup = store.setWorktreeSetup({ repo: REPO, command: 'npm ci', timeoutMs: 60_000, approvedBy: 'alex' }, T0);
@@ -296,11 +322,13 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, '.gitignore'), '.evidence/\n');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme-evidence-ignored', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, '.gitignore'), '.evidence/\n');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(2048, 1)]);
     const buildingAgent: Runner = async (file, args, options) => {
@@ -329,10 +357,12 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const plantingAgent: Runner = async (file, args, options) => {
       mkdirSync(join2(wt, 'src'), { recursive: true }); writeSync2(join2(wt, 'src', 'guard.ts'), 'export const guard = true;\n');
@@ -354,10 +384,12 @@ describe("the builder's gates", () => {
     const sh = (...args: string[]) => execFileSync('git', ['-C', wt, ...args], { encoding: 'utf8', env: {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
-    sh('init', '-q', '-b', 'main'); sh('config', 'user.name', 't'); sh('config', 'user.email', 't@x');
-    writeSync2(join2(wt, 'README.md'), 'base\n');
-    sh('add', '.'); sh('commit', '-q', '-m', 'base');
-    sh('checkout', '-q', '-b', 'feat/a');
+    fromTemplate('readme', (git, dir) => {
+      git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
+      writeSync2(join2(dir, 'README.md'), 'base\n');
+      git('add', '.'); git('commit', '-q', '-m', 'base');
+      git('checkout', '-q', '-b', 'feat/a');
+    });
     approveScope(); claimIt();
     const plantingAgent: Runner = async (file, args, options) => {
       mkdirSync(join2(wt, 'src'), { recursive: true }); writeSync2(join2(wt, 'src', 'guard.ts'), 'export const guard = true;\n');
@@ -2175,6 +2207,8 @@ describe("the pulse", () => {
     let prompt = "", settings: { hooks?: { PostToolUse?: { hooks: { command: string }[] }[] } } | null = null, liveDuringRun: number | null = null, mailedKey: string | null = null;
     const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await sleep(5); expect(done()).toBe(true); };
     const req = request("lease-a", {
+      // Mailing and the read mark ride steering's own tick; a short one keeps both, without the default half-second waits.
+      steerTickMs: 20,
       agent: (async (_file, args, options) => {
         prompt = args[args.indexOf("-p") + 1] ?? "";
         settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "null");
@@ -2234,7 +2268,8 @@ describe("the pulse", () => {
       // The lease pulse never beats during this build: delivery rides steering's own tick.
       pulseMs: 60_000,
       steerTickMs: 20,
-      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "1500", FAKE_DONE_AFTER: "1" }, event => {
+      // The brief's step runs 1.5 s; the step that answers the folded note, 0.1 s.
+      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "1500,100", FAKE_DONE_AFTER: "1" }, event => {
         if (event["type"] === "assistant" && filedAt === 0) {
           liveInput = store.liveInputRun(taskRef, new Date());
           filedAt = Date.now();
@@ -2278,7 +2313,8 @@ describe("the pulse", () => {
     const req = request("lease-a", {
       pulseMs: 60_000,
       steerTickMs: 20,
-      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "8000", FAKE_DONE_AFTER: "1" }, event => {
+      // The brief's turn would run 8 s; the turn the next note starts, 0.1 s.
+      agent: liveClaude({ FAKE_FRAMES: frames, FAKE_TURN_MS: "8000,100", FAKE_DONE_AFTER: "1" }, event => {
         if (typeof event["session_id"] === "string") sessions.add(event["session_id"]);
         if (event["type"] === "assistant" && !paused) {
           paused = true;
@@ -4948,10 +4984,12 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, token);
     acquire(store, taskRef, "builder-1", { token: tok("builder-1"), now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "test-lease" });
     evidence = mkdtempSync(join2(tmpdir2(), "so-no-handoff-ev-"));
-    sh("init", "-q", "-b", "main"); sh("config", "user.name", "t"); sh("config", "user.email", "t@x");
-    writeSync2(join2(wt, "names.ts"), "export const name = \"old\";\n");
-    sh("add", "."); sh("commit", "-q", "-m", "base");
-    sh("checkout", "-q", "-b", "feat/a");
+    fromTemplate("names", (git, dir) => {
+      git("init", "-q", "-b", "main"); git("config", "user.name", "t"); git("config", "user.email", "t@x");
+      writeSync2(join2(dir, "names.ts"), "export const name = \"old\";\n");
+      git("add", "."); git("commit", "-q", "-m", "base");
+      git("checkout", "-q", "-b", "feat/a");
+    });
   });
 
   afterEach(() => { everySettledCheckHasFacts(store); store.close(); });

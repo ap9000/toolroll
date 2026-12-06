@@ -3,9 +3,9 @@
  * sweep forward, and what it did is saved for `toolroll storage` and Settings → Storage. The worker's own pass runs it
  * without anyone running a command; the unit tests keep it off unless a test turns it on.
  */
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -26,7 +26,7 @@ import { linkInto, sharedCopies } from "./shared-deps.js";
 import { runtimesInUse } from "./staged-runtimes.js";
 import { lastSweep, nextSweepAt, RETRY_MS, saveSweep, executeSweep as sweepStorage, sweepWords, SWEEP_EVERY_MS, type SweepDeps, type SweepPart, type SweepRecord } from "./storage-sweep.js";
 import { sweepStorage as childSweep, liveUse } from "./storage-sweep.js";
-import { sweepObservations } from "../test/sweep-observations.js";
+import { foregroundSweeps, sweepObservations } from "../test/sweep-observations.js";
 import { storageSweepSupervisor, type SweepCompletion } from "./storage-sweep-process.js";
 import { idleStorageSweep, type SweepSchedule } from "./storage-sweep-schedule.js";
 import { registerRunner } from "../test/tick-kit.js";
@@ -68,6 +68,18 @@ afterEach(() => {
   try { store.close(); } catch { /* closed by the test */ }
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** A repository on `main` with one empty commit, copied from one made per file rather than two git spawns per use. */
+let mainTemplate: string | null = null;
+async function initMain(into: string): Promise<void> {
+  if (mainTemplate === null) {
+    const made = mkdtempSync(join(tmpdir(), "so-sweep-main-"));
+    for (const args of [["init", "-q", "-b", "main"], ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"]]) await run("git", args, { cwd: made });
+    mainTemplate = made;
+  }
+  cpSync(mainTemplate, into, { recursive: true });
+}
+afterAll(() => { if (mainTemplate !== null) rmSync(mainTemplate, { recursive: true, force: true }); });
 
 /** Leftover test folders: `stale` untouched for two days, one fresh, one not a test's. */
 function leftovers(stale: number): string[] {
@@ -159,8 +171,7 @@ test("extra staged runtimes are swept; with no runtime in use, every runtime sta
 
 test("a one-shot reconcile neither claims nor loses the sweep; the service's own pass sweeps it, and toolroll storage shows what, when and why", async () => {
   const repo = join(dir, "repo");
-  mkdirSync(repo);
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"], ["commit", "-q", "--allow-empty", "-m", "first"]]) await run("git", args, { cwd: repo });
+  await initMain(repo);
   store.close();
   const token = registerRunner(file, "builder-1", repo, new Date());
   const stale = leftovers(2);
@@ -174,6 +185,8 @@ test("a one-shot reconcile neither claims nor loses the sweep; the service's own
   // Wait for the supervisor to hand its result over (the record is saved inside that same callback), however long the
   // child takes on a busy machine.
   const supervisor = storageSweepSupervisor(file);
+  // Nothing here is about the macOS background policy (storage-sweep-process.slow.test.ts proves it).
+  cleanups.push(foregroundSweeps(dir).restore);
   const start = supervisor.start.bind(supervisor);
   let finished!: (result: SweepCompletion) => void;
   const completion = new Promise<SweepCompletion>(resolve => { finished = resolve; });
@@ -239,8 +252,7 @@ const sleeper = (cwd: string) => { const child = spawn("sleep", ["300"], { cwd, 
  */
 test("a production child sweep while a build runs leaves everything the build uses; the next sweep after it ends removes it", async () => {
   const repo = join(dir, "repo");
-  mkdirSync(repo);
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"], ["commit", "-q", "--allow-empty", "-m", "first"]]) await run("git", args, { cwd: repo });
+  await initMain(repo);
   register(store, { name: "builder-1", host: "test", now: new Date() });
   const pool = new WorktreePool(store, { root: join(dir, "worktrees") });
   const old = new Date(Date.now() - 2 * DAY);
@@ -285,7 +297,7 @@ test("a production child sweep while a build runs leaves everything the build us
   mkdirSync(join(home, ".local", "bin"), { recursive: true });
   symlinkSync(join(staged, "browser-b", "runtime", "dist", "cli.js"), join(home, ".local", "bin", "toolroll"));
   const sweep = () => {
-    observations.write(census().map(row => ({ ...row, ...where.get(row.pid) })), { home });
+    observations.write(census().map(row => ({ ...row, ...where.get(row.pid) })), { home, foreground: true });
     // No in-process hooks cross this call: the child opens its own Store and WorktreePool.
     return childSweep(store, { databaseFile: file, pool, tempRoots: [temp], actor: "test-operator" }, () => new Date());
   };
