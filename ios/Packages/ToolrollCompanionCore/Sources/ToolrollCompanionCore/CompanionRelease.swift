@@ -95,6 +95,7 @@ public enum ReleaseApprovalOutcome: Equatable, Sendable {
 /// The one release driver: a challenge for exactly the card on screen, the passkey (always live: a release never rides
 /// the unlocked window), then `release.approve` with the same card digest. A `changed` answer re-reads the card.
 public enum ReleaseApprovalRunner {
+    @MainActor
     public static func run(
         _ card: ReleaseCard,
         source: any CompanionDataSource,
