@@ -8,7 +8,7 @@
  * route, an approval, a mode's terms, or a routine's or standing order's pin: those were sealed at filing.
  */
 import { createHash } from "node:crypto";
-import { buildsOnly, phaseRefusal } from "./acp-agents.js";
+import { buildsOnly } from "./acp-agents.js";
 import { currentLocalOwner, localActNow, localModeOn, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
 import { INSTALLATION_SCOPE, resolvePhaseAgent, resolveRouteCandidates } from "./agentconfig.js";
 import { seenModels, type SeenModel } from "./model-catalog.js";
@@ -309,7 +309,7 @@ function rowProblem(change: ModelChange, strict: boolean): string | null {
   if (!valid.ok) return `${slotWords(slot)}: ${valid.problem}`;
   if (to.model === null && (strict || slot.tier !== "routine")) return `${slotWords(slot)}: choose an exact model.`;
   if (to.model !== null && !exactModelId(to.model)) return `${slotWords(slot)}: choose an exact model.`;
-  if ((slot.phase === "plan" || slot.phase === "review") && buildsOnly(to.provider)) return `${slotWords(slot)}: ${phaseRefusal(to.provider, slot.phase)}.`;
+  if ((slot.phase === "plan" || slot.phase === "review") && buildsOnly(to.provider)) return `${slotWords(slot)}: this agent builds and repairs only. Choose Claude or Codex.`;
   if (strict && slot.phase === "review" && to.provider === "gemini") return "Gemini cannot review yet. Choose Claude or Codex.";
   return null;
 }

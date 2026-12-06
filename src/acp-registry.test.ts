@@ -1,14 +1,13 @@
 /**
  * ACP agents as providers (docs/plans/acp-adapter.md § Identity, Profile, Admission): each is its own provider id,
  * nothing outside the one spawning gateway ever runs one, an agent with no check on this computer is refused, and its
- * only posture is full access inside the fence — so it builds, repairs and (fenced, under the scout's clean-tree proof)
- * researches, and never plans or reviews.
+ * only posture is full access inside the fence — so it builds and repairs, and never plans, reviews or researches.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProfile, phaseRefusal, researches } from "./acp-agents.js";
+import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProfile } from "./acp-agents.js";
 import { inspectAcpAgent } from "./acp-inspect.js";
 import { launchFromJson } from "./acp-attest.js";
 import { taskBoundary } from "./agent-fence.js";
@@ -162,7 +161,7 @@ describe("an ACP agent's identity and terms", () => {
     expect(underCeiling({ ...OPEN_POLICY, ceiling: "standard" }, OPENCODE)).toMatchObject({ ok: false });
   });
 
-  test("it never plans or reviews: a plan or review leg on it carries a problem", () => {
+  test("it builds and repairs only: a plan or review leg on it carries a problem", () => {
     const c = (provider: string, model: string) => ({ provider, model, source: "installation" }) as never;
     const candidates: RouteCandidates = {
       plan: { routine: c("opencode", "opencode/big-pickle"), strong: null },
@@ -175,17 +174,5 @@ describe("an ACP agent's identity and terms", () => {
     expect(leg("plan").problem).toMatch(/OpenCode builds and repairs only/);
     expect(leg("review").problem).toMatch(/Cursor builds and repairs only/);
     expect(leg("build").problem).toBeNull();
-  });
-
-  test("every ACP agent may research (a --report task's scout); Pi may not, and is told why", () => {
-    for (const id of ACP_PROVIDER_IDS) {
-      expect(researches(id)).toBe(true);
-      expect(phaseRefusal(id, "research")).toBeNull();
-      expect(phaseRefusal(id, "plan")).toContain(`${ACP_AGENTS[id].name} can't plan`);
-      expect(phaseRefusal(id, "review")).toContain(`${ACP_AGENTS[id].name} can't review`);
-    }
-    expect(researches("pi")).toBe(false);
-    expect(phaseRefusal("pi", "research")).toContain("Pi can't research");
-    for (const keyed of ["claude", "codex", "gemini"]) expect(phaseRefusal(keyed, "research")).toBeNull();
   });
 });

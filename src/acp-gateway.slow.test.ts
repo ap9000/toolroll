@@ -301,26 +301,3 @@ describe.skipIf(FENCED)("without an OS fence", () => {
     expect(ran()).toBe(false);
   });
 });
-
-describe("which phases an ACP agent is admitted to", () => {
-  const ask = (phase: "plan" | "review") => invokeAgent(store, runId, SPEC, { ...ASK, phase }, { keyHome: home, env: { FAKE_ACP: "ok", FAKE_ACP_RAN: join(worktree, ".ran") }, idleTimeoutMs: 20_000, timeoutMs: 60_000 });
-
-  test("a planning or review spawn is refused at admission with words naming why, and never starts", async () => {
-    check();
-    expect(await ask("plan")).toMatchObject({ kind: "refused", reason: "provider-unattested", diagnostic: expect.stringContaining("OpenCode can't plan") });
-    expect(await ask("review")).toMatchObject({ kind: "refused", reason: "provider-unattested", diagnostic: expect.stringContaining("OpenCode can't review: reviewer isolation can't hold its own config") });
-    expect(ran()).toBe(false);
-  });
-
-  test("a scout's spawn is admitted once its agent is checked, and refused in words, never started, when it isn't", async () => {
-    // The same run as a scout's (a --report task's research): the role is the run row's, never the caller's.
-    store.handle.prepare("UPDATE run SET role = 'scout' WHERE id = ?").run(runId);
-    expect(await ask("plan")).toMatchObject({ kind: "refused", reason: "provider-unattested", diagnostic: expect.stringContaining("OpenCode isn't checked on builder-1 — run `toolroll agents check opencode` there") });
-    expect(ran()).toBe(false);
-    check();
-    const result = await ask("plan");
-    // Past admission: inside the fence it runs; without one it stops at containment (it never runs unfenced).
-    if (FENCED) expect(result).toMatchObject({ kind: "ran" });
-    else expect(result).toMatchObject({ kind: "refused", reason: "containment" });
-  });
-});

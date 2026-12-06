@@ -21,7 +21,7 @@ import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, withoutLeadTokenEnv } from "./names.js";
 import { adapterFor, auditOf, claudePluginEnv, isolationUnsupported, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
-import { ACP_AGENTS, isAcpProvider, isKeyedProvider, phaseRefusal, type AcpProviderId } from "./acp-agents.js";
+import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
@@ -298,7 +298,7 @@ export async function invokeAgent(
   }
 
   // AN ACP AGENT'S ADMISSION (docs/plans/acp-adapter.md § Admission): a passed conformance check of the exact binary
-  // on this runner, or nothing runs — absence is denial. It builds, repairs and scouts, on a model it offered when it was
+  // on this runner, or nothing runs — absence is denial. It builds and repairs only, on a model it offered when it was
   // checked, and no dollar cap rides it (it can't hold one; the scheduler refuses capped work first, this is the belt).
   // An ACP spawn is admitted by its agent's attestation on this runner — or, for the conformance check alone, by the
   // check request that will create it (acpCheck: set only by the check job). The two never stand in for each other.
@@ -322,12 +322,7 @@ export async function invokeAgent(
       if (invocation.phase !== "build") return refuse(`${name}'s check runs as a build`);
     } else {
       if (acpAttestation === null) return refuse(`${name} isn't checked on ${run.runner} — run \`toolroll agents check ${spec.provider}\` there`);
-      // It builds and repairs, and researches as a scout (the fence plus the scout's clean-tree proof hold its full
-      // access to read-only work). Planning and review stay refused, with words naming why.
-      const scouting = invocation.phase === "plan" && run.role === "scout";
-      if (invocation.phase !== "build" && invocation.phase !== "repair" && !scouting) {
-        return refuse(phaseRefusal(spec.provider, invocation.phase === "review" ? "review" : "plan") ?? `${name} doesn't run this phase`);
-      }
+      if (invocation.phase !== "build" && invocation.phase !== "repair") return refuse(`${name} builds and repairs only`);
       if (spec.model === null || !acpAttestation.models.includes(spec.model)) return refuse(`${name} didn't offer ${spec.model ?? "a model"} when it was checked — check it again, or choose one it offered`);
     }
     if (invocation.maxBudgetUsd !== undefined) return refuse(`${name} can't hold a dollar cap, so it doesn't run capped work (budget-unenforceable)`);
