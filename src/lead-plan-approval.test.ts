@@ -739,7 +739,9 @@ describe("lead-for-owner plan auto-approval", () => {
       expect(kit).toMatchObject({ by: "alex", viaLead: true, automatic: false });
 
       const rows = stepRowsOf({
-        journey: [{ key: "approve", label: "Approval", state: "done", mark: "done", say: null, needsYou: false }],
+        journey: [{ key: "approve", label: "Approval", state: "done" }],
+        scout: false,
+        status: null,
         approved: kit,
       });
       expect(rows?.[0]?.sentence).toBe("Approved by your lead for alex");
