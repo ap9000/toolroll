@@ -3974,7 +3974,8 @@ await journey("update", SCRIPTED, "Update with live run adoption: updates a scra
   const { openStore } = await import(pathToFileURL(join(distDir, "store.js")).href);
   const { createDecisionServer } = await import(pathToFileURL(join(distDir, "serve.js")).href);
   const { resumeRuntimeUpdate, readRuntimeUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW } = await import(pathToFileURL(join(distDir, "toolroll-update.js")).href);
-  const { readRunHostRecord } = await import(pathToFileURL(join(distDir, "run-host.js")).href);
+  const { listRunHostRecords, readRunHostRecord } = await import(pathToFileURL(join(distDir, "run-host.js")).href);
+  const { realProcessProbe } = await import(pathToFileURL(join(distDir, "runner-process.js")).href);
   const { updateAdmissionPaused } = await import(pathToFileURL(join(distDir, "update-gate.js")).href);
   const { REGISTRY } = await import(pathToFileURL(join(distDir, "releases.js")).href);
   const { saveProjectConcurrency } = await import(pathToFileURL(join(distDir, "project-concurrency.js")).href);
@@ -4073,8 +4074,10 @@ async function readBrief() {
   fs.mkdirSync(path.dirname(srcFile), { recursive: true });
   fs.writeFileSync(srcFile, "export const " + name + " = () => " + (isAlpha ? 1 : 2) + ";\\n");
 
-  // Stay alive in the detached run host across the worker restart until releaseFlag appears.
+  // Stay alive in the detached run host across the worker restart until releaseFlag appears (bounded safety ceiling).
+  const maxWaitAt = Date.now() + 180_000;
   const poll = setInterval(() => {
+    if (Date.now() >= maxWaitAt) { clearInterval(poll); process.exit(124); }
     if (!fs.existsSync(releaseFlag)) return;
     clearInterval(poll);
     fs.mkdirSync(path.dirname(testFile), { recursive: true });
@@ -4148,15 +4151,61 @@ async function readBrief() {
     ], { env, stdio: ["ignore", "pipe", "pipe"] });
     return child;
   };
+  const trackedHosts = new Map();
+  const trackHost = (rec) => {
+    if (rec && Number(rec.pid) > 1 && typeof rec.started === "string") {
+      trackedHosts.set(Number(rec.pid), { pid: Number(rec.pid), started: rec.started });
+    }
+  };
+  const cleanupScratchHosts = async () => {
+    try { for (const rec of listRunHostRecords(stateDir)) trackHost(rec); } catch { /* ignore */ }
+    const probe = realProcessProbe;
+    const probeWorks = probe.start(process.pid) !== null;
+    const stillMatches = (entry) => {
+      if (probe.exists(entry.pid) === "absent") return false;
+      if (!probeWorks) return true;
+      const cur = probe.start(entry.pid);
+      return cur !== null && cur === entry.started;
+    };
+    const killGroup = (pid, sig) => {
+      try { process.kill(-pid, sig); } catch { try { process.kill(pid, sig); } catch { /* gone */ } }
+    };
+    const list = [...trackedHosts.values()];
+    for (const entry of list) { if (stillMatches(entry)) killGroup(entry.pid, "SIGTERM"); }
+    // guard: bound grace ceiling for detached run hosts during e2e teardown
+    const graceEnd = Date.now() + 500;
+    while (Date.now() < graceEnd && list.some(stillMatches)) await new Promise(r => setTimeout(r, 25));
+    for (const entry of list) { if (stillMatches(entry)) killGroup(entry.pid, "SIGKILL"); }
+    const claudeEvents = readClaudeEvents();
+    const finishedPids = new Set(claudeEvents.filter(ev => ev.phase === "finish" && Number(ev.pid) > 1).map(ev => Number(ev.pid)));
+    for (const ev of claudeEvents) {
+      const pid = Number(ev.pid);
+      if (ev.phase !== "start" || !(pid > 1) || finishedPids.has(pid)) continue;
+      if (probe.exists(pid) === "absent") continue;
+      if (probeWorks && ev.at) {
+        const curStart = probe.start(pid);
+        const evAtMs = Date.parse(String(ev.at));
+        if (curStart !== null && Number.isFinite(evAtMs)) {
+          const curStartMs = Date.parse(curStart);
+          if (Number.isFinite(curStartMs) && curStartMs + 5_000 < evAtMs) continue;
+        }
+      }
+      killGroup(pid, "SIGKILL");
+    }
+  };
   const stopWorker = async () => {
     const child = activeWorker;
     if (!child) return;
     activeWorker = null;
     if (child.exitCode === null) {
       await new Promise(resolve => {
-        const done = () => resolve();
-        child.once("exit", done);
-        try { process.kill(child.pid, "SIGTERM"); } catch { resolve(); }
+        let settled = false;
+        const finish = () => { if (settled) return; settled = true; clearTimeout(forceTimer); clearTimeout(capTimer); child.removeListener("exit", finish); resolve(); };
+        child.once("exit", finish);
+        // guard: bound worker shutdown ceiling so stopWorker never hangs e2e teardown
+        const forceTimer = setTimeout(() => { try { process.kill(child.pid, "SIGKILL"); } catch { /* gone */ } }, 8_000);
+        const capTimer = setTimeout(finish, 10_000);
+        try { process.kill(child.pid, "SIGTERM"); } catch { finish(); }
       });
     }
   };
@@ -4271,6 +4320,7 @@ async function readBrief() {
     for (const r of runningBefore) {
       const rec = readRunHostRecord(stateDir, Number(r.id));
       if (!rec) throw new Error(`Expected detached run host record for run #${r.id} (${r.task_id})`);
+      trackHost(rec);
       beforeHostPids.set(String(r.task_id), { runId: Number(r.id), hostPid: rec.pid });
     }
     const beforeAgentPids = new Map();
@@ -4294,9 +4344,14 @@ async function readBrief() {
     await on.fill('#updates-install-form input[name="password"]', PASSWORD);
     await Promise.all([on.waitForNavigation(), on.locator('#updates-install-form button[type="submit"]').click()]);
 
-    // Wait for the updater to finish.
+    // Wait for the updater to finish (bounded ceiling so a stalled updater cannot hang the e2e run).
     await until("updater launched", () => updatePromise !== null, { timeoutMs: 15_000, everyMs: 100 });
-    const outcome = await updatePromise;
+    let updateTimer;
+    const outcome = await Promise.race([
+      updatePromise,
+      // guard: bound total updater execution ceiling in scripted e2e
+      new Promise((_, reject) => { updateTimer = setTimeout(() => reject(new Error("Updater did not finish within 120s")), 120_000); updateTimer.unref?.(); }),
+    ]).finally(() => clearTimeout(updateTimer));
     if (!outcome.ok || outcome.phase !== "complete") throw new Error(`Update failed: ${outcome.phase} — ${outcome.message}`);
     if (pausedDuringDownload || triggersDuringDownload !== 0) throw new Error(`Work was paused during download (paused=${pausedDuringDownload}, triggers=${triggersDuringDownload})`);
     if (readlinkSync(toolrollLink) !== join(outcome.journal.to.dist, "bin.js")) throw new Error("toolroll symlink did not switch to new version");
@@ -4354,6 +4409,7 @@ async function readBrief() {
   } finally {
     await stopWorker();
     await stopConsole();
+    await cleanupScratchHosts();
     await context.close().catch(() => {});
   }
 });

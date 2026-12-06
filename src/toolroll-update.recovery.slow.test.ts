@@ -1,6 +1,6 @@
 /** Toolroll update: provenance, restore and rollback recovery, watch daemons and the cancel lock. Fixtures: test/toolroll-update-kit.ts. */
 import { listenLocal } from "../test/test-world.js";
-import { test, expect } from "vitest";
+import { afterEach, test, expect } from "vitest";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -9,14 +9,17 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore } from "./store.js";
 import { createRunHostDir, inspectRunHost, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, writeRunHostRecord } from "./run-host.js";
-import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import type { ProcessProbe } from "./runner-process.js";
 import { checkProvenance, findSigstoreVerifier, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, pruneRuntimes, readRuntimeUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, releaseStalledUpdate, startRuntimeRollback, startRuntimeUpdate, waitingUpdate, PROVENANCE_ISSUER, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATER_START_MS } from "./toolroll-update.js";
 import { REGISTRY } from "./releases.js";
 import { oldReleaseProblem, runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
-import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, OTHER_KEY, provenance, fixture, scriptedNpm, failingHealth, SERVICE_PID, createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+
+const hosts = createRunHostTracker();
+afterEach(async () => { await hosts.cleanup(); });
 
 test("r1: provenance is accepted only from a certificate naming ap9000/toolroll, its publish workflow and GitHub Actions, whatever the statement claims", async () => {
   const hex = sha512(TARBALL).toString("hex");
@@ -616,6 +619,7 @@ test("u1: Settings → Updates still opens when a stalled update cannot be relea
     expect(page.status).toBe(200);
     expect(await page.text()).toContain("Waiting for 1 running agent to finish before switching (new work stays open).");
   } finally {
+    server.closeAllConnections?.();
     if (server.listening) await new Promise<void>(done => server.close(() => done()));
     store.close(); f.close();
   }
@@ -658,21 +662,7 @@ test("u1: a job launched or a resume starting on an in-progress update is never 
   }
 }, 30_000);
 
-function sandboxProbe(): ProcessProbe {
-  if (realProcessProbe.start(process.pid) !== null) return realProcessProbe;
-  const starts = new Map<number, string>();
-  return {
-    exists: realProcessProbe.exists,
-    start: (pid: number) => {
-      if (realProcessProbe.exists(pid) === "absent") return null;
-      let s = starts.get(pid);
-      if (s === undefined) { s = "2026-09-29T20:00:00.000Z"; starts.set(pid, s); }
-      return s;
-    },
-  };
-}
-
-function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, cliDist: string, probe: ProcessProbe) {
+function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string, cwd: string, probe: ProcessProbe) {
   const hostDir = createRunHostDir(stateDir, runId);
   const launched = spawnRunHost({
     v: RUN_HOST_PROTOCOL_VERSION,
@@ -681,16 +671,16 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
     hostDir,
     transport: "plain",
     file: process.execPath,
-    args: ["-e", "setInterval(() => {}, 1000)"],
+    args: ["-e", "setTimeout(() => process.exit(0), 20_000)"],
     cwd,
     env: { PATH: process.env["PATH"] ?? "" },
     secretEnv: [],
     owner: "builder",
-    timeoutMs: 30_000,
+    timeoutMs: 15_000,
   }, {
-    command: (specPath, gated) => ({ file: process.execPath, args: [join(cliDist, "cli.js"), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])] }),
     probe,
   });
+  hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
   writeRunHostRecord(stateDir, {
     v: RUN_HOST_PROTOCOL_VERSION,
     runId,
@@ -717,25 +707,22 @@ function launchTestRunHost(stateDir: string, runId: number, runtimeDist: string,
 }
 
 test("c7-rollback: failed health check leaves hosts alive when old dist adopts, stops & hands back safely when old dist lacks capabilities.json, and pruneRuntimes protects live-host dists", async () => {
-  const probe = sandboxProbe();
-  const cliDist = join(dirname(new URL(import.meta.url).pathname), "..", "dist");
+  const probe = sandboxAwareProbe();
 
   // 1. Old dist supports adoption (has capabilities.json): failed health check restores snapshot + old runtime and keeps the live host alive for re-adoption.
   {
     const f = fixture({ oldAdopt: true });
-    let runId = 0, hostPid = 0;
     try {
       const wt = join(f.root, "wt-1"); mkdirSync(wt, { recursive: true });
-      runId = f.startRun();
-      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, cliDist, probe);
-      hostPid = launched.pid;
+      const runId = f.startRun();
+      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
       const outcome = await f.start({ hostProbe: probe, healthy: async () => false }, "now");
       expect(outcome.phase).toBe("restored");
       const inspected = inspectRunHost(f.stateDir, runId, probe);
       expect(inspected.status).toBe("alive");
       if (inspected.status === "alive") expect(inspected.record.pid).toBe(launched.pid);
     } finally {
-      if (hostPid > 1) { try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ } }
+      await hosts.cleanup();
       f.close();
     }
   }
@@ -743,10 +730,10 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
   // 2. Old dist does NOT support adoption (no capabilities.json): rollback stops live hosts at a safe point and hands runs back with 0 strikes.
   {
     const f = fixture({ oldAdopt: false });
-    let runId = 0, hostPid = 0;
     try {
       const wt = join(f.root, "wt-2"); mkdirSync(wt, { recursive: true });
       const d = f.db();
+      let runId = 0;
       try {
         d.prepare("UPDATE task SET state='running' WHERE id='T-1'").run();
         d.exec("INSERT INTO task_ref(backend,external_id) VALUES('built-in','T-1')");
@@ -755,14 +742,15 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
         runId = Number(d.prepare("INSERT INTO run(task_ref,lease_id,runner,role,provider,branch,worktree,started_at,provider_started_at) VALUES(?,'lease-rb','worker','builder','claude','toolroll/T-1',?,'2026-09-29T19:59:00Z','2026-09-29T19:59:00Z')").run(ref1, wt).lastInsertRowid);
       } finally { d.close(); }
 
-      hostPid = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, cliDist, probe).pid;
+      const launched = launchTestRunHost(f.stateDir, runId, f.oldDist, wt, probe);
       const outcome = await f.start({ hostProbe: probe, healthy: async () => false }, "now");
       expect(outcome.phase).toBe("restored");
       // The run host was stopped and removed before switching back to the non-adoptable old dist.
       expect(inspectRunHost(f.stateDir, runId, probe).status).toBe("no-host");
+      expect(await waitForHostExit(launched, probe, 5_000)).toBe(true);
       expect(f.tasks()).toEqual(["T-1"]);
     } finally {
-      if (hostPid > 1) { try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ } }
+      await hosts.cleanup();
       f.close();
     }
   }
@@ -770,7 +758,6 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
   // 3. pruneRuntimes keeps any runtime dist referenced by a live run host even beyond the 2-runtime keep limit.
   {
     const f = fixture();
-    let runId = 0, hostPid = 0;
     try {
       const staged = join(f.stateDir, "staged-upgrades");
       const oldestDist = join(staged, "release-0.6.1-aaaaaaaa", "runtime", "dist");
@@ -784,14 +771,14 @@ test("c7-rollback: failed health check leaves hosts alive when old dist adopts, 
         writeFileSync(join(staged, name, "update.json"), JSON.stringify({ startedAt }));
       }
       const wt = join(f.root, "wt-prune"); mkdirSync(wt, { recursive: true });
-      runId = f.startRun();
-      hostPid = launchTestRunHost(f.stateDir, runId, oldestDist, wt, cliDist, probe).pid;
+      const runId = f.startRun();
+      launchTestRunHost(f.stateDir, runId, oldestDist, wt, probe);
       // Even when caller passes keep=[], pruneRuntimes reads liveRunHostRuntimes and preserves release-0.6.1-aaaaaaaa!
       const removed = pruneRuntimes(f.stateDir, [], probe);
       expect(removed).not.toContain("release-0.6.1-aaaaaaaa");
       expect(existsSync(join(staged, "release-0.6.1-aaaaaaaa"))).toBe(true);
     } finally {
-      if (hostPid > 1) { try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ } }
+      await hosts.cleanup();
       f.close();
     }
   }

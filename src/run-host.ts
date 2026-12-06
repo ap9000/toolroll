@@ -720,12 +720,13 @@ export function spawnRunHost(
     if (gateClosed) return;
     gateClosed = true;
     try { child.stdin?.end("start\n"); } catch { /* ignore */ }
+    try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
     child.unref();
   };
   const abortGate = () => {
     if (gateClosed) return;
     gateClosed = true;
-    try { child.stdin?.end(); } catch { /* ignore */ }
+    try { child.stdin?.destroy(); } catch { /* ignore */ }
     try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ }
     child.unref();
   };
@@ -752,6 +753,10 @@ export type TailRunHostCallbacks = {
   shouldStopRun?: () => string | null;
   pollMs?: number;
   probe?: ProcessProbe;
+  /** Optional wall-clock ceiling (ms) for tailing; when exceeded, throws a clear timeout error. Leave unset in production workers. */
+  deadlineMs?: number;
+  /** Optional AbortSignal to bound tailing; when aborted, throws a clear abort error. */
+  signal?: AbortSignal;
 };
 
 export type TailRunHostOutcome =
@@ -771,9 +776,33 @@ export async function tailRunHost(
   const eventsPath = runHostEventsPath(record.hostDir);
   const pollMs = Math.max(20, callbacks.pollMs ?? 80);
   const probe = callbacks.probe ?? realProcessProbe;
+  const deadlineAt = callbacks.deadlineMs !== undefined && Number.isFinite(callbacks.deadlineMs)
+    ? Date.now() + Math.max(0, callbacks.deadlineMs)
+    : null;
+  const signal = callbacks.signal;
   let lastSeq = initialAfterSeq;
   let byteOffset = 0;
   let stopSent = false;
+
+  const waitTick = (ms: number): Promise<void> => new Promise<void>(resolve => {
+    if (signal === undefined) {
+      setTimeout(resolve, ms);
+      return;
+    }
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
 
   const drainEvents = () => {
     const read = readRunHostEvents(eventsPath, { afterSeq: lastSeq, byteOffset });
@@ -825,7 +854,15 @@ export async function tailRunHost(
       return { kind: "crashed", reason: `Run host process ${record.pid} exited without writing an exit record.`, lastSeq };
     }
 
-    await new Promise<void>(r => setTimeout(r, pollMs));
+    if (signal?.aborted) {
+      throw Error(`Aborted tailing run host #${record.runId} (pid ${record.pid}) at seq ${lastSeq}.`);
+    }
+    if (deadlineAt !== null && Date.now() >= deadlineAt) {
+      throw Error(`Timed out tailing run host #${record.runId} (pid ${record.pid}) after ${callbacks.deadlineMs}ms at seq ${lastSeq}.`);
+    }
+
+    const sleepMs = deadlineAt === null ? pollMs : Math.max(1, Math.min(pollMs, deadlineAt - Date.now()));
+    await waitTick(sleepMs);
   }
 }
 
@@ -942,8 +979,7 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
     }
   };
 
-  // Watch for the stop file (safe-point stop from operator or non-adoptable rollback).
-  stopTimer = setInterval(() => {
+  const checkStopFile = () => {
     if (stopped || !existsSync(stopPath)) return;
     let reason = "stop file requested";
     try {
@@ -951,7 +987,10 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       if (typeof parsed.reason === "string" && parsed.reason !== "") reason = parsed.reason;
     } catch { /* ignore */ }
     triggerStop(reason);
-  }, STOP_POLL_MS);
+  };
+
+  // Watch for the stop file (safe-point stop from operator or non-adoptable rollback).
+  stopTimer = setInterval(checkStopFile, STOP_POLL_MS);
   stopTimer.unref?.();
 
   // Direct SIGTERM to the host itself (not sent during an update handoff; sent only by explicit stop/shutdown).
@@ -1066,6 +1105,11 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       onSpawn: pid => {
         agentPid = pid;
         emit({ kind: "agent-spawned", pid, group: spec.processGroup ?? true });
+        if (stopped) {
+          terminateOwnedProcesses(spec.owner);
+          try { process.kill(-pid, "SIGTERM"); } catch { /* ignore */ }
+          setTimeout(() => { try { process.kill(-pid, "SIGKILL"); } catch { /* ignore */ } }, HOST_STOP_GRACE_MS).unref();
+        }
       },
       onDescendant: (pid, group) => {
         emit({ kind: "descendant", pid, group });
@@ -1091,7 +1135,10 @@ export async function runHostProcess(specPath: string, options: { gated?: boolea
       },
     };
 
-    const result = await transportFn(spec.file, spec.args, runOpts);
+    checkStopFile();
+    const result: ExecResult = stopped
+      ? { code: 143, stdout: "", stderr: "", timedOut: false, notFound: false }
+      : await transportFn(spec.file, spec.args, runOpts);
     if (result.stdout) emit({ kind: "stdout", data: result.stdout });
     if (result.stderr) emit({ kind: "stderr", data: result.stderr });
     emit({

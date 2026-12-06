@@ -208,11 +208,11 @@ function ledger(databaseFile: string, now: Date, actor: string, action: string, 
   if (!existsSync(databaseFile)) throw Error("The database is not in place.");
   const db = new (sqlite().DatabaseSync)(databaseFile);
   try {
-    db.exec("PRAGMA busy_timeout=5000");
+    db.exec("PRAGMA busy_timeout=250");
     retrySqliteBusy(() => {
       db.prepare("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,NULL,NULL,NULL,?,?,'policy',?)")
         .run(now.toISOString(), actor, action, outcome, detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300));
-    });
+    }, { attempts: 5, baseMs: 50 });
   } finally { db.close(); }
 }
 
@@ -646,7 +646,11 @@ function revertSwitch(j: RuntimeUpdateJournal): string[] {
 
 function ungateCoding(j: RuntimeUpdateJournal): void {
   const db = new (sqlite().DatabaseSync)(j.databaseFile);
-  try { db.exec("PRAGMA busy_timeout=5000"); retrySqliteBusy(() => removeCodingUpdateGate(db, j.id)); retrySqliteBusy(() => removeTerminalUpdateGate(db, j.id)); } finally { db.close(); }
+  try {
+    db.exec("PRAGMA busy_timeout=250");
+    retrySqliteBusy(() => removeCodingUpdateGate(db, j.id), { attempts: 5, baseMs: 50 });
+    retrySqliteBusy(() => removeTerminalUpdateGate(db, j.id), { attempts: 5, baseMs: 50 });
+  } finally { db.close(); }
 }
 
 /** A foreground `toolroll up` holds a live watch lease; the runtime or database under it must not be replaced.
@@ -852,11 +856,11 @@ async function driveRuntimeUpdate(j: RuntimeUpdateJournal, system: UpdateSystem)
       await retrySqliteBusyAsync(() => {
         const settleDb = new (sqlite().DatabaseSync)(j.databaseFile);
         try {
-          settleDb.exec("PRAGMA busy_timeout=5000");
+          settleDb.exec("PRAGMA busy_timeout=250");
           settleProcesslessUpdateClaims(settleDb, system.now(), { underHold: true, graceMs: 0 });
           settleLeftoverRecords(settleDb, system.now());
         } finally { settleDb.close(); }
-      }, system.sleep);
+      }, system.sleep, { attempts: 5, baseMs: 50 });
       const db = new (sqlite().DatabaseSync)(j.databaseFile, { readOnly: true });
       try {
         // An older runtime killed before its close left its owner record behind: released once its processes are proved gone.
@@ -1443,7 +1447,7 @@ async function stopLiveRunHostsForSwitch(j: RuntimeUpdateJournal, system: Update
   try {
     const db = new (sqlite().DatabaseSync)(j.databaseFile);
     try {
-      db.exec("PRAGMA busy_timeout=5000");
+      db.exec("PRAGMA busy_timeout=500");
       const store = new Store(db);
       for (const rec of records) {
         handBackRunForSwitch(store, rec.runId, reason, system.now());

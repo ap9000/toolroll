@@ -1,5 +1,5 @@
 import { listenLocal } from "../test/test-world.js";
-import { test, expect } from "vitest";
+import { afterEach, test, expect } from "vitest";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs, { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
@@ -10,14 +10,16 @@ import { DatabaseSync } from "node:sqlite";
 import { MAX_CRASH_RECOVERIES, openStore, rebindAdoptedRunClaim, retireCrashedRunHost, settleProcesslessClaims, taskCrashRecoveryCount } from "./store.js";
 import { readRuntimeUpdateJournal } from "./contracts/update-journal.js";
 import { createRunHostDir, inspectRunHost, liveRunHostRuntimes, readRunHostRecord, removeRunHostRecord, RUN_HOST_PROTOCOL_VERSION, spawnRunHost, tailRunHost, writeRunHostRecord } from "./run-host.js";
-import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { abandonRuntimeUpdate, checkProvenance, countOpenAgents, estimateRestartSeconds, lastCompletedUpdate, launchRuntimeUpdate, machineSystem, prepareRuntimeUpdate, pruneRuntimes, readRuntimeUpdate, releaseStalledUpdate, requestRuntimeUpdateCancel, resumeRuntimeUpdate, runtimeUpdateStatus, markWhatsNewSeen, startRuntimeRollback, startRuntimeUpdate, PROVENANCE_REPOSITORY, PROVENANCE_WORKFLOW, UPDATE_JOB_LABEL, UPDATE_STEPS, type UpdateSystem } from "./toolroll-update.js";
 import { REGISTRY, setUpdateChecks } from "./releases.js";
 import { runUpdateCommand } from "./toolroll-update-cli.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
+import { TARBALL, sha512, provenance, fixture, scriptedLaunchctl, scriptedNpm, SERVICE_PID, RESTARTED_SERVICE_PID, createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 import { fakePid } from "../test/fake-pid.js";
+
+const hosts = createRunHostTracker();
+afterEach(async () => { await hosts.cleanup(); });
 
 test("c1: a scripted update runs verify, drain, backup, rehearse, switch, restart and health in order", async () => {
   const f = fixture();
@@ -312,6 +314,7 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     expect(f.ledger().map(e => [e.action, e.actor])).toEqual([["toolroll updated", "alex"]]);
   } finally {
     if (checksEnv !== undefined) process.env["TOOLROLL_NO_UPDATE_CHECK"] = checksEnv;
+    server.closeAllConnections?.();
     await new Promise<void>(done => server.close(() => done()));
     store.close(); f.close();
   }
@@ -389,6 +392,7 @@ test("an update over a runtime killed before releasing the coding workspace rele
 test("a stale coding owner the update did not stop, or whose agent still runs, is never released: the service starts again unchanged", async () => {
   // The agent runs detached, in its own process group: a killed service can leave it behind.
   const agent = spawn("sleep", ["30"], { detached: true, stdio: "ignore" }), unstopped = fakePid(3);
+  agent.unref();
   try {
     for (const stale of [{ pid: unstopped, agent: null }, { pid: SERVICE_PID, agent: agent.pid! }]) {
       const f = fixture({ coding: true });
@@ -402,7 +406,9 @@ test("a stale coding owner the update did not stop, or whose agent still runs, i
         expect(f.paused()).toBe(false);
       } finally { f.close(); }
     }
-  } finally { agent.kill(); }
+  } finally {
+    if (agent.pid && agent.pid > 1) { try { process.kill(-agent.pid, "SIGKILL"); } catch { try { agent.kill("SIGKILL"); } catch { /* ignore */ } } }
+  }
 });
 
 test("c2: the one-off update job has no RunAtLoad, starts by kickstart, and resumes only its journal id", async () => {
@@ -727,6 +733,7 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
     expect(asked).toBe(1);
   } finally {
     if (checksEnv !== undefined) process.env["TOOLROLL_NO_UPDATE_CHECK"] = checksEnv;
+    server.closeAllConnections?.();
     await new Promise<void>(done => server.close(() => done()));
     store.close(); f.close();
   }
@@ -735,21 +742,6 @@ test("c6: Settings → Updates asks npm nothing while update checks are off, unt
 // ---- 0.8.0 re-review follow-ups: provenance identity and the recovery paths ----
 
 // ---- adopt-on-restart, no-drain updates: no admission pause, processless claims, live host adoption, status ----
-
-function sandboxAwareProbe(): ProcessProbe {
-  const realWorks = realProcessProbe.start(process.pid) !== null;
-  if (realWorks) return realProcessProbe;
-  const starts = new Map<number, string>();
-  return {
-    exists: realProcessProbe.exists,
-    start: (pid: number) => {
-      if (realProcessProbe.exists(pid) === "absent") return null;
-      let s = starts.get(pid);
-      if (s === undefined) { s = "2026-09-29T20:00:00.000Z"; starts.set(pid, s); }
-      return s;
-    },
-  };
-}
 
 test("c2-no-pause: work stays open during download, verify, backup and rehearsal; dead updater in any pre-switch phase cleans up", async () => {
   // 1. No admission triggers are ever installed; new claim, run, mate_turn and chat_turn all succeed during download.
@@ -889,7 +881,6 @@ test("c3-never-stuck: processless claims made before an update requeue with no s
 test("c4-adopt: detached run host survives update, is adopted by pid/identity/digest/v1 with full output, and crashed hosts cap at 2 recoveries", async () => {
   const f = fixture();
   const probe = sandboxAwareProbe();
-  let hostPid = 0;
   try {
     const worktree = join(f.root, "wt-adopt");
     mkdirSync(worktree, { recursive: true });
@@ -908,14 +899,15 @@ test("c4-adopt: detached run host survives update, is adopted by pid/identity/di
     const sentinel = join(f.root, "release-agent.flag");
     const agentCode = `const fs = require("fs");
 process.stdout.write("before-restart\\n");
+const capAt = Date.now() + 20_000;
 const wait = setInterval(() => {
+  if (Date.now() >= capAt) { clearInterval(wait); process.exit(124); }
   if (fs.existsSync(${JSON.stringify(sentinel)})) {
     clearInterval(wait);
     process.stdout.write("after-restart\\n");
     process.exit(0);
   }
 }, 25);`;
-    const cliDist = join(dirname(new URL(import.meta.url).pathname), "..", "dist");
     const hostDir = createRunHostDir(f.stateDir, runId);
     const launched = spawnRunHost({
       v: RUN_HOST_PROTOCOL_VERSION,
@@ -929,11 +921,11 @@ const wait = setInterval(() => {
       env: { PATH: process.env["PATH"] ?? "" },
       secretEnv: [],
       owner: "builder",
-      timeoutMs: 30_000,
+      timeoutMs: 15_000,
     }, {
-      command: (specPath, gated) => ({ file: process.execPath, args: [join(cliDist, "cli.js"), "internal", "run-host", "--spec", specPath, ...(gated ? ["--gate"] : [])] }),
       probe,
     });
+    hosts.track({ pid: launched.pid, started: launched.started, hostDir }, probe);
     writeRunHostRecord(f.stateDir, {
       v: RUN_HOST_PROTOCOL_VERSION,
       runId,
@@ -956,7 +948,6 @@ const wait = setInterval(() => {
       createdAt: startedAt,
     });
     launched.releaseGate();
-    hostPid = launched.pid;
     expect(launched.pid).toBeGreaterThan(0);
 
     // Run an update while the detached run host is live: update completes and leaves the host untouched.
@@ -976,12 +967,13 @@ const wait = setInterval(() => {
       rebindAdoptedRunClaim(store, runId, "new-worker", "inc-2", new Date("2026-09-29T20:01:00.000Z"));
       expect(store.raw().prepare("SELECT runner FROM claim WHERE lease_id='lease-adopt'").get()!["runner"]).toBe("new-worker");
       writeFileSync(sentinel, "go");
-      const tailed = await tailRunHost(inspected.record, { probe });
+      const tailed = await tailRunHost(inspected.record, { probe, deadlineMs: 12_000 });
       expect(tailed.kind).toBe("exited");
       if (tailed.kind !== "exited") throw new Error("expected exited");
       expect(tailed.exit.code).toBe(0);
       expect(tailed.exit.stdout).toContain("before-restart");
       expect(tailed.exit.stdout).toContain("after-restart");
+      expect(await waitForHostExit(inspected.record, probe, 5_000)).toBe(true);
       removeRunHostRecord(f.stateDir, runId);
       expect(readRunHostRecord(f.stateDir, runId)).toBeNull();
       expect(store.raw().prepare("SELECT strikes FROM task_ref WHERE id=?").get(ref1)!["strikes"]).toBe(0);
@@ -1008,7 +1000,7 @@ const wait = setInterval(() => {
       }
     } finally { store.close(); }
   } finally {
-    if (hostPid > 1) { try { process.kill(-hostPid, "SIGKILL"); } catch { /* ignore */ } }
+    await hosts.cleanup();
     f.close();
   }
 }, 30_000);

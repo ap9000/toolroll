@@ -8,6 +8,7 @@ import { expect, test } from "vitest";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { machineSystem, type MachineSeams } from "./toolroll-update.js";
+import { recordWorkerAdoptionDone } from "./update-primitives.js";
 import { register } from "./runner.js";
 import { credentialDigest, runnerProcessFile, sealRunnerProcessRecord, writeRunnerProcessRecord } from "./runner-process.js";
 import { openStore } from "./store.js";
@@ -42,7 +43,16 @@ function laptopWorld(f: ReturnType<typeof fixture>, options: { neverExits?: bool
     if (args[1] === "is-active") return { ...ok, code: state.active ? 0 : 3, stdout: state.active ? "active\n" : "inactive\n" };
     // systemctl returns once the stop is under way; the controller's processes leave a moment later (unless told not to).
     if (args[1] === "stop") { state.active = false; if (!options.neverExits) setTimeout(() => live.clear(), 5); }
-    if (args[1] === "start") state.active = true;
+    if (args[1] === "start") {
+      state.active = true;
+      // The restarted worker refreshes its runner heartbeat and records startup adoption completion.
+      const bin = readFileSync(unit, "utf8").match(/ExecStart=\S+ (\S+)/)?.[1];
+      const version = bin ? String(readFileSync(bin, "utf8")).replace("// ", "").trim() : "0.7.0";
+      const now = new Date();
+      const s = openStore(f.databaseFile);
+      try { s.raw().prepare("UPDATE runner SET heartbeat_at = ? WHERE name = 'laptop'").run(now.toISOString()); } finally { s.close(); }
+      recordWorkerAdoptionDone(f.stateDir, { version, runner: "laptop", carried: { adopted: 0, closedOut: 0, retired: 0 } }, now);
+    }
     return ok;
   }) as unknown as NonNullable<MachineSeams["run"]>;
   const seams: MachineSeams = {

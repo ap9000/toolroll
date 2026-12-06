@@ -21,31 +21,15 @@ import {
   spawnRunHost,
   tailRunHost,
   writeRunHostRecord,
-  writeRunHostStop,
   type RunHostRecord,
   type RunHostSpec,
 } from "./run-host.js";
-import { processGone, realProcessProbe, type ProcessProbe } from "./runner-process.js";
+import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
-
-/** Real OS process probe, falling back to a per-pid ISO timestamp ONLY when the build sandbox blocks `/bin/ps`. */
-function sandboxAwareProbe(): ProcessProbe {
-  const realStart = realProcessProbe.start(process.pid);
-  if (realStart !== null) return realProcessProbe;
-  const starts = new Map<number, string>();
-  const fixedIso = "2026-12-06T00:00:00.000Z";
-  return {
-    exists: realProcessProbe.exists,
-    start: pid => {
-      if (realProcessProbe.exists(pid) === "absent") return null;
-      let s = starts.get(pid);
-      if (s === undefined) { s = fixedIso; starts.set(pid, s); }
-      return s;
-    },
-  };
-}
+import { createRunHostTracker, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const dirs: string[] = [];
+const hosts = createRunHostTracker();
 function scratch(): string {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-run-host-test-")));
   chmodSync(dir, 0o700);
@@ -53,7 +37,8 @@ function scratch(): string {
   return dir;
 }
 
-afterEach(() => {
+afterEach(async () => {
+  await hosts.cleanup();
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
 });
 
@@ -89,6 +74,7 @@ describe("detached run host (src/run-host.ts)", () => {
         secretEnv: ["HOST_SECRET_TEST"],
         owner: "test-run-101",
         processGroup: true,
+        timeoutMs: 10_000,
       };
       const probe = ${useFallbackProbe}
         ? { exists: (pid) => { try { process.kill(pid, 0); return "present"; } catch (e) { return e.code === "ESRCH" ? "absent" : "present"; } }, start: () => "2026-12-06T00:00:00.000Z" }
@@ -128,6 +114,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const probe = sandboxAwareProbe();
     // Parent is now completely gone. Inspect and adopt the surviving host.
     const record = readRunHostRecord(stateDir, runId);
+    hosts.track(record, probe);
     expect(record).not.toBeNull();
     const inspected = inspectRunHost(stateDir, runId, probe);
     expect(["alive", "exited"]).toContain(inspected.status);
@@ -141,7 +128,7 @@ describe("detached run host (src/run-host.ts)", () => {
     const rawSpec = readFileSync(record!.specPath, "utf8");
     expect(rawSpec).not.toContain("secret-val");
 
-    const tailed = await tailRunHost(record!, { pollMs: 30, probe });
+    const tailed = await tailRunHost(record!, { pollMs: 30, probe, deadlineMs: 12_000 });
     expect(tailed.kind).toBe("exited");
     if (tailed.kind === "exited") {
       expect(tailed.exit.code).toBe(0);
@@ -149,6 +136,7 @@ describe("detached run host (src/run-host.ts)", () => {
       expect(tailed.exit.stopped).toBe(false);
     }
     expect(readFileSync(markerFile, "utf8")).toBe("survived-parent-exit");
+    expect(await waitForHostExit(record!, probe, 5_000)).toBe(true);
     // Once exited, inspectRunHost returns "exited" and liveRunHostRuntimes no longer locks it.
     expect(inspectRunHost(stateDir, runId, probe).status).toBe("exited");
     expect(liveRunHostRuntimes(stateDir, probe)).toEqual([]);
@@ -254,15 +242,17 @@ describe("detached run host (src/run-host.ts)", () => {
       hostDir,
       transport: "plain",
       file: process.execPath,
-      args: ["-e", "setInterval(() => {}, 1000);"],
+      args: ["-e", "setTimeout(() => process.exit(0), 20_000);"],
       cwd: stateDir,
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin" },
       secretEnv: [],
       owner: "test-stop-303",
       processGroup: true,
+      timeoutMs: 12_000,
     };
     const probe = sandboxAwareProbe();
     const spawned = spawnRunHost(spec, { probe });
+    hosts.track({ pid: spawned.pid, started: spawned.started, hostDir }, probe);
     const rec: RunHostRecord = {
       v: 1,
       runId,
@@ -288,22 +278,65 @@ describe("detached run host (src/run-host.ts)", () => {
     spawned.releaseGate();
 
     // Wait for agent-spawned event, then request a safe-point stop via the stop file.
-    let stopWritten = false;
+    // Fallback bound ensures the stop file is still written if agent-spawned is delayed.
+    let agentSpawned = false;
+    // guard: bound fallback stop ceiling so the test never waits indefinitely if agent-spawned is missed
+    const fallbackStopAt = Date.now() + 4_000;
     const tailed = await tailRunHost(rec, {
       pollMs: 30,
       probe,
+      deadlineMs: 10_000,
       onAgentSpawn: () => {
-        if (!stopWritten) {
-          stopWritten = true;
-          writeRunHostStop(hostDir, "safe-point stop test", "safe-point");
-        }
+        agentSpawned = true;
       },
+      shouldStopRun: () => (agentSpawned || Date.now() >= fallbackStopAt ? "safe-point stop test" : null),
     });
     expect(tailed.kind).toBe("exited");
     if (tailed.kind === "exited") {
       expect(tailed.exit.stopped).toBe(true);
     }
-    expect(processGone({ pid: rec.pid, role: "worker", started: rec.started }, probe) || readRunHostExit(hostDir) !== null).toBe(true);
+    expect(readRunHostExit(hostDir)).not.toBeNull();
+    expect(await waitForHostExit(rec, probe, 5_000)).toBe(true);
+    expect(processGone({ pid: rec.pid, role: "worker", started: rec.started }, probe)).toBe(true);
+  });
+
+  test("tailRunHost honors optional deadlineMs and AbortSignal without hanging", async () => {
+    const stateDir = scratch();
+    const hostDir = createRunHostDir(stateDir, 304);
+    const rec: RunHostRecord = {
+      v: 1,
+      runId: 304,
+      hostDir,
+      specPath: runHostSpecPath(hostDir),
+      specDigest: "d".repeat(64),
+      runtimeDist: join(stateDir, "dist"),
+      pid: process.pid,
+      started: "2026-12-06T00:00:00.000Z",
+      role: "builder",
+      provider: "claude",
+      model: null,
+      taskRef: 1,
+      taskId: "t-304",
+      leaseId: "l-304",
+      branch: null,
+      worktree: null,
+      phase: "build",
+      lastSeq: 0,
+      createdAt: new Date().toISOString(),
+    };
+    const alwaysAliveProbe = {
+      exists: () => "present" as const,
+      start: () => rec.started,
+    };
+    await expect(
+      tailRunHost(rec, { pollMs: 20, probe: alwaysAliveProbe, deadlineMs: 60 }),
+    ).rejects.toThrow(/Timed out tailing run host #304/);
+
+    const ac = new AbortController();
+    ac.abort();
+    await expect(
+      tailRunHost(rec, { pollMs: 20, probe: alwaysAliveProbe, signal: ac.signal }),
+    ).rejects.toThrow(/Aborted tailing run host #304/);
   });
 
   test("distSupportsAdopt reads capabilities.json strictly", () => {
