@@ -126,10 +126,15 @@ export const REMOTE_MOVED = "The repository moved: its address now redirects. Up
 export function redirected(stderr: string): boolean {
   return /returned error: 30[12378]\b/.test(stderr);
 }
+/** Why `RemoteMains.read` returns not-ok when a project has no recorded remote URL. */
+export const NO_RECORDED_REMOTE = "the project has no recorded remote";
 const UNREAD = "Toolroll couldn't read the project's remote main";
 
+type ReadOutcome = { kind: "ok"; main: string } | { kind: "moved" } | { kind: "unread" };
 /** In-process turns on one private directory: its fetches (and its first check and re-make) run one at a time. */
 const turns = new Map<string, Promise<unknown>>();
+/** Active `read` calls per private directory: concurrent reads with the same URL, runner and helper share one live check. */
+const inFlight = new Map<string, { url: string; runner: Runner; helper: string; promise: Promise<ReadOutcome> }>();
 /** Last-checked `refs/toolroll/remote-main` commit per kept private directory, so an unchanged remote costs one `ls-remote`. */
 const recordedMain = new Map<string, string>();
 /** Test-only reset of the process-wide `recordedMain` map (simulates a worker restart with a cold map). */
@@ -248,12 +253,17 @@ export class RemoteMains {
     return ok;
   }
 
-  /** The private directory for this project and URL: the kept one when it checks out, otherwise a fresh one. */
-  private async dirFor(repo: string, url: string): Promise<string | null> {
+  private dirPathFor(repo: string, url: string): { folder: string; dir: string } {
     let real = repo;
     try { real = realpathSync(repo); } catch { /* the key only names our own folder */ }
     const folder = join(this.scratch, REMOTE_MAINS_FOLDER);
     const dir = join(folder, createHash("sha256").update(`${real}\u0000${url}`).digest("hex").slice(0, 32));
+    return { folder, dir };
+  }
+
+  /** The private directory for this project and URL: the kept one when it checks out, otherwise a fresh one. */
+  private async dirFor(repo: string, url: string): Promise<string | null> {
+    const { folder, dir } = this.dirPathFor(repo, url);
     try {
       const ready = await inTurn(dir, async () => {
         if (await this.usable(dir)) return true;
@@ -276,14 +286,10 @@ export class RemoteMains {
     } catch { return null; }
   }
 
-  async read(repo: string): Promise<RemoteMainRead> {
-    const url = this.store.projectRemote(repo);
-    if (url === null) return { ok: false, why: "the project has no recorded remote" };
-    const problem = remoteUrlProblem(url);
-    if (problem !== null) return { ok: false, why: problem };
+  private async fetchMain(repo: string, url: string): Promise<ReadOutcome> {
     const dir = await this.dirFor(repo, url);
-    if (dir === null) return { ok: false, why: UNREAD };
-    const got = await inTurn(dir, async (): Promise<{ kind: "ok"; main: string } | { kind: "moved" } | { kind: "unread" }> => {
+    if (dir === null) return { kind: "unread" };
+    return inTurn(dir, async (): Promise<ReadOutcome> => {
       if (!await this.usable(dir)) { await removeMainFile(dir); return { kind: "unread" }; }
       const peek = await this.exec(dir, ["ls-remote", "--", url, "refs/heads/main"]);
       if (peek.code !== 0 && redirected(peek.stderr)) return { kind: "moved" };
@@ -330,6 +336,29 @@ export class RemoteMains {
       await writeMainFile(dir, main);
       return { kind: "ok", main };
     });
+  }
+
+  async read(repo: string): Promise<RemoteMainRead> {
+    const url = this.store.projectRemote(repo);
+    if (url === null) return { ok: false, why: NO_RECORDED_REMOTE };
+    const problem = remoteUrlProblem(url);
+    if (problem !== null) return { ok: false, why: problem };
+    const { dir } = this.dirPathFor(repo, url);
+    let got: ReadOutcome;
+    const existing = inFlight.get(dir);
+    if (existing !== undefined && existing.url === url && existing.runner === this.runner && existing.helper === this.helper) {
+      got = await existing.promise;
+    } else {
+      const started = this.fetchMain(repo, url);
+      if (existing === undefined) {
+        inFlight.set(dir, { url, runner: this.runner, helper: this.helper, promise: started });
+        void started.then(
+          () => { if (inFlight.get(dir)?.promise === started) inFlight.delete(dir); },
+          () => { if (inFlight.get(dir)?.promise === started) inFlight.delete(dir); },
+        );
+      }
+      got = await started;
+    }
     if (got.kind === "moved") return { ok: false, why: REMOTE_MOVED, reason: "moved" };
     if (got.kind === "unread") return { ok: false, why: UNREAD };
     const main = got.main;

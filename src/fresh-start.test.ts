@@ -1,0 +1,249 @@
+/**
+ * Start commit resolution for new checkouts (fresh-start.ts) against real git:
+ * remote ahead uses the trusted remote SHA directly without touching local main
+ * or the primary checkout; local ahead, diverged, unreadable, redirected and
+ * tampered-config cases fall back to local main with a clear reason.
+ */
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { run } from "./exec.js";
+import { REMOTE_MAIN_REF, startCommitFor } from "./fresh-start.js";
+import { NO_RECORDED_REMOTE, REMOTE_MOVED, RemoteMains, forgetRecordedMains } from "./remote-main.js";
+import { openStore, type Store } from "./store.js";
+import type { Runner } from "./worktree.js";
+
+const GIT_ENV = {
+  ...process.env,
+  GIT_AUTHOR_NAME: "t",
+  GIT_AUTHOR_EMAIL: "t@t",
+  GIT_COMMITTER_NAME: "t",
+  GIT_COMMITTER_EMAIL: "t@t",
+};
+const sh = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV }).trim();
+const TRUSTED = "https://trusted.example/shop.git";
+
+let dir: string;
+let store: Store;
+beforeEach(() => {
+  forgetRecordedMains();
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "so-fresh-start-")));
+  store = openStore(join(dir, "orders.db"));
+});
+afterEach(() => {
+  store.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function fixture() {
+  const origin = join(dir, "origin.git");
+  const repo = join(dir, "shop");
+  const publisher = join(dir, "publisher");
+  const scratch = join(dir, "evidence");
+  sh(dir, ["init", "-q", "--bare", "-b", "main", origin]);
+  mkdirSync(repo);
+  sh(repo, ["init", "-q", "-b", "main"]);
+  writeFileSync(join(repo, "a.txt"), "v1\n");
+  sh(repo, ["add", "."]);
+  sh(repo, ["commit", "-qm", "v1"]);
+  sh(repo, ["push", "-q", origin, "main"]);
+  sh(dir, ["clone", "-q", origin, publisher]);
+  store.upsertProject(repo, "shop", new Date(), { remoteUrl: TRUSTED });
+
+  const runner: Runner = (file, args, options) =>
+    run(
+      file,
+      args.includes(TRUSTED)
+        ? args.map(arg => (arg === TRUSTED ? origin : arg === "protocol.file.allow=never" ? "protocol.file.allow=always" : arg))
+        : args,
+      options,
+    );
+  const remotes = (customRunner: Runner = runner) => new RemoteMains(store, customRunner, scratch, "");
+  const pushToOrigin = (file: string, content: string, message: string): string => {
+    writeFileSync(join(publisher, file), content);
+    sh(publisher, ["add", file]);
+    sh(publisher, ["commit", "-qm", message]);
+    sh(publisher, ["push", "-q", "origin", "main"]);
+    return sh(publisher, ["rev-parse", "HEAD"]);
+  };
+  const commitLocally = (file: string, content: string, message: string): string => {
+    writeFileSync(join(repo, file), content);
+    sh(repo, ["add", file]);
+    sh(repo, ["commit", "-qm", message]);
+    return sh(repo, ["rev-parse", "main"]);
+  };
+  const snapshot = () => ({
+    main: sh(repo, ["rev-parse", "refs/heads/main"]),
+    head: sh(repo, ["rev-parse", "HEAD"]),
+    symref: sh(repo, ["symbolic-ref", "--short", "HEAD"]),
+    status: sh(repo, ["status", "--porcelain"]),
+    a: readFileSync(join(repo, "a.txt"), "utf8"),
+  });
+  return { origin, repo, publisher, scratch, runner, remotes, pushToOrigin, commitLocally, snapshot };
+}
+
+test("remote ahead returns the trusted remote SHA and never touches local main or a dirty primary checkout", async () => {
+  const { repo, runner, remotes, pushToOrigin, snapshot } = fixture();
+  const remoteSha = pushToOrigin("release.txt", "0.9.145\n", "release 0.9.145");
+  // Leave the primary checkout dirty with both a tracked modification and an untracked file.
+  writeFileSync(join(repo, "a.txt"), "dirty edit\n");
+  writeFileSync(join(repo, "wip.txt"), "untracked\n");
+  const before = snapshot();
+
+  const rm = remotes();
+  try {
+    const start = await startCommitFor(rm, runner, repo, "main");
+    expect(start).toEqual({ commit: remoteSha, from: "remote", why: null });
+  } finally {
+    await rm.close();
+  }
+
+  expect(snapshot()).toEqual(before);
+  expect(sh(repo, ["rev-parse", "--verify", `${remoteSha}^{commit}`])).toBe(remoteSha);
+  expect(sh(repo, ["rev-parse", REMOTE_MAIN_REF])).toBe(remoteSha);
+});
+
+test("remote equal to local main returns the trusted SHA with no skip reason", async () => {
+  const { repo, runner, remotes, snapshot } = fixture();
+  const before = snapshot();
+
+  const rm = remotes();
+  try {
+    const start = await startCommitFor(rm, runner, repo, "main");
+    expect(start).toEqual({ commit: before.main, from: "remote", why: null });
+  } finally {
+    await rm.close();
+  }
+
+  expect(snapshot()).toEqual(before);
+});
+
+test("local main ahead of remote stays on local main with a reason and leaves the checkout untouched", async () => {
+  const { repo, runner, remotes, commitLocally, snapshot } = fixture();
+  commitLocally("local.txt", "unpushed\n", "local work");
+  const before = snapshot();
+
+  const rm = remotes();
+  try {
+    const start = await startCommitFor(rm, runner, repo, "main");
+    expect(start).toEqual({
+      commit: "main",
+      from: "local",
+      why: "local main has commits the remote doesn't",
+    });
+  } finally {
+    await rm.close();
+  }
+
+  expect(snapshot()).toEqual(before);
+});
+
+test("diverged local and remote main stays on local main with a reason and leaves the checkout untouched", async () => {
+  const { repo, runner, remotes, pushToOrigin, commitLocally, snapshot } = fixture();
+  pushToOrigin("remote.txt", "remote\n", "remote commit");
+  commitLocally("local.txt", "local\n", "local commit");
+  const before = snapshot();
+
+  const rm = remotes();
+  try {
+    const start = await startCommitFor(rm, runner, repo, "main");
+    expect(start).toEqual({
+      commit: "main",
+      from: "local",
+      why: "local main and remote main have diverged",
+    });
+  } finally {
+    await rm.close();
+  }
+
+  expect(snapshot()).toEqual(before);
+});
+
+test("unreadable remote, redirected remote and no recorded remote fall back to local main with their reasons", async () => {
+  const { repo, runner, remotes, snapshot } = fixture();
+  const before = snapshot();
+
+  const offlineRunner: Runner = (file, args, options) =>
+    args.includes("ls-remote")
+      ? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: could not connect", timedOut: false, notFound: false })
+      : runner(file, args, options);
+  const offline = remotes(offlineRunner);
+  try {
+    expect(await startCommitFor(offline, offlineRunner, repo, "main")).toEqual({
+      commit: "main",
+      from: "local",
+      why: "Toolroll couldn't read the project's remote main",
+    });
+  } finally {
+    await offline.close();
+  }
+
+  const movedRunner: Runner = (file, args, options) =>
+    args.includes("ls-remote")
+      ? Promise.resolve({ code: 128, stdout: "", stderr: "fatal: The requested URL returned error: 301", timedOut: false, notFound: false })
+      : runner(file, args, options);
+  const moved = remotes(movedRunner);
+  try {
+    expect(await startCommitFor(moved, movedRunner, repo, "main")).toEqual({
+      commit: "main",
+      from: "local",
+      why: REMOTE_MOVED,
+    });
+  } finally {
+    await moved.close();
+  }
+
+  store.upsertProject(repo, "shop", new Date(), { remoteUrl: null });
+  const unrecorded = remotes();
+  try {
+    expect(await startCommitFor(unrecorded, runner, repo, "main")).toEqual({
+      commit: "main",
+      from: "local",
+      why: NO_RECORDED_REMOTE,
+    });
+  } finally {
+    await unrecorded.close();
+  }
+
+  expect(snapshot()).toEqual(before);
+});
+
+test("trust boundary: a tampered refs/toolroll/remote-main is ignored, and tampered repo config fails closed to local main", async () => {
+  const { repo, runner, remotes, pushToOrigin, snapshot } = fixture();
+  const remoteSha = pushToOrigin("release.txt", "0.9.145\n", "release 0.9.145");
+  // Simulate a build planting a decoy commit at refs/toolroll/remote-main inside the shared .git.
+  sh(repo, ["checkout", "-qb", "decoy"]);
+  writeFileSync(join(repo, "decoy.txt"), "decoy\n");
+  sh(repo, ["add", "decoy.txt"]);
+  sh(repo, ["commit", "-qm", "decoy"]);
+  const decoySha = sh(repo, ["rev-parse", "HEAD"]);
+  sh(repo, ["checkout", "-q", "main"]);
+  sh(repo, ["branch", "-D", "decoy"]);
+  sh(repo, ["update-ref", REMOTE_MAIN_REF, decoySha]);
+  const before = snapshot();
+
+  const rm = remotes();
+  try {
+    const start = await startCommitFor(rm, runner, repo, "main");
+    expect(start).toEqual({ commit: remoteSha, from: "remote", why: null });
+  } finally {
+    await rm.close();
+  }
+  expect(snapshot()).toEqual(before);
+
+  // Tamper the project's git config with an include: teardownGit must refuse and startCommitFor must fail closed.
+  appendFileSync(join(repo, ".git", "config"), `[include]\n\tpath = ${join(dir, "extra.cfg")}\n`);
+  const rm2 = remotes();
+  try {
+    const start = await startCommitFor(rm2, runner, repo, "main");
+    expect(start).toEqual({
+      commit: "main",
+      from: "local",
+      why: "the remote's commit couldn't be brought in",
+    });
+  } finally {
+    await rm2.close();
+  }
+});

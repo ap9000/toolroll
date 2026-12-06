@@ -48,7 +48,8 @@ import { removeShared, sharedDepsRoot, sharedUse, unusedShared, type SharedUse }
 import { cleanLandedBacklog, gitOf, landedBacklog, reconcileLanded, BACKLOG_DAYS, type LandedPlan, type LandedStep } from "./landed-cleanup.js";
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
-import { RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
+import { startCommitFor, type StartCommit } from "./fresh-start.js";
 import { startLoopLag, type LoopLag } from "./loop-lag.js";
 import { checkoutPlan, cleanCheckouts, discardCheckout, finishedCheckouts, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan } from "./checkout-cleanup.js";
 import { closeOutCheckouts, closeOutRuns, stoppedWords } from "./run-closeout.js";
@@ -2685,12 +2686,40 @@ async function tickCommand(
   // Where a first attempt's branch grows from, resolved once per pass. A
   // detached HEAD refuses the pass rather than guessing: an unattended commit
   // onto "wherever the operator happened to be" is not a default.
-  let base = text(flags, "base");
+  const explicitBase = text(flags, "base");
+  let base = explicitBase;
   if (base === undefined) {
     const head = await git("git", ["symbolic-ref", "--short", "-q", "HEAD"], { cwd: repo });
     if (head.code !== 0 || head.stdout.trim() === "") return fail(write, json, "tick", "git", `${repo} has no branch checked out — say --base explicitly`, EXIT.refused);
     base = head.stdout.trim();
   }
+
+  // Start commit for new checkouts (fresh-start.ts): resolved lazily once per pass, only when a lease is about to
+  // happen (idle ticks make no network call). Explicit `--base` skips remote-main resolution completely. Inside `watch`
+  // (`watchOwner` set), cap the wait so a hung remote never holds back dispatch.
+  const WATCH_REMOTE_START_WAIT_MS = 5_000;
+  const remotes = new RemoteMains(store, context.gitRunner, context.evidenceRoot);
+  let startResolved: Promise<StartCommit> | null = null;
+  let startSkipped: string | null = null;
+  const resolveStart = (): Promise<StartCommit> => {
+    if (startResolved !== null) return startResolved;
+    if (explicitBase !== undefined) {
+      startResolved = Promise.resolve({ commit: base, from: "local", why: null });
+      return startResolved;
+    }
+    const remoteRepo = store.projectRemote(repo) !== null ? repo : (canonicalProject(repo) ?? repo);
+    const startOptions = watchOwner !== undefined ? { waitMs: WATCH_REMOTE_START_WAIT_MS } : {};
+    startResolved = startCommitFor(remotes, git, remoteRepo, base, startOptions).then(resolved => {
+      if (resolved.from === "local" && resolved.why !== null && resolved.why !== NO_RECORDED_REMOTE) {
+        startSkipped = resolved.why;
+        if (!json) write(`new checkouts start from local ${base}: ${resolved.why}`);
+      }
+      return resolved;
+    });
+    return startResolved;
+  };
+
+  try {
 
   // Probes run at every checkpoint (§3): a key revoked overnight is caught
   // here, before any claim exists — not by the agent, forty thousand tokens
@@ -3199,18 +3228,19 @@ async function tickCommand(
         dispatched.push({ id, outcome: "skipped", reason: "revision-brief", detail: revised.problem });
         continue;
       }
+      const planStart = revised === null ? (await resolveStart()).commit : null;
       const planLeased = await worktrees.lease({
         repo,
         branch: planBranch,
         runner,
         taskRef: ref.id,
         now: clock(),
-        base: revised?.head ?? base,
+        base: revised?.head ?? planStart!,
         // A plan branch from an earlier plan (its checkout removed by storage retention) is reused, as its kept checkout was.
         reuseBranch: true,
         reclaim: { evidenceRoot: context.evidenceRoot },
         // Each plan starts from current main unless it revises earlier work, which keeps that work's head.
-        ...freshBaseFor(store, id, planBranch, base),
+        ...freshBaseFor(store, id, planBranch, planStart ?? base),
       });
       if (!planLeased.ok) {
         release(store, lease, clock());
@@ -3394,13 +3424,14 @@ async function tickCommand(
         dispatched.push({ id, outcome: "skipped", reason: "stale-approval", detail: proof.message });
         continue;
       }
+      const scoutStart = (await resolveStart()).commit;
       const scoutLeased = await worktrees.lease({
         repo,
         branch: scoutBranch,
         runner,
         taskRef: ref.id,
         now: clock(),
-        base,
+        base: scoutStart,
       });
       if (!scoutLeased.ok) {
         release(store, lease, clock());
@@ -3530,6 +3561,7 @@ async function tickCommand(
     );
 
     let buildBase = base;
+    let buildFreshBase = base;
     // A revision's new branch starts from its source head with the project's main merged in, when main moved on
     // (revision-catch-up.ts): so the work can land, and its checks run on the combined tree.
     let caughtUp: { head: string; onto: string; result: CatchUp } | null = null;
@@ -3565,6 +3597,9 @@ async function tickCommand(
         dispatched.push({ id, outcome: "skipped", reason: "revision-brief", detail: problem });
         continue;
       }
+    } else if (exists.code !== 0 || "freshBase" in freshBaseFor(store, id, branch, base)) {
+      buildFreshBase = (await resolveStart()).commit;
+      buildBase = buildFreshBase;
     }
     // An existing branch with no commits of its own starts from current main (a new one already does).
     const leased = await worktrees.lease({
@@ -3575,7 +3610,7 @@ async function tickCommand(
       now: clock(),
       ...(exists.code === 0 ? {} : { base: buildBase }),
       reclaim: { evidenceRoot: context.evidenceRoot },
-      ...(exists.code === 0 ? freshBaseFor(store, id, branch, base) : {}),
+      ...(exists.code === 0 ? freshBaseFor(store, id, branch, buildFreshBase) : {}),
     });
     // A revision made at Toolroll's merge of main: recorded (from the merge commit to main's) only once the new branch is
     // proved to stand at exactly that commit, before its attempt opens, so the family's whole change runs from main's
@@ -3857,16 +3892,19 @@ async function tickCommand(
     return lines;
   };
 
+  const startNote = startSkipped === null ? {} : { remoteStartSkipped: { branch: base, why: startSkipped } };
+
   // One broken build fails the pass even if others succeeded: exit 0 must
   // mean "nothing needs you", and a half-broken pass does not qualify.
   if (broke > 0) {
     return fail(write, json, "tick", "build-failed", `${broke} of ${dispatched.length} dispatched tasks broke`, EXIT.failed, {
       considered,
       dispatched,
+      ...startNote,
     });
   }
   if (built > 0 || parked > 0 || dispatched.some(one => one.outcome === "planned" || one.outcome === "reported" || one.outcome === "reviewed" || one.outcome === "not-reviewed")) {
-    return succeed(write, json, "tick", { considered, dispatched, ...flows }, summary);
+    return succeed(write, json, "tick", { considered, dispatched, ...flows, ...startNote }, summary);
   }
   if (considered === 0) {
     return fail(write, json, "tick", "empty", "nothing is ready", EXIT.refused, {
@@ -3875,7 +3913,10 @@ async function tickCommand(
       ...flows,
     });
   }
-  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, ...flows });
+  return fail(write, json, "tick", "nothing-dispatched", "everything ready is waiting on a person or held by somebody else", EXIT.refused, { considered, dispatched, ...flows, ...startNote });
+  } finally {
+    await remotes.close();
+  }
 }
 
 /**
