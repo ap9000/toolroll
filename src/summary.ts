@@ -10,6 +10,23 @@
  */
 
 import type { Run } from "./store.js";
+import { shownRunCostUsd } from "./reported-usage.js";
+import type { Billing } from "./spend.js";
+
+/** The words for an API-key attempt that reported neither tokens nor a dollar figure, one wording on every surface. */
+const NO_USAGE = "reported no usage";
+export const NO_USAGE_WORDS = `The agent ${NO_USAGE}`;
+/** Several such attempts, counted: "1 attempt(s) reported no usage". */
+export const noUsageCountWords = (count: number, noun: string): string => `${count}${noun} ${NO_USAGE}`;
+
+type CostRun = Pick<Run, "authMode" | "costUsd" | "tokensIn" | "tokensOut"> & { spendBilling?: Billing | null; spendMicrousd?: number | null; finishedAt?: string | null };
+
+/** An API-key attempt (auth_mode "api-key", or none recorded with api-key run_spend billing) that finished with no shown
+ * dollar figure and no tokens: the agent genuinely reported no usage. A run still going (finishedAt null) is not one. */
+export function reportedNoUsage(run: CostRun): boolean {
+  return run.finishedAt !== null && shownRunCostUsd(run) === null && run.tokensIn === null && run.tokensOut === null
+    && (run.authMode === "api-key" || ((run.authMode ?? null) === null && run.spendBilling === "api-key"));
+}
 
 export type RunTally<T extends Run> = {
   built: T[];
@@ -47,7 +64,7 @@ export function tally<T extends Run>(runs: T[]): RunTally<T> {
  * useful as an API-price equivalent for comparing work, but it is not API
  * key spend and must never be presented as a separate charge.
  */
-export function runCostWords(run: Pick<Run, "authMode" | "costUsd" | "tokensIn" | "tokensOut">, live = false): string {
+export function runCostWords(run: CostRun, live = false): string {
   // An ACP agent signs in its own way and reports no price Toolroll trusts.
   if (run.authMode === "agent-login") return live ? "the agent's own sign-in · in progress" : "the agent's own sign-in · cost not measured";
   if (run.authMode === "subscription") {
@@ -57,11 +74,15 @@ export function runCostWords(run: Pick<Run, "authMode" | "costUsd" | "tokensIn" 
         : "subscription · no API-key spend"
       : `subscription · $${run.costUsd.toFixed(2)} API-price equivalent (not an API charge)`;
   }
-  if (run.costUsd !== null) {
-    return run.authMode === "api-key" ? `$${run.costUsd.toFixed(2)} API-key usage` : `$${run.costUsd.toFixed(2)}`;
+  // An API-key run's priced run_spend is its real spend, the same figure the result page shows.
+  const costUsd = shownRunCostUsd(run);
+  if (costUsd !== null) {
+    return run.authMode === "api-key" ? `$${costUsd.toFixed(2)} API-key usage` : `$${costUsd.toFixed(2)}`;
   }
+  if (!live && reportedNoUsage(run)) return NO_USAGE_WORDS;
+  // An API-key run that reported tokens is measured; only its price is unknown.
   return run.tokensIn !== null || run.tokensOut !== null
-    ? "dollar cost unmeasured — this provider reports tokens, not prices"
+    ? run.authMode === "api-key" ? "price unknown — this provider reports tokens, not prices" : "dollar cost unmeasured — this provider reports tokens, not prices"
     : live
       ? "usage in progress"
       : "unmeasured";

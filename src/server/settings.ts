@@ -1,6 +1,7 @@
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
-import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, saveOpenRouterKey } from "../openrouter-key.js";
+import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
+import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
 import { declareJustMe, installModeNow, sessionStandsIn, soloNow, TEAM_FACT_WORDS } from "../install-mode.js";
 import { fastOwnerMay, liveInstallOwner, ownerMode, ownerModeSetting, OWNER_MODE_OTHER_ACCESS_WORDS, setOwnerMode } from "../owner-mode.js";
@@ -84,6 +85,7 @@ import {
   telegramTrouble,
   notificationProjects,
   limitsView,
+  OPENROUTER_CREDITS_HINT,
   type LeadFormFacts,
   type LimitEdit,
   type LimitRowView,
@@ -1030,7 +1032,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           // Two different OpenRouter keys saved (openrouter-key.ts): said once here, chosen in Settings → Lead.
           const conflict = provider === "openrouter" && openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome });
           if (conflict) Object.assign(status, { tone: "warn", words: "Two different keys are saved. This one is used; choose one in Settings → Lead" });
+          // OpenRouter refused /credits with this key and no management key is saved (subscription-usage.ts).
+          const databaseFile = store.databaseFile();
+          const creditsHint = provider === "openrouter" && (key.set || ambient) && databaseFile !== null && openRouterCreditsNeedManagementKey(databaseFile)
+            && readOpenRouterManagementKey({ home: providerHome }) === null;
           return {
+            ...(creditsHint ? { hint: OPENROUTER_CREDITS_HINT } : {}),
             provider, name, tone: status.tone, words: status.words,
             connection: connection === undefined ? null : { words: connectionWords(connection), facts: [connection.email, connection.plan, connection.method].filter(Boolean).join(" · ") },
             usage: `${mode === "subscription" ? "Uses its own sign-in, so no API-key spend" : "Uses the API key"} · ${key.set ? `key stored${key.updatedAt === null ? "" : ` ${key.updatedAt.slice(0, 10)}`}` : ambient ? "key in this server's environment" : "no key stored"}`,

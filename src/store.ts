@@ -18,6 +18,7 @@ import { reclaimDatabase } from "./database-reclaim.js";
 import { adoptPluginBundles, pluginBundlesShapeProblem, V197_STEPS } from "./plugin-bundles-schema.js";
 import { acpCheckRepoShapeProblem, adoptAcpCheckRepo, V198_STEPS } from "./acp-check-repo-schema.js";
 import { adoptFastOwner, fastOwnerShapeProblem, V199_STEPS } from "./fast-owner-schema.js";
+import { adoptLimitSamples, limitSampleShapeProblem, V200_STEPS } from "./limit-sample-schema.js";
 import { BASELINE_SCHEMA, BASELINE_SCHEMA_VERSION } from "./store-baseline.js";
 import { codeMapRemoteChanged, forgetCodeMap } from "./code-map-store.js";
 import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReading } from "./check-stamp.js";
@@ -288,11 +289,14 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 199;
+export const SCHEMA_VERSION = 200;
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199]);
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number];
+/** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
+const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
+const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200]);
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1019,6 +1023,11 @@ export type Run = {
   tokensIn: number | null;
   tokensOut: number | null;
   costUsd: number | null;
+  /** How run_spend fixed this run's billing and its priced amount in micro-dollars (runsFor only; absent elsewhere). An
+   * API-key run's priced amount is its real spend even when the provider reported no cost (reported-usage.ts
+   * shownRunCostUsd). */
+  spendBilling?: Billing | null;
+  spendMicrousd?: number | null;
   /** v129: the agent's turns where its provider reports them (Claude's num_turns); null when unknown. */
   agentTurns?: number | null;
   /** v140: the exact model the provider itself reported (reported-usage.ts; several joined by " + "); null when unknown. */
@@ -1597,7 +1606,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1643,6 +1652,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("plugin-bundles", adoptPluginBundles, pluginBundlesShapeProblem, true);
   runStep("acp-check-repo", adoptAcpCheckRepo, acpCheckRepoShapeProblem, true);
   runStep("fast-owner", adoptFastOwner, fastOwnerShapeProblem, true);
+  runStep("limit-samples", adoptLimitSamples, limitSampleShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -9527,6 +9537,10 @@ export class Store {
   recordProviderLimits(reading: LimitReading, now: Date): void {
     this.transact(() => {
       if (reading.billing !== undefined) this.recordProviderBilling(reading.provider, reading.billing, now);
+      // Windows the provider said no longer exist lose their latest reading (a window read in this same reading wins);
+      // their sample history stays.
+      const read = new Set(reading.windows.map(one => one.window));
+      for (const gone of new Set(reading.cleared ?? [])) if (!read.has(gone)) this.runSql("DELETE FROM provider_limit WHERE provider = ? AND window = ?", reading.provider, gone);
       if (reading.windows.length === 0) return;
       const names = reading.windows.map(one => one.window);
       if (reading.partial !== true) this.runSql(`DELETE FROM provider_limit WHERE provider = ? AND window NOT IN (${names.map(() => "?").join(", ")})`, reading.provider, ...names);
@@ -9534,6 +9548,21 @@ export class Store {
         ON CONFLICT(provider, window) DO UPDATE SET used_percent = excluded.used_percent, window_minutes = excluded.window_minutes, resets_at = excluded.resets_at,
           reached = excluded.reached, plan = COALESCE(excluded.plan, provider_limit.plan), observed_at = excluded.observed_at`);
       for (const one of reading.windows) put.run(reading.provider, one.window, one.usedPercent, one.windowMinutes, one.resetsAt, one.reached ? 1 : 0, reading.plan, now.toISOString());
+      // v200: the same reading, appended to each window's time series (forecasts read how fast a window fills). An
+      // unchanged reading under 5 minutes after the last is skipped (Claude reports every turn), and samples older than
+      // 90 days go, so the series stays bounded.
+      const at = now.toISOString(), since = new Date(now.getTime() - LIMIT_SAMPLE_SAME_MS).toISOString();
+      const last = this.db.prepare("SELECT used_percent, window_minutes, resets_at, reached, observed_at FROM provider_limit_sample WHERE provider = ? AND window = ? ORDER BY observed_at DESC, id DESC LIMIT 1");
+      const sample = this.db.prepare("INSERT INTO provider_limit_sample (provider, window, used_percent, window_minutes, resets_at, reached, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?)");
+      const prune = this.db.prepare("DELETE FROM provider_limit_sample WHERE provider = ? AND window = ? AND observed_at < ?");
+      const cutoff = new Date(now.getTime() - LIMIT_SAMPLE_KEEP_MS).toISOString();
+      for (const one of reading.windows) {
+        const before = last.get(reading.provider, one.window);
+        const unchanged = before !== undefined && Number(before["used_percent"]) === one.usedPercent && optNum(before["window_minutes"]) === one.windowMinutes
+          && optStr(before["resets_at"]) === one.resetsAt && bool(before["reached"]) === one.reached && String(before["observed_at"]) > since && String(before["observed_at"]) <= at;
+        if (!unchanged) sample.run(reading.provider, one.window, one.usedPercent, one.windowMinutes, one.resetsAt, one.reached ? 1 : 0, at);
+        prune.run(reading.provider, one.window, cutoff);
+      }
     });
   }
 
@@ -9705,7 +9734,9 @@ export class Store {
   }
 
   /** Newest first, because the question is almost always "what just happened". */
-  runsFor(taskRef: number): Run[] { return this.mapAll("SELECT * FROM run WHERE task_ref = ? ORDER BY id DESC", readRun, taskRef); }
+  runsFor(taskRef: number): Run[] {
+    return this.mapAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", readRun, taskRef);
+  }
 
   /** One page of runs, newest first, strictly before the cursor — id order. */
   listRunsBefore(cursor: number | null, limit: number, repo: string | null = null): (Run & { taskId: string })[] {
@@ -14264,6 +14295,7 @@ function readRun(row: Record<string, unknown>): Run {
            tokensOut: optNum(row["tokens_out"]), agentTurns: optNum(row["agent_turns"]), modelReported: optStr(row["model_reported"]), costUsd: optNum(row["cost_usd"]),
            headRevision: optStr(row["head_revision"]), handoff: optStr(row["handoff"]), phase: strOr(row["phase"], RUN_PHASES), authMode: strOr(row["auth_mode"], AUTH_MODES),
            terminalClass: optStr(row["terminal_class"]) as TerminalClass | null, planRevision: optNum(row["plan_revision"]), authorityDigest: optStr(row["authority_digest"]),
+           ...("spend_billing" in row ? { spendBilling: row["spend_billing"] === "api-key" || row["spend_billing"] === "subscription" ? row["spend_billing"] : null, spendMicrousd: optNum(row["spend_microusd"]) } : {}),
          };
 }
 
@@ -17308,4 +17340,12 @@ export function liftOldSubscriptionTurnDefault(store: Store, now: Date): boolean
     store.recordInstallationFact(LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, "unchanged", now);
     return false;
   });
+}
+
+/** v200: one window's recorded readings since `since` (inclusive), oldest first: the series a forecast reads. */
+export function providerLimitSamples(store: Store, provider: string, window: string, since: Date): (LimitWindow & { provider: string; observedAt: string })[] {
+  return store.handle.prepare("SELECT * FROM provider_limit_sample WHERE provider = ? AND window = ? AND observed_at >= ? ORDER BY observed_at, id").all(provider, window, since.toISOString()).map(row => ({
+    provider: String(row["provider"]), window: String(row["window"]), usedPercent: Number(row["used_percent"]),
+    windowMinutes: optNum(row["window_minutes"]), resetsAt: optStr(row["resets_at"]), reached: bool(row["reached"]), observedAt: String(row["observed_at"]),
+  }));
 }

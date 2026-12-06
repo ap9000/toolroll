@@ -1,11 +1,15 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { capabilitiesOf } from "./lead-capabilities.js";
 import { headroomFrom, recommendRoute } from "./phase-routing.js";
-import { openStore } from "./store.js";
-import { readGeminiSubscription, refreshSubscriptions } from "./subscription-usage.js";
+import { saveProviderKey } from "./keys.js";
+import { forgetOpenRouterKey, forgetOpenRouterManagementKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
+import { OPENROUTER_CREDITS_URL, OPENROUTER_KEY_URL } from "./openrouter-usage.js";
+import { openStore, providerLimitSamples } from "./store.js";
+import { openRouterCreditsNeedManagementKey, readGeminiSubscription, readSavedOpenRouterUsage, readStoredGeminiStatus, refreshSubscriptions, savedOpenRouterKeys } from "./subscription-usage.js";
+import { limitsView, spendLineOf, usageChipOf } from "./settings-data.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -116,5 +120,207 @@ describe("subscription-usage headroom attribution", () => {
     } finally {
       store.close();
     }
+  });
+});
+
+describe("subscription-usage OpenRouter credits", () => {
+  test("OpenRouter's reading lands in providerLimits and the limits tiles, never in plan headroom, and re-reads only when stale", async () => {
+    const now = new Date("2026-12-05T12:00:00.000Z");
+    const store = openStore(":memory:");
+    try {
+      let reads = 0;
+      const openrouter = async () => {
+        reads += 1;
+        return { creditsNeedManagementKey: false, reading: { provider: "openrouter" as const, plan: null, partial: true, windows: [
+          { window: "credits", usedPercent: 25, windowMinutes: null, resetsAt: null, reached: false },
+          { window: "key_limit", usedPercent: 60, windowMinutes: 1440, resetsAt: null, reached: false },
+        ] } };
+      };
+      const openrouterKeys = () => ({ key: true, managementKey: true });
+      const result = await refreshSubscriptions(store, null, { skipCodex: true, now, readers: { openrouter, openrouterKeys } });
+      expect(result.openrouter?.windows.map(one => one.window)).toEqual(["credits", "key_limit"]);
+      expect(store.providerLimits().filter(one => one.provider === "openrouter").map(one => [one.window, one.usedPercent, one.reached])).toEqual([["key_limit", 60, false], ["credits", 25, false]]);
+      const tiles = limitsView(store.providerLimits(), [], { project: repo => repo, subagent: id => String(id) }, now)?.tiles ?? [];
+      expect(tiles.filter(one => one.key.startsWith("openrouter:")).map(one => [one.name, one.window, one.value, one.detail])).toEqual([
+        ["OpenRouter", "Key limit", "60", "Resets later"], ["OpenRouter", "Credits", "25", "Prepaid"]]);
+      // API money, not a plan: no headroom room, no plan percent, no usage chip.
+      // (an all-null room is no room: withHeadroom's roomOf skips it, exactly as an absent one)
+      expect(headroomFrom(store.providerLimits(), now)).toEqual([{ provider: "openrouter", fiveHour: null, weekly: null }]);
+      expect(spendLineOf([], store.providerLimits(), now).planPercent).toBeNull();
+      expect(usageChipOf(store.providerLimits(), now)).toBeNull();
+      // A fresh reading isn't read again; a stale one is; a demand that went away starts nothing.
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 60_000), readers: { openrouter, openrouterKeys } });
+      expect(reads).toBe(1);
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 16 * 60_000), readers: { openrouter, openrouterKeys }, stillWanted: () => false });
+      expect(reads).toBe(1);
+      await refreshSubscriptions(store, null, { skipCodex: true, now: new Date(now.getTime() + 16 * 60_000), readers: { openrouter, openrouterKeys } });
+      expect(reads).toBe(2);
+    } finally {
+      store.close();
+    }
+  });
+});
+
+describe("subscription-usage OpenRouter keys: an uncapped key clears the old limit, credits read with the management key", () => {
+  const KEY = "sk-or-v1-inference-0000000000000000000000";
+  const MANAGEMENT = "sk-or-v1-management-111111111111111111111";
+  type Call = { url: string; auth: string };
+  /** OpenRouter as it answers: /credits only for the management key; /key with `limit` as given. */
+  function openRouter(limit: () => number | null): { fetcher: typeof fetch; calls: Call[] } {
+    const calls: Call[] = [];
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input), auth = String((init?.headers as Record<string, string>)["authorization"]);
+      calls.push({ url, auth });
+      if (url === OPENROUTER_CREDITS_URL) return auth === `Bearer ${MANAGEMENT}` ? Response.json({ data: { total_credits: 40, total_usage: 10 } }) : new Response("{}", { status: 403 });
+      if (url === OPENROUTER_KEY_URL) return Response.json({ data: { limit: limit(), usage: 6, limit_remaining: null, limit_reset: null } });
+      return new Response("", { status: 404 });
+    }) as typeof fetch;
+    return { fetcher, calls };
+  }
+
+  test("capped, then uncapped: the Key limit tile goes; the credits hint is kept beside Gemini until a management key reads credits", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-refresh-"));
+    dirs.push(dir);
+    const home = join(dir, "home"), databaseFile = join(dir, "orders.db");
+    expect(saveProviderKey("openrouter", KEY, home)).toEqual({ ok: true });
+    let limit: number | null = 10;
+    const { fetcher, calls } = openRouter(() => limit);
+    const readers = {
+      openrouter: () => readSavedOpenRouterUsage({ home, env: {}, fetcher }),
+      openrouterKeys: () => savedOpenRouterKeys({ home, env: {} }),
+      gemini: async (at: Date) => ({ connected: true, provider: "antigravity" as const, topModel: "Gemini 4 Neon", modelCount: 1, observedAt: at.toISOString(), note: null }),
+    };
+    const T0 = Date.parse("2026-12-05T12:00:00.000Z"), at = (minutes: number) => new Date(T0 + minutes * 60_000);
+    const tiles = (store: ReturnType<typeof openStore>, now: Date) => (limitsView(store.providerLimits(), [], { project: repo => repo, subagent: id => String(id) }, now)?.tiles ?? [])
+      .filter(one => one.key.startsWith("openrouter:")).map(one => one.window);
+    const store = openStore(":memory:");
+    try {
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(0), readers });
+      expect(tiles(store, at(0))).toEqual(["Key limit"]);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(true);
+      // The hint shares subscription-status.json with Gemini; neither write loses the other.
+      expect(readStoredGeminiStatus(databaseFile)?.topModel).toBe("Gemini 4 Neon");
+
+      // The key is replaced by one without a limit: OpenRouter answers 200 with limit null, and the old limit goes.
+      limit = null;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(16), readers });
+      expect(tiles(store, at(16))).toEqual([]);
+      expect(providerLimitSamples(store, "openrouter", "key_limit", at(-1)).map(one => one.usedPercent)).toEqual([60]);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(true);
+
+      // A management key is saved: credits are read with it, the hint clears, and Gemini status is still there.
+      expect(saveOpenRouterManagementKey(MANAGEMENT, home)).toEqual({ ok: true });
+      calls.length = 0;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(32), readers });
+      expect(tiles(store, at(32))).toEqual(["Credits"]);
+      expect(store.providerLimits().find(one => one.window === "credits")?.usedPercent).toBe(25);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(false);
+      expect(readStoredGeminiStatus(databaseFile)?.topModel).toBe("Gemini 4 Neon");
+      // The management key went only to /credits, the inference key only to /key; neither is in a URL or the status file.
+      expect(calls.map(one => [one.url, one.auth]).sort()).toEqual([[OPENROUTER_CREDITS_URL, `Bearer ${MANAGEMENT}`], [OPENROUTER_KEY_URL, `Bearer ${KEY}`]]);
+      for (const call of calls) expect(call.url).not.toMatch(/sk-or/);
+      const status = readFileSync(join(dir, ".toolroll-run", "subscription-status.json"), "utf8");
+      expect(status).not.toMatch(/sk-or/);
+      expect(statSync(join(dir, ".toolroll-run", "subscription-status.json")).mode & 0o777).toBe(0o600);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("removing the keys within 15 minutes: each tile goes on the next refresh, its samples stay, and with no key nothing is fetched", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-remove-"));
+    dirs.push(dir);
+    const home = join(dir, "home"), databaseFile = join(dir, "orders.db");
+    expect(saveProviderKey("openrouter", KEY, home)).toEqual({ ok: true });
+    expect(saveOpenRouterManagementKey(MANAGEMENT, home)).toEqual({ ok: true });
+    let offline = false;
+    const { fetcher: answering, calls } = openRouter(() => 10);
+    const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (offline) { calls.push({ url: String(input), auth: "offline" }); throw new Error("offline"); }
+      return answering(input, init);
+    }) as typeof fetch;
+    const readers = { openrouter: () => readSavedOpenRouterUsage({ home, env: {}, fetcher }), openrouterKeys: () => savedOpenRouterKeys({ home, env: {} }) };
+    const T0 = Date.parse("2026-12-05T12:00:00.000Z"), at = (minutes: number) => new Date(T0 + minutes * 60_000);
+    const tiles = (store: ReturnType<typeof openStore>, now: Date) => (limitsView(store.providerLimits(), [], { project: repo => repo, subagent: id => String(id) }, now)?.tiles ?? [])
+      .filter(one => one.key.startsWith("openrouter:")).map(one => one.window).sort();
+    const store = openStore(":memory:");
+    try {
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(0), readers });
+      expect(tiles(store, at(0))).toEqual(["Credits", "Key limit"]);
+
+      // Fresh readings with every key still saved aren't read again.
+      calls.length = 0;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(1), readers });
+      expect(calls).toEqual([]);
+
+      // A failure or timeout clears nothing, even once the reading is stale.
+      offline = true;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(16), readers });
+      expect(calls.length).toBeGreaterThan(0);
+      expect(tiles(store, at(16))).toEqual(["Credits", "Key limit"]);
+      offline = false;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(17), readers });
+
+      // The management key that read credits is removed: the next refresh (2 minutes on, not 15) asks /credits with the
+      // inference key, OpenRouter refuses it, and the Credits tile goes. The Key limit tile stays.
+      expect(forgetOpenRouterManagementKey(home)).toBe(true);
+      calls.length = 0;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(19), readers });
+      expect(calls.map(one => one.auth).sort()).toEqual([`Bearer ${KEY}`, `Bearer ${KEY}`]);
+      expect(tiles(store, at(19))).toEqual(["Key limit"]);
+      expect(openRouterCreditsNeedManagementKey(databaseFile)).toBe(true);
+
+      // The inference key is removed too: the next refresh fetches nothing and the Key limit tile goes.
+      forgetOpenRouterKey(home);
+      calls.length = 0;
+      await refreshSubscriptions(store, databaseFile, { skipCodex: true, now: at(21), readers });
+      expect(calls).toEqual([]);
+      expect(tiles(store, at(21))).toEqual([]);
+      expect(store.providerLimits().filter(one => one.provider === "openrouter")).toEqual([]);
+      // The history stays for forecasts.
+      expect(providerLimitSamples(store, "openrouter", "key_limit", at(-1)).length).toBeGreaterThan(0);
+      expect(providerLimitSamples(store, "openrouter", "credits", at(-1)).map(one => one.usedPercent)).toEqual([25, 25]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("an inference key and its management key removed together: both tiles go on the next refresh with no fetch", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-remove-both-"));
+    dirs.push(dir);
+    const home = join(dir, "home");
+    expect(saveProviderKey("openrouter", KEY, home)).toEqual({ ok: true });
+    expect(saveOpenRouterManagementKey(MANAGEMENT, home)).toEqual({ ok: true });
+    const { fetcher, calls } = openRouter(() => 10);
+    // No database file: which key read credits isn't kept, so Credits is backed by any key.
+    const readers = { openrouter: () => readSavedOpenRouterUsage({ home, env: {}, fetcher }), openrouterKeys: () => savedOpenRouterKeys({ home, env: {} }) };
+    const T0 = Date.parse("2026-12-05T12:00:00.000Z"), at = (minutes: number) => new Date(T0 + minutes * 60_000);
+    const store = openStore(":memory:");
+    try {
+      await refreshSubscriptions(store, null, { skipCodex: true, now: at(0), readers });
+      expect(store.providerLimits().filter(one => one.provider === "openrouter").map(one => one.window).sort()).toEqual(["credits", "key_limit"]);
+      forgetOpenRouterKey(home);
+      expect(forgetOpenRouterManagementKey(home)).toBe(true);
+      calls.length = 0;
+      await refreshSubscriptions(store, null, { skipCodex: true, now: at(5), readers });
+      expect(calls).toEqual([]);
+      expect(store.providerLimits().filter(one => one.provider === "openrouter")).toEqual([]);
+      expect(providerLimitSamples(store, "openrouter", "credits", at(-1)).map(one => one.usedPercent)).toEqual([25]);
+    } finally {
+      store.close();
+    }
+  });
+
+  test("keys by the one rule: stored, then the environment; with no key at all nothing is asked and both windows clear", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "so-or-env-"));
+    dirs.push(dir);
+    const { fetcher, calls } = openRouter(() => 5);
+    expect((await readSavedOpenRouterUsage({ home: dir, env: {}, fetcher })).reading).toEqual({ provider: "openrouter", plan: null, partial: true, windows: [], cleared: ["credits", "key_limit"] });
+    expect(calls).toEqual([]);
+    expect(savedOpenRouterKeys({ home: dir, env: {} })).toEqual({ key: false, managementKey: false });
+    expect(savedOpenRouterKeys({ home: dir, env: { OPENROUTER_API_KEY: KEY } })).toEqual({ key: true, managementKey: false });
+    const usage = await readSavedOpenRouterUsage({ home: dir, env: { OPENROUTER_API_KEY: KEY, OPENROUTER_MANAGEMENT_KEY: MANAGEMENT }, fetcher });
+    expect(usage?.reading?.windows.map(one => one.window)).toEqual(["credits", "key_limit"]);
+    expect(usage?.creditsNeedManagementKey).toBe(false);
   });
 });

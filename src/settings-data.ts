@@ -48,7 +48,7 @@ export const MAX_KEEP = 100;
 
 // ---- Limits -------------------------------------------------------------------------------------------------------
 
-const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini" };
+const PROVIDER_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", gemini: "Gemini", antigravity: "Gemini", openrouter: "OpenRouter" };
 /** Plan names worth showing; anything else (an internal billing name) is left off. */
 const PLAN_NAMES: Record<string, string> = {
   free: "Free",
@@ -113,6 +113,8 @@ export function limitsView(
       href: null,
       detail: turned
         ? "New window"
+        // Prepaid credits never reset: they run down until more are bought.
+        : one.provider === "openrouter" && one.window === "credits" ? `Prepaid${stale ? ` · read ${ago(one.observedAt, now)}` : ""}`
         : `${reached ? "Used up · resets" : "Resets"} ${one.resetsAt === null ? "later" : resetWords(one.resetsAt, now)}${stale ? ` · read ${ago(one.observedAt, now)}` : ""}`,
       title: `${provider} said this ${ago(one.observedAt, now)}`,
     });
@@ -153,7 +155,7 @@ const shortReset = (resetsAt: string, now: Date) => {
 export function usageChipOf(windows: Parameters<typeof limitsView>[0], now: Date): BrowserUsageChip | null {
   const expired = (one: (typeof windows)[number]) => one.resetsAt !== null && Date.parse(one.resetsAt) <= now.getTime();
   const rank = (one: (typeof windows)[number]) => (expired(one) ? -1_000 : 0) + one.usedPercent + (one.reached && !expired(one) ? 1_000 : 0);
-  const top = windows.filter(one => (one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day").sort((a, b) => rank(b) - rank(a))[0];
+  const top = windows.filter(one => one.provider !== "openrouter" && ((one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day")).sort((a, b) => rank(b) - rank(a))[0];
   if (top === undefined) return null;
   const old = expired(top);
   const stale = old || now.getTime() - Date.parse(top.observedAt) > 30 * 60_000;
@@ -172,7 +174,8 @@ export function spendLineOf(
     const at = Date.parse(one.at);
     return Number.isFinite(at) && at >= dayStart && at <= now.getTime() ? sum + (one.microusd ?? 0) : sum;
   }, 0);
-  const current = windows.filter(one => ((one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day") && (one.resetsAt === null || Date.parse(one.resetsAt) > now.getTime()));
+  // OpenRouter's credits and key limit are API money, not a plan's window: they never count as plan use.
+  const current = windows.filter(one => one.provider !== "openrouter" && ((one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day") && (one.resetsAt === null || Date.parse(one.resetsAt) > now.getTime()));
   const top = current.reduce<number | null>((max, one) => Math.max(max ?? 0, one.reached ? 100 : one.usedPercent), null);
   return { todayUsd: Math.round(micro / 10_000) / 100, planPercent: top === null ? null : Math.round(Math.min(100, Math.max(0, top))) };
 }
@@ -201,7 +204,16 @@ export type ProviderFacts = {
   subscriptionCapable: boolean;
   mode: "subscription" | "api-key";
   set: boolean;
+  /** One short line under the record (OpenRouter: prepaid credits need a management key), with its fix kept in the
+   * record's disclosure. */
+  hint?: { line: string; fix: string; command: string } | null;
 };
+/** OpenRouter refused /credits with the inference key and no management key is saved (openrouter-usage.ts). */
+export const OPENROUTER_CREDITS_HINT = {
+  line: "Prepaid credits need an OpenRouter management key",
+  fix: "To show prepaid credits in Plan windows, create a management key at openrouter.ai and run this on this computer:",
+  command: "toolroll keys set openrouter-management < key.txt",
+} as const;
 export type WorkerFacts = {
   name: string;
   tone: "ok" | "warn" | "off";
