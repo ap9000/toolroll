@@ -230,4 +230,5 @@ export type TaskPageExtras = {
   result?: { selected: NonNullable<BrowserResultView["selected"]>; current: boolean } | null;
   admissible?: ReadonlySet<number>;
   recordPack?: import("../evidence-pack.js").EvidencePack | null;
+  decide?: boolean;
 };

@@ -366,7 +366,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // taskChatFocus below reads the SAME two calls, so the task page and
     // focused chat always render identical facts (c2).
     const planRevisions = ref === null ? null : revisionLedgerOf(ref.id);
-    const milestoneProgress = ref === null ? null : progressOf(ref.id, planRevisions?.current?.document ?? null);
+    const planApproved = scope !== null && approvalOf(scope).approved;
+    const milestoneProgress = ref === null ? null : progressOf(ref.id, planRevisions?.current?.document ?? null, !planApproved);
     const family = runtime.familyOf(taskId);
     const recordedAssignment = family?.current.id !== taskId ? null : assignmentOf(runtime.store, taskId, now, runtime.workAccess(), runtime.evidenceRoot);
     const assignment = freshAssignment(recordedAssignment, completion?.receipt ?? null);
@@ -671,7 +672,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       // projection the task page renders (c2) — reused from `view` when
       // available, computed fresh only when this call has no `who`.
       planRevisions,
-      milestoneProgress: view?.milestoneProgress ?? progressOf(ref.id, planRevisions?.current?.document ?? null),
+      milestoneProgress: view?.milestoneProgress ?? progressOf(ref.id, planRevisions?.current?.document ?? null, !approval.approved),
       // What a failed task missed, said as the task page says it.
       failure: task.state === "failed" ? failureOf(family.versions.flatMap(version => runtime.store.runsFor(version.refId)), view?.assignment ?? assignmentOf(runtime.store, task.id, now, runtime.workAccess(), runtime.evidenceRoot)) : null,
       claimed: view?.claimed ?? runtime.store.hasLiveClaim(ref.id, now),
@@ -957,8 +958,18 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const builtView = sensitive ? buildTaskView({ ...presentedData, degraded: "sensitive" }) : firstView;
     const focus = taskChatFocus(family?.root.id ?? taskId, runtime.clock(), who, { mintNonce: false });
     const docked = focus === null ? null : runtime.dockedConversation(who, focus, null, runtime.clock(), taskHref(focus.id));
+    const decide = extras.decide === true && who.via === "cookie" && who.role === "approver"
+      && builtView.approval?.kind === "sheet" && builtView.approval.decision != null && builtView.approve != null
+      ? {
+          decision: builtView.approval.decision,
+          approve: builtView.approve,
+          cancel: builtView.cancel === null ? null : { action: builtView.cancel.action, fields: builtView.cancel.fields },
+          planAction: `${taskHref(data.task.id)}/plan`,
+        }
+      : null;
     let taskView: BrowserTaskView = {
       ...builtView,
+      ...(decide === null ? {} : { decide }),
       ...(docked === null ? {} : { tabs: [] }),
       ...(who.role === "approver" ? {} : { chatHref: null }),
       ...(who.via === "cookie" ? { live: { room: `task:${encodeURIComponent(family?.root.id ?? taskId)}`, at: (() => { try { return taskFingerprint(runtime.store, family?.root.id ?? taskId, runtime.clock()); } catch { return null; } })() } } : {}),
@@ -1197,11 +1208,14 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
    * older, differently-worded revision simply has no matching ids, so its
    * milestones fall back to "pending" rather than showing stale progress
    * under a plan that no longer says that. */
-  function progressOf(taskRef: number, currentDocument: string | null): MilestoneProgressView[] | null {
+  function progressOf(taskRef: number, currentDocument: string | null, planned = false): MilestoneProgressView[] | null {
     if (currentDocument === null) return null;
     const parsed = parseExecutionPlanDocument(currentDocument);
     if (!parsed.ok) return null;
     const milestones = milestonesOf(parsed.document);
+    if (planned) {
+      return milestones.map(milestone => ({ id: milestone.id, description: milestone.description, state: "pending", note: null, planned: true }));
+    }
     const checkpoint = runtime.store.latestCheckpointForTask(taskRef);
     const byId = new Map((checkpoint?.snapshot.milestones ?? []).map(entry => [entry.id, entry]));
     return milestones.map(milestone => {

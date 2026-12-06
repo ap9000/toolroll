@@ -58,6 +58,7 @@ import type { ParsedDecision, Problem } from "./decision.js";
 import { digestOf } from "./scope.js";
 import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
+import { taskLinkOf } from "./task-link.js";
 import { sealUnchangedPlanUnderMode } from "./plan-auto.js";
 import { readinessRefuses, routeFromJson } from "./phase-routing.js";
 import {
@@ -1539,6 +1540,7 @@ function sealPlan(store: Store, leaseId: string, args: PlanSeal): PlanFinalize {
       source: { run: runId },
       dedupeKey: `plan:${run.taskRef}:${runId}`,
       kind: "plan-ready",
+      ...(autoApproved ? {} : { link: taskLinkOf({ task: taskId, decide: true }) }),
       subject: autoApproved ? `${taskId}: unchanged plan auto-approved` : `${taskId}: plan ready for review${contractChanges.length === 0 ? "" : ` — ${contractChanges.length} contract change${contractChanges.length === 1 ? "" : "s"} to check`}`,
       body:
         `The planner proposes: ${oneLine(plan.goal, 200)}\n` +

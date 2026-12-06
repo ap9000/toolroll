@@ -492,7 +492,7 @@ describe("decisions finish in the chat app", () => {
     planReady(store.refFor("built-in", id).id, id);
     await pass();
     const pushed = [...script.inChat(BOB)].reverse().find(call => call.method === "sendMessage" && String(call.params["text"]).includes("plan ready"))!;
-    expect(script.buttons(pushed).map(one => [one.text, one.url])).toEqual([["Review & start", `${ORIGIN}/chat?task=${id}#task-chat-action`]]);
+    expect(script.buttons(pushed).map(one => [one.text, one.url])).toEqual([["Review & start", `${ORIGIN}/t/${id}?decide=1`]]);
   });
 
   test("c2: a ready pull request merges in chat with two taps under the term, bound to its commit; otherwise a link", async () => {

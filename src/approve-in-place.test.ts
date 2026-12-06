@@ -231,3 +231,228 @@ test("Home's road against the real console (Passwordless on): a selection read m
   expect(await posted.json()).toEqual({ outcome: "approved", words: "Approved." });
   expect(store.getScope("t-home")?.approvedBy).toBe("alex");
 });
+
+test("decision card (?decide=1): approves with exact approvalFormDigest, refuses stale form, restarts drafted plan with note, and /n/<n> redirects to ?decide=1 while waiting", async () => {
+  const alex = await signIn("alex", password);
+  const { approvalFormDigest } = await import("./task-projection.js");
+  const { approvalSummaryOf, summaryContextOf } = await import("./approval-summary.js");
+  const { storeEvidence } = await import("./evidence.js");
+  const { setPasswordless } = await import("./passwordless.js");
+  setPasswordless(store, true, "alex", new Date());
+
+  // 1. Drafted plan waiting for approval: /n/<n> redirects to ?decide=1, ?decide=1 carries decide with exact digest.
+  const id = "t-decide";
+  store.createTask({ id, title: "Ship decision card" }, new Date());
+  const ref = store.refFor("built-in", id).id;
+  store.placeTask(ref, "/repo/main", {}, new Date());
+  expect((await alex.post(`/t/${id}/scope`, { acceptance: "c1: works | check", sawDigest: "", goal: "Ship the decision card", not: "", touches: "src/browser/views/decision-card.tsx" })).status).toBe(303);
+  const planDoc = "## Approach\nBuild the web decision card.\n## Milestones\n- Add decide address\n- Render risk chart\n## Dependencies\n- None\n## Risks\n- Keep one primary\n## Proof\n- c1: works";
+  const planRoute = store.routeAuthorityFor(ref, "planner");
+  if (!planRoute?.ok) throw new Error("plan route");
+  const planRun = store.startRun({ taskRef: ref, leaseId: "l-plan-1", runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: planRoute.stamp, now: new Date() });
+  const artifactId = storeEvidence(store, join(dir, "evidence"), planRun, "plan", "plan.md", Buffer.from(planDoc), "planner", new Date());
+  const planSha = store.getArtifact(artifactId)!.sha256;
+  store.finishRun(planRun, { outcome: "built", reason: "plan-drafted", now: new Date() });
+  store.setPlanState(ref, "drafted");
+
+  // /n/<n> redirects to /t/<id>?decide=1 when scope is drafted and unapproved.
+  const pushRedirect = await fetch(`${base}/n/${ref}`, { headers: { cookie: alex.cookie }, redirect: "manual" });
+  expect(pushRedirect.status).toBe(302);
+  expect(pushRedirect.headers.get("location")).toBe(`/t/${id}?decide=1`);
+
+  // ?decide=1 workspace view carries decide block with exact approvalFormDigest and planned milestones.
+  const decideRes = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
+  expect(decideRes.status).toBe(200);
+  const decideJson = await decideRes.json() as {
+    view: {
+      decide: {
+        decision: { question: string; risk: Record<string, string>; recommended: string };
+        approve: { action: string; fields: Record<string, string> };
+        cancel: { action: string; fields: Record<string, string> } | null;
+        planAction: string;
+      } | null;
+      thread?: { key: string; title: string; progress?: { planned?: boolean }[] | null }[];
+    };
+  };
+  expect(decideJson.view.decide).not.toBeNull();
+  const scope = store.getScope(id)!;
+  const expectedDigest = approvalFormDigest(scope.digest, planSha, approvalSummaryOf(scope, summaryContextOf(store, id, scope, new Date(), null)).key);
+  expect(decideJson.view.decide!.approve.fields["digest"]).toBe(expectedDigest);
+  expect(decideJson.view.decide!.planAction).toBe(`/t/${id}/plan`);
+  expect(decideJson.view.decide!.cancel?.fields).toMatchObject({ state: "queued" });
+  const planThreadItem = decideJson.view.thread?.find(one => one.key === "progress");
+  expect(planThreadItem?.title).toBe("Plan");
+  expect(planThreadItem?.progress?.every(one => one.planned === true)).toBe(true);
+
+  // Stale digest is refused with 409 and approves nothing.
+  const stale = await alex.post(`/t/${id}/approve`, { nonce: decideJson.view.decide!.approve.fields["nonce"]!, digest: "0".repeat(32), return: "next" }, IN_PLACE);
+  expect(stale.status).toBe(409);
+  expect(store.getScope(id)?.approvedBy ?? null).toBeNull();
+
+  // Plan it differently (POST /t/<id>/plan with a note) restarts a drafted plan and files a steer note.
+  const beforeGen = store.refForId(ref)!.planningGeneration;
+  const replan = await alex.post(`/t/${id}/plan`, { note: "Split into two smaller steps.", digest: expectedDigest });
+  expect(replan.status).toBe(303);
+  expect(store.refForId(ref)!.plan).toBe("requested");
+  expect(store.refForId(ref)!.planningGeneration).toBe(beforeGen + 1);
+  expect(store.listSteerNotes(ref).some(one => one.note === "Split into two smaller steps.")).toBe(true);
+
+  // Re-draft and approve using the exact digest from ?decide=1.
+  store.setPlanState(ref, "drafted");
+  const freshRes = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
+  const freshJson = await freshRes.json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
+  const exactDigest = freshJson.view.decide!.approve.fields["digest"]!;
+  const exactNonce = freshJson.view.decide!.approve.fields["nonce"]!;
+  // The card's approve form carries its note field by the name the route reads, so a password (native) submit sends it.
+  const { createElement } = await import("react");
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const { FormToken } = await import("./browser/ui/post-form.js");
+  const { TaskView } = await import("./browser/views/task-view.js");
+  const cardMarkup = renderToStaticMarkup(createElement(FormToken.Provider, { value: "csrf" }, createElement(TaskView, { view: freshJson.view as never, csrf: "csrf" })));
+  const cardForm = /<form[^>]*data-decision-card=""[^>]*>[\s\S]*?<\/form>/.exec(cardMarkup)?.[0] ?? "";
+  expect(cardForm).toMatch(/<textarea[^>]*name="note"/);
+  const approved = await alex.post(`/t/${id}/approve`, { nonce: exactNonce, digest: exactDigest, return: "next" }, IN_PLACE);
+  expect(approved.status).toBe(200);
+  expect(await approved.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope(id)?.approvedDigest).toBe(scope.digest);
+
+  // Once approved: /n/<n> redirects to /t/<id> (not ?decide=1), ?decide=1 has no decide block, and /plan with note is refused 409.
+  const afterPush = await fetch(`${base}/n/${ref}`, { headers: { cookie: alex.cookie }, redirect: "manual" });
+  expect(afterPush.status).toBe(302);
+  expect(afterPush.headers.get("location")).toBe(`/t/${id}`);
+  const afterDecide = await (await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } })).json() as { view: { decide?: unknown } };
+  expect(afterDecide.view.decide ?? null).toBeNull();
+  const refusedReplan = await alex.post(`/t/${id}/plan`, { note: "Too late." });
+  expect(refusedReplan.status).toBe(409);
+});
+
+test("decision card's note: a password (native) approval files it once with the yes; a note that won't store approves nothing and spends no nonce; one click without a note files nothing", async () => {
+  const { TEXT_LIMITS } = await import("./text-limits.js");
+  const alex = await signIn("alex", password);
+  const notesOf = (id: string) => store.listSteerNotes(store.refFor("built-in", id).id).map(one => one.note);
+
+  // (b) A note over the limit, or with a control character, refuses before any proof: unapproved, nothing filed, and
+  // the form's nonce still approves afterwards.
+  const plan = await filed(alex, "t-note");
+  for (const note of ["x".repeat(TEXT_LIMITS.note + 1), "Ring \u0007 the bell"]) {
+    const refused = await alex.post("/t/t-note/approve", { nonce: plan.nonce, digest: plan.digest, token: password, note });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toMatch(/your note won(&#39;|&#x27;|')t store, so nothing was approved/);
+    expect(store.getScope("t-note")?.approvedBy ?? null).toBeNull();
+    expect(notesOf("t-note")).toEqual([]);
+  }
+
+  // (a) The native post the card makes when a password is needed: password, exact digest and nonce, and the note.
+  const approved = await alex.post("/t/t-note/approve", { nonce: plan.nonce, digest: plan.digest, token: password, note: "  Keep the old route working too.  " });
+  expect(approved.status).toBe(303);
+  expect(approved.headers.get("location")).toBe("/t/t-note");
+  expect(store.getScope("t-note")?.approvedBy).toBe("alex");
+  expect(notesOf("t-note")).toEqual(["Keep the old route working too."]);
+
+  // (c) One click in place without a note (postInPlace leaves the field out): approved, and nothing extra filed.
+  const click = await filed(alex, "t-click");
+  const placed = await alex.post("/t/t-click/approve", { nonce: click.nonce, digest: click.digest, return: "next" }, IN_PLACE);
+  expect(await placed.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope("t-click")?.approvedBy).toBe("alex");
+  expect(notesOf("t-click")).toEqual([]);
+});
+
+test("decision card's note, one click: the in-place approve carries it, and the note files inside the approval's own transaction before any claim", async () => {
+  const alex = await signIn("alex", password);
+  const plan = await filed(alex, "t-onepost");
+  const ref = store.refFor("built-in", "t-onepost").id;
+  // Seen at the moment the note files: still inside the open transaction, with the yes already written in it.
+  const atFiling: { inTransaction: boolean; approvedBy: string | null }[] = [];
+  const real = store.fileSteerNote.bind(store);
+  vi.spyOn(store, "fileSteerNote").mockImplementation((...args) => {
+    atFiling.push({ inTransaction: (store.handle as unknown as { isTransaction: boolean }).isTransaction, approvedBy: store.getScope("t-onepost")?.approvedBy ?? null });
+    return real(...args);
+  });
+
+  // One request: the exact digest and nonce postInPlace sends, with the note. No steer request follows.
+  const placed = await alex.post("/t/t-onepost/approve", { nonce: plan.nonce, digest: plan.digest, return: "next", note: "  Keep the old route working too.  " }, IN_PLACE);
+  expect(placed.status).toBe(200);
+  expect(await placed.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(atFiling).toEqual([{ inTransaction: true, approvedBy: "alex" }]);
+  expect(store.getScope("t-onepost")?.approvedBy).toBe("alex");
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Keep the old route working too."]);
+  // Waiting for the build that will claim it: nothing has run, and the note is pending for it.
+  expect(store.runsFor(ref)).toEqual([]);
+  expect(store.pendingSteerCount(ref)).toBe(1);
+});
+
+test("decision card's note that can't be saved refuses the approval in plain words: nothing approved, nothing filed, and a retry approves", async () => {
+  const alex = await signIn("alex", password);
+  const plan = await filed(alex, "t-unsaved");
+  const ref = store.refFor("built-in", "t-unsaved").id;
+  // A note the route's own pre-check accepts, but the steer door refuses when it files.
+  vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "invalid-note", problem: "that note will not store" });
+
+  const refused = await alex.post("/t/t-unsaved/approve", { nonce: plan.nonce, digest: plan.digest, return: "next", note: "Keep the old route." }, IN_PLACE);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toEqual({ outcome: "refused", words: "Not approved: your note couldn't be saved (that note will not store). Change or remove the note and approve again." });
+  expect(store.getScope("t-unsaved")?.approvedBy ?? null).toBeNull();
+  expect(store.listSteerNotes(ref)).toEqual([]);
+  expect(store.runsFor(ref)).toEqual([]);
+
+  // The same refusal on the native (password) post: words on the task page, nothing approved.
+  const nativePlan = await filed(alex, "t-unsaved-native");
+  vi.spyOn(store, "fileSteerNote").mockReturnValueOnce({ ok: false, reason: "task-finished" });
+  const native = await alex.post("/t/t-unsaved-native/approve", { nonce: nativePlan.nonce, digest: nativePlan.digest, token: password, note: "Keep the old route." });
+  expect(native.status).toBe(400);
+  expect(await native.text()).toMatch(/Not approved: your note couldn(&#39;|&#x27;|')t be saved/);
+  expect(store.getScope("t-unsaved-native")?.approvedBy ?? null).toBeNull();
+
+  // Pressed again (the card mints a fresh nonce each press) with the note changed: approved, and the note filed.
+  vi.mocked(store.fileSteerNote).mockRestore();
+  const again = await alex.post("/t/t-unsaved/approve", { nonce: nonceOf(await alex.page("t-unsaved")), digest: plan.digest, return: "next", note: "Keep the old route, please." }, IN_PLACE);
+  expect(await again.json()).toEqual({ outcome: "approved", words: "Approved." });
+  expect(store.getScope("t-unsaved")?.approvedBy).toBe("alex");
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Keep the old route, please."]);
+});
+
+test("decision card's Plan it differently answers the draft it showed: a draft replaced while the card was open, or no digest, sends nothing back; the current draft's digest restarts planning", async () => {
+  const alex = await signIn("alex", password);
+  const { storeEvidence } = await import("./evidence.js");
+  const id = "t-replan-stale";
+  store.createTask({ id, title: "Replan against the draft shown" }, new Date());
+  const ref = store.refFor("built-in", id).id;
+  store.placeTask(ref, "/repo/main", {}, new Date());
+  expect((await alex.post(`/t/${id}/scope`, { acceptance: "c1: works | check", sawDigest: "", goal: "Replan against the draft shown", not: "", touches: "src/a.ts" })).status).toBe(303);
+  const draft = (lease: string, doc: string) => {
+    const route = store.routeAuthorityFor(ref, "planner");
+    if (!route?.ok) throw new Error("plan route");
+    const run = store.startRun({ taskRef: ref, leaseId: lease, runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: route.stamp, now: new Date() });
+    storeEvidence(store, join(dir, "evidence"), run, "plan", "plan.md", Buffer.from(doc), "planner", new Date());
+    store.finishRun(run, { outcome: "built", reason: "plan-drafted", now: new Date() });
+    store.setPlanState(ref, "drafted");
+  };
+  const planDoc = (step: string) => `## Approach\nDo it.\n## Milestones\n- ${step}\n## Dependencies\n- None\n## Risks\n- None\n## Proof\n- c1: works`;
+  const cardDigest = async () => {
+    const json = await (await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } })).json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
+    return json.view.decide!.approve.fields["digest"]!;
+  };
+  draft("l-plan-a", planDoc("First version"));
+  const shown = await cardDigest();
+
+  // The planner replaces the draft while the card is open: the card's digest no longer matches.
+  draft("l-plan-b", planDoc("Second version"));
+  const current = await cardDigest();
+  expect(current).not.toBe(shown);
+  const generation = store.refForId(ref)!.planningGeneration;
+  for (const fields of [{ note: "Split it.", digest: shown }, { note: "Split it." }]) {
+    const refused = await alex.post(`/t/${id}/plan`, fields);
+    expect(refused.status).toBe(409);
+    expect(await refused.text()).toContain("This plan changed while the card was open. Nothing was sent back: reopen the card to read the current plan.");
+    expect(store.listSteerNotes(ref)).toEqual([]);
+    expect(store.refForId(ref)!.plan).toBe("drafted");
+    expect(store.refForId(ref)!.planningGeneration).toBe(generation);
+  }
+
+  // Reopened, the card's digest is the current draft's: sent back, and planning restarts with the note.
+  const sent = await alex.post(`/t/${id}/plan`, { note: "Split it.", digest: current });
+  expect(sent.status).toBe(303);
+  expect(store.refForId(ref)!.plan).toBe("requested");
+  expect(store.refForId(ref)!.planningGeneration).toBe(generation + 1);
+  expect(store.listSteerNotes(ref).map(one => one.note)).toEqual(["Split it."]);
+});
