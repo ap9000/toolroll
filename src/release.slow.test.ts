@@ -1579,18 +1579,16 @@ describe("toolroll release: approve automatically when checks pass", () => {
     });
     for (const auto of [{}, { auto: true as const }]) {
       expect(prChecksVerdict(all(), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });
-      // An ordinary branch's pull request: Node 22 skipped. A documentation-only one: the area lanes skipped.
-      for (const skipped of ["node 22 · ubuntu-latest", "Windows Job Object containment", "git 2.41 · debian trixie"]) {
+      // A documentation-only pull request: the area lanes skipped. (Node 22 runs nightly and is no release requirement.)
+      for (const skipped of ["linux fence · sandbox-runtime", "Windows Job Object containment", "git 2.41 · debian trixie"]) {
         expect(prChecksVerdict(all(name => name === skipped ? { conclusion: "skipped" } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }), skipped)
           .toMatchObject({ state: "failed", failed: [expect.stringContaining(`${skipped} (skipped: a release needs it run on this exact commit; release from a branch named release-*, whose pull request runs every lane)`)] });
       }
-      // A required name from the other workflow (Node 22 reported by ci.yml, Node 24 by the release candidate workflow) never stands for it.
-      expect(prChecksVerdict(all(name => name === "node 22 · macos-latest" ? { workflowPath: CI_YML, workflow: 1, suite: 5 } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
-        .toMatchObject({ state: "failed", failed: [expect.stringContaining("node 22 · macos-latest (from .github/workflows/ci.yml, not .github/workflows/release-candidate.yml)")] });
+      // A required name from another workflow (Node 24 reported by the release candidate workflow) never stands for it.
       expect(prChecksVerdict(all(name => name === "node 24 · macos-latest" ? { workflowPath: RC_YML, workflow: 2, suite: 6 } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
         .toMatchObject({ state: "failed" });
       for (const suffix of ["@evil.yml", "@evil.yaml", "@evil.yml@main", "@evil.yml@refs/pull/258/merge", "@"]) {
-        expect(prChecksVerdict(all(name => name === "node 22 · macos-latest" ? { workflowPath: `${RC_YML}${suffix}` } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }), suffix)
+        expect(prChecksVerdict(all(name => name === "node 24 · macos-latest" ? { workflowPath: `${CI_YML}${suffix}` } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }), suffix)
           .toMatchObject({ state: "failed" });
       }
       // A name the map doesn't know refuses rather than passing unchecked.

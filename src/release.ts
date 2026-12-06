@@ -60,10 +60,7 @@ export const REQUIRED_PR_CHECKS = [
   "git 2.47 · debian trixie",
   // The unit suite on macOS (ci.yml jobs "macos-shard" and "macos"; pipeline-speed.md, item 3a), Node 24.
   "node 24 · macos-latest",
-  // Node 22, the engines floor, on Linux and macOS (release-candidate.yml): on a release-* branch's pull request,
-  // skipped on every other pull request.
-  "node 22 · ubuntu-latest",
-  "node 22 · macos-latest",
+  // Node 22, the engines floor, runs nightly (release-candidate.yml called by nightly.yml), not on pull requests.
 ] as const;
 /** The workflow file each REQUIRED_PR_CHECKS job belongs to: a job of that name from any other workflow (a lookalike
  * added beside it) never stands for it (Codex review round 1, inherited CI limitation). */
@@ -75,8 +72,6 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "git 2.41 · debian trixie": ".github/workflows/ci.yml",
   "git 2.47 · debian trixie": ".github/workflows/ci.yml",
   "node 24 · macos-latest": ".github/workflows/ci.yml",
-  "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
-  "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
 };
 /**
  * The pull-request checks main's GitHub protection is not yet required to name (eval-harness review 2, finding 1).
