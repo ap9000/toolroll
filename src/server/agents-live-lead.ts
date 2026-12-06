@@ -14,7 +14,8 @@ import type { ServerRuntime } from "./runtime.js";
 import type { Who } from "./session.js";
 
 /** A lead tile keeps at most this many lines, and this many bytes of them (the newest). */
-export const LEAD_LINES = 200, LEAD_BYTES = 32 * 1024;
+export const LEAD_LINES = 200;
+const LEAD_BYTES = 32 * 1024;
 
 export type LeadTile = {
   thread: number;

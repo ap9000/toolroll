@@ -27,7 +27,7 @@ import { cleanTerminalLine } from "./terminal-text.js";
 import { ciName, ciWords, refusalOf, releaseCiOf, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 // The CI reading and the refusals live in release-refusal.ts, so scope.ts approve() can read them without a cycle.
-export { ciWords, releaseApprovalRefusal, RELEASE_CI_SEEN_ACTION, type ReleaseCiRun, type ReleaseCiSnapshot } from "./release-refusal.js";
+export { ciWords, type ReleaseCiSnapshot } from "./release-refusal.js";
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;

@@ -84,7 +84,7 @@ export function keepCheckTimeline(store: Store, args: { runId: number; taskId: s
 export type TimingView = { title: string; total: string; rows: { label: string; at: string; detail: string | null }[] }[];
 
 /** 65 s → "1:05"; 3 723 s → "1:02:03". */
-export function clockWords(ms: number): string {
+function clockWords(ms: number): string {
   const seconds = Math.round(ms / 1000), h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
   return h > 0 ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${m}:${String(s).padStart(2, "0")}`;
 }

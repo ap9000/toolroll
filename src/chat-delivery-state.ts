@@ -1,13 +1,13 @@
 /** Durable chat receipts on the shared chat core: what each app's chats sent us and what we plan to send them. */
 import { randomBytes } from "node:crypto";
 import { CONFIRM_TTL_MS, LEAD_ASK_TTL_MS } from "./store.js";
-import { ChatCore, chatHash, type ChatBinding, type ChatProvider, type ChatRoom } from "./chat-core.js";
+import { ChatCore, chatHash, type ChatBinding, type ChatProvider } from "./chat-core.js";
 import { ChatMessages } from "./chat-messages.js";
 import { unsentPart } from "./chat-message-states.js";
 import { readChatPart, savedChatEventBody, savedChatPart, type ChatContent, type ChatEventBody } from "./contracts/chat-content.js";
 import { WITHHELD } from "./outbound-privacy.js";
 
-export { savedChatPart, chatHash, type ChatContent, type ChatEventBody, type ChatBinding, type ChatProvider, type ChatRoom };
+export { savedChatPart, chatHash, type ChatContent, type ChatEventBody, type ChatBinding, type ChatProvider };
 
 export type ChatIdentity = {
   installation: string;

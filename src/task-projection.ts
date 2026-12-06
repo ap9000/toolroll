@@ -81,8 +81,6 @@ export function earlierVersionsWords(active: number, running: number): string | 
 /** An in-place plan edit that would change the agent's permissions: thrown to roll the save back. */
 export class PermissionsWouldChange extends Error {}
 
-/** Evidence kinds in plain words, for the signed criteria in Details. */
-export const EVIDENCE_PLAIN: Record<string, string> = { check: "the project check", screenshot: "screenshots", "changed-path": "changed files", "manual-review": "your own check" };
 /** The kinds a requirement's "How we'll know" picker offers, in the order it lists them (#19). */
 const HOW_WE_KNOW = ["check", "screenshot", "changed-path", "manual-review"] as const;
 
@@ -215,7 +213,7 @@ export function autoReleaseWords(auto: { kind: "checking" | "approved"; candidat
     : `Checking automatically: approves itself once CI and the release check pass on ${auto.candidate.slice(0, 7)}`;
 }
 
-export const whenText = (iso: string): string => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+const whenText = (iso: string): string => new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit" }).format(new Date(iso));
 
 /** " (password remembered from 10:42)" when the approval stood on a remembered password or sign-in; nothing otherwise. */
 export function approvalProofWords(proof: { method: string; at: string } | null | undefined): string {
@@ -339,16 +337,6 @@ export function statusActionHref(status: DisplayStatus, taskId: string, runId: n
   }
 }
 
-
-/** A plan is stored as inert Markdown for portability into the builder
- * brief, but the console renders its known structure as a useful control
- * surface. Historical free-form plans keep their safe plain-text fallback. */
-export const MILESTONE_STATE_WORDS: Record<MilestoneState, string> = {
-  pending: "Pending",
-  current: "In progress",
-  completed: "Completed",
-  blocked: "Blocked",
-};
 
 
 /** One plan revision, its document verified before a byte renders — the

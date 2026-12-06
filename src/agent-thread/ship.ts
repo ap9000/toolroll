@@ -313,7 +313,7 @@ function shipOfTask(store: Store, taskId: string): FlexibleShipRow | null {
   const scope = store.getScope(taskId);
   return scope === null || scope.digest !== ship.scopeDigest || scope.candidate !== ship.candidate || !approvalOf(scope).approved ? null : ship;
 }
-const inFlight = new Set<string>(); export const FLEXIBLE_STALE_MERGE_MS = 15 * 60_000;
+const inFlight = new Set<string>(); const FLEXIBLE_STALE_MERGE_MS = 15 * 60_000;
 function shipCheckRecoveryHeld(store: Store, taskId: string | null): boolean {
   if (taskId === null || sqlGet(store, "SELECT 1 FROM action_ledger WHERE action = ? LIMIT 1", CHECK_RECOVERY_HELD) === undefined) return false;
   const ref = store.lookupRef(taskId), seed = ref === null ? undefined : sqlGet(store, "SELECT id FROM run WHERE task_ref = ? ORDER BY id DESC LIMIT 1", ref.id);

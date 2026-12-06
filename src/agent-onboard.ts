@@ -256,7 +256,7 @@ export function loginAccount(file: string): string | null {
   }
 }
 
-export type AgentReport = { agent: OnboardAgent; name: string; state: ProviderConnection["state"]; words: string; plan?: string };
+type AgentReport = { agent: OnboardAgent; name: string; state: ProviderConnection["state"]; words: string; plan?: string };
 
 export function agentReport(agent: OnboardAgent, connection: ProviderConnection): AgentReport {
   return { agent, name: AGENT_NAMES[agent], state: connection.state, words: connectionWords(connection), ...(connection.plan === undefined ? {} : { plan: connection.plan }) };

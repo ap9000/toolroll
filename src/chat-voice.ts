@@ -50,7 +50,7 @@ export function chatTitle(store: Pick<Store, "getTask">, taskId: string): string
 }
 
 /** A title inside a sentence or list: "faster tests", but "API keys" and "iOS" keep their capitals. */
-export function inSentence(summary: string): string {
+function inSentence(summary: string): string {
   return /^\p{Lu}\p{Ll}/u.test(summary) ? summary[0]!.toLowerCase() + summary.slice(1) : summary;
 }
 

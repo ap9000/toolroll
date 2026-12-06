@@ -133,4 +133,4 @@ export function evidenceWords(pair: EvidencePair): string {
   }
 }
 
-export { askFailingFirst, dropFailingFirst, FAILING_FIRST_FILE, failingFirstOf, failingFirstWords, saveFailingFirstReport } from "./failing-first.js";
+export { askFailingFirst, dropFailingFirst, failingFirstOf, failingFirstWords, saveFailingFirstReport } from "./failing-first.js";

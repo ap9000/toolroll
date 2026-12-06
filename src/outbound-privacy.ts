@@ -85,7 +85,7 @@ export function checkedChunks(whole: string, chunks: readonly string[], subject?
 }
 
 /** The safe version's button. */
-export const OPEN_IN_TOOLROLL = "Open in Toolroll";
+const OPEN_IN_TOOLROLL = "Open in Toolroll";
 
 /** Why a call that can't be made safe is not made. */
 export const WITHHELD = "Its words name a key or a folder on this computer, so it stays in Toolroll.";

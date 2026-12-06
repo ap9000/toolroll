@@ -632,10 +632,6 @@ export const unknownProject = (name: string): { title: string; text: string } =>
   text: "It may have been removed, or the link is for another Toolroll.",
 });
 
-export function waitingWords(count: number): string {
-  return `${count} waiting on you`;
-}
-
 // ---- Render-people pure types & constants -------------------------------------------------------------------------
 
 export type InviteTerms = { role: "approver" | "viewer"; mintedBy: string; expiresAt: string; projects: readonly string[] | null };

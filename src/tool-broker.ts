@@ -89,7 +89,7 @@ function refused(message: Message, actions: readonly string[] | undefined): Mess
 
 /** What a local server inherits from the launch: enough to run and find its tools, and nothing that could be
  * another tool's or a provider's secret. Its own configured values are added after. */
-export const SERVER_ENV: readonly string[] = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "SHELL", "TERM", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+const SERVER_ENV: readonly string[] = ["PATH", "HOME", "USER", "LANG", "TMPDIR", "SHELL", "TERM", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
   ...["HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY"].flatMap(name => [name, name.toLowerCase()])];
 
 /** A local server's environment: the allowlisted names from `base` (and its LC_* locale), less `omit`, then `pass`,

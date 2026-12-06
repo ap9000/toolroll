@@ -34,7 +34,6 @@ export type FailureClass = FailureClassName;
 export type ClassifiedFailure = { class: FailureClass; why: string };
 
 /** The plane's limits for confirmed infrastructure failures (one rerun per incident, two per candidate). */
-export { INFRA_RERUNS_PER_CANDIDATE };
 /** The ledger action that records each rerun the release asked for, and why. */
 export const RELEASE_RECHECK_ACTION = "release check rerun";
 

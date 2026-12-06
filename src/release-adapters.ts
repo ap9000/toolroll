@@ -55,7 +55,7 @@ import { supersedeReleaseTask } from "./release-supersede.js";
 import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
-export { RELEASE_REMOTE, releaseConfigProblem, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+export { releaseConfigProblem, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 
 /** Without NODE_OPTIONS, which a test runner or debugger may have left for this process. */
 /** This runtime's own CLI (dist/bin.js beside this module) when it has one; from source, `toolroll` as installed. */

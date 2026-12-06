@@ -40,7 +40,7 @@ function oneTriggerWords(store: Store, trigger: FlowTriggerRow): string | null {
 }
 
 /** What starts a flow, in a few words: its active triggers, else the paused ones, else that cards are added by hand. */
-export function triggerWords(store: Store, triggers: readonly FlowTriggerRow[]): string {
+function triggerWords(store: Store, triggers: readonly FlowTriggerRow[]): string {
   const shown = triggers.filter(one => one.state === "active");
   const pick = shown.length > 0 ? shown : triggers.filter(one => one.state === "paused");
   const words = pick.flatMap(one => { const said = oneTriggerWords(store, one); return said === null ? [] : [said]; });
