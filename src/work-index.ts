@@ -22,10 +22,10 @@ import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TA
 import { MARKER } from './worktree.js';
 import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { LANDED_ACTOR, landedReasonOf } from './result-completion.js';
-import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
+import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
 import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInAgainWords } from './dispatch.js';
 import { notInstalledWords } from './agent-detect.js';
-import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
+import { INSTALLATION_SCOPE } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
@@ -142,8 +142,6 @@ const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'read
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'storage-blocked'];
 /** A family's findings held for a person (findings.ts). A database not yet at v155 has no such table: see registerValidators. */
 const HELD_FINDINGS = `(SELECT COUNT(*) FROM finding fd WHERE fd.family_root=root.id AND fd.state='with-person')`;
-/** A finished build whose automatic review is still pending (build-review.ts). A database before build_review has no such table: see registerValidators. */
-const REVIEW_PENDING = `CASE WHEN c.result_id IS NULL THEN 0 ELSE EXISTS(SELECT 1 FROM build_review br WHERE br.run=c.result_id AND br.state='pending') END`;
 /** LAZY: a settled version (done, cancelled or failed) is classified before the first branch that reads a dispatch fact
  * (classified: `cancelled` at once; `done` by `result-needs-attention` at the latest; `failed` by `failed`), and itemOf
  * reads those facts only for the codes those branches give (signed-out, waiting-dependency, terminal-dependency). So
@@ -154,7 +152,7 @@ const SETTLED = `c.state IN ('done','cancelled','failed')`;
 const unlessSettled = (sql: string) => `CASE WHEN ${SETTLED} THEN NULL ELSE ${sql} END`;
 /** The index codes that wait on nobody: finished or running work, and every wait (needs-you.ts CODE_READING). */
 export const WAITING_CODES: readonly string[] = ['cancelled', 'complete', 'running', 'queued',
-  ...['stopping', 'reviewing', 'review-pending', 'updating', 'retry-scheduled', 'plan-retry', 'waiting-dependency', 'worker-at-capacity', 'watch-stalled', 'release-check-quiet', 'planning-ready', 'scouting-ready'].filter(code => isWaitCode(code))];
+  ...['stopping', 'updating', 'retry-scheduled', 'plan-retry', 'waiting-dependency', 'worker-at-capacity', 'watch-stalled', 'release-check-quiet', 'planning-ready', 'scouting-ready'].filter(code => isWaitCode(code))];
 const WAITING_SQL = WAITING_CODES.map(code => `'${code}'`).join(',');
 /** The words on a state's own act (a need's act wears its need's label). */
 const STATE_ACT_LABEL: Readonly<Record<string, string>> = {
@@ -330,7 +328,6 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     (SELECT run FROM run_stop WHERE task_ref=c.ref_id AND resumed_at IS NULL ORDER BY requested_at DESC LIMIT 1) stop_run,
     (SELECT settled_at FROM run_stop WHERE task_ref=c.ref_id AND resumed_at IS NULL ORDER BY requested_at DESC LIMIT 1) stop_settled,
     ${HELD_FINDINGS} held_findings,
-    ${REVIEW_PENDING} review_pending,
     pub.pr_url publication_url
   FROM ordered c JOIN admitted root ON root.ref_id=c.root_ref JOIN versions fam ON fam.root_ref=c.root_ref
   LEFT JOIN admitted earlier ON earlier.ref_id=CASE WHEN c.fam_first_active=c.current_ref THEN c.fam_last_active ELSE c.fam_first_active END
@@ -342,11 +339,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
   SELECT f.*,state='done' AND broken=0 AND earlier_active=0 AND unfinished IS NULL AND live_lease IS NULL
     AND question_id IS NULL AND hold_id IS NULL AND stop_run IS NULL AND custody_unresolved=0 AND scope_valid AND approved
     AND digest=scope_digest AND ((result_role='scout' AND result_outcome='built') OR
-      (result_role='builder' AND result_outcome IN ('built','no-change') AND length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*')) ready,
-    state='done' AND review_pending AND broken=0 AND earlier_active=0 AND live_lease IS NULL
-    AND question_id IS NULL AND stop_run IS NULL AND custody_unresolved=0 AND scope_valid AND approved
-    AND digest=scope_digest AND (unfinished IS NULL OR NOT EXISTS(SELECT 1 FROM run u WHERE u.task_ref=f.ref_id AND u.outcome IS NULL AND u.role<>'reviewer'))
-    AND result_role='builder' AND result_outcome IN ('built','no-change') AND length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*' reviewing
+      (result_role='builder' AND result_outcome IN ('built','no-change') AND length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*')) ready
   FROM facts f
 ), checked AS MATERIALIZED (
   SELECT f.*,(SELECT a.id FROM action_ledger a WHERE f.ready AND a.task_id=f.root_id AND a.run_id=f.result_id
@@ -377,7 +370,6 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN state='cancelled' THEN 'cancelled'
     WHEN earlier_active>0 AND state='done' THEN 'earlier-active'
     WHEN stop_run IS NOT NULL THEN CASE WHEN stop_settled IS NULL THEN 'stopping' ELSE 'stopped' END
-    WHEN reviewing THEN 'reviewing'
     WHEN held_findings>0 AND state<>'failed' THEN 'finding-held'
     WHEN ready THEN CASE WHEN checked_id IS NULL THEN 'ready-to-check' ELSE 'complete' END
     WHEN state='done' AND question_id IS NOT NULL AND hold_id IS NULL THEN 'waiting-decision'
@@ -501,10 +493,7 @@ function registerValidators(store: Store): string {
     .replace(`'agent_ask_run',(SELECT run FROM agent_question WHERE id=page.agent_ask),'agent_ask_text',(SELECT substr(question,1,300) FROM agent_question WHERE id=page.agent_ask),`, '');
   // Nor, before v155, any held findings: readingFleet's rule for a list read.
   const findings = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='finding'").get() !== undefined;
-  const withFindings = findings ? projection : projection.replace(HELD_FINDINGS, '0');
-  // Nor, on an older database without build_review, any pending automatic review.
-  const reviews = db.prepare("SELECT 1 AS hit FROM sqlite_master WHERE type='table' AND name='build_review'").get() !== undefined;
-  const read = reviews ? withFindings : withFindings.replace(REVIEW_PENDING, '0');
+  const read = findings ? projection : projection.replace(HELD_FINDINGS, '0');
   registered.set(db, read);
   return read;
 }
@@ -713,7 +702,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
       FROM (SELECT id,outcome,detail FROM ${kept ? 'led' : 'action_ledger'} WHERE repo IS page.repo AND run_id=page_result_id AND action='checks requested' ORDER BY id) q),
     'proof_verdict',(SELECT COALESCE(machine_verdict,verdict) FROM proof_verdict WHERE run=page_result_id),
     'proof_failed_check',(SELECT verdict='refuted' AND reasons_json LIKE '%approved verification command exited%' FROM proof_verdict WHERE run=page_result_id),'code',code,'ask_group',ask_group,'needs',needs,'person_need',person_need,'lead_claim',lead_claim,'family_running',family_running,'rank',rank,'ask_rank',ask_rank,'list_order',${ORDER},'sort_at',sort_at,'list_at',list_at,
-    'checked_actor',checked_actor,'checked_at',checked_at,'checked_digest',checked_digest,'checked_detail',checked_detail,'question_id',question_id,'review_pending',review_pending,
+    'checked_actor',checked_actor,'checked_at',checked_at,'checked_digest',checked_digest,'checked_detail',checked_detail,'question_id',question_id,
     'dependency_id',dependency_id,'dependency_state',dependency_state,'hold_until',hold_until,'attempt_run',(SELECT id FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer') ORDER BY id DESC LIMIT 1),'attempt_no',CASE WHEN code='retry-scheduled' THEN (SELECT count(*) FROM run WHERE task_ref IN (SELECT value FROM json_each(page.fam_refs)) AND (finished_at IS NOT NULL OR outcome IS NOT NULL) AND role NOT IN ('planner','reviewer')) END,'custody_unresolved',custody_unresolved,'hold_kind',hold_kind,'hold_reason',substr(hold_reason,1,600),'hold_id',hold_id,'live_lease',live_lease IS NOT NULL,'approved',COALESCE(approved,0),
     'plan_changed',scope_digest IS NOT NULL AND digest IS NOT scope_digest,'head_ok',length(head_revision)=40 AND head_revision NOT GLOB '*[^a-f0-9]*','stop_run',stop_run,'unfinished',unfinished,'signed_out',signed_out,'no_agent',no_agent,'missing_agent',missing_agent,'models_cleared',models_cleared,
     'question_run',(SELECT run FROM decision WHERE id=page.question_id),'agent_ask',page.agent_ask,
@@ -778,8 +767,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   if (reads !== null) prefetchResults(reads, store, page);
   // What a row shows of its result, never a decision (the task page and every act read again): a display read.
   const readiness = (row: Row, checks: ChecksFact | null) => forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
-  const reviewer = (row: Row) => reviewAgentName(facts, String(row['id']), s(row, 'repo'), buildReviewOf(facts, n(row, 'result_id'))?.reviewerRun);
-  return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
+  return { items: page.map(row => itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now)), projects, totals: rows[0] === undefined ? { ...EMPTY } : counts(rows[0]),
     groups: rows[0] === undefined ? { ...NO_GROUPS } : groupCounts(rows[0]), asks: rows[0] === undefined ? { ...NO_ASKS } : askCounts(rows[0]),
     completedSince: rows[0] === undefined ? 0 : n(rows[0], 'completed_since_count'), builderWaits: rows[0] === undefined ? 0 : n(rows[0], 'builder_wait_count'), nextCursor, limit, view };
 }
@@ -1029,7 +1017,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
 }
 
 function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (taskId: string) => StopFact | null, leadName?: string,
-  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, now: Date = new Date(), reviewer?: (row: Row) => string | null): WorkIndexItem {
+  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, now: Date = new Date()): WorkIndexItem {
   const code = String(row['code']), id = String(row['id']);
   const custody = code === 'process-needs-attention' || (code === 'result-needs-attention' && n(row, 'custody_unresolved') === 1);
   const process = custody && probe !== undefined ? processNeedOf(probe(id)) : null;
@@ -1039,7 +1027,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   const lead = n(row, 'lead_claim') === 1 ? 'on-it' as const : n(row, 'lead_claim') === 2 ? 'lapsed' as const : null;
   const personNeed = (n(row, 'person_need') === 1 || need) && !waiting;
   const assignmentState: AssignmentSnapshot['state'] = code === 'complete' ? 'complete' : code === 'ready-to-check' ? 'ready-to-check'
-    : code === 'reviewing' ? 'checking' : code === 'cancelled' ? 'cancelled' : need ? 'needs-decision' : 'working';
+    : code === 'cancelled' ? 'cancelled' : need ? 'needs-decision' : 'working';
   // What the code means (needs-you.ts CODE_READING, the one table): its act is the one it has always had; a need's
   // words and label come from NEEDS, a wait's from WAITS. Only facts the row itself holds are added here.
   const meaning = CODE_READING[code];
@@ -1048,11 +1036,8 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   let actionCode: WorkAction['code'] | null = (meaning?.act ?? null) as WorkAction['code'] | null;
   let actionLabel = actionCode === null ? '' : STATE_ACT_LABEL[code] ?? (meaning?.need === undefined ? '' : NEEDS[meaning.need].action.label);
   if (code === 'waiting-decision') actionCode = n(row, 'question_id') ? 'answer-decision' : n(row, 'agent_ask') ? 'answer-agent' : 'inspect-decisions';
-  // A finished build's open question still needs the person while its automatic review runs: the words say both, never the manual check.
-  if (code === 'waiting-decision' && s(row, 'state') === 'done' && n(row, 'review_pending') === 1) detail = questionWhileReviewingWords();
   if (code === 'held') { actionCode = s(row, 'hold_kind') === 'operator' ? 'unhold' : 'inspect-hold'; detail = s(row, 'hold_reason') ?? 'This task is on hold.'; }
   if (code === 'stopping') { actionCode = 'inspect-stop'; actionLabel = 'View stop details'; }
-  if (code === 'reviewing') { actionCode = 'open-result'; actionLabel = 'Open result'; }
   if (code === 'stopped') detail = 'Paused by a person. The work so far is kept.';
   // The storage check couldn't finish (dispose.ts holdForStorage): its own words, when it retries, and Try again.
   if (code === 'storage-blocked') {
@@ -1072,8 +1057,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     : code === 'retry-scheduled' ? { build: n(row, 'attempt_run') || null, attempt: n(row, 'attempt_no') || null, retry: s(row, 'hold_until') === null ? null : retryWhenWords(s(row, 'hold_until')!, now) }
     : code === 'vanished-run' ? { build: n(row, 'unfinished') || null }
     : code === 'earlier-active' ? { task: s(row, 'earlier_id') }
-    : code === 'waiting-dependency' ? { task: s(row, 'dependency_id') }
-    : code === 'reviewing' ? { reviewer: reviewer?.(row) ?? null } : {};
+    : code === 'waiting-dependency' ? { task: s(row, 'dependency_id') } : {};
   if (code === 'signed-out' && n(row, 'no_agent') > 0 && s(row, 'signed_out') === null) {
     label = NO_AGENT_TITLE;
     detail = noAgentWords(agentlessCommand(n(row, 'no_agent') === 2, n(row, 'no_agent') === 3), n(row, 'models_cleared') === 1);

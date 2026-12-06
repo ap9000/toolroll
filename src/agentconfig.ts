@@ -29,7 +29,6 @@ import type { Store, TaskRef } from "./store.js";
 import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
 import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
 import { exactModelId, legOf, phaseBar, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
-import { providerName } from "./provider-auth.js";
 import type { AcceptanceCriterion } from "./scope.js";
 
 export const INSTALLATION_SCOPE = "installation";
@@ -676,25 +675,4 @@ export function agentChoicesFor(store: Store, repo: string | null, route: PhaseR
     out[phase] = offered;
   }
   return out;
-}
-
-/** Display name of the agent that will run (or is running) a task's automatic review (e.g. "Codex", "Claude"), matching
- * build-review.ts's exact resolution order: live reviewer run, sealed review leg, then review phase config. Returns null
- * when no valid reviewer resolves so callers fall back to "the automatic review". */
-export function reviewAgentName(store: Store, taskId: string, repo: string | null, reviewerRunId?: number | null): string | null {
-  try {
-    if (reviewerRunId != null) {
-      const run = store.getRun(reviewerRunId);
-      if (run !== null) return providerName(run.provider);
-    }
-    const sealed = store.sealedRouteOf(taskId);
-    if (sealed.ok) {
-      const leg = legOf(sealed.route, "review");
-      if (leg.problem === null) return providerName(leg.provider);
-    }
-    const resolved = resolvePhaseAgent(store, "review", repo, {});
-    return resolved.ok ? providerName(resolved.spec.provider) : null;
-  } catch {
-    return null;
-  }
 }

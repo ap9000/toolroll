@@ -183,7 +183,6 @@ REQUEST_TOKEN,
 RESULT_REVIEW_SCRIPT
 } from "./result-review.js";
 import { buildReviewOf } from "./review-switch.js";
-import { reviewAgentName } from "./agentconfig.js";
 import { isAlive as runnerAlive } from "./runner.js";
 import {
 FRESH_WINDOW_MS,
@@ -2220,17 +2219,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * fixes, finding 4): the store's bounded retry projection plus the live
    * reviewer's own liveness — read per run, so an older selected result
    * never wears a newer run's review. */
-  const reviewFactsFor = (runId: number): ReviewFacts | null => {
-    const autoReview = buildReviewOf(store, runId);
-    const automaticPending = autoReview?.state === "pending";
-    const run = automaticPending ? store.getRun(runId) : null;
-    const ref = run === null ? null : store.refForId(run.taskRef);
-    const reviewer = automaticPending && ref !== null ? reviewAgentName(store, ref.externalId, ref.repo, autoReview?.reviewerRun) : null;
-    return reviewFactsOf(store.reviewRetryStateOf(runId), runner => {
+  const reviewFactsFor = (runId: number): ReviewFacts | null =>
+    reviewFactsOf(store.reviewRetryStateOf(runId), runner => {
       const one = store.getRunner(runner)?.runner;
       return one !== undefined && runnerAlive(one, clock());
-    }, automaticPending, reviewer);
-  };
+    }, buildReviewOf(store, runId)?.state === "pending");
 
 
   // ---- the live peek (A2; three review rounds' findings are the spec) ----

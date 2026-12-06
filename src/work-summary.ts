@@ -16,7 +16,6 @@ import { isAlive } from "./runner.js";
 import { refArchived, stopFactOf, type Store } from "./store.js";
 import { taskControlOf } from "./task-control.js";
 import { buildReviewOf } from "./review-switch.js";
-import { reviewAgentName } from "./agentconfig.js";
 import { reviewFactsOf, workStatusOf, type DisplayStatus, type WorkFacts, type WorkStatus } from "./workspace-projection.js";
 
 export type WorkPrincipal = "operator" | "coordinator";
@@ -143,15 +142,10 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
       verdict: proof?.verdict ?? null, reasons: proof?.reasons ?? [], accepted: store.proofAcceptance(result.id) !== null,
       checkLevel: resultCheckLevel(store, result.id, now),
       ...(ref.repo == null ? {} : { checkSet: projectCheckSet(store, ref.repo) }),
-      review: (() => {
-        const autoReview = buildReviewOf(store, result.id);
-        const automaticPending = autoReview?.state === "pending";
-        const reviewer = automaticPending ? reviewAgentName(store, taskId, ref.repo, autoReview?.reviewerRun) : null;
-        return reviewFactsOf(store.reviewRetryStateOf(result.id), name => {
-          const runner = store.getRunner(name)?.runner;
-          return runner !== undefined && isAlive(runner, now);
-        }, automaticPending, reviewer);
-      })(),
+      review: reviewFactsOf(store.reviewRetryStateOf(result.id), name => {
+        const runner = store.getRunner(name)?.runner;
+        return runner !== undefined && isAlive(runner, now);
+      }, buildReviewOf(store, result.id)?.state === "pending"),
       ...(result.outcome !== "no-change" ? {} : { recordComplete: (() => {
         const kinds = new Set(store.artifactsFor(result.id).map(one => one.kind));
         return kinds.has("handoff") && kinds.has("terminal-diff");

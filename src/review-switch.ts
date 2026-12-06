@@ -32,8 +32,6 @@ export type BuildReviewView = {
   /** The one follow-up task filed for the MEDIUM/LOW findings on the revision of the family's automatic send-back. */
   followUpTask: string | null;
   finishedAt: string | null;
-  /** Display name of the configured reviewer when pending (e.g. "Codex"). */
-  reviewer?: string | null;
 };
 
 /** The ledger action that records a revision review's one follow-up task (outcome: its id). */
@@ -80,7 +78,7 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 /** The review's standing in one line, or null while nothing was asked. */
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
-  if (view.state === "pending") return `Waiting for review — ${view.reviewer?.trim() || "the automatic review"} reviews it next.`;
+  if (view.state === "pending") return "Reviewing — an automatic review is reading this result.";
   if (view.state === "not-reviewed") return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
   if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
   const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
