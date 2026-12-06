@@ -930,7 +930,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   "mergeAsPerson": {
     "src/companion/actions.ts#<module>": 2,
-    "src/companion/actions.ts#createCompanionActions@5>taskShip@25>perform(principal,params,task.ship,_,_)@1": 1,
+    "src/companion/actions.ts#createCompanionActions@5>taskShip@27>perform(principal,params,task.ship,_,_)@1": 1,
     "src/pull-request-flow.ts#mergeAsPerson@22": 1,
     "src/server/tasks.ts#<module>": 2,
     "src/server/tasks.ts#createTasksHandlers@2>taskMerge@31": 1,
