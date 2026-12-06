@@ -38,7 +38,7 @@ import { parseHandoff } from "./decision.js";
 import { slimBytes, storageSizes } from "./storage.js";
 import { markNeverIndex } from "./never-index.js";
 import { endedInterrupted } from "./run-ending.js";
-import { checkoutGit, gitIncidentRecord, recordedCommonDir, recordedWorktreeGitDir, teardownGit, type Git } from "./teardown-git.js";
+import { checkoutGit, gitIncidentRecord, teardownGit, type Git } from "./teardown-git.js";
 
 export type Runner = (
   file: string,
@@ -1037,63 +1037,13 @@ export class WorktreePool {
   /** Throw away one idle checkout's working copy, changes and all (the caller holds it in `busy`), and forget its row.
    * Only `discardChanges`, where losing them is what a person asked for. */
   private async removeWorkingCopy(row: WorktreeRow): Promise<boolean> {
-    // Proven while the checkout is whole, before git runs (a removal stopped part way may already have taken its .git):
-    // the folder is the pool's own, and its git folder is the recorded project's own entry for it.
-    let admin: string | null = null;
-    try { admin = insidePool(this.options.root, row.path) ? recordedWorktreeGitDir(row.path, row.repo) : null; } catch { admin = null; }
     // Held while it goes: another process's lease sees this process in it (the busy map is this process's only).
     const note = join(row.path, MARKER);
     try { writeFileSync(note, `${process.pid} storage-retention removing ${currentBootId() ?? "unknown"} ${hostname()} ${currentMachineId() ?? "unknown"}\n`, "utf8"); } catch { return false; }
     const gone = await this.teardown(row.repo, ["worktree", "remove", "--force", row.path]);
-    if (gone.code === 0) { this.forgetRemoved(row); return true; }
-    // git refuses a checkout holding an ignored repository-like folder (teardown-git.ts nestedRepository), and a big
-    // tree can outlast its timeout. A person confirmed this discard, so the folder goes without git.
-    const aside = admin === null ? null : this.moveAside(row, admin);
-    if (aside === null) { rmSync(note, { force: true }); return false; }
+    if (gone.code !== 0) { rmSync(note, { force: true }); return false; }
     this.forgetRemoved(row);
-    await this.emptyTrash([aside]);
     return true;
-  }
-
-  /** Where a discarded folder waits while it is deleted: inside the pool, a name no checkout can have (safeSegment). */
-  private get trash(): string { return join(this.options.root, ".trash"); }
-
-  /**
-   * Take a discarded checkout out of git and the pool without git: checked again at the moment of use (the folder is
-   * the pool's own by real paths and nothing else works in it; its `.git` still names `admin`, or went with a removal
-   * stopped part way), renamed into the pool's trash, then its git folder `admin` dropped, only that one and only
-   * while it is still the recorded project's. The branch stays. Returns the renamed path, or null when anything fails.
-   */
-  private moveAside(row: WorktreeRow, admin: string): string | null {
-    if (!insidePool(this.options.root, row.path) || this.inUse(row.path).held) return null;
-    try {
-      lstatSync(join(row.path, ".git"));
-      if (recordedWorktreeGitDir(row.path, row.repo) !== admin) return null;
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return null; }
-    const aside = join(this.trash, `${basename(row.path)}-${randomBytes(6).toString("hex")}`);
-    try {
-      mkdirSync(this.trash, { recursive: true });
-      if (!insidePool(this.options.root, this.trash)) return null;
-      renameSync(row.path, aside);
-    } catch { return null; }
-    try {
-      if (dirname(admin) === join(recordedCommonDir(row.repo), "worktrees") && lstatSync(admin).isDirectory()) rmSync(admin, { recursive: true, force: true });
-    } catch { /* git's own `worktree prune` drops an entry whose folder is gone */ }
-    return aside;
-  }
-
-  /**
-   * Delete what waits in the pool's trash (all of it, or just `only`) without holding the event loop: a discarded
-   * checkout can be gigabytes. One that fails stays for the next sweep.
-   */
-  async emptyTrash(only?: readonly string[]): Promise<void> {
-    if (!insidePool(this.options.root, this.trash)) return;
-    let names: string[];
-    try { names = only === undefined ? readdirSync(this.trash).map(name => join(this.trash, name)) : [...only]; } catch { return; }
-    for (const path of names) {
-      if (dirname(path) !== this.trash) continue;
-      try { await rm(path, { recursive: true, force: true, maxRetries: 3 }); } catch { /* the next sweep finishes it */ }
-    }
   }
 
   /**

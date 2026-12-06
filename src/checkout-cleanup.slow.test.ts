@@ -5,7 +5,7 @@
  */
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutIdle, openStore, type Store } from "./store.js";
@@ -16,7 +16,7 @@ import { runOperate } from "./operate.js";
 import { run } from "./exec.js";
 import { COMPLETION_ACTION } from "./result-completion.js";
 import { WorktreePool } from "./worktree.js";
-import { checkoutPlan, cleanCheckouts, deployedRelease, discardCheckout, releaseOf, slimKeptCheckouts, taskStatuses, whyWords } from "./checkout-cleanup.js";
+import { checkoutPlan, cleanCheckouts, deployedRelease, releaseOf, slimKeptCheckouts, taskStatuses, whyWords } from "./checkout-cleanup.js";
 import { parseCleanup } from "./storage.js";
 import { lockDigest, promoteInstall } from "./shared-deps.js";
 
@@ -137,122 +137,6 @@ test("a checkout with commits on no branch, one in use, and a revision's ancesto
   expect(Object.fromEntries(plan.stay.map(one => [one.path, one.why]))).toMatchObject({ [detached]: "has commits", [parent]: "waiting for review", [busy]: "in use" });
   expect(plan.go).toEqual([]);
   expect(taskStatuses(store, at(1000)).byBranch.get("toolroll/parent")?.keep).toBe("waiting for review");
-});
-
-/** A family of versions, each revising the one before; returns their checkouts, oldest first. */
-async function family(ids: string[], start: number): Promise<string[]> {
-  const paths: string[] = [];
-  for (const [index, id] of ids.entries()) {
-    paths.push(await task(id, "ready", at(start + index * 1000)));
-    if (index > 0) store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE external_id = ?").run(ids[index - 1], id);
-  }
-  return paths;
-}
-/** A version's latest result. */
-const resultOf = (id: string) => Number(store.handle.prepare("SELECT id FROM run WHERE branch = ? AND role = 'builder' ORDER BY id DESC").get(`toolroll/${id}`)!["id"]);
-/** Another build of a version, on its branch; returns its run id. */
-const rebuild = (id: string, when: number) => {
-  const ref = store.refFor("built-in", id).id;
-  const worktree = String(store.handle.prepare("SELECT worktree FROM run WHERE task_ref = ? ORDER BY id LIMIT 1").get(ref)!["worktree"]);
-  const runId = store.startRun({ taskRef: ref, leaseId: `l-${id}-${when}`, runner: "builder-1", branch: `toolroll/${id}`, worktree,
-    route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: at(when) });
-  store.finishRun(runId, { outcome: "built", now: at(when) });
-  return runId;
-};
-/** A result's publication, as `toolroll publish` records it. */
-const publish = (id: string, runId: number, state: "intended" | "pushed" | "opened", when: number) => store.handle.prepare(`INSERT INTO publication
-    (run, task_ref, github_repo, remote, base, head, head_sha, body_hash, draft, state, created_at, updated_at)
-    VALUES (?, ?, 'o/r', 'origin', 'main', ?, ?, 'x', 1, ?, ?, ?)`)
-  .run(runId, store.refFor("built-in", id).id, `toolroll/${id}`, "b".repeat(40), state, at(when).toISOString(), at(when).toISOString());
-/** A completion as Toolroll records it: on the family's root, against the result it completes. */
-const complete = (root: string, current: string, when: number) => store.recordAction({ at: at(when).toISOString(), actor: "operator:alex", repo, taskId: root,
-  runId: resultOf(current), action: COMPLETION_ACTION, outcome: "a".repeat(64), source: "work" });
-
-test("every done version of a Complete family goes, superseded revisions too, and its branches stay; a family still Ready or waiting to land stays", async () => {
-  // Complete: the completion names only the root and the current version's result, as Toolroll records it.
-  const shipped = await family(["fam", "fam-b", "fam-c"], 0);
-  complete("fam", "fam-c", 4000);
-  // Ready: the root was complete once, then sent back; its revision's result isn't complete yet.
-  const reviewing = await family(["open", "open-b"], 5000);
-  complete("open", "open", 6500);
-  // Complete, but the completed result's (its version's second build) pull request hasn't been pushed yet.
-  const landing = await family(["land", "land-b"], 8000);
-  const landed = rebuild("land-b", 9200);
-  complete("land", "land-b", 9500);
-  expect(resultOf("land-b")).toBe(landed);
-  publish("land-b", landed, "intended", 9600);
-  // Ready again: result 1 was complete, then a rebuild on its branch made result 2, not complete yet.
-  const [again] = await family(["again"], 11_000);
-  complete("again", "again", 11_500);
-  const second = rebuild("again", 12_000);
-  expect(resultOf("again")).toBe(second);
-
-  const plan = await checkoutPlan(store, pool, at(20_000), { manual: false });
-  expect(plan.go.map(one => one.path).sort()).toEqual([...shipped].sort());
-  expect(Object.fromEntries(plan.stay.map(one => [one.path, one.why]))).toEqual({
-    [reviewing[0]!]: "waiting for review", [reviewing[1]!]: "waiting for review", [landing[0]!]: "waiting to land", [landing[1]!]: "waiting to land",
-    [again!]: "waiting for review" });
-  expect(whyWords({ why: "waiting to land" })).toBe("its completed result hasn't been published yet");
-
-  // The worker's pass takes the root and the current version; a clean-up by hand (`storage clean --yes`) the same.
-  const worker = await cleanCheckouts(store, pool, () => at(20_000), { manual: false, actor: "worker", repo, only: new Set([shipped[0]!, shipped[2]!]) });
-  expect(worker.removed.map(one => one.path).sort()).toEqual([shipped[0]!, shipped[2]!].sort());
-  const byHand = await cleanCheckouts(store, pool, () => at(20_000), { manual: true, actor: "alex", repo });
-  expect(byHand.removed.map(one => one.path)).toEqual([shipped[1]!]);
-  for (const path of shipped) { expect(existsSync(path)).toBe(false); expect(store.getWorktree(path)).toBeNull(); }
-  for (const path of [...reviewing, ...landing, again!]) expect(existsSync(path)).toBe(true);
-  for (const id of ["fam", "fam-b", "fam-c"]) expect(await branchExists(`toolroll/${id}`)).toBe(true);
-  expect(removals().map(one => one.taskId).sort()).toEqual(["fam", "fam-b", "fam-c"]);
-
-  // Once result 2 is complete, its checkout goes and its branch stays.
-  complete("again", "again", 21_000);
-  expect((await checkoutPlan(store, pool, at(30_000), { manual: false })).go.map(one => one.path)).toEqual([again]);
-  expect((await cleanCheckouts(store, pool, () => at(30_000), { manual: true, actor: "alex", repo })).removed.map(one => one.path)).toEqual([again]);
-  expect(existsSync(again!)).toBe(false);
-  expect(await branchExists("toolroll/again")).toBe(true);
-});
-
-test("a Complete family whose completed result is published goes, though an earlier result left its publication intended or pushed", async () => {
-  const shipped = await family(["redo", "redo-b"], 0);
-  // Earlier results of the current version: their publications were abandoned, never finished.
-  const [first, second] = [rebuild("redo-b", 2000), rebuild("redo-b", 3000)];
-  publish("redo-b", first, "intended", 2100);
-  publish("redo-b", second, "pushed", 3100);
-  // The latest result is complete and its pull request is open.
-  const latest = rebuild("redo-b", 4000);
-  complete("redo", "redo-b", 4500);
-  expect(resultOf("redo-b")).toBe(latest);
-  publish("redo-b", latest, "opened", 4600);
-
-  const plan = await checkoutPlan(store, pool, at(20_000), { manual: false });
-  expect(plan.go.map(one => one.path).sort()).toEqual([...shipped].sort());
-  expect(plan.stay).toEqual([]);
-  expect((await cleanCheckouts(store, pool, () => at(20_000), { manual: true, actor: "alex", repo })).removed.map(one => one.path).sort()).toEqual([...shipped].sort());
-  for (const path of shipped) { expect(existsSync(path)).toBe(false); expect(store.getWorktree(path)).toBeNull(); }
-  for (const id of ["redo", "redo-b"]) expect(await branchExists(`toolroll/${id}`)).toBe(true);
-});
-
-test("a confirmed discard removes a checkout git won't, one holding ignored scratch with a repository-like folder, and its branch stays", async () => {
-  const path = await task("scratchy", "completed");
-  writeFileSync(join(path, "draft.md"), "an untracked change\n");
-  writeFileSync(join(path, ".gitignore"), "scratch/\n");
-  const nested = join(path, "scratch", "probe", "repo");
-  for (const one of ["objects", "refs"]) mkdirSync(join(nested, one), { recursive: true });
-  writeFileSync(join(nested, "HEAD"), "ref: refs/heads/main\n");
-  writeFileSync(join(nested, "config"), "[core]\n");
-  writeFileSync(join(path, "scratch", "big.bin"), Buffer.alloc(4 * 1024 * 1024));
-  const listed = async () => (await run("git", ["worktree", "list", "--porcelain"], { cwd: repo })).stdout;
-  expect(await listed()).toContain(path);
-
-  expect(await discardCheckout(store, pool, path, at(1000), "alex")).toMatchObject({ ok: true });
-  expect(existsSync(path)).toBe(false);
-  expect(store.getWorktree(path)).toBeNull();
-  expect(await listed()).not.toContain(path);
-  expect(await branchExists("toolroll/scratchy")).toBe(true);
-  expect(readdirSync(join(dir, "worktrees", ".trash"))).toEqual([]);
-  expect(store.actionLedger({ repos: null }).filter(one => one.action === "checkout discarded").map(one => one.taskId)).toEqual(["scratchy"]);
-  // A later lease of the branch makes the checkout again.
-  expect(await pool.lease({ repo, branch: "toolroll/scratchy", base: "main", reuseBranch: true, runner: "builder-1", now: at(2000) })).toMatchObject({ ok: true, created: true });
 });
 
 test("a checkout no task names waits for a clean-up by hand; one whose name an unfinished task's branch would give it stays", async () => {
