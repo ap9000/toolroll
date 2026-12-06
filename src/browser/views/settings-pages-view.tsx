@@ -5,7 +5,7 @@ import type { ProjectHoldings } from "../../project-delete.js";
 import type { ProjectTool, ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
-import type { AcpCheckSectionView, ApprovalRulesView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
+import type { AcpCheckSectionView, ApprovalRulesView, AutoFinishView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
 import {
   KActs,
   KButton,
@@ -2564,12 +2564,30 @@ function ReleaseApprovalSection({ release: view }: { release: ReleaseApprovalVie
   );
 }
 
+/** Settings → Approvals and safety → Finish green results automatically (auto-finish.ts): one switch for this project. */
+function AutoFinishSection({ view }: { view: AutoFinishView }): React.ReactElement {
+  const hint = view.fast ? "Only in Fast mode. Results that need you still wait." : "Only in Fast mode, which is off. Results wait for you.";
+  if (!view.canChange) {
+    return <KSettingsSection id="auto-finish" title="Finish green results automatically"><KNote>{(view.on ? "On. " : "Off. ") + hint}</KNote></KSettingsSection>;
+  }
+  return (
+    <KSettingsSection id="auto-finish" title="Finish green results automatically">
+      <SettingsSectionForm form={{ id: "auto-finish-form", proof: "auto-finish", action: "/settings/auto-finish", gate: true, hidden: { repo: view.repo }, proofWhen: ["on", "1"], confirm: "Finish green results automatically", fields: [] }}>
+        <KFormRow label="Finish green results automatically" hint={hint} variant="inline">
+          <KSwitchInput id="auto-finish-on" name="on" label="On" defaultChecked={view.on} value="1" aria-label="Finish green results automatically" />
+        </KFormRow>
+      </SettingsSectionForm>
+    </KSettingsSection>
+  );
+}
+
 export function ApprovalPageView({
   facts,
   projects,
   chosen,
   rules,
   release,
+  autoFinish,
   mode,
   advanced,
   said,
@@ -2580,6 +2598,7 @@ export function ApprovalPageView({
   chosen: string;
   rules: ApprovalRulesView;
   release: ReleaseApprovalView | null;
+  autoFinish?: AutoFinishView | null;
   mode: string;
   advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;
   said: string | null;
@@ -2668,6 +2687,7 @@ export function ApprovalPageView({
           <SettingsProjectPicker action="/settings/approval" projects={projects} chosen={chosen} />
           <ApprovalRulesSection rules={rules} said={said} problem={problem} />
           {release !== null ? <ReleaseApprovalSection release={release} /> : null}
+          {autoFinish != null ? <AutoFinishSection view={autoFinish} /> : null}
         </>
       )}
 

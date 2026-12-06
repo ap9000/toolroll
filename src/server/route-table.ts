@@ -902,6 +902,9 @@ post("settings", "settings.owner-mode", "/settings/owner-mode", { callers: ["coo
 // Release approval (docs/plans/auto-approve-green.md): an approver of the project, from a browser. Approving releases
 // automatically takes a typed password (the handler proves it as a credential act); asking again is one click.
 post("settings", "settings.release-approval-send", "/settings/release-approval", { callers: ["cookie"], ...approver("An approver sets how releases are approved.", "/settings/approval") });
+// Finish green results automatically (auto-finish.ts): an approver of the project, from a browser. On takes a typed
+// password (the handler proves it as a credential act); off is one click.
+post("settings", "settings.auto-finish-send", "/settings/auto-finish", { callers: ["cookie"], ...approver("An approver sets whether green results finish automatically.", "/settings/approval") });
 post("pages", "ledger.checkpoint", "/ledger/checkpoint", operator("An instance operator makes ledger checkpoints.", "/ledger"));
 const SETTINGS_ACT_ROLES: Record<string, RoleOptions> = {
   policy: operator("An instance operator sets the policy.", "/settings/policy"),

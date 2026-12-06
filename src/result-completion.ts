@@ -13,8 +13,16 @@ export const COMPLETION_ACTION = "assignment handoff checked";
  * the plain-English reason ("its pull request merged"), the one place every surface reads it from. */
 export const LANDED_ACTOR = "system:landed";
 
-/** Who may complete a result, as a completion's ledger actor: a person, a lead, or Toolroll when the work landed. */
-export const COMPLETER_ACTOR = /^(?:(?:operator|coordinator|lead):.+|system:landed)$/;
+/** The actor of a green result Toolroll finished on its own in Fast mode (auto-finish.ts): a machine, never a person,
+ * so it is never the second person on protected work and never a fast start's Accept. */
+export const AUTO_FINISH_ACTOR = "toolroll:auto-finish";
+
+/** Who may complete a result, as a completion's ledger actor: a person, a lead, Toolroll when the work landed, or
+ * Toolroll finishing a green result in Fast mode. */
+export const COMPLETER_ACTOR = /^(?:(?:operator|coordinator|lead):.+|system:landed|toolroll:auto-finish)$/;
+
+/** Whether a completion's actor is Toolroll finishing a green result on its own. */
+export const finishedAutomatically = (actor: string | null | undefined): boolean => actor === AUTO_FINISH_ACTOR;
 
 /** Why Toolroll marked a result complete, from its completion's actor and detail; null for a person's completion. */
 export function landedReasonOf(actor: string | null | undefined, detail: string | null | undefined): string | null {
@@ -95,6 +103,8 @@ export function protectedPublicationHold(store: Store, runId: number, root: stri
 /** A completion's mark (v134, approval policy §1.7a): whether a person or a machine credential made it. */
 export const COMPLETION_BY_PERSON = "proof person";
 export const COMPLETION_BY_MACHINE = "proof machine";
+/** An automatic completion's mark: Toolroll finished a green result in Fast mode (auto-finish.ts), as Accept and finish would. */
+export const COMPLETION_AUTOMATIC = "finished automatically";
 
 /** Whether this person completing an already-complete result would release a protected publication hold: protected
  * work needs someone other than its approver, no person's completion on record provides it, and this person can. */

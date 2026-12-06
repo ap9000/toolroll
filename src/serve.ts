@@ -1750,7 +1750,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       : pathname === "/settings/models" || pathname === "/settings/tools" || pathname === "/settings/agents" || pathname.startsWith("/settings/lead") ? "agents"
       : pathname.startsWith("/settings/computers") || pathname.startsWith("/settings/runners") ? "computers"
       : pathname === "/settings/alerts" || pathname.startsWith("/settings/slack") || pathname === "/settings/discord" || pathname === "/settings/teams" || pathname === "/settings/telegram" || pathname.startsWith("/settings/chat-approval") ? "alerts"
-      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" ? "approval"
+      : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" || pathname === "/settings/auto-finish" ? "approval"
       : pathname === "/settings/projects" || pathname === "/settings/project" || pathname === "/settings/pull-requests" || pathname === "/settings/checks" || pathname === "/settings/skills" || pathname === "/settings/flows" ? "projects"
       : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
       : pathname === "/spend" ? "spend"

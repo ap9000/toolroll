@@ -1,0 +1,146 @@
+/** Finish green results automatically (auto-finish.ts): in Fast mode, a Ready result with passing checks, an automatic
+ * review that finished with no HIGH, and nothing only a person checks is finished as `task accept --finish` would, recorded as finished automatically,
+ * and dispatch wakes. Everything a person's yes is needed for still waits for one. A throwaway store. */
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { assignmentOf, finishAutomatically } from "./assignment.js";
+import { AUTO_FINISH_ACTION, autoFinishApplies, autoFinishSetting, finishGreenResults, setAutoFinish } from "./auto-finish.js";
+import { setOwnerMode } from "./owner-mode.js";
+import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, COMPLETION_AUTOMATIC } from "./result-completion.js";
+import { assignmentStatusFacts, taskStatusOf } from "./task-status.js";
+import { storeEvidence } from "./evidence.js";
+import { CHECKS_FINISHED, CHECKS_REQUESTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT } from "./result-follow-ups.js";
+import { greenBuild, greenWorld, NOW, REPO, type GreenWorld } from "../test/green-result-world.js";
+
+let world: GreenWorld;
+beforeEach(() => { world = greenWorld("so-auto-finish-"); });
+afterEach(() => world.close());
+
+const access = () => ({ principal: "operator" as const, repos: [REPO] });
+const snapshot = (id: string) => assignmentOf(world.store, id, NOW, access(), world.root)!;
+const completions = () => world.store.handle.prepare("SELECT task_id, actor, detail FROM action_ledger WHERE action = ? ORDER BY id").all(COMPLETION_ACTION)
+  .map(row => ({ task: String(row["task_id"]), actor: String(row["actor"]), detail: row["detail"] }));
+const pass = () => finishGreenResults(world.store, NOW, [REPO], world.root);
+
+describe("the setting", () => {
+  test("no row is on, only in Fast mode; off is recorded; an unreadable row is off", () => {
+    expect(autoFinishSetting(world.store, REPO)).toMatchObject({ on: true, explicit: false });
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(true);
+    setAutoFinish(world.store, REPO, false, "alex", NOW);
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(false);
+    setAutoFinish(world.store, REPO, true, "alex", NOW);
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(true);
+    world.store.recordAction({ at: NOW.toISOString(), actor: "alex", repo: REPO, taskId: null, runId: null, action: AUTO_FINISH_ACTION, outcome: "maybe", source: "policy" });
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(false);
+  });
+
+  test("Secure mode never finishes anything automatically", () => {
+    setOwnerMode(world.store, "secure", "alex", NOW);
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(false);
+    greenBuild(world, "t1");
+    expect(pass().finished).toEqual([]);
+    expect(snapshot("t1").state).toBe("ready-to-check");
+  });
+});
+
+test("two green results finish automatically, recorded as such, and dispatch wakes", () => {
+  greenBuild(world, "t1");
+  greenBuild(world, "t2");
+  expect(snapshot("t1").state).toBe("ready-to-check");
+  const wake = world.store.wakeSeq();
+  const report = pass();
+  expect(report.finished.sort()).toEqual(["t1", "t2"]);
+  expect(world.store.wakeSeq()).toBeGreaterThan(wake);
+  expect(completions()).toEqual([
+    { task: "t1", actor: AUTO_FINISH_ACTOR, detail: COMPLETION_AUTOMATIC },
+    { task: "t2", actor: AUTO_FINISH_ACTOR, detail: COMPLETION_AUTOMATIC },
+  ]);
+  const done = snapshot("t1");
+  expect(done.state).toBe("complete");
+  expect(done.completion).toMatchObject({ actor: AUTO_FINISH_ACTOR, automatic: true });
+  expect(done.completion?.person).toBeUndefined();
+  expect(taskStatusOf(assignmentStatusFacts(done)).sentence).toBe("Finished automatically. Its checks passed.");
+  // A second pass finishes nothing twice.
+  expect(pass().finished).toEqual([]);
+  expect(completions()).toHaveLength(2);
+});
+
+describe("what stays for a person", () => {
+  const MANUAL = 'criterion "c2" requires manual-review evidence — an operator must accept it before this can verify';
+  const rows: Array<{ name: string; arrange: (run: number) => void; build?: { exit?: number; touches?: string[]; review?: boolean }; still?: string[] }> = [
+    { name: "a failed check", arrange: () => {}, build: { exit: 1 } },
+    { name: "no automatic review", arrange: () => {}, build: { review: false } },
+    { name: "a review still pending", arrange: run => world.store.handle.prepare("UPDATE build_review SET state = 'pending', findings_json = NULL, finished_at = NULL WHERE run = ?").run(run), still: ["checking"] },
+    { name: "a review that did not finish", arrange: run => world.store.handle.prepare("UPDATE build_review SET state = 'not-reviewed', findings_json = NULL, reason = 'The reviewer stopped.' WHERE run = ?").run(run) },
+    { name: "an unresolved HIGH finding", arrange: run => world.store.handle.prepare("UPDATE build_review SET findings_json = ? WHERE run = ?")
+      .run(JSON.stringify({ version: 1, findings: [{ severity: "HIGH", file: "src/a.ts", line: 1, scenario: "The change drops saved work." }] }), run) },
+    { name: "manual-only criteria", arrange: run => world.store.saveProofVerdict(run, "short", [MANUAL], NOW, [
+      { id: "c1", statement: "it works", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null },
+      { id: "c2", statement: "Reads well on a phone", requiredEvidence: ["manual-review"], state: "manual-review", detail: [MANUAL], answered: [], review: null }] as never, "short") },
+    { name: "an unresolved requirement", arrange: run => world.store.saveProofVerdict(run, "short", ["no proof for c2"], NOW, [
+      { id: "c1", statement: "it works", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null },
+      { id: "c2", statement: "Reads well on a phone", requiredEvidence: ["screenshot"], state: "missing", detail: ["no proof for c2"], answered: [], review: null }] as never, "short") },
+    { name: "protected work (a machine is never the second person)", arrange: () => world.store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/"] }, "alex", NOW) },
+    { name: "a fast start (a person accepts it)", arrange: () => world.store.handle.prepare("UPDATE task_ref SET fast_start_at = ? WHERE external_id = ?").run(NOW.toISOString(), "t1") },
+    { name: "the setting off", arrange: () => setAutoFinish(world.store, REPO, false, "alex", NOW) },
+  ];
+  test.each(rows)("$name", ({ arrange, build, still }) => {
+    const run = greenBuild(world, "t1", build ?? {});
+    arrange(run);
+    expect(pass().finished).toEqual([]);
+    expect(completions()).toEqual([]);
+    // A pending review shows as still checking: not Ready, and not finished.
+    expect(still ?? ["ready-to-check", "needs-decision"]).toContain(snapshot("t1").state);
+  });
+});
+
+// Review finding: the worker chose the project while Fast and on, then the mode or the setting changed before the
+// completion. finishAutomatically reads both again in its own transaction and refuses.
+describe("a change after the worker chose the project", () => {
+  const changes: Array<{ name: string; change: () => void }> = [
+    { name: "a switch to Secure mode", change: () => { setOwnerMode(world.store, "secure", "alex", NOW); } },
+    { name: "the setting turned off", change: () => { setAutoFinish(world.store, REPO, false, "alex", NOW); } },
+  ];
+  test.each(changes)("$name refuses the stale finish", ({ change }) => {
+    greenBuild(world, "t1");
+    const read = snapshot("t1");
+    expect(autoFinishApplies(world.store, REPO, NOW)).toBe(true);
+    change();
+    const done = finishAutomatically(world.store, read.rootId, read.receipt!.digest, NOW, world.root);
+    expect(done).toMatchObject({ ok: false, reason: "off" });
+    expect(completions()).toEqual([]);
+    expect(snapshot("t1").state).toBe("ready-to-check");
+  });
+});
+
+// Review finding: checks that ran again and failed after an automatic finish are said, never "Its checks passed".
+describe("checks that failed after an automatic finish", () => {
+  const failed = { status: "failed" as const, exitCode: 1, head: null };
+  const merged = { state: "merged" as const, number: 7, url: null, ci: null, error: null };
+  test.each([
+    { name: "no pull request", pullRequest: null, sentence: "Finished automatically. Its checks failed when they ran again." },
+    { name: "a merged pull request", pullRequest: merged, sentence: "Finished automatically. Pull request #7 merged. Its checks failed when they ran again." },
+  ])("$name", ({ pullRequest, sentence }) => {
+    const status = taskStatusOf({ stage: "complete", automatic: true, completedBy: null, checks: failed, pullRequest });
+    expect(status.headline).toBe("Complete");
+    expect(status.sentence).toBe(sentence);
+    expect(status.sentence).not.toContain("passed");
+  });
+
+  test("a green world result whose check is recorded failed after it finished", () => {
+    const run = greenBuild(world, "t1");
+    expect(pass().finished).toEqual(["t1"]);
+    // Run checks again after it finished, and they failed: the evidence and ledger lines result-follow-ups.ts writes.
+    const later = new Date(NOW.getTime() + 60_000);
+    const { store, root } = world;
+    storeEvidence(store, root, run, "structured-output", "follow-up-check-1.log", Buffer.from("1 failed\n"), FOLLOW_UP_LOG, later, { captureStatus: "ok" });
+    storeEvidence(store, root, run, "structured-output", "follow-up-check-1.json", Buffer.from("{}"), FOLLOW_UP_RECEIPT, later, { captureStatus: "ok" });
+    const head = snapshot("t1").receipt!.head;
+    const request = store.recordAction({ at: later.toISOString(), actor: "cli", repo: REPO, taskId: "t1", runId: run, action: CHECKS_REQUESTED, outcome: "full", source: "work", detail: `${head} · person · ${store.liveVerifyCommand(REPO)!.digest}` });
+    store.recordAction({ at: later.toISOString(), actor: "system", repo: REPO, taskId: "t1", runId: run, action: CHECKS_FINISHED, outcome: `${request}:failed`, source: "work", detail: "exit 1" });
+    const done = assignmentOf(store, "t1", later, access(), root)!;
+    expect(done.state).toBe("complete");
+    const sentence = taskStatusOf(assignmentStatusFacts(done)).sentence;
+    expect(sentence).toContain("Its checks failed when they ran again.");
+    expect(sentence).not.toContain("passed");
+  });
+});

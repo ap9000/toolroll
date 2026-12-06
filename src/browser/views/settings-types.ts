@@ -9,6 +9,7 @@ import type {
   PeopleView,
   ProjectSettingsView,
   ReleaseApprovalView,
+  AutoFinishView,
   SettingsFacts,
   SettingsGroup,
   SpendView,
@@ -821,6 +822,7 @@ export type SettingsBrowserView =
       chosen: string;
       rules: ApprovalRulesView;
       release: ReleaseApprovalView | null;
+      autoFinish?: AutoFinishView | null;
       mode: string;
       advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;
       said: string | null;
